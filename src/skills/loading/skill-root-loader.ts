@@ -615,7 +615,13 @@ export function loadWorkspaceSkillSourceEntries(
     grouped.set(
       "extra",
       extras?.length
-        ? extras.concat(plugins).toSorted((a, b) => (a.sourceOrder ?? -1) - (b.sourceOrder ?? -1))
+        ? extras
+            .concat(plugins)
+            .toSorted(
+              (a, b) =>
+                Number(Boolean(a.skill.baseDir)) - Number(Boolean(b.skill.baseDir)) ||
+                (a.sourceOrder ?? -1) - (b.sourceOrder ?? -1),
+            )
         : plugins,
     );
   }

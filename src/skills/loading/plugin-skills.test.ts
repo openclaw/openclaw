@@ -446,6 +446,33 @@ describe("resolvePluginSkillRoots", () => {
       resetLogger();
     }
   });
+  it("retains a configured directory when a flat plugin agent collides after refresh", async () => {
+    const body =
+      "---\nname: reviewer\ndescription: Configured reviewer\n---\nRead companion.txt.\n";
+    const directory = await write(path.join(f.o, "reviewer"), body);
+    await fs.writeFile(path.join(directory, "companion.txt"), "Configured companion.\n");
+    const agents = path.join(f.p, "agents");
+    await fs.mkdir(agents);
+    await fs.writeFile(
+      path.join(agents, "reviewer.md"),
+      "---\nname: reviewer\ndescription: Flat reviewer\n---\nFlat instructions.\n",
+    );
+    f.use({ format: "bundle", bundleFormat: "claude", skills: ["agents"] });
+    const config = { ...f.config, skills: { load: { extraDirs: [f.o], watch: false } } };
+    for (const refresh of [false, true]) {
+      if (refresh) {
+        bumpSkillsSnapshotVersion({ workspaceDir: f.w, reason: "watch" });
+      }
+      const entry = loadWorkspaceSkills(f.w, { config, pluginSkillsDir: f.m }).find(
+        ({ skill }) => skill.name === "reviewer",
+      )!;
+      expect(entry.skill.filePath).toBe(path.join(directory, "SKILL.md"));
+      expect(await fs.readFile(entry.skill.filePath, "utf8")).toBe(body);
+      expect(await fs.readFile(path.join(entry.skill.baseDir, "companion.txt"), "utf8")).toBe(
+        "Configured companion.\n",
+      );
+    }
+  });
   it.each(["agents", "custom", "configured-root"])(
     "keeps root precedence and directory winners in %s",
     async (directoryRoot) => {
