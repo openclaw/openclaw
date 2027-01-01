@@ -10,7 +10,6 @@ import { collectRunAnswer } from "../../infra/resumed-agent-run-replies.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
-import type { ReplyPayload } from "../reply-payload.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
@@ -62,7 +61,7 @@ export function prepareSourceReplyContinuation(
       runId: answeredBy,
       payloads: suppressReply
         ? []
-        : selectSourceDeliverablePayloads(reply.payloads as ReplyPayload[], followupRun.run),
+        : selectSourceDeliverablePayloads(reply.payloads, followupRun.run),
       completion: { kind: "completed" },
     };
   };

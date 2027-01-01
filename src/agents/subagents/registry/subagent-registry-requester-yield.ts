@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
@@ -295,7 +296,7 @@ function isStartedBy(run: SubagentRunRecord, caller: SteeringCaller = {}): boole
       : source?.kind === "channel-owner"
         ? GATEWAY_OWNER_PROFILE_ID
         : source?.kind;
-  const { sender } = (run.requesterSourcePolicy ?? {}) as { sender?: object };
+  const sender = asOptionalRecord(asOptionalRecord(run.requesterSourcePolicy)?.sender);
   const starter = decodeRequesterOrigin({ ...sender, sessionKey, operatorProfileId });
   const { requesterOrigin, operatorAuthority } = caller;
   const origin = requesterOrigin?.asker ?? requesterOrigin;

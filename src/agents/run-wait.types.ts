@@ -1,4 +1,5 @@
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
+import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 
 export type AgentWaitResult = {
@@ -19,5 +20,5 @@ export type AgentWaitResult = {
   terminalReply?: AgentRunTerminalReplySnapshot;
   sourceReplyDelivered?: true;
   /** The answer of a turn that continued a paused run. */
-  payloads?: unknown[];
+  payloads?: ReplyPayload[];
 };
