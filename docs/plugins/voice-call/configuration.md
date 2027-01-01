@@ -230,6 +230,10 @@ If `callbacks.enabled` is true, the tool rejects requester consults before
 dialing. Enabling callbacks later does not make a requester call eligible.
 Omit `consultSession` for normal calls with callbacks.
 
+The Gateway checks the selected runtime before dialing. Requester consults
+require the embedded runtime or bundled Codex. Each consult checks the
+actual runtime again, including fallback attempts.
+
 Only an authorized owner can request this. The tool selects its own current
 chat, not a supplied key. Consults write guest turns into that chat. The
 Gateway rechecks the owner and chat before each consult. A reset, access

@@ -5,10 +5,16 @@ import {
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { prepareCommandModelCatalog } from "../agents/command/model-selection-catalog.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveRunEntryCandidateRoute } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { assertModelSupportsChat } from "../agents/failover/error.js";
+import {
+  assertWorkspaceIsolatedHarness,
+  resolveAgentHarnessSelectionDecision,
+} from "../agents/harness/selection-decision.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
@@ -138,6 +144,30 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           selected,
         );
         admitOperatorTurnModel(admitted.authority, selected);
+        const route = { config: admitted.config, agentId, provider: selected.provider };
+        const sessionRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
+          provider: selected.provider,
+          entry,
+          cfg: admitted.config,
+        });
+        if (
+          resolveRunEntryCandidateRoute({
+            ...route,
+            model: selected.model,
+            sessionRuntimeOverride,
+            authProfileId: entry.authProfileOverride,
+          }).kind === "cli"
+        ) {
+          throw new Error("Requester consults cannot use standalone CLI runtimes.");
+        }
+        assertWorkspaceIsolatedHarness(
+          resolveAgentHarnessSelectionDecision({
+            ...route,
+            modelId: selected.model,
+            sessionKey,
+            agentHarnessRuntimeOverride: sessionRuntimeOverride,
+          }),
+        );
         const guest = createAdmittedRunOperatorAuthority({
           ...admitted.authority,
           scopes: [],
