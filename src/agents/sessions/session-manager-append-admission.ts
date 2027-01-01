@@ -35,7 +35,12 @@ export async function withSessionManagerAppend<T>(
   const target = manager.getSessionTarget();
   const binding = !nativeMaintenance && target ? getOwnedSessionTranscriptActor(target) : undefined;
   if (!binding || !target || binding.actor.target.database.kind === "memory") {
-    return withSessionManagerWrite(manager, append, afterWriteAdmission);
+    return withSessionManagerWrite(
+      manager,
+      append,
+      afterWriteAdmission,
+      nativeMaintenance ? "store" : "transcript",
+    );
   }
   const { actor } = binding;
   const identity = { ...target };

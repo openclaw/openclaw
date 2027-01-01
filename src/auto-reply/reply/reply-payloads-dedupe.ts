@@ -16,7 +16,7 @@ import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
-import { findRewrittenSentMedia } from "../../media/sent-media-digests.js";
+import { findRewrittenSentMedia, findUnchangedSentMedia } from "../../media/sent-media-digests.js";
 import {
   channelRouteTargetsMatchExact,
   stringifyRouteThreadId,
@@ -155,6 +155,31 @@ export function filterMessagingToolMediaDuplicates(params: {
   }
 
   return nextPayloads ?? payloads;
+}
+
+export async function omitUnchangedSentMedia(
+  payload: ReplyPayload,
+  sends: MessagingToolSend[],
+): Promise<ReplyPayload> {
+  if (payload.attachments?.length) {
+    return payload;
+  }
+  const withoutSent = (sentMediaUrls: string[]) =>
+    filterMessagingToolMediaDuplicates({ payloads: [payload], sentMediaUrls })[0] ?? payload;
+  if (withoutSent(sends.flatMap((sent) => sent.mediaUrls ?? [])) === payload) {
+    return payload;
+  }
+  const proven: string[] = [];
+  for (const sent of sends) {
+    const unchanged = await findUnchangedSentMedia(sent);
+    for (const url of sent.mediaUrls ?? []) {
+      const reference = normalizeMediaReferenceForComparison(url);
+      if (!/^https?:/iu.test(reference) && unchanged.has(path.basename(reference))) {
+        proven.push(url);
+      }
+    }
+  }
+  return withoutSent(proven);
 }
 
 export function hasEnabledDeliveryOperation(payload: ReplyPayload): boolean {

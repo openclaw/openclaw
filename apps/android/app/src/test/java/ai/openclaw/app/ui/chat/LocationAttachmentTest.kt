@@ -6,9 +6,14 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationManager
 import android.os.Looper
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -47,15 +52,15 @@ class LocationAttachmentTest {
     shadowOf(manager).simulateLocation(LocationManager.GPS_PROVIDER, fix)
     val links = mutableListOf<String>()
     composeRule.setContent {
-      ClawDesignTheme { LocationAttachment(admit = { true }, onLocation = links::add) }
+      ClawDesignTheme { LocationSheet { links.add(it) } }
     }
-    composeRule.onNodeWithText("Use current location").performClick()
+    composeRule.onNodeWithText("Approximate").assertIsDisplayed()
+    composeRule.runOnIdle { assertEquals("A preview must not touch the draft", emptyList<String>(), links) }
+    composeRule.onNodeWithText("Add location").performClick()
     composeRule.runOnIdle {
       assertEquals(1, links.size)
       org.junit.Assert.assertNotEquals("https://www.google.com/maps?q=12.345678,45.678912", links.single())
     }
-    composeRule.onNodeWithText("Use current location").performClick()
-    composeRule.runOnIdle { assertEquals(links.first(), links.last()) }
   }
 
   @Test
@@ -67,8 +72,9 @@ class LocationAttachmentTest {
     provider.setProviderEnabled(LocationManager.NETWORK_PROVIDER, false)
     provider.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
     val links = mutableListOf<String>()
+    val opening = mutableIntStateOf(0)
     composeRule.setContent {
-      ClawDesignTheme { LocationAttachment(admit = { true }, onLocation = { links.add(it) }) }
+      ClawDesignTheme { if (opening.intValue > 0) LocationSheet(key = opening.intValue) { links.add(it) } }
     }
     for ((initial, final) in listOf(true to false, false to true)) {
       val fix =
@@ -82,14 +88,15 @@ class LocationAttachmentTest {
         app.prefs.setLocationPreciseEnabled(initial)
         provider.simulateLocation(LocationManager.GPS_PROVIDER, fix)
       }
-      composeRule.onNodeWithText("Use current location").performClick()
+      composeRule.runOnIdle { opening.intValue++ }
       composeRule.runOnIdle {
         assertTrue(provider.getLocationRequests(LocationManager.GPS_PROVIDER).isNotEmpty())
         app.prefs.setLocationPreciseEnabled(final)
         fix.time = System.currentTimeMillis()
         provider.simulateLocation(LocationManager.GPS_PROVIDER, fix)
       }
-      composeRule.waitForIdle()
+      composeRule.onNodeWithText("Approximate").assertIsDisplayed()
+      composeRule.onNodeWithText("Add location").performClick()
       composeRule.runOnIdle {
         assertTrue(links.isNotEmpty())
         org.junit.Assert.assertNotEquals("https://www.google.com/maps?q=12.345678,45.678912", links.last())
@@ -107,16 +114,15 @@ class LocationAttachmentTest {
     shadowOf(manager).setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
     composeRule.setContent {
       ClawDesignTheme {
-        LocationAttachment(admit = { true }, onLocation = { error("No location was supplied") })
+        LocationSheet(onAdd = { error("No location was supplied") })
       }
     }
-    composeRule.onNodeWithText("Use current location").performClick()
     composeRule.onNodeWithText("Getting location…").assertIsDisplayed()
+    composeRule.onNodeWithText("Add location").assertIsNotEnabled()
     composeRule.mainClock.advanceTimeBy(16_000)
     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16))
     composeRule.onNodeWithText("Could not get your location. Check device location settings and try again.").assertIsDisplayed()
-    composeRule.onNodeWithText("Use current location").assertIsEnabled()
-    composeRule.onNodeWithText("Use current location").performClick()
+    composeRule.onNodeWithText("Try again").assertIsEnabled().performClick()
     composeRule.onNodeWithText("Getting location…").assertIsDisplayed()
   }
 
@@ -131,10 +137,9 @@ class LocationAttachmentTest {
     var insertions = 0
     composeRule.setContent {
       ClawDesignTheme {
-        if (visible.value) LocationAttachment(admit = { true }, onLocation = { insertions++ })
+        if (visible.value) LocationSheet(onAdd = { insertions++ })
       }
     }
-    composeRule.onNodeWithText("Use current location").performClick()
     composeRule.runOnIdle {
       assertTrue(provider.getLocationRequests(LocationManager.NETWORK_PROVIDER).isNotEmpty())
       visible.value = false
@@ -146,5 +151,19 @@ class LocationAttachmentTest {
     }
     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16))
     composeRule.runOnIdle { assertEquals(0, insertions) }
+  }
+
+  @Composable
+  private fun LocationSheet(
+    key: Int = 0,
+    onAdd: (String) -> Unit,
+  ) {
+    key(key) {
+      val preview = rememberLocationPreview()
+      Column {
+        LocationPreviewRow(preview)
+        LocationPreviewAction(preview, onAdd)
+      }
+    }
   }
 }

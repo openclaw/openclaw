@@ -38,7 +38,7 @@ import { retireCronJobsRequest } from "./jobs.ts";
 import { buildCronPayload } from "./payload.ts";
 import { cronRunNotStartedMessage, isCronRunNotStartedNotice } from "./run-feedback.ts";
 import { clearCronRunsPage, loadCronRuns, retireCronRunsRequest } from "./runs.ts";
-import type { CronFormState, CronState } from "./types.ts";
+import type { CronDraft, CronFormState, CronState } from "./types.ts";
 export { createInitialCronState } from "./editor-state.ts";
 export { loadCronStatus } from "./editor-status.ts";
 export { loadCronScopeStats } from "./scope.ts";
@@ -64,6 +64,9 @@ export function getCronFeedback(state: CronState, field: CronFeedbackField): str
           : `${feedback.name}: ${feedback.message}`,
       );
     }
+  }
+  if (field === "cronNotice" && state.cronDraftConflict) {
+    messages.unshift(state.cronDraftConflict);
   }
   return messages.length ? messages.join("\n") : state[field];
 }
@@ -155,6 +158,7 @@ function clearCronEditState(state: CronState) {
   state.cronEditingDisplayName = false;
   state.cronCloningJob = null;
   state.cronFormEdited = false;
+  state.cronDraftConflict = null;
 }
 
 function resetCronFormToDefaults(state: CronState, agentId: string | null) {
@@ -527,11 +531,35 @@ async function updateCronJobDefinition(
       return undefined;
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : null;
-    if (details?.code !== "CRON_JOB_CHANGED" || selectedJob?.id !== job.id) {
+    if (
+      details?.code !== "CRON_JOB_CHANGED" ||
+      selectedJob?.id !== job.id ||
+      (operation === "toggle" && state.cronEditingJob?.id !== job.id)
+    ) {
       if (details?.code === "CRON_JOB_CHANGED" && operation === "toggle") {
-        reportFeedback(t("cron.changedOnGateway"));
+        reportFeedback(t("cron.toggleConflict"));
       } else if (operation === "toggle" || ownsEditor()) {
-        throw error;
+        const latest =
+          operation === "save" && state.cronFormEdited
+            ? await client.request<CronJob>("cron.get", { id: job.id }).catch(() => undefined)
+            : undefined;
+        if (!isCurrent()) {
+          return undefined;
+        }
+        const ownerId = latest?.ownerProfileId;
+        if (
+          latest?.canManage !== false ||
+          !ownerId ||
+          ownerId === job.ownerProfileId ||
+          !ownsEditor()
+        ) {
+          throw error;
+        }
+        replaceEditedCronJob(state, latest);
+        state.cronDraftConflict = t("cron.saveRefusedNewOwner", {
+          name: state.ownerName?.(ownerId) ?? ownerId,
+        });
+        await reloadCronJobsSnapshot(state);
       }
       return undefined;
     }
@@ -541,16 +569,11 @@ async function updateCronJobDefinition(
       if (isCurrent() && ownsEditor()) {
         const edited = state.cronFormEdited;
         replaceEditedCronJob(state, latest);
-        const ownerId = latest.ownerProfileId;
-        const taken = ownerId && ownerId !== job.ownerProfileId;
-        reportFeedback(
-          edited
-            ? t(taken ? "cron.saveConflictOwner" : "cron.saveConflict", {
-                name: state.ownerName?.(ownerId) ?? ownerId ?? "",
-              })
-            : t("cron.changedOnGateway"),
-          "cronNotice",
-        );
+        if (edited) {
+          state.cronDraftConflict = describeDraftConflict(state, job, latest);
+        } else {
+          reportFeedback(t("cron.changedOnGateway"), "cronNotice");
+        }
       }
     } catch {
       if (isCurrent() && ownsEditor()) {
@@ -561,21 +584,100 @@ async function updateCronJobDefinition(
   }
 }
 
+function describeDraftConflict(state: CronState, previous: CronJob, latest: CronJob): string {
+  const ownerId = latest.ownerProfileId;
+  const taken = ownerId && ownerId !== previous.ownerProfileId;
+  return t(taken ? "cron.saveConflictOwner" : "cron.saveConflict", {
+    name: state.ownerName?.(ownerId) ?? ownerId ?? "",
+  });
+}
+
+export function resumeCronDraft(state: CronState, draft: CronDraft, job: CronJob) {
+  startCronEdit(state, job);
+  if (JSON.stringify(state.cronForm) === JSON.stringify(draft.form)) {
+    return;
+  }
+  setCronEditState(state, draft.job, draft.form, true);
+  replaceEditedCronJob(state, job);
+  state.cronDraftConflict =
+    draft.job.configRevision === job.configRevision
+      ? draft.conflict
+      : describeDraftConflict(state, draft.job, job);
+}
+
 function replaceEditedCronJob(state: CronState, job: CronJob) {
   const { cronForm: form, cronEditingJob: previous } = state;
   if (!state.cronFormEdited || !previous) {
     startCronEdit(state, job);
     return;
   }
-  const draft = { ...form, enabled: job.enabled };
-  if (
-    previous.ownerProfileId !== job.ownerProfileId &&
-    form.payloadModel === jobToForm(previous, form).payloadModel
-  ) {
-    draft.payloadModel = jobToForm(job, form).payloadModel;
-  }
-  setCronEditState(state, job, draft, true);
+  const before = savedCronForm(state, previous).form;
+  const latest = savedCronForm(state, job).form;
+  // SAFETY: both spread operands are CronFormState, so every key belongs to it.
+  const keys = Object.keys({ ...form, ...latest }) as (keyof CronFormState)[];
+  const clearedWithAgent = (key: keyof CronFormState) =>
+    form.agentId !== before.agentId && key.endsWith("ThreadId") && form[key] === undefined;
+  const edited = new Set(
+    keys.filter(
+      (key) => JSON.stringify(form[key]) !== JSON.stringify(before[key]) && !clearedWithAgent(key),
+    ),
+  );
+  const losesChatDelivery =
+    latest.payloadKind === "systemEvent" &&
+    form.deliveryMode === "announce" &&
+    (latest.deliveryMode !== "webhook" ||
+      [...edited].some((key) => /^delivery(?!BestEffort)/.test(key)));
+  const groups = [
+    ...CRON_MODE_SECTIONS.filter(
+      ([mode]) =>
+        before[mode] !== latest[mode] &&
+        !(mode === "activeHoursEnabled" && form[mode] === latest[mode]) &&
+        !(mode === "payloadKind" && before.payloadLocked),
+    ).map(([mode, section]) =>
+      keys.filter(
+        (key) =>
+          section.test(key) ||
+          (mode === "payloadKind" && losesChatDelivery && key.startsWith("delivery")),
+      ),
+    ),
+    ...CRON_FIELDS_TOGETHER,
+  ];
+  const ownerChanged = previous.ownerProfileId !== job.ownerProfileId;
+  const follows = (key: keyof CronFormState) =>
+    (key === "payloadModel" && ownerChanged) ||
+    (!(key.endsWith("ThreadId") && (edited.has("agentId") || edited.has("clearAgent"))) &&
+      !groups.some((group) => group.includes(key) && group.some((other) => edited.has(other))));
+  const taken = Object.fromEntries(
+    keys.filter((key) => !edited.has(key) && follows(key)).map((key) => [key, latest[key]]),
+  );
+  setCronEditState(state, job, { ...form, ...taken, enabled: job.enabled }, true);
 }
+
+const CRON_MODE_SECTIONS = [
+  ["scheduleKind", /^(schedule|every|cron|stagger|event|original|deleteAfterRun)/],
+  ["activeHoursEnabled", /^activeHours/],
+  ["triggerEnabled", /^trigger/],
+  ["failureAlertMode", /^failureAlert/],
+  ["payloadKind", /^(payload|timeoutSeconds|tokenBudget|sessionTarget)/],
+  ["sessionTarget", /^(sessionTarget|tokenBudget)/],
+  ["deliveryMode", /^delivery(?!BestEffort)/],
+] as const;
+
+const CRON_FIELDS_TOGETHER: (keyof CronFormState)[][] = [
+  ["agentId", "clearAgent", "sessionKey"],
+  ["scheduleAt", "originalScheduleAt"],
+  ["everyAmount", "everyUnit"],
+  ["scheduleExact", "staggerAmount", "staggerUnit"],
+  ["eventSource", "eventServer", "eventName", "eventArguments"],
+  ["deliveryTarget", "deliveryChannel", "deliveryTo", "deliveryAccountId", "deliveryThreadId"],
+  [
+    "failureAlertDeliveryMode",
+    "failureAlertChannel",
+    "failureAlertTo",
+    "failureAlertAccountId",
+    "failureAlertThreadId",
+  ],
+];
 
 async function reloadCronJobsSnapshot(state: CronState) {
   await Promise.all([
@@ -724,18 +826,32 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
   state.cronRunsJobId = job.id;
   state.cronForm = form;
   state.cronFormEdited = edited;
+  state.cronDraftConflict = edited ? state.cronDraftConflict : null;
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 
-export function startCronEdit(state: CronState, job: CronJob) {
+function savedCronForm(state: CronState, job: CronJob) {
   const form = jobToForm(job, state.cronForm);
-  state.cronEditingDisplayName =
+  const editsDisplayName =
     !isReadOnlyCronPayload(job.payload) &&
     !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job));
-  if (state.cronEditingDisplayName) {
+  if (editsDisplayName) {
     form.name = job.displayName ?? job.name;
   }
+  return { form, editsDisplayName };
+}
+
+export function startCronEdit(state: CronState, job: CronJob) {
+  const { form, editsDisplayName } = savedCronForm(state, job);
+  state.cronEditingDisplayName = editsDisplayName;
   setCronEditState(state, job, form);
+}
+
+export function hasUnsavedCronEdit(state: CronState, job: CronJob): boolean {
+  return (
+    state.cronFormEdited &&
+    JSON.stringify(state.cronForm) !== JSON.stringify(savedCronForm(state, job).form)
+  );
 }
 
 function buildCloneName(name: string, existingNames: Set<string>) {

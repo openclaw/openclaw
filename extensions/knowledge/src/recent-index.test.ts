@@ -206,6 +206,96 @@ it("lists a claim again once its evidence is restored", async () => {
   expect(await newChat(f)).toContain("The harbour opens in May.");
 });
 
+it("leaves out notes that depend on damaged evidence without a scan, until it is restored", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const saved = await claim(f, "The harbour opens in May.");
+  await f.service.save_page(
+    {
+      requestId: randomUUID(),
+      type: "project",
+      title: "Ferry service",
+      body: "Timetable work",
+      dependencies: [saved.id],
+    },
+    f.tool,
+  );
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  const { metadata } = await f.current(saved.id, { metadataView: "full" });
+  const evidence = path.join(f.root, "private", metadata!.evidence![0]!.path);
+  const original = await readFile(evidence);
+  await writeFile(evidence, "changed evidence");
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The harbour opens in May.");
+  expect(index).not.toContain("Ferry service");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  await writeFile(evidence, original);
+  const restored = await openChat(f);
+  expect(restored).toContain("The harbour opens in May.");
+  expect(restored).toContain("Ferry service (1 new claims)");
+});
+
+it("leaves out a claim whose page is missing without a scan, until the page is back", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const project = await f.service.save_page(
+    { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
+    f.tool,
+  );
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  const page = path.join(f.root, "private", (await f.current(project.id)).path);
+  const contents = await readFile(page);
+  await rm(page);
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  const moved = path.join(path.dirname(page), "moved.md");
+  await writeFile(moved, contents);
+  await search(f);
+  const found = await openChat(f);
+  expect(found).toContain(RECENT);
+  expect(found).toContain("Ferry service");
+  expect(found).toContain("The ferry leaves at nine.");
+  await rm(moved);
+  await search(f);
+  expect(await newChat(f)).not.toContain("The ferry leaves at nine.");
+  await writeFile(moved, contents);
+  expect(await openChat(f)).toContain("Ferry service (1 new claims)");
+});
+
+it("leaves out a claim whose merged page lost its survivor, until the survivor is back", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  const dir = path.join(f.root, "private", "projects");
+  await mkdir(dir, { recursive: true });
+  const old = { id: randomUUID(), type: "project", title: "Ferry service" };
+  const survivor = { id: randomUUID(), type: "project", title: "Boat service" };
+  await writeFile(path.join(dir, "ferry.md"), record(old));
+  await writeFile(path.join(dir, "boat.md"), record(survivor));
+  await search(f);
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  await writeFile(
+    path.join(dir, "ferry.md"),
+    record({ ...old, revision: 2, lifecycle: "merged", merged_into: survivor.id }),
+  );
+  await search(f);
+  await rm(path.join(dir, "boat.md"));
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  await writeFile(path.join(dir, "boat.md"), record(survivor));
+  const restored = await openChat(f);
+  expect(restored).toContain(FULL);
+  expect(restored).toContain("Boat service (1 new claims)");
+});
+
 it("does not read a very large import again once a search covered it", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Harbour plan");

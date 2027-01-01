@@ -2,16 +2,13 @@ import type { IndexHtmlTransformContext, Plugin } from "vite";
 import { CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE } from "../../src/gateway/control-ui-route-preloads.ts";
 import { controlUiBootEntryRoute, controlUiBootManifestKey } from "./control-ui-chunking.ts";
 
-const chatInteractionEntries = new Set([
-  "ui/src/components/markdown-live.ts",
-  "ui/src/pages/chat/chat-send-delivery.runtime.ts",
-  "ui/src/pages/chat/chat-live-events.runtime.ts",
-  "ui/src/pages/chat/tool-stream.ts",
-]);
+const chatInteractionEntries = new Set(["ui/src/pages/chat/chat-send-delivery.runtime.ts"]);
 const offlineEntries = new Set([
   "ui/src/components/login-gate-solid.tsx",
+  "ui/src/components/markdown-live.ts",
   "ui/src/lib/chat/composer-draft-store.runtime.ts",
   "ui/src/lib/protocol-validators.generated/history-state.js",
+  "ui/src/pages/chat/chat-live-events.runtime.ts",
 ]);
 
 export function collectControlUiStaticAssets(

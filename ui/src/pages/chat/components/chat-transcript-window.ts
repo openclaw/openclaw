@@ -17,13 +17,6 @@ type WindowView = {
   moving: boolean;
 };
 
-export type WindowStep = {
-  moved: boolean;
-  direction: "up" | "down" | null;
-  reach: number;
-  budget: number;
-};
-
 export function transcriptGap(content: HTMLElement): Element | undefined {
   return [...content.children].find((child) => child.hasAttribute("data-transcript-gap"));
 }
@@ -171,7 +164,7 @@ export class TranscriptRowWindow {
     }
   }
 
-  update({ viewport, content, following, moving }: WindowView): WindowStep | null {
+  update({ viewport, content, following, moving }: WindowView): boolean {
     this.measure(content);
     const { rows } = this;
     const screen = viewport.clientHeight;
@@ -206,6 +199,15 @@ export class TranscriptRowWindow {
     const top = view.top - (direction === "down" ? behind : keep);
     const bottom = view.bottom + (direction === "up" ? behind : keep);
     const wholeTail = start === tail;
+    if (direction === "up") {
+      for (let height = view.top - listTop; start > 0 && height < near + screen;) {
+        height += this.#size(rows[--start]!);
+      }
+    } else if (direction === "down") {
+      for (let height = filledTo - view.bottom; end < tail && height < near + screen;) {
+        height += this.#size(rows[end++]!);
+      }
+    }
     for (const row of content.children) {
       if (!(row instanceof HTMLElement) || !row.dataset.index || row.dataset.retained) {
         continue;
@@ -241,32 +243,10 @@ export class TranscriptRowWindow {
       }
     }
     const moved = start !== from.start || end !== from.end || tail !== from.tail;
-    if (!moved && !direction) {
-      return null;
-    }
     if (moved) {
       this.#set(start, end, tail);
     }
-    const missing = near + (direction === "down" ? view.bottom - filledTo : listTop - view.top);
-    return {
-      moved,
-      direction,
-      reach: direction ? this.#reach(direction, missing) : start,
-      budget: listTop > view.top - 2 * screen ? 14 : 6,
-    };
-  }
-
-  #reach(direction: "up" | "down", missing: number): number {
-    const { start, end, tail } = this.current;
-    let index = direction === "up" ? start : end;
-    for (let height = 0; height < missing && (direction === "up" ? index > 0 : index < tail);) {
-      height += this.#size(this.rows[direction === "up" ? --index : index++]!);
-    }
-    return index;
-  }
-
-  reached(direction: "up" | "down", index: number): boolean {
-    return direction === "up" ? this.current.start <= index : this.current.end >= index;
+    return moved;
   }
 
   extend(direction: "up" | "down"): boolean {

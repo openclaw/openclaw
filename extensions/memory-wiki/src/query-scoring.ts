@@ -3,7 +3,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { assessClaimFreshness, isClaimContestedStatus } from "./claim-health.js";
 import type {
   MemoryWikiCompiledCacheSnapshot,
@@ -134,10 +134,181 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function buildSnippet(raw: string, query: string): string {
+function* snippetOffsets(text: string, starts: number[], ends: number[]) {
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  for (const { index, segment } of segmenter.segment(text)) {
+    const lower = segment.toLowerCase();
+    const canonical = lower.normalize("NFC");
+    if (lower.length === segment.length && canonical === lower) {
+      for (let i = 0; i < segment.length; i++) {
+        starts.push(index + i);
+        ends.push(index + i + 1);
+      }
+    } else {
+      const sources = new Map<string, { start: number; end: number }[]>();
+      let sourceEnd = index + segment.length;
+      for (const char of Array.from(segment).toReversed()) {
+        const start = sourceEnd - char.length;
+        for (const part of char.toLowerCase().normalize("NFD")) {
+          const positions = sources.get(part) ?? [];
+          positions.push({ start, end: sourceEnd });
+          sources.set(part, positions);
+        }
+        sourceEnd = start;
+      }
+      for (const char of canonical) {
+        let first = index + segment.length;
+        let end = index;
+        for (const part of char.normalize("NFD")) {
+          const source = sources.get(part)?.pop();
+          first = Math.min(first, source?.start ?? index);
+          end = Math.max(end, source?.end ?? index + segment.length);
+        }
+        starts.push(first);
+        ends.push(end);
+        if (char.length === 2) {
+          starts.push(first);
+          ends.push(end);
+        }
+      }
+    }
+    yield;
+  }
+}
+
+function createSnippetLookup(text: string) {
+  const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text);
+  const blocks: {
+    start: number;
+    end: number;
+    offset: number;
+    starts: number[];
+    ends: number[];
+    offsets?: ReturnType<typeof snippetOffsets>;
+  }[] = [];
+  let start = 0;
+  let offset = 0;
+  function findBlock(index: number, key: "start" | "offset") {
+    while ((key === "start" ? start : offset) <= index && start < text.length) {
+      const boundary = segments.containing(start + 255);
+      const end = boundary ? boundary.index + boundary.segment.length : text.length;
+      blocks.push({ start, end, offset, starts: [], ends: [] });
+      offset += text.slice(start, end).toLowerCase().normalize("NFC").length;
+      start = end;
+    }
+    let low = 0;
+    let high = blocks.length;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (blocks[mid]![key] <= index) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    return blocks[low]!;
+  }
+  function span(index: number) {
+    const block = findBlock(index, "offset");
+    const local = index - block.offset;
+    block.offsets ??= snippetOffsets(text.slice(block.start, block.end), block.starts, block.ends);
+    while (block.starts.length <= local) {
+      if (block.offsets.next().done) {
+        break;
+      }
+    }
+    return {
+      first: block.start + (block.starts[local] ?? local),
+      end: block.start + (block.ends[local] ?? local + 1),
+    };
+  }
+  return { span, seek: (source: number) => findBlock(source, "start").offset };
+}
+
+function findSnippetRange(text: string, phrase: string, tokens: string[], limit: number) {
+  const lower = text.toLowerCase();
+  const normalized = lower.normalize("NFC");
+  const needsMapping = lower.length !== text.length || lower !== normalized;
+  const offsets = needsMapping ? createSnippetLookup(text) : undefined;
+  function findHit(term: string, from: number, minStart = 0) {
+    if (!term || (!needsMapping && term.length > limit)) {
+      return undefined;
+    }
+    const lowerBound = minStart && offsets ? offsets.seek(minStart) : minStart;
+    let index = normalized.indexOf(term, Math.max(from, lowerBound));
+    while (index >= 0) {
+      let first = index;
+      let end = index + term.length;
+      if (offsets) {
+        const left = offsets.span(index);
+        const right = term.length === 1 ? left : offsets.span(index + term.length - 1);
+        first = Math.min(left.first, right.first);
+        end = Math.max(left.end, right.end);
+        for (let i = index + 1; i < index + term.length - 1 && end - first <= limit; i++) {
+          const span = offsets.span(i);
+          first = Math.min(first, span.first);
+          end = Math.max(end, span.end);
+        }
+      }
+      if (first >= minStart && end - first <= limit) {
+        return { term, index, first, end };
+      }
+      index = normalized.indexOf(term, index + 1);
+    }
+    return undefined;
+  }
+  const exact = findHit(phrase, 0);
+  if (exact) {
+    return exact;
+  }
+  let hits = tokens.map((term) => findHit(term, 0)).filter((hit) => hit !== undefined);
+  let best = { first: 0, end: 0 };
+  let bestCount = 0;
+  while (hits.length > bestCount) {
+    const first = hits.reduce((start, hit) => Math.min(start, hit.first), text.length);
+    let end = first;
+    let count = 0;
+    let next = text.length;
+    for (const hit of hits) {
+      if (hit.end <= first + limit) {
+        end = Math.max(end, hit.end);
+        count++;
+      } else {
+        next = Math.min(next, hit.end - limit);
+      }
+    }
+    if (count > bestCount) {
+      best = { first, end };
+      bestCount = count;
+    }
+    if (count === hits.length) {
+      break;
+    }
+    hits = hits
+      .map((hit) => (hit.first < next ? findHit(hit.term, hit.index + 1, next) : hit))
+      .filter((hit) => hit !== undefined);
+  }
+  return best;
+}
+
+function boundWikiSnippet(text: string, queryLower: string, queryTokens: string[]): string {
+  const limit = WIKI_SNIPPET_MAX_CHARS;
+  if (text.length <= limit) {
+    return text;
+  }
+  const { first, end } = findSnippetRange(text, queryLower, queryTokens, limit);
+  if (end > limit) {
+    const padding = Math.max(0, Math.floor((limit - (end - first)) / 2));
+    const start = Math.min(end + padding, text.length) - limit;
+    return sliceUtf16Safe(text, start, start + limit);
+  }
+  return truncateUtf16Safe(text, limit);
+}
+
+function buildSnippet(page: QueryableWikiPage, query: string): string {
   const queryLower = normalizeWikiSearchText(query);
   const queryTokens = buildQueryTokens(queryLower);
-  const searchable = buildSearchableBody(raw);
+  const searchable = buildSearchableBody(page);
   const lines = searchable.split(/\r?\n/).filter((line) => line.trim().length > 0);
   let matchingLine = lines.find((line) =>
     lineMatchesQuery(normalizeWikiSearchText(line), queryLower, queryTokens),
@@ -220,11 +391,13 @@ function buildPageSearchText(page: QueryableWikiPage): string {
     .join("\n");
 }
 
-function buildSearchableBody(raw: string): string {
-  return raw
+function buildSearchableBody(page: QueryableWikiPage): string {
+  const body = page.parsed.hasFrontmatter
+    ? page.parsed.body
+    : page.raw.replace(MARKDOWN_FRONTMATTER_PATTERN, "");
+  return body
     .replace(RELATED_BLOCK_PATTERN, "")
-    .replace(MARKDOWN_FRONTMATTER_PATTERN, "")
-    .split(/\r?\n/)
+    .split(/\r\n?|\n/)
     .filter((line) => !STRUCTURAL_MARKER_LINE_PATTERN.test(line))
     .join("\n");
 }
@@ -532,7 +705,7 @@ function scorePage(params: {
     return score;
   }
   const metadataLower = normalizeWikiSearchText(buildPageSearchText(page));
-  const rawLower = normalizeWikiSearchText(buildSearchableBody(page.raw));
+  const rawLower = normalizeWikiSearchText(buildSearchableBody(page));
   const fields = [titleLower, pathLower, idLower, metadataLower, rawLower];
   const combinedLower = fields.join("\n");
   if (
@@ -613,9 +786,10 @@ export function toWikiSearchResult(
     title: page.title,
     kind: page.kind,
     score: scorePage({ page, claims: page.claims, matchingClaims, queryLower, queryTokens, mode }),
-    snippet: truncateUtf16Safe(
-      matchingClaim?.text ?? buildSnippet(page.raw, query),
-      WIKI_SNIPPET_MAX_CHARS,
+    snippet: boundWikiSnippet(
+      matchingClaim?.text ?? buildSnippet(page, query),
+      queryLower,
+      mode === "route-question" ? buildRouteQuestionTokens(queryLower) : queryTokens,
     ),
     searchMode: mode,
     ...buildWikiResultMetadata(page),

@@ -130,7 +130,7 @@ function providerConfigContext<TFullConfig, TProvider extends AutoSelectableProv
   };
 }
 
-/** @deprecated Use resolveConfiguredCapabilityProviderAsync when providers resolve stored credentials. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveConfiguredCapabilityProviderAsync when providers resolve stored credentials. Removal is pending until published plugins have migrated. */
 export function resolveConfiguredCapabilityProvider<
   TConfig,
   TFullConfig,
