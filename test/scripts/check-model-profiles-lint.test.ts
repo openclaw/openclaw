@@ -112,6 +112,45 @@ it("rejects commit revisions, inheritance-only specs, plugin constants and both 
   expect(output).toContain("other.generated.ts: 1 > 0");
 });
 
+it("ignores citation-shaped transcription prompt literals in generated defaults", () => {
+  const { write, check } = repo();
+  write(
+    "extensions/demo/model-profiles/transcription.generated.ts",
+    `export const DEFAULTS = { prompt: { text: "metadata:\\n  sources: [speaker]" }, example: '{"metadata":{"sources":["speaker"]}}' } as const;`,
+  );
+  check(0);
+});
+
+it("credits local selector results alongside parsed YAML", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/selector-model-profile.test.ts";
+  write(
+    file,
+    `import { prepareCandidateModelProfile } from './model-profile-selection.js';
+    function select() {
+      return resolveThinkingSelectionForModel({ preparedModelProfile: prepareCandidateModelProfile(route) });
+    }
+    it('selects the default', () => {
+      const profile = parseYaml(input);
+      expect(select().level).toBe(profile.spec.level);
+    });`,
+  );
+  check(0);
+});
+
+it("rejects introspection that only repeats YAML keys", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/selector-model-profile.test.ts";
+  write(
+    file,
+    `it('copies spec keys', () => {
+      const profile = parseYaml(input);
+      expect(Object.keys(profile.spec)).toEqual(['level']);
+    });`,
+  );
+  expect(check(1)).toContain("selector-model-profile.test.ts: 1 > 0");
+});
+
 it("distinguishes serialized citations from prompt text and catalog behavior from mirrors", () => {
   const { write, check } = repo();
   const file = "src/agents/model-profiles/prompt.generated.ts";

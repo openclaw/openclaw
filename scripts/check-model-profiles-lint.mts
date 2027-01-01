@@ -152,7 +152,21 @@ function mirrorTests(file: string, source: string) {
     entries.push({ owner: owner ?? ast.program, position: setup ? -1 : (node.start ?? 0) });
     writes.set(origin, entries);
   }
+  const returns = new Map<Node, { value: Node; scope: Scope }[]>();
   traverse(ast, {
+    ReturnStatement({ node, scope }) {
+      const owner = scope.getFunctionParent()?.block;
+      if (owner && node.argument) {
+        const results = returns.get(owner) ?? [];
+        results.push({ value: node.argument, scope });
+        returns.set(owner, results);
+      }
+    },
+    ArrowFunctionExpression({ node, scope }) {
+      if (node.body.type !== "BlockStatement") {
+        returns.set(node, [{ value: node.body, scope }]);
+      }
+    },
     AssignmentExpression({ node, scope }) {
       if (node.left.type === "MemberExpression") {
         recordWrite(originOf(node.left.object, scope), scope, node);
@@ -174,7 +188,12 @@ function mirrorTests(file: string, source: string) {
       }
     },
   });
-  function usesProfile(value: Node, scope: Scope, seen = new Set<Node>()): boolean {
+  function usesProfile(
+    value: Node,
+    scope: Scope,
+    mode: "result" | "input",
+    seen = new Set<Node>(),
+  ): boolean {
     if (seen.has(value)) {
       return false;
     }
@@ -186,12 +205,32 @@ function mirrorTests(file: string, source: string) {
       }
       if (part.type === "CallExpression") {
         const callee = part.callee;
-        const imported =
-          callee.type === "Identifier" ? scope.getBinding(callee.name)?.path.parentPath : undefined;
-        found =
-          parsesProfile(text(callee), part) ||
-          (imported?.isImportDeclaration() === true &&
-            /profile|model-catalog/iu.test(imported.node.source.value));
+        if (parsesProfile(text(callee), part)) {
+          found = mode === "input";
+          return;
+        }
+        if (callee.type !== "Identifier") {
+          return;
+        }
+        const binding = scope.getBinding(callee.name)?.path;
+        const imported = binding?.parentPath;
+        const target = binding?.isVariableDeclarator() ? binding.node.init : binding?.node;
+        if (target && returns.has(target)) {
+          found =
+            returns
+              .get(target)
+              ?.some((result) => usesProfile(result.value, result.scope, mode, seen)) ?? false;
+        } else if (
+          imported?.isImportDeclaration() &&
+          /profile|model-catalog/iu.test(imported.node.source.value)
+        ) {
+          found = true;
+        } else if (
+          mode === "result" &&
+          !/^(?:String|Number|Boolean|Object|Array)$/u.test(callee.name)
+        ) {
+          found = part.arguments.some((arg) => usesProfile(arg, scope, "input"));
+        }
       } else if (part.type === "Identifier") {
         const binding = scope.getBinding(part.name);
         if (binding?.path.isVariableDeclarator()) {
@@ -199,7 +238,7 @@ function mirrorTests(file: string, source: string) {
           const input =
             binding.path.node.init ?? (loop?.isForOfStatement() ? loop.node.right : undefined);
           if (input) {
-            found = usesProfile(input, binding.path.scope, seen);
+            found = usesProfile(input, binding.path.scope, mode, seen);
           }
         }
       }
@@ -277,7 +316,7 @@ function mirrorTests(file: string, source: string) {
                 Boolean(parentPath.findParent((ancestor) => ancestor.node === owner)),
             );
           if (supplied || exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
-            observesResult ||= usesProfile(origin, scope);
+            observesResult ||= usesProfile(origin, scope, "result");
           } else if (parsed || profileField) {
             readsYaml = true;
           } else if (matcher?.type === "CallExpression") {
@@ -320,11 +359,24 @@ function generatedSourceLists(source: string) {
     ) {
       count += 1;
     }
+    const resourceNode =
+      node.type === "VariableDeclarator" &&
+      node.id.type === "Identifier" &&
+      /(?:^|_)yaml$/iu.test(node.id.name)
+        ? node.init
+        : node.type === "CallExpression" &&
+            node.callee.type === "MemberExpression" &&
+            node.callee.object.type === "Identifier" &&
+            node.callee.object.name === "JSON" &&
+            node.callee.property.type === "Identifier" &&
+            node.callee.property.name === "parse"
+          ? node.arguments[0]
+          : undefined;
     const literal =
-      node.type === "StringLiteral"
-        ? node.value
-        : node.type === "TemplateLiteral" && !node.expressions.length
-          ? node.quasis[0]?.value.cooked
+      resourceNode?.type === "StringLiteral"
+        ? resourceNode.value
+        : resourceNode?.type === "TemplateLiteral" && !resourceNode.expressions.length
+          ? resourceNode.quasis[0]?.value.cooked
           : undefined;
     if (
       !literal?.includes("sources") ||
