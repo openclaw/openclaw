@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { identityPreferences } from "./draft-worktree-preferences.test-support.ts";
@@ -276,35 +276,105 @@ it.each([
   },
 );
 
-it("skips an Effort edit that the catalog withdraws before the profile arrives", async () => {
-  const model = (...efforts: string[]) => ({
-    id: "gpt-5.6-luna",
-    name: "gpt-5.6-luna",
-    provider: "openai",
-    reasoning: true,
-    thinkingLevels: efforts.map((level) => ({ id: level, label: level })),
+describe("a preference write that waits while the catalog changes", () => {
+  const model = (ref: string, ...efforts: string[]) => {
+    const [provider, id] = ref.split("/");
+    const thinkingLevels = efforts.map((level) => ({ id: level, label: level }));
+    return { id, name: id, provider, reasoning: true, supportsFastMode: true, thinkingLevels };
+  };
+  type Reply = { models: ReturnType<typeof model>[]; pendingProviders?: string[] };
+  const fallback = "openai/gpt-5.6-luna";
+
+  async function open(saved: Record<string, unknown>, first: Reply) {
+    let reply = first;
+    const catalog = vi.fn(async () => reply);
+    const prefs = identityPreferences(true, catalog, { [migrationKey]: true, [mainKey]: saved });
+    const read = createDeferred();
+    const save = createDeferred();
+    prefs.beforeRead.mockImplementationOnce(() => read.promise);
+    prefs.beforeSave.mockImplementationOnce(() => save.promise);
+    const draft = prefs.make();
+    const control = draft.place.modelControl;
+    await vi.waitFor(() => expect(control.metadataRead).toBeDefined());
+    await control.metadataRead;
+    const props = () =>
+      control.renderProps({ context: draft.context, agentId: "main", sending: false });
+    return {
+      control,
+      prefs,
+      read,
+      effort: (level: string) => props().onThinkingSelect?.(level, props().sessionKey),
+      speed: () => props().onFastModeSelect?.("on", props().sessionKey),
+      adopt: async () => {
+        read.resolve();
+        await prefs.ready(draft);
+        await vi.waitFor(() => expect(prefs.beforeSave).toHaveBeenCalledOnce());
+      },
+      publish: async (next: Reply) => {
+        const calls = catalog.mock.calls.length;
+        reply = next;
+        invalidateChatMetadataStore(draft.context.gateway.snapshot.client!);
+        props().onModelPickerOpen?.();
+        await vi.waitFor(() => expect(catalog.mock.calls.length).toBeGreaterThan(calls));
+        await control.metadataRead;
+      },
+      settle: async () => {
+        read.resolve();
+        save.resolve();
+        await prefs.ready(draft);
+        await draft.gateway.persistModelPreference("main", {});
+        return prefs.stored();
+      },
+    };
+  }
+
+  it("skips an Effort level withdrawn before the profile arrives", async () => {
+    const saved = { thinkingLevel: "low" };
+    const draft = await open(saved, {
+      models: [model(fallback, "low", "xhigh")],
+      pendingProviders: ["late"],
+    });
+    draft.effort("xhigh");
+    await draft.publish({ models: [model(fallback, "low")] });
+    expect(draft.control.thinkingLevel).toBe("");
+    expect(await draft.settle()).toEqual(saved);
   });
-  let catalog: object = { models: [model("low", "xhigh")], pendingProviders: ["late"] };
-  const saved = { thinkingLevel: "low" };
-  const prefs = identityPreferences(true, async () => catalog as never, {
-    [migrationKey]: true,
-    [mainKey]: saved,
+
+  it("skips every queued Effort level withdrawn after the profile arrives", async () => {
+    const saved = { thinkingLevel: "low" };
+    const draft = await open(saved, {
+      models: [model(fallback, "low", "high", "xhigh")],
+      pendingProviders: ["late"],
+    });
+    draft.speed();
+    draft.effort("high");
+    draft.effort("xhigh");
+    await draft.adopt();
+    await draft.publish({ models: [model(fallback, "low")] });
+    expect(draft.control.thinkingLevel).toBe("");
+    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
   });
-  const release = createDeferred();
-  prefs.beforeRead.mockImplementationOnce(() => release.promise);
-  const draft = prefs.make();
-  const control = draft.place.modelControl;
-  await vi.waitFor(() => expect(control.metadataRead).toBeDefined());
-  await control.metadataRead;
-  const props = control.renderProps({ context: draft.context, agentId: "main", sending: false });
-  props.onThinkingSelect?.("xhigh", props.sessionKey);
-  expect(control.thinkingLevel).toBe("xhigh");
-  catalog = { models: [model("low")] };
-  invalidateChatMetadataStore(draft.context.gateway.snapshot.client!);
-  props.onModelPickerOpen?.();
-  await vi.waitFor(() => expect(control.thinkingLevel).toBe(""));
-  release.resolve();
-  await prefs.ready(draft);
-  await draft.gateway.persistModelPreference("main", {});
-  expect(prefs.stored()).toEqual(saved);
+
+  it("keeps a remembered model that returns before its removal is saved", async () => {
+    const saved = { model: "remembered/a", thinkingLevel: "high" };
+    const listed = [model(fallback, "low", "high")];
+    const draft = await open(saved, { models: listed, pendingProviders: ["remembered"] });
+    draft.speed();
+    await draft.adopt();
+    await draft.publish({ models: listed });
+    await draft.publish({ models: [...listed, model("remembered/a", "low", "high")] });
+    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
+  });
+
+  it("saves a confirmed removal that is still current", async () => {
+    const listed = [model(fallback, "low", "high")];
+    const draft = await open(
+      { model: "remembered/a", thinkingLevel: "high" },
+      { models: listed, pendingProviders: ["remembered"] },
+    );
+    draft.speed();
+    await draft.adopt();
+    await draft.publish({ models: listed });
+    expect(await draft.settle()).toEqual({ fastMode: true });
+  });
 });

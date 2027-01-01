@@ -163,9 +163,9 @@ export abstract class NewSessionModelSelection {
     }
   }
 
-  private effortEdit = { withdrawn: false };
-
-  protected abstract matchSavedModel(): (saved: NewSessionPreference | null | undefined) => boolean;
+  protected abstract matchSavedModel(
+    thinkingLevel: string,
+  ): (saved: NewSessionPreference | null | undefined) => boolean;
 
   protected readonly selectThinkingLevel = (value: string) => {
     this.selectionGeneration += 1;
@@ -173,11 +173,8 @@ export abstract class NewSessionModelSelection {
     this.thinkingLevel = value;
     this.markExplicitSelection();
     const patch = { thinkingLevel: value };
-    const matches = this.matchSavedModel();
-    const edit = (this.effortEdit = { withdrawn: false });
-    this.onSelectionChange(patch, (saved) =>
-      !edit.withdrawn && matches(saved) ? patch : undefined,
-    );
+    const matches = this.matchSavedModel(value);
+    this.onSelectionChange(patch, (saved) => (matches(saved) ? patch : undefined));
     this.onDraftSelectionChange?.();
     this.notify();
   };
@@ -330,23 +327,21 @@ export abstract class NewSessionModelSelection {
   }
 
   protected reconcileEffortEdit(options: Parameters<typeof reconcilePreference>[1]) {
-    const { thinkingLevel } = reconcilePreference(
+    this.thinkingLevel = reconcilePreference(
       { agentRuntime: this.agentRuntime, thinkingLevel: this.thinkingLevel },
       options,
-    );
-    if (thinkingLevel !== this.thinkingLevel) {
-      this.thinkingLevel = thinkingLevel;
-      this.effortEdit.withdrawn = true;
-    }
+    ).thinkingLevel;
   }
 
   protected repairPreference(
     saved: NewSessionPreference,
-    options: Parameters<typeof reconcilePreference>[1],
+    confirmedOptions: () => Parameters<typeof reconcilePreference>[1] | undefined,
   ) {
     const { fastModeSelected } = this;
     const patchSaved: SavedModelPatch = (current) => {
+      const options = confirmedOptions();
       if (
+        !options ||
         (current?.model ?? "") !== (saved.model ?? "") ||
         (current?.agentRuntime ?? "") !== (saved.agentRuntime ?? "")
       ) {

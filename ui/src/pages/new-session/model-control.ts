@@ -558,31 +558,50 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private repairSavedPreference() {
-    if (this.savedPreference && !this.initialModel && this.canRepairPreference()) {
-      this.repairPreference(this.savedPreference, this.reconcileOptions());
+    const { agentId, savedPreference } = this;
+    if (savedPreference && !this.initialModel) {
+      this.repairPreference(savedPreference, () =>
+        this.agentId === agentId && this.canRepairPreference()
+          ? this.reconcileOptions()
+          : undefined,
+      );
     }
   }
 
-  private canRepairPreference(): boolean {
-    const { refreshFailed, pendingProviders, modelSelectionPolicy } = this.metadataState;
+  private catalogConfirmed(): boolean {
+    const { status, displayOnly, refreshFailed, pendingProviders, modelSelectionPolicy } =
+      this.metadataState;
     return (
+      status === "ready" &&
+      !displayOnly &&
+      !this.draftAccount &&
       !refreshFailed &&
       !pendingProviders?.length &&
-      !modelSelectionPolicy?.restricted &&
+      !modelSelectionPolicy?.restricted
+    );
+  }
+
+  private canRepairPreference(): boolean {
+    return (
+      this.catalogConfirmed() &&
       this.modelDefaultsPolicy !== "configured" &&
       this.modelDefaultsPolicy !== null
     );
   }
 
-  protected matchSavedModel() {
-    const { selected, catalog } = this;
+  protected matchSavedModel(thinkingLevel: string) {
+    const { agentId, selected, catalog } = this;
     const agentRuntime = this.agentRuntime ?? "";
-    const confirmed =
-      this.metadataState.status === "ready" &&
-      !this.metadataState.displayOnly &&
-      !this.draftAccount &&
-      this.canRepairPreference();
+    const confirmed = this.canRepairPreference();
+    const target = { model: selected, agentRuntime: this.agentRuntime, thinkingLevel };
     return (saved: NewSessionPreference | null | undefined) => {
+      if (
+        this.agentId === agentId &&
+        this.catalogConfirmed() &&
+        reconcilePreference(target, this.reconcileOptions()).thinkingLevel !== thinkingLevel
+      ) {
+        return false;
+      }
       if (!saved?.model || !selected) {
         return (saved?.model ?? "") === selected;
       }
