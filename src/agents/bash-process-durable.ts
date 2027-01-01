@@ -44,6 +44,7 @@ import {
   createProcessSession,
   deleteSession,
   listExecSessionsForCancellation,
+  resolveProcessCleanupMs,
   setDurableProcessObserver,
   setExitWakeRecorder,
   type ProcessSession,
@@ -347,6 +348,7 @@ async function restoreDurableProcesses(
 ) {
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
+  const cfg = getRuntimeConfigSnapshot();
   const taskCleanup = records.some((record) => !record.kind && record.startedByTaskRunId)
     ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
     : undefined;
@@ -364,14 +366,10 @@ async function restoreDurableProcesses(
         });
       continue;
     }
-    if (
+    const expired =
       record.notificationSettled &&
       record.endedAt !== undefined &&
-      record.endedAt + record.cleanupMs <= Date.now()
-    ) {
-      void removeDurableRecord(record, current).catch(warn);
-      continue;
-    }
+      record.endedAt + record.cleanupMs <= Date.now();
     if (canWakeRestoredChat(record)) {
       pendingRestartWakes.add(record);
     }
@@ -386,6 +384,12 @@ async function restoreDurableProcesses(
       : undefined;
     const session = createProcessSession({
       ...record,
+      cleanupMs:
+        record.cleanupMs ||
+        resolveProcessCleanupMs(
+          (cfg && resolveAgentConfig(cfg, record.agentId)?.tools?.exec?.cleanupMs) ??
+            cfg?.tools?.exec?.cleanupMs,
+        ),
       pendingMaxOutputChars: resolvePendingMaxOutputChars(),
       startedByTaskRunId: restoreTask && !finishedOnRestore ? task : undefined,
       taskOwnershipChecked: Boolean(task),
@@ -395,7 +399,7 @@ async function restoreDurableProcesses(
       pendingOutputDropped: false,
       exited: false,
       truncated: false,
-      backgrounded: true,
+      backgrounded: !expired,
       independentService: true,
       ...(record.execDelivery?.reportRoute !== undefined ? { replyOnExit: true as const } : {}),
       cleanupUncertain: record.cancellationRequested === true && !record.result,
@@ -429,6 +433,9 @@ async function restoreDurableProcesses(
       restoredTasks.set(task, restoreTask);
     }
     addSession(session);
+    if (expired) {
+      session.durable!.remove();
+    }
     const publishRestoredResult = () => {
       session.startedByTaskRunId = record.startedByTaskRunId;
       restoredResult?.resolve();
