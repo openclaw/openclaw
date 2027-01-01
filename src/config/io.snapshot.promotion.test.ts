@@ -127,7 +127,7 @@ describe("config observe recovery promotion", () => {
     await expectPromotion(createConfigIO(deps), healthy);
 
     const grown = await makeSnapshot(configPath, grownConfig(healthyConfig));
-    const capture = await captureConfigHealthBaselineForWrite(deps, configPath);
+    const capture = await captureConfigHealthBaselineForWrite(deps, configPath, healthy);
 
     requireNodeSqlite();
     const { DatabaseSync } = await import("node:sqlite");
@@ -151,7 +151,6 @@ describe("config observe recovery promotion", () => {
     }
 
     const compensation = await advanceConfigHealthBaselineForAcceptedWrite(deps, capture, {
-      sourceSnapshot: healthy,
       raw: grown.raw,
       parsed: grown.parsed,
       resolved: grown.resolved,
