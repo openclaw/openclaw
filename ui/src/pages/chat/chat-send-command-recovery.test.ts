@@ -552,27 +552,141 @@ describe("sending a recalled prompt over a reply draft", () => {
     expect(host).toMatchObject(draft);
   });
 
-  it("lists models without sending the paste and keeps it on the restored draft", async () => {
-    const host = await recallAndSend("/models", {
-      "chat.send": (params: unknown) => ({
-        runId: (params as { idempotencyKey: string }).idempotencyKey,
-        status: "started",
-      }),
+  it.each(["/models", "/status", "/whoami", "/model list", "/model status"])(
+    "sends only %s and keeps the reply and paste on the restored draft",
+    async (command) => {
+      const host = await recallAndSend(command, {
+        "chat.send": (params: unknown) => ({
+          runId: (params as { idempotencyKey: string }).idempotencyKey,
+          status: "started",
+        }),
+      });
+      expect(findChatSendPayload(host).message).toBe(command);
+      expect(host).toMatchObject(draft);
+    },
+  );
+
+  it("keeps the whole draft, files included, when /models is recalled", async () => {
+    const brief = {
+      id: "brief",
+      mimeType: "application/pdf",
+      fileName: "brief.pdf",
+      dataUrl: attachmentDataUrl,
+    };
+    const host = makeChatHost({
+      ...draft,
+      chatAttachments: [...draft.chatAttachments, brief],
+      requestHandlers: {
+        "chat.send": (params: unknown) => ({
+          runId: (params as { idempotencyKey: string }).idempotencyKey,
+          status: "started",
+        }),
+      },
     });
-    expect(findChatSendPayload(host).message).toBe("/models");
-    expect(host).toMatchObject(draft);
+    recordNonTranscriptInputHistory(host, "/models");
+    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    await handleSendChat(host);
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe("/models");
+    expect(payload.attachments).toBeUndefined();
+    expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual(["notes", "brief"]);
   });
 
-  it("sends the paste with a recalled /model prompt forwarded to the Gateway", async () => {
-    const host = await recallAndSend("/model openai/gpt-4o-mini Summarize these notes:", {
-      "chat.send": (params: unknown) => ({
-        runId: (params as { idempotencyKey: string }).idempotencyKey,
-        status: "started",
-      }),
+  it("keeps the reply link and the paste when /status is typed while replying", async () => {
+    const host = makeChatHost({
+      ...draft,
+      chatMessage: "/status",
+      chatReplyTarget: { messageId: "budget", sourceMessageId: "entry-budget", text: "Budget" },
+      requestHandlers: {
+        "chat.send": (params: unknown) => ({
+          runId: (params as { idempotencyKey: string }).idempotencyKey,
+          status: "started",
+        }),
+      },
     });
-    expect(findChatSendPayload(host).message).toContain(
+    await handleSendChat(host);
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe("/status");
+    expect(payload.replyToId).toBe("entry-budget");
+    expect(host.chatAttachments).toEqual(draft.chatAttachments);
+  });
+
+  const started = (params: unknown) => ({
+    runId: (params as { idempotencyKey: string }).idempotencyKey,
+    status: "started",
+  });
+  const linkedReply = { messageId: "budget", sourceMessageId: "entry-budget", text: "Budget" };
+
+  it.each([
+    [
+      "/model openai/gpt-4o-mini Summarize these notes:",
       "/model openai/gpt-4o-mini Summarize these notes:\n\nBudget notes",
-    );
+    ],
+    ["/skill review", "/skill review\n\nBudget notes"],
+    ["/compact", "/compact Budget notes"],
+    ["/whoami Summarize the notes below", "/whoami Summarize the notes below\n\nBudget notes"],
+  ])("sends the paste with a recalled %s command", async (command, expected) => {
+    const host = makeChatHost({
+      ...draft,
+      chatReplyTarget: linkedReply,
+      requestHandlers: { "chat.send": started },
+    });
+    recordNonTranscriptInputHistory(host, command);
+    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    await handleSendChat(host);
+    expect(findChatSendPayload(host).message).toBe(expected);
+  });
+
+  it("sends a reply chosen after recalling /status", async () => {
+    const host = makeChatHost({ ...draft, requestHandlers: { "chat.send": started } });
+    recordNonTranscriptInputHistory(host, "/status");
+    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    host.chatReplyTarget = linkedReply;
+    await handleSendChat(host);
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe("/status");
+    expect(payload.replyToId).toBe("entry-budget");
+    expect(host.chatAttachments).toEqual(draft.chatAttachments);
+  });
+
+  it("keeps the draft's reply when a rejected recalled /status is sent again", async () => {
+    let attempts = 0;
+    const host = makeChatHost({
+      ...draft,
+      chatReplyTarget: linkedReply,
+      requestHandlers: {
+        "chat.send": (params: unknown) => {
+          attempts += 1;
+          if (attempts === 1) {
+            throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Request rejected" });
+          }
+          return started(params);
+        },
+      },
+    });
+    recordNonTranscriptInputHistory(host, "/status");
+    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    await handleSendChat(host);
+    expect(host.chatMessage).toBe("/status");
+    await handleSendChat(host);
+    const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]?.[1]).not.toHaveProperty("replyToId");
+    expect(host.chatReplyTarget).toEqual(linkedReply);
+  });
+
+  it("sends the paste with /status from an invited participant", async () => {
+    const host = makeChatHost({
+      ...draft,
+      chatMessage: "/status",
+      chatReplyTarget: null,
+      requestHandlers: { "chat.send": started },
+    });
+    host.sessionsResult = sessionsResult([
+      row(host.sessionKey, { sharingRole: "member", invitedAccess: "send" }),
+    ]);
+    await handleSendChat(host);
+    expect(findChatSendPayload(host).message).toBe("/status\n\nBudget notes");
   });
 
   it("restores the failed command and its reply", async () => {

@@ -14,6 +14,7 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
 import { getGatewayRestartDrainSignal } from "../../../process/gateway-work-admission.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
@@ -30,6 +31,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import type { FailoverError } from "../../failover/error.js";
 import type { ModelSwitch } from "../../harness/context-handoff.js";
+import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../prepared-model-runtime-generation-scope.js";
 import {
   coversCompactionTrigger,
   isIdleSummaryDisabled,
@@ -867,21 +869,25 @@ export function createRequestBoundaryCompaction(params: {
       ) {
         const signals = [getGatewayRestartDrainSignal(), params.turnSignal];
         runWithoutOwnedSessionTranscriptWrites(() =>
-          runOutsideAsyncWorkScope(async () => {
-            const { startEarlySummary } = await import("../../prompt-cache-keep-warm.js");
-            await startEarlySummary(
-              { agentId, sessionKey, storePath },
-              AbortSignal.any(signals.filter((signal) => signal !== undefined)),
-              undefined,
-              {
-                promptTokens: retryInputTokens,
-                contextWindow: contextTokens,
-                onStarted: () => {
-                  earlySummaryStarted = true;
-                },
-              },
-            );
-          }),
+          runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+            runOutsidePluginRuntimeGenerationScope(() =>
+              runOutsideAsyncWorkScope(async () => {
+                const { startEarlySummary } = await import("../../prompt-cache-keep-warm.js");
+                await startEarlySummary(
+                  { agentId, sessionKey, storePath },
+                  AbortSignal.any(signals.filter((signal) => signal !== undefined)),
+                  undefined,
+                  {
+                    promptTokens: retryInputTokens,
+                    contextWindow: contextTokens,
+                    onStarted: () => {
+                      earlySummaryStarted = true;
+                    },
+                  },
+                );
+              }),
+            ),
+          ),
         ).catch((error: unknown) => {
           log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
         });

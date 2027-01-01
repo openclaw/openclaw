@@ -1,3 +1,4 @@
+import { createNativeCommandItem } from "./event-projector-command.test-support.js";
 import {
   agentMessageDelta,
   buildEmptyToolTelemetry,
@@ -6,12 +7,60 @@ import {
   expect,
   forCurrentTurn,
   it,
+  pendingCommandStarted,
   registerCodexEventProjectorTestLifecycle,
   turnCompleted,
+  turnWithStatus,
   vi,
 } from "./event-projector.test-harness.js";
 
 registerCodexEventProjectorTestLifecycle();
+
+it("records a retained command when the source tool already delivered the final reply", async () => {
+  const projector = await createProjector();
+  const command = {
+    ...createNativeCommandItem({ id: "retained-command", status: "inProgress" }),
+    processId: "12345",
+    exitCode: null,
+    durationMs: null,
+  };
+  await projector.handleNotification(forCurrentTurn("item/started", { item: command }));
+  await projector.handleNotification(turnCompleted());
+
+  const result = projector.buildResult(
+    { ...buildEmptyToolTelemetry(), finalSourceReplyDelivered: true },
+    { readRetainedNativeCommands: () => new Map([[command.id, command.processId]]) },
+  );
+
+  const receipts = result.messagesSnapshot.filter(
+    (message) => message.role === "toolResult" && message.toolCallId === command.id,
+  );
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatchObject({
+    isError: false,
+    content: [{ type: "text", text: expect.stringContaining("still running") }],
+    details: { status: "running", processId: command.processId },
+    __openclaw: { toolOutput: { outcome: "unknown" } },
+  });
+  expect(result.assistantTexts).toEqual([]);
+});
+
+it("keeps a missing command result fatal after final delivery on an interrupted turn", async () => {
+  const projector = await createProjector();
+  await projector.handleNotification(pendingCommandStarted("interrupted-command"));
+  await projector.handleNotification(turnWithStatus("interrupted"));
+
+  const result = projector.buildResult({
+    ...buildEmptyToolTelemetry(),
+    finalSourceReplyDelivered: true,
+  });
+
+  expect(result.terminal).toMatchObject({
+    kind: "failed",
+    source: "prompt",
+    error: expect.stringContaining("without a matching tool.result"),
+  });
+});
 
 it("keeps post-final assistant text out of streaming, async delivery, and final payloads", async () => {
   const onAgentEvent = vi.fn();
