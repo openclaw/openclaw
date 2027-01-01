@@ -25,7 +25,6 @@ import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
-import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   resolveUiConversationIdentity,
@@ -84,6 +83,7 @@ import {
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
+  captureChatSendContext,
   chatSendAdmissionHoldReason,
   chatSendHoldReason,
   formatChatQueueAdmissionError,
@@ -684,29 +684,21 @@ async function submitChat(
     replyTarget && !replyToId && !intent ? prependReplyQuote(message, replyTarget) : message;
   const acceptsAmbientContext = !recoveryRunId && acceptsChatAmbientContext(userMessage, intent);
   const attachedContext = draft.attachments.find((item) => item.workContext)?.workContext;
-  const ambientContext =
-    acceptsAmbientContext && !inlineEdit && !opts.workContextOverride
-      ? host.getWorkContext?.()
-      : undefined;
-  const context = acceptsAmbientContext
+  const { workContext, appContext } = acceptsAmbientContext
     ? inlineEdit
-      ? inlineEdit.source.workContext
-      : (opts.workContextOverride ??
-        (attachedContext
-          ? {
-              ...(ambientContext?.selection ? ambientContext : undefined),
-              ...attachedContext,
-              title: attachedContext.title,
-            }
-          : ambientContext))
-    : undefined;
-  const workContext = context ? captureChatWorkContext(context) : undefined;
+      ? {
+          workContext: inlineEdit.source.workContext
+            ? captureChatWorkContext(inlineEdit.source.workContext)
+            : undefined,
+          appContext: inlineEdit.source.appContext,
+        }
+      : (opts.contextOverride ??
+        captureChatSendContext(host, userMessage, draft.attachments, {
+          sessionKey: submittedSessionKey,
+          agentId: submitGuardOptions.scope.agentId,
+        }))
+    : {};
   const keepsReference = !(workContext && attachedContext);
-  const appContext = acceptsAmbientContext
-    ? inlineEdit
-      ? inlineEdit.source.appContext
-      : captureMcpAppContext(host.client, submittedSessionKey, submitGuardOptions.scope.agentId)
-    : undefined;
   const mentionOffset = quotedMessage.length - userMessage.length;
   const effectiveMentions = submitted.mentions?.map((mention) => ({
     profileId: mention.profileId,
@@ -953,7 +945,10 @@ async function submitChat(
       return false;
     }
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);
-    host.autoRetryRunId = fromComposer && !rawParsedCommand && !intent ? sendRunId : undefined;
+    host.autoRetryRunId =
+      (fromComposer || opts.autoRetryEligible) && !rawParsedCommand && !intent
+        ? sendRunId
+        : undefined;
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     let sendResult: Awaited<ReturnType<typeof withChatSubmitHandoff>>;
     try {

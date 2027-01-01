@@ -1,6 +1,8 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
@@ -26,18 +28,36 @@ const boardSessionKey = "agent:main:moving-board";
 
 useChatSendBrowserFixture();
 
+function showContext(
+  state: Pick<ChatPageHost, "client" | "sessionKey" | "getWorkContext">,
+  title: string,
+) {
+  state.getWorkContext = () => ({ page: "workboard", title, selection: title });
+  publishMcpAppContext(expectDefined(state.client, "context client"), {
+    viewId: "checklist",
+    sessionKey: state.sessionKey,
+    title,
+    state: {
+      updateId: title,
+      content: [{ type: "resource_link", name: title, uri: "https://example.test/checklist" }],
+    },
+  });
+}
+
 function startNewChat({
   newCommandText,
   newCommandAttachments,
   preservesBoard = true,
   historyLoad,
   submitFromComposer = false,
+  prepare,
 }: {
   newCommandText?: string;
   newCommandAttachments?: ChatAttachment[];
   preservesBoard?: boolean;
   historyLoad?: "refresh" | "first" | "first-failed";
   submitFromComposer?: boolean;
+  prepare?: (state: ReturnType<typeof makeChatHost>) => void;
 } = {}) {
   const state = Object.assign(
     makeChatHost({
@@ -114,6 +134,7 @@ function startNewChat({
       handleSendChat(state, message, options),
     );
   }
+  prepare?.(state);
   const run = submitFromComposer ? handleSendChat(state) : createCapturedChatSession(params);
   return { state, run, onSessionChange, context };
 }
@@ -132,6 +153,7 @@ describe("createCapturedChatSession on a chat with a board", () => {
     };
     const originalReference = createChatWorkContextAttachment(originalContext);
     clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
+      showContext(host, "Later work");
       host.handleChatDraftChange("Keep this newer draft", []);
       host.chatAttachments = [...host.chatAttachments, newerAttachment];
       return "completed";
@@ -140,14 +162,18 @@ describe("createCapturedChatSession on a chat with a board", () => {
       newCommandText: "Write a checklist for moving house",
       newCommandAttachments: [createStagedAttachment("original-file"), originalReference],
       submitFromComposer: true,
+      prepare: (host) => showContext(host, "Original work"),
     });
     await run;
     const sends = requestCalls(state.request, "chat.send");
     expect(sends).toHaveLength(1);
+    expect(state.autoRetryRunId).toEqual(expect.any(String));
     expect(sends[0]?.[1]).toMatchObject({
+      idempotencyKey: state.autoRetryRunId,
       message: "Write a checklist for moving house",
       attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
-      workContext: originalContext,
+      workContext: { ...originalContext, selection: "Original work" },
+      appContext: [{ title: "Original work", uri: "https://example.test/checklist" }],
     });
     expect(state.chatMessage).toBe("Keep this newer draft");
     expect(state.chatAttachments).toEqual([newerAttachment]);
@@ -166,13 +192,20 @@ describe("createCapturedChatSession on a chat with a board", () => {
   });
 
   it("retains the uncertain first message and its context without replacing newer input", async () => {
-    const originalContext = { page: "workboard", title: "Moving house" };
+    const originalContext = {
+      page: "workboard",
+      title: "Original work",
+      selection: "Original work",
+    };
     clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
-      host.getWorkContext = () => originalContext;
+      showContext(host, "Later work");
       host.handleChatDraftChange("Keep this newer draft", []);
       return "uncertain";
     });
-    const { state, run } = startNewChat({ newCommandText: "Write a checklist for moving house" });
+    const { state, run } = startNewChat({
+      newCommandText: "Write a checklist for moving house",
+      prepare: (host) => showContext(host, "Original work"),
+    });
 
     await expect(run).resolves.toBe(true);
     expect(state.chatMessage).toBe("Keep this newer draft");
@@ -180,13 +213,14 @@ describe("createCapturedChatSession on a chat with a board", () => {
       expect.objectContaining({ text: "Write a checklist for moving house", sendState: "failed" }),
     ]);
     expect(state.handleSendChat).not.toHaveBeenCalled();
-    state.getWorkContext = () => ({ page: "workboard", title: "Later work" });
+    showContext(state, "Changed after reset");
     await retryQueuedChatMessage(state, state.chatQueue[0]!.id, { source: "user" });
     const sends = requestCalls(state.request, "chat.send");
     expect(sends).toHaveLength(1);
     expect(sends[0]?.[1]).toMatchObject({
       message: "Write a checklist for moving house",
       workContext: originalContext,
+      appContext: [{ title: "Original work", uri: "https://example.test/checklist" }],
     });
     expect(state.chatMessage).toBe("Keep this newer draft");
   });

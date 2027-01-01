@@ -1,4 +1,3 @@
-import { captureChatWorkContext } from "../../../../src/chat/work-context.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
@@ -26,6 +25,7 @@ import {
   restoreRejectedChatDelivery,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
+import { captureChatSendContext } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
 import {
@@ -141,6 +141,18 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent() || state.sessionKey !== previousSessionKey) {
     return false;
   }
+  const capturedContext =
+    preservesBoard &&
+    newCommandText &&
+    !parseSlashCommand(newCommandText) &&
+    !isChatStopCommand(newCommandText)
+      ? captureChatSendContext(
+          state,
+          newCommandText,
+          newCommandAttachments,
+          resolveStoredUiConversationIdentity(state, previousSessionKey),
+        )
+      : undefined;
   if (!expiredIncognito && !(await confirmReset())) {
     return false;
   }
@@ -185,19 +197,8 @@ export async function createCapturedChatSession({
     ) {
       return false;
     }
-    if (!parseSlashCommand(newCommandText) && !isChatStopCommand(newCommandText)) {
+    if (capturedContext) {
       const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
-      const reference = attachments.find((attachment) => attachment.workContext)?.workContext;
-      const ambient = state.getWorkContext?.();
-      const capturedWorkContext = reference
-        ? captureChatWorkContext({
-            ...(ambient?.selection ? ambient : undefined),
-            ...reference,
-            title: reference.title,
-          })
-        : ambient
-          ? captureChatWorkContext(ambient)
-          : undefined;
       const recovery = captureChatCommandComposerRecovery(
         state,
         resolveStoredUiConversationIdentity(state, previousSessionKey),
@@ -226,7 +227,8 @@ export async function createCapturedChatSession({
           ? await state.handleSendChat(newCommandText, {
               attachmentsOverride: attachments,
               replyTargetOverride: null,
-              ...(capturedWorkContext ? { workContextOverride: capturedWorkContext } : {}),
+              contextOverride: capturedContext,
+              autoRetryEligible: true,
               onOutboxAdmitted: () => {
                 admitted = true;
                 removeSubmittedReferences();
@@ -248,9 +250,7 @@ export async function createCapturedChatSession({
           storageScope: outboxStorageScope(state),
           text: newCommandText,
           attachments: attachments.filter((attachment) => !attachment.workContext),
-          ...(capturedWorkContext
-            ? { workContext: captureChatWorkContext(capturedWorkContext) }
-            : {}),
+          ...capturedContext,
           createdAt: Date.now(),
           sendState: "failed",
           sendError: state.chatError ?? undefined,
