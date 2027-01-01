@@ -16,6 +16,7 @@ import { sessionMenuPlacementAction } from "../../components/session-placement-a
 import { openEditor } from "../../lib/editor-links.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { resolveSessionRowTitle } from "../../lib/session-display.ts";
 import {
   canArchiveSessionRow,
   canDeleteSessionRows,
@@ -61,7 +62,7 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
     const pinnable = isPinnableUiSessionRow(row);
     return {
       session: {
-        label: normalizeOptionalString(row.label) ?? row.key,
+        label: resolveSessionRowTitle(row),
         placementAction: sessionMenuPlacementAction(row, context.agents.state.agentsList),
         target: { key: row.key, agentId: row.agentId },
         sessionId: normalizeOptionalString(row.sessionId) ?? null,

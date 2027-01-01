@@ -20,8 +20,9 @@ continue.
 If the Gateway cannot check that access yet, for example while OpenClaw ID is still connecting,
 the interrupted work stays saved and continues when the check succeeds. Until then, new messages
 from the app return an "unavailable" error; send them again later, or use Stop in the app to end
-the interrupted work. Messages from connected channels, including `/stop`, wait until the check
-succeeds.
+the interrupted work. Stop does not cancel messages that were queued before the restart. They
+still run afterwards, in order. Messages from connected channels, including `/stop`, wait until
+the check succeeds.
 
 ## What survives a restart
 
@@ -31,6 +32,7 @@ succeeds.
 | A running conversation, after a restart or crash  | Continues once                                                                                                             |
 | Messages waiting in the queue                     | Run in order, after the interrupted work continues                                                                         |
 | A running sub-agent                               | Continues, then reports to its parent once                                                                                 |
+| A sub-agent still waiting for a free slot         | Starts with its task after a graceful restart, then reports to its parent once                                             |
 | A sub-agent that cannot continue                  | Stops, and its parent is told that it was interrupted                                                                      |
 | A conversation waiting for a sub-agent or command | Keeps waiting if that work can still finish. Otherwise the agent is asked to continue.                                     |
 | Background commands                               | End. The conversation gets a notice. See [lost background commands](/gateway/background-process#lost-background-commands). |
@@ -39,6 +41,8 @@ succeeds.
 | ACP and external harness sessions                 | Follow the harness's own restart rules                                                                                     |
 | Update results                                    | Shown in the conversation that started the update                                                                          |
 | Operator terminals                                | End                                                                                                                        |
+
+Queued `openclaw agent` messages can also resume with their original options, including `--model`, if the sender still has access. If the Gateway logs `was not sent after restart`, send the message again. This happens with `--deliver`, a channel or recipient option, attachments, or messages queued by older versions.
 
 ### Crash recovery
 
@@ -82,7 +86,7 @@ message ran. Work from before you first set a token also ends.
 - Stop, archive, and reset work as usual during a resumed turn.
 - If a session cannot resume, it shows a notice. Fix the reported error, then send a new message. Archived and deleted sessions are skipped.
 - Queued messages that cannot run end with `restart-unrecoverable` (sign-in not saved) or `revoked` (access removed).
-- A restart can drop a message one chat sent another with `sessions_send` that was still waiting to run, even after the sender was told `accepted`. The agent that sent it gets one note naming the chat the message was for. It reads the note on its next turn and can send the message again if it is still needed. The note is not shown in the chat and does not start a turn. This includes an unread steer withdrawn during a clean restart in the built-in runtime, but not messages already read. A hard crash or uncertain delivery can leave no note. If the sending chat no longer exists, the drop is only in the Gateway log.
+- A message one chat sent another with `sessions_send` and that was still waiting runs after the restart if both chats still exist and access permits. Otherwise it is dropped, even after the sender was told `accepted`. Messages to an agent's own sub-agents are always dropped. The agent that sent a dropped message gets one note naming the chat it was for. It reads the note on its next turn and can send the message again if it is still needed. The note is not shown in the chat and does not start a turn. This includes an unread steer withdrawn during a clean restart in the built-in runtime, but not messages already read. If a restart leaves delivery uncertain, the sending agent gets a note to [check with the recipient before resending](/concepts/session-tool#read-the-result). A hard crash can leave no note. If the sending chat was reset or no longer exists, only the Gateway log records the outcome.
 
 ### Subagents
 
@@ -92,7 +96,8 @@ start replacements. See [Sub-agent operations](/tools/subagents/operations).
 If the person who started a sub-agent lost access, its result is not delivered, and the chat
 shows: "OpenClaw did not deliver a background task's result. The access of the person who
 started it has ended. Ask them or a Gateway admin to restore that access, then start the task
-again." Results older than seven days are dropped without a notice.
+again." Undelivered results older than seven days are dropped without a notice. If the Gateway had
+saved that the parent read a result, it records that result as delivered, without a notice.
 
 ### Agent-requested restarts
 
@@ -109,7 +114,7 @@ agent continues only if it was still running when the Gateway stopped. See
 - Scheduled runs and external harness work, which follow their own rules
 - Terminals and background processes
 - Live `sessions_send` exchanges between agents: a sender waiting for an answer stops waiting
-- `sessions_send` messages between chats that were still waiting to run. The sending agent is told, as described in [Automatic resume](#automatic-resume).
+- Waiting `sessions_send` messages whose chats or access no longer exist, and those to an agent's own sub-agents. See [Automatic resume](#automatic-resume).
 
 The conversation stays available. Send a new message to continue, and check anything the
 agent may already have done.

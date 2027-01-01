@@ -14,6 +14,9 @@ export function applyAnthropicFastModePricing<T extends Model>(model: T): T {
     ...model,
     cost: {
       ...scaleRates(model.cost),
+      ...(Array.isArray(model.cost.unpriced) && model.cost.unpriced.length > 0
+        ? { unpriced: [...model.cost.unpriced] }
+        : {}),
       ...(model.cost.tieredPricing
         ? {
             tieredPricing: model.cost.tieredPricing.map((tier) => ({

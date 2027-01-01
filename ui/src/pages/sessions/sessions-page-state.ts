@@ -116,6 +116,7 @@ export function createSessionsPage(
   let deepLinkSessionKey: string | null = null;
 
   let pageEpoch = 0;
+  let deviceRequest = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
   let listBinding: SessionsPageListBinding | undefined;
@@ -489,8 +490,9 @@ export function createSessionsPage(
     if (!scope) {
       return;
     }
+    const request = ++deviceRequest;
     const options = await loadSessionDevices(scope);
-    if (isRequestScopeCurrent(scope)) {
+    if (request === deviceRequest && isRequestScopeCurrent(scope)) {
       state.deviceOptions = options;
     }
   }

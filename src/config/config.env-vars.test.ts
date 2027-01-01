@@ -58,6 +58,19 @@ afterEach(() => {
 });
 
 describe("config env vars", () => {
+  it("keeps the configured Python library directory available for substitution", () => {
+    const env = applied(config({ PYTHONPLATLIBDIR: "lib64" }));
+    expect(resolveConfigEnvVars({ layout: "${PYTHONPLATLIBDIR}" }, env)).toEqual({
+      layout: "lib64",
+    });
+  });
+
+  it("loads the saved Docker config directory without admitting Docker host overrides", () => {
+    expect(applied(config({ DOCKER_CONFIG: "/operator/docker", DOCKER_HOST: "ignored" }))).toEqual({
+      DOCKER_CONFIG: "/operator/docker",
+    });
+  });
+
   it("blocks config-owned host controls and startup env vars", () => {
     expect(
       applied({

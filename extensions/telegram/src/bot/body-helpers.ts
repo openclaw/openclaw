@@ -70,6 +70,14 @@ export function resolveTelegramPrimaryMedia(
   return undefined;
 }
 
+export function isCaptionlessTelegramAudio(msg: Message): boolean {
+  const documentMime = msg.document?.mime_type?.split(";")[0]?.trim().toLowerCase();
+  return (
+    !getTelegramTextParts(msg).text.trim() &&
+    Boolean(msg.audio ?? msg.voice ?? documentMime?.startsWith("audio/"))
+  );
+}
+
 export function buildSenderLabel(msg: Message, senderId?: number | string) {
   const name = buildSenderName(msg);
   const username = msg.from?.username ? `@${msg.from.username}` : undefined;
@@ -89,7 +97,7 @@ type TelegramInboundRichBlock = RichBlock | (RichBlockCaption & { type: "expanda
 
 type TelegramTextMessage = Pick<
   Message,
-  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact"
+  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact" | "checklist" | "game"
 > & { rich_message?: { blocks: readonly TelegramInboundRichBlock[] } };
 
 function compactRichText(value: ChannelCommandSource): ChannelCommandSource {
@@ -269,6 +277,16 @@ function formatTelegramPollText(poll: NonNullable<Message["poll"]>): string {
   ].join("\n");
 }
 
+function telegramCardText(lines: (string | undefined)[]) {
+  const text = lines.filter(Boolean).join("\n");
+  const commandSource = createChannelCommandSource(text, [{ start: 0, end: text.length }]);
+  return { text, entities: [], commandSource };
+}
+
+export function isTelegramSharedCard(msg: TelegramTextMessage) {
+  return Boolean(msg.contact || msg.checklist || msg.game);
+}
+
 export function getTelegramTextParts(msg: TelegramTextMessage): {
   text: string;
   entities: TelegramTextEntity[];
@@ -288,6 +306,19 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
       text: `[Shared contact] ${[name, phone].filter(Boolean).join(", ") || "no details"}`,
       entities: [],
     };
+  }
+  if (msg.checklist) {
+    const title = renderTelegramTextEntities(msg.checklist.title, msg.checklist.title_entities);
+    const tasks = msg.checklist.tasks.map(
+      (task) =>
+        `[${task.completion_date ? "x" : " "}] ${renderTelegramTextEntities(task.text, task.text_entities)}`,
+    );
+    return telegramCardText([`[Checklist] ${title}`, ...tasks]);
+  }
+  if (msg.game) {
+    const { title, description, text: score, text_entities } = msg.game;
+    const detail = score && renderTelegramTextEntities(score, text_entities);
+    return telegramCardText([`[Game] ${title}`, description, detail]);
   }
   if (msg.poll) {
     return { text: formatTelegramPollText(msg.poll), entities: [] };
@@ -375,7 +406,7 @@ function isBotCommandAddressedToMention(command: string, mention: string): boole
 }
 
 export function hasBotMention(msg: Message, botUsername: string, botId?: number) {
-  if (msg.contact) {
+  if (isTelegramSharedCard(msg)) {
     return false;
   }
   const { text, entities } = getTelegramTextParts(msg);

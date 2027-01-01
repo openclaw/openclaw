@@ -140,7 +140,12 @@ export function applyCompletionsReplay(
       const requiresReasoningContent =
         model.compat?.requiresReasoningContentOnAssistantMessages === true;
       if (preserveReasoningContent && requiresReasoningContent) {
-        for (const field of ["reasoning_content", "reasoning", "reasoning_text"] as const) {
+        for (const field of [
+          "reasoning_content",
+          "reasoning",
+          "reasoning_text",
+          "reasoning_details",
+        ] as const) {
           if (typeof record[field] === "string" && record[field].length > 0) {
             record.reasoning_content = record[field];
             break;

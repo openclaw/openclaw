@@ -29,6 +29,7 @@ import {
   normalizeWebSearchOutput,
   unwrapWebSearchOutputText,
 } from "../../agents/tools/web-search-output.js";
+import { resolveSearchTimeoutSeconds } from "../../agents/tools/web-search-provider-common.js";
 import { resolveWebSearchToolPolicy } from "../../agents/web-search-tool-policy.js";
 import { resolveConfigWidePluginMetadataSnapshotAsync } from "../../config/io.plugin-metadata.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/runtime-snapshot.js";
@@ -110,7 +111,10 @@ export function planInstalledWebSearch(
     };
   }
   if (route.kind === "disabled") {
-    return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
+    return {
+      guidance:
+        "The agent's policy disallows web search. Explain that restriction and leave the provider unchanged.",
+    };
   }
   const ready = entries.filter(
     (entry) => entry.configured && (!shared || shared.includes(entry.id)),
@@ -118,7 +122,8 @@ export function planInstalledWebSearch(
   const next = ready.find((entry) => entry.requiresCredential) ?? ready[0];
   if (!next) {
     return {
-      guidance: "The plugin's web search requires setup. Do not claim that it is ready.",
+      guidance:
+        "The plugin's web search requires setup. Ask the user to finish setup and choose the plugin in Settings → Search.",
       notice:
         "Web search was not changed because this plugin's search needs setup. Finish the plugin's setup, then choose it in Settings → Search.",
     };
@@ -575,7 +580,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
         const signal = AbortSignal.any([
           ...(options.signal ? [options.signal] : []),
           ...(options.client?.connectionSignal ? [options.client.connectionSignal] : []),
-          AbortSignal.timeout((config.tools?.web?.search?.timeoutSeconds ?? 30) * 1_000),
+          AbortSignal.timeout(resolveSearchTimeoutSeconds(config.tools?.web?.search) * 1_000),
         ]);
         const executed = await runWebSearch({
           config: {

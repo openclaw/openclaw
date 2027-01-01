@@ -1,7 +1,16 @@
 import type { RouteLocation } from "@openclaw/uirouter";
 import { pathForRoute } from "../../app-route-paths.ts";
 
-export type AccessParams = { member?: string; device?: string; request?: string };
+export type AccessView = "add" | "invite" | "kit" | "help" | "lost" | "kit-used" | "unknown";
+
+export type AccessParams = {
+  member?: string;
+  device?: string;
+  request?: string;
+  invite?: string;
+  node?: string;
+  view?: AccessView;
+};
 
 const PARAM_NAMES = ["member", "device", "request"] as const;
 
@@ -37,16 +46,4 @@ export function retiredAccessPluginLocation(
     pathname: pathForRoute("access", basePath),
     search: accessSearch(params),
   };
-}
-
-export function accessParamsFromSearch(search: string): AccessParams {
-  const query = new URLSearchParams(search);
-  const params: AccessParams = {};
-  for (const name of PARAM_NAMES) {
-    const value = query.get(name);
-    if (value) {
-      params[name] = value;
-    }
-  }
-  return params;
 }

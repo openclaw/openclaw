@@ -27,7 +27,6 @@ type ComposerKeyDownDeps = {
     followUpModeOverride?: ChatFollowUpMode,
   ) => void;
   queueSubmit: (draft: string) => void;
-  showAbortableUi: boolean;
   onStop?: () => void;
   alternateFollowUpMode?: ChatFollowUpMode;
   goalComposer: GoalComposer;
@@ -54,7 +53,6 @@ export function createComposerKeyDownHandler({
   canSubmitDraft,
   submitDraft,
   queueSubmit,
-  showAbortableUi,
   onStop,
   alternateFollowUpMode,
   goalComposer,
@@ -204,11 +202,7 @@ export function createComposerKeyDownHandler({
       const hasComposedContent = Boolean(target.value.trim() || attachments.length);
       if (!hasComposedContent) {
         const queued =
-          showAbortableUi &&
-          props.connected &&
-          props.canSend &&
-          !props.submitDisabledReason &&
-          props.onQueueSteer
+          props.connected && props.canSend && !props.submitDisabledReason && props.onQueueSteer
             ? steerableQueuedMessage(props.displayQueue ?? props.queue, props.pausedQueueIds)
             : undefined;
         if (queued) {

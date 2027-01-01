@@ -9,7 +9,6 @@ import { createOpenAIResponsesTransportStreamFn } from "../../../packages/ai/src
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import type { SdkResponse } from "../../../packages/ai/src/transports/openai-responses-sdk.test-support.js";
 import { completedResponse } from "../../../packages/ai/src/transports/openai-stream-cases.test-support.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CacheRetention, Model, StreamOptions } from "../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
 import {
@@ -80,38 +79,60 @@ function cacheProfile(
   });
 }
 
-function prepare(
-  params: {
-    retention?: CacheRetention;
-    model?: Model;
-    modelProfile?: PreparedModelProfile;
-    cfg?: OpenClawConfig;
-    override?: Record<string, unknown>;
-    plugin?: Partial<ProviderPlugin>;
-  } = {},
-) {
-  const model = params.model ?? openaiModel;
-  const cfg = params.cfg ?? {};
-  const handle: ProviderRuntimePluginHandle = {
+function providerHandle(
+  model: Model,
+  plugin?: Partial<ProviderPlugin>,
+): ProviderRuntimePluginHandle {
+  return {
     provider: model.provider,
     modelId: model.id,
-    config: cfg,
-    plugin: { id: model.provider, label: "Cache fixture", auth: [], ...params.plugin },
+    config: {},
+    plugin: { id: model.provider, label: "Cache fixture", auth: [], ...plugin },
   };
+}
+
+function prepare(params: {
+  model: Model;
+  modelProfile: PreparedModelProfile | undefined;
+  override?: Record<string, unknown>;
+  plugin?: Partial<ProviderPlugin>;
+}) {
+  const { model } = params;
+  const handle = providerHandle(model, params.plugin);
   const prepared = resolvePreparedExtraParams({
-    cfg,
+    cfg: handle.config,
     provider: model.provider,
     modelId: model.id,
     agentId: "worker",
     model,
     providerRuntimeHandle: handle,
-    modelProfile: Object.hasOwn(params, "modelProfile")
-      ? params.modelProfile
-      : cacheProfile(params.retention),
+    modelProfile: params.modelProfile,
     profilePolicy: undefined,
     extraParamsOverride: params.override,
   });
   return { prepared, handle };
+}
+
+function applyPrepared(
+  agent: { streamFn: StreamFn },
+  handle: ProviderRuntimePluginHandle,
+  model: Model,
+  options: Parameters<typeof applyExtraParamsToAgent>[11],
+) {
+  applyExtraParamsToAgent(
+    agent,
+    handle.config,
+    model.provider,
+    model.id,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    model,
+    undefined,
+    undefined,
+    options,
+  );
 }
 
 beforeEach(() => vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined));
@@ -171,20 +192,10 @@ describe("post-review cache origin", () => {
           },
         };
         const attached = attachModelProviderRuntimePluginHandle(model, handle);
-        applyExtraParamsToAgent(
-          agent,
-          handle.config,
-          provider,
-          model.id,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          attached,
-          undefined,
-          undefined,
-          { preparedExtraParams: prepared, cachePreference: { retention: "long" } },
-        );
+        applyPrepared(agent, handle, attached, {
+          preparedExtraParams: prepared,
+          cachePreference: { retention: "long" },
+        });
         await agent.streamFn(attached, { messages: [] });
         expect(seen[0]?.cacheRetention).toBe(testCase.retention);
         expect(Object.hasOwn(seen[0] ?? {}, "cacheRetention")).toBe(
@@ -209,7 +220,7 @@ describe("post-review cache origin", () => {
       const model = makeProviderModelFixture({ ...openaiModel, id: "gpt-6.1-sol" });
       const { prepared, handle } = prepare({
         model,
-        retention: "none",
+        modelProfile: cacheProfile("none"),
         override: source === "prepared" ? { promptCacheTtl: "12h" } : undefined,
       });
       const requests: Array<ReturnType<typeof buildOpenAIResponsesParams>> = [];
@@ -219,20 +230,7 @@ describe("post-review cache origin", () => {
       };
       const agent: { streamFn: StreamFn } = { streamFn: base };
       const attached = attachModelProviderRuntimePluginHandle(model, handle);
-      applyExtraParamsToAgent(
-        agent,
-        handle.config,
-        model.provider,
-        model.id,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        attached,
-        undefined,
-        undefined,
-        { preparedExtraParams: prepared },
-      );
+      applyPrepared(agent, handle, attached, { preparedExtraParams: prepared });
       await agent.streamFn(
         attached,
         { messages: [] },
@@ -270,8 +268,9 @@ describe("post-review cache origin", () => {
     const context = { messages: [], systemPrompt: "Fixture system prompt" };
     const baseline = buildOpenAICompletionsParams(model, context, {});
     const projected = buildOpenAICompletionsParams(model, context, {
-      cacheRetention: resolvePromptCacheInputs(prepare({ model, retention: "long" }).prepared)
-        .retention,
+      cacheRetention: resolvePromptCacheInputs(
+        prepare({ model, modelProfile: cacheProfile("long") }).prepared,
+      ).retention,
     });
     expect(baseline.messages).toEqual(expect.any(Array));
     expect(JSON.stringify(baseline.messages)).toContain('"type":"ephemeral"');
@@ -300,19 +299,23 @@ describe("post-review cache origin", () => {
   });
 });
 
+function runtimeModel() {
+  return makeProviderModelFixture({
+    ...openaiModel,
+    id: "gpt-6.1-sol",
+    compat: { sendSessionIdHeader: true },
+  });
+}
+
 function preparedAgent(
   retention?: CacheRetention,
   stream?: StreamFn,
   planOverrides?: Partial<Parameters<typeof buildAgentRuntimePlan>[0]>,
   plugin?: Partial<ProviderPlugin>,
 ) {
-  const model = makeProviderModelFixture({
-    ...openaiModel,
-    id: "gpt-6.1-sol",
-    compat: { sendSessionIdHeader: true },
-  });
+  const model = runtimeModel();
   const modelProfile = cacheProfile(retention, "embedded", model);
-  const { handle } = prepare({ model, modelProfile, plugin });
+  const handle = providerHandle(model, plugin);
   const plan = buildAgentRuntimePlan({
     provider: model.provider,
     modelId: model.id,
@@ -336,23 +339,10 @@ function preparedAgent(
       modelId: model.id,
       model: attached,
     });
-  applyExtraParamsToAgent(
-    agent,
-    handle.config,
-    model.provider,
-    model.id,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    attached,
-    undefined,
-    undefined,
-    {
-      preparedExtraParams: plan.transport.extraParams,
-      cachePreference: cachePreference(),
-    },
-  );
+  applyPrepared(agent, handle, attached, {
+    preparedExtraParams: plan.transport.extraParams,
+    cachePreference: cachePreference(),
+  });
   return { plan, agent, model: attached, modelProfile, cachePreference };
 }
 
@@ -516,7 +506,7 @@ describe("prepared cache runtime consumer", () => {
 
 describe("prepared cache applicability and precedence", () => {
   it("uses the prepared transport profile while prompt selection remains deferred", () => {
-    const { modelProfile } = preparedAgent("long");
+    const modelProfile = cacheProfile("long", "embedded", runtimeModel());
     const { plan, cachePreference } = preparedAgent("long", undefined, {
       modelProfile: undefined,
       preparedModelProfile: { modelProfile, policy: undefined },
@@ -535,7 +525,7 @@ describe("prepared cache applicability and precedence", () => {
   it.each(["provider", "model", "task", "runtime"] as const)(
     "rejects a prepared profile with another %s",
     (mismatch) => {
-      const { modelProfile } = preparedAgent("long");
+      const modelProfile = cacheProfile("long", "embedded", runtimeModel());
       const context = {
         ...modelProfile.resolved.context,
         ...(mismatch === "provider" ? { providerId: "other" } : {}),
@@ -550,7 +540,7 @@ describe("prepared cache applicability and precedence", () => {
     },
   );
   it("does not invent missing leaf origin", () => {
-    const { modelProfile } = preparedAgent("long");
+    const modelProfile = cacheProfile("long", "embedded", runtimeModel());
     const profile = { ...modelProfile, resolved: { ...modelProfile.resolved, origins: {} } };
     expect(preparedAgent("long", undefined, { modelProfile: profile }).cachePreference()).toEqual({
       retention: "long",

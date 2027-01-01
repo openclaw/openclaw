@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { sessionsCleanupCommand } from "../commands/sessions-cleanup.js";
@@ -233,6 +233,7 @@ vi.mock("./client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./client.js")>()),
   isGatewayConnectAssemblyError: (value: unknown) => connectAssemblyErrorState.has(value),
   GatewayClient: class {
+    readonly connected = true;
     constructor(opts: GatewayClientOptions) {
       lastClientOptions = opts;
     }
@@ -377,6 +378,12 @@ afterEach(() => {
   resetConfigRuntimeState();
   envSnapshot.restore();
   vi.useRealTimers();
+});
+
+it("requires response handlers to accept every result the call can return", () => {
+  type Options<T> = Parameters<typeof callGateway<T>>[0];
+  expectTypeOf<Options<string>>().not.toExtend<Options<unknown>>();
+  expectTypeOf<Options<unknown>>().toExtend<Options<string>>();
 });
 
 describe("callGateway url resolution", () => {

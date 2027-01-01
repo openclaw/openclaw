@@ -141,6 +141,7 @@ export type PreparedAgentRuntimeAuthAttempt =
     };
 
 export type PreparedAgentRuntimeAuth = {
+  resumedRotation?: { priorProfileAttempted: boolean };
   plan: AgentRuntimeAuthPlan;
   attempts: readonly PreparedAgentRuntimeAuthAttempt[];
 };

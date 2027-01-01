@@ -1,14 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { RawBuilder } from "kysely";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import {
-  createSqliteQueryCache,
-  encodeSqliteStringSet,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-  sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import {
@@ -21,111 +16,29 @@ import {
   getAdmittedSqliteSchemaFacts,
   installSqliteTempTrackingSchema,
 } from "../../infra/sqlite-schema-facts.js";
-import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
+  compareTranscriptSessionIds,
   didTranscriptIndexTraversalAdvance,
   type TranscriptIndexBacklogRequest,
   type TranscriptIndexProgress,
+  type TranscriptIndexScan,
 } from "./session-transcript-index-maintenance.js";
+import {
+  classifyTranscriptIndexSessions,
+  projectionTables,
+  trackedPageSeeks,
+  TRANSCRIPT_INDEX_PAGE_SESSIONS as MAX_SESSIONS,
+  type StatusDatabase,
+} from "./session-transcript-index-scan.worker.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
   listSessionsNeedingTranscriptIndexReconcile,
-  selectSessionTranscriptIndexStatus,
 } from "./session-transcript-index.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
-const projectionTables = [
-  "session_transcript_active_events",
-  "session_transcript_fts_rows",
-  "session_transcript_index_state",
-] as const;
 const observedTables = ["session_windows", ...projectionTables, "transcript_events"] as const;
-const scanTables = [
-  "session_windows",
-  ...projectionTables,
-  "openclaw_transcript_index_pending",
-] as const;
-const MAX_SESSIONS = 128;
 const MAX_ORPHAN_ROWS = 512;
 const installations = new WeakMap<DatabaseSync, { schemaVersion?: number }>();
-
-type StatusDatabase = Pick<DB, "session_windows" | "transcript_events"> & {
-  [Table in (typeof projectionTables)[number]]: DB[Table] & { rowid: number };
-} & {
-  openclaw_transcript_index_status: {
-    id: number;
-    sibling_write_revision: number;
-    schema_version: number;
-    complete: number;
-    after_session: string | null;
-    completed_traversals: number;
-  };
-  openclaw_transcript_index_pending: { session_id: string; state: number };
-};
-
-const admissionSeeks = createSqliteQueryCache((db) => {
-  const kysely = getNodeSqliteKysely<StatusDatabase>(db);
-  const selectBatch = (after?: RawBuilder<string>) => {
-    const [first, ...remaining] = scanTables.map((table) => {
-      const source =
-        table === "openclaw_transcript_index_pending" ? kysely.withSchema("temp") : kysely;
-      // A range scan already yields distinct IDs on these three primary keys.
-      // Event and FTS rows still need to skip over repeated IDs.
-      if (
-        table === "session_windows" ||
-        table === "session_transcript_index_state" ||
-        table === "openclaw_transcript_index_pending"
-      ) {
-        let page = source.selectFrom(table).select("session_id");
-        if (after) {
-          page = page.where("session_id", ">", after);
-        }
-        return kysely
-          .selectFrom(page.orderBy("session_id").limit(MAX_SESSIONS).as("candidate"))
-          .select("session_id");
-      }
-      const keys = source.withRecursive("session_keys", (query) => {
-        let firstKey = query
-          .selectFrom(table)
-          .select((eb) => [
-            eb.fn.min<string | null>("session_id").as("session_id"),
-            eb.val(1).as("depth"),
-          ]);
-        if (after) {
-          firstKey = firstKey.where("session_id", ">", after);
-        }
-        return firstKey.unionAll(
-          query
-            .selectFrom("session_keys")
-            .select((eb) => [
-              eb
-                .selectFrom(table)
-                .select((inner) => inner.fn.min<string | null>("session_id").as("session_id"))
-                .whereRef(`${table}.session_id`, ">", "session_keys.session_id")
-                .as("session_id"),
-              eb("depth", "+", 1).as("depth"),
-            ])
-            .where("session_id", "is not", null)
-            .where("depth", "<", MAX_SESSIONS),
-        );
-      });
-      return kysely
-        .selectFrom(keys.selectFrom("session_keys").select("session_id").as("candidate"))
-        .select("session_id")
-        .where("session_id", "is not", null);
-    });
-    return kysely
-      .selectFrom(remaining.reduce((query, next) => query.union(next), first!).as("candidates"))
-      .select("session_id")
-      .orderBy("session_id")
-      .limit(MAX_SESSIONS);
-  };
-  return {
-    first: prepareSqliteQuerySync<void, { session_id: string }>(db, () => selectBatch()),
-    after: prepareSqliteQuerySync<string, { session_id: string }>(db, (parameter) =>
-      selectBatch(parameter((sessionId) => sessionId)),
-    ),
-  };
-});
 
 function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
   let installation = installations.get(db);
@@ -161,8 +74,8 @@ function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
 
 export function maintainSessionTranscriptIndexStatus(
   db: EngineConnection,
-  readinessOnly = false,
   backlog?: TranscriptIndexBacklogRequest,
+  scan?: TranscriptIndexScan,
 ): TranscriptIndexProgress & { sessionIds: string[] } {
   if (!db.isTransaction) {
     throw new Error("Transcript projection status requires its writer transaction");
@@ -171,7 +84,7 @@ export function maintainSessionTranscriptIndexStatus(
     deleteOrphanedTranscriptIndexRowsInTransaction(db);
     const sessionIds = listSessionsNeedingTranscriptIndexReconcile(db, MAX_SESSIONS + 1);
     return {
-      sessionIds: sessionIds.slice(0, readinessOnly ? 1 : MAX_SESSIONS),
+      sessionIds: sessionIds.slice(0, MAX_SESSIONS),
       hasMore: sessionIds.length > MAX_SESSIONS,
       traversalComplete: true,
     };
@@ -182,7 +95,7 @@ export function maintainSessionTranscriptIndexStatus(
     throw new Error("Transcript projection status requires admitted schema facts");
   }
   installStatusTracking(db, schema.schemaVersion);
-  const kysely = getNodeSqliteKysely<StatusDatabase>(db);
+  const kysely = getTranscriptKysely<StatusDatabase>(db);
   const temporary = kysely.withSchema("temp");
   const state = executeSqliteQueryTakeFirstSync(
     db,
@@ -199,71 +112,93 @@ export function maintainSessionTranscriptIndexStatus(
     state.after_session = null;
     state.sibling_write_revision = siblingWriteRevision ?? -1;
   }
-  let statusChanged = resetPending || !state.complete;
-  const candidates = new Set(
-    resetPending
-      ? []
-      : executeSqliteQuerySync(
-          db,
-          temporary
-            .selectFrom("openclaw_transcript_index_pending")
-            .select("session_id")
-            .where("state", "=", 0)
-            .orderBy("session_id")
-            .limit(state.complete ? MAX_SESSIONS : MAX_SESSIONS / 2),
-        ).rows.map((row) => row.session_id),
-  );
+  const unclassified = temporary
+    .selectFrom("openclaw_transcript_index_pending")
+    .select("session_id")
+    .where("state", "=", 0);
+  const pendingAfter = state.complete ? state.after_session : null;
+  let candidates = resetPending
+    ? []
+    : executeSqliteQuerySync(
+        db,
+        (pendingAfter === null ? unclassified : unclassified.where("session_id", ">", pendingAfter))
+          .orderBy("session_id")
+          .limit(state.complete ? MAX_SESSIONS + 1 : MAX_SESSIONS / 2),
+      ).rows.map((row) => row.session_id);
   let reachedTraversalEnd = false;
-  if (!state.complete) {
-    const seeks = admissionSeeks(db);
-    const batch = (state.after_session === null ? seeks.first() : seeks.after(state.after_session))
-      .rows;
+  if (state.complete) {
+    if (candidates.length > MAX_SESSIONS) {
+      candidates.pop();
+      state.after_session = candidates[MAX_SESSIONS - 1]!;
+    } else {
+      reachedTraversalEnd = pendingAfter !== null;
+      state.after_session = null;
+    }
+  } else {
+    const unique = new Set(candidates);
+    const seeks = trackedPageSeeks(db);
+    const scanned =
+      scan &&
+      state.after_session !== null &&
+      scan.from.after === state.after_session &&
+      scan.from.siblingWriteRevision === state.sibling_write_revision &&
+      scan.from.schemaVersion === schema.schemaVersion &&
+      scan.from.completedTraversals === state.completed_traversals
+        ? scan
+        : undefined;
+    const batch = scanned
+      ? // Sessions already queued in the scanned range must be rechecked too.
+        [
+          ...new Set([
+            ...scanned.sessionIds,
+            ...executeSqliteQuerySync(
+              db,
+              temporary
+                .selectFrom("openclaw_transcript_index_pending")
+                .select("session_id")
+                .where("session_id", ">", scanned.from.after)
+                // A finished scan covers the rest, including queued sessions deleted since.
+                .$if(!scanned.end, (query) => query.where("session_id", "<=", scanned.through))
+                .orderBy("session_id")
+                .limit(MAX_SESSIONS + 1),
+            ).rows.map((row) => row.session_id),
+          ]),
+        ]
+          .toSorted(compareTranscriptSessionIds)
+          .map((session_id) => ({ session_id }))
+      : (state.after_session === null ? seeks.first() : seeks.after(state.after_session)).rows;
     let consumed = 0;
     for (const row of batch) {
-      if (candidates.size === MAX_SESSIONS) {
+      if (unique.size === MAX_SESSIONS) {
         break;
       }
       state.after_session = row.session_id;
-      candidates.add(row.session_id);
+      unique.add(row.session_id);
       consumed++;
     }
-    if (consumed === batch.length && batch.length < MAX_SESSIONS) {
+    candidates = [...unique];
+    const consumedAll = consumed === batch.length;
+    if (scanned && consumedAll) {
+      state.after_session = scanned.through;
+    }
+    if (consumedAll && (scanned ? scanned.end : batch.length < MAX_SESSIONS)) {
       state.complete = 1;
+      state.after_session = null;
       reachedTraversalEnd = true;
       state.completed_traversals++;
     }
   }
-  const classified =
-    candidates.size === 0
-      ? []
-      : executeSqliteQuerySync(
-          db,
-          kysely
-            .selectFrom(
-              sqliteStringSetEntries(encodeSqliteStringSet([...candidates])).as("candidate"),
-            )
-            .select("candidate.value as session_id")
-            .select((eb) =>
-              kysely
-                .selectFrom(
-                  selectSessionTranscriptIndexStatus(db, eb.ref("candidate.value").$notNull(), {
-                    checkPositions: true,
-                  }).as("status"),
-                )
-                .select("needs_reconcile")
-                .as("needs_reconcile"),
-            )
-            .orderBy("candidate.value"),
-        ).rows;
+  const classified = classifyTranscriptIndexSessions(db, candidates);
   const orphanIds = classified
     .filter((row) => row.needs_reconcile === null)
     .map((row) => row.session_id!);
   let unfinishedFrom = orphanIds.length;
   if (orphanIds.length > 0) {
+    const stored = getNodeSqliteKysely<StatusDatabase>(db);
     for (const table of projectionTables) {
       const rows = executeSqliteQuerySync(
         db,
-        kysely
+        stored
           .selectFrom(table)
           .select(["session_id", "rowid as rowId"])
           .where("session_id", "in", orphanIds)
@@ -282,7 +217,7 @@ export function maintainSessionTranscriptIndexStatus(
           () =>
             executeSqliteQuerySync(
               db,
-              kysely.deleteFrom(table).where(
+              stored.deleteFrom(table).where(
                 "rowid",
                 "in",
                 selected.map((orphanRow) => orphanRow.rowId),
@@ -299,12 +234,12 @@ export function maintainSessionTranscriptIndexStatus(
       session_id: row.session_id!,
       state: unfinished.has(row.session_id!) ? 0 : 1,
     }));
-  if (candidates.size > 0) {
+  if (candidates.length > 0) {
     executeSqliteQuerySync(
       db,
       temporary
         .deleteFrom("openclaw_transcript_index_pending")
-        .where("session_id", "in", [...candidates]),
+        .where("session_id", "in", candidates),
     );
   }
   if (pending.length > 0) {
@@ -315,29 +250,20 @@ export function maintainSessionTranscriptIndexStatus(
   }
   const hasUnknown =
     state.complete !== 0 &&
-    (resetPending
-      ? pending.some((row) => row.state === 0)
-      : executeSqliteQueryTakeFirstSync(
-          db,
-          temporary
-            .selectFrom("openclaw_transcript_index_pending")
-            .select("session_id")
-            .where("state", "=", 0)
-            .limit(1),
-        ) !== undefined);
+    (state.after_session !== null ||
+      unfinished.size > 0 ||
+      (reachedTraversalEnd &&
+        !resetPending &&
+        executeSqliteQueryTakeFirstSync(db, unclassified.limit(1)) !== undefined));
   const traversalComplete =
     siblingWriteRevision !== undefined &&
     (reachedTraversalEnd || (state.complete !== 0 && !hasUnknown));
-  if (
-    state.complete &&
-    (state.sibling_write_revision !== siblingWriteRevision || (hasUnknown && !reachedTraversalEnd))
-  ) {
+  if (state.complete && state.sibling_write_revision !== siblingWriteRevision) {
     state.complete = 0;
     state.after_session = null;
     state.sibling_write_revision = siblingWriteRevision ?? -1;
-    statusChanged = true;
   }
-  if (statusChanged) {
+  if (!state.complete || reachedTraversalEnd || state.after_session !== pendingAfter) {
     executeSqliteQuerySync(
       db,
       temporary
@@ -358,6 +284,14 @@ export function maintainSessionTranscriptIndexStatus(
     traversal: {
       schemaVersion: schema.schemaVersion,
       completedTraversals: state.completed_traversals,
+      ...(state.complete || state.after_session === null
+        ? {}
+        : {
+            position: {
+              after: state.after_session,
+              siblingWriteRevision: state.sibling_write_revision,
+            },
+          }),
     },
   };
   if (
@@ -376,14 +310,10 @@ export function maintainSessionTranscriptIndexStatus(
           .selectFrom("openclaw_transcript_index_pending")
           .select("session_id")
           .where("state", "=", 1)
-          .orderBy("session_id")
-          .$if(readinessOnly, (query) => query.limit(1)),
+          .orderBy("session_id"),
       ).rows.map((row) => row.session_id);
   return {
     sessionIds,
-    ...(readinessOnly && !traversalComplete && pending.some((row) => row.state === 1)
-      ? { foundPendingInBatch: true }
-      : {}),
     ...progress,
   };
 }

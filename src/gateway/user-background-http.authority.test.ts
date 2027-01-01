@@ -4,15 +4,14 @@ import {
   closeHttpServer,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { uploadUserBackground } from "../state/user-background.js";
 import { ensureGatewayOwnerProfile } from "../state/user-profiles.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { AUTH_TOKEN, createTestGatewayServer } from "./server-http.test-harness.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 
@@ -54,7 +53,7 @@ vi.mock("../state/user-background-image.js", async (importOriginal) => ({
     height: 1,
   })),
 }));
-const directories = useAutoCleanupTempDirTracker(afterEach);
+const directories = useStateDatabaseTempDirs();
 const imageBytes = new Uint8Array([255, 216, 255, 217]);
 
 async function upload(profileId: string, imageBase64 = "fixture") {
@@ -106,10 +105,7 @@ beforeEach(() => {
   profileWait.mockReset().mockResolvedValue(undefined);
   imageWait.mockReset().mockResolvedValue(undefined);
 });
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.unstubAllEnvs();
-});
+afterEach(() => vi.unstubAllEnvs());
 
 it.each([
   ...(["unchanged", "origin-revoked"] as const).map((change) => ({

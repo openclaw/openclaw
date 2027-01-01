@@ -38,6 +38,24 @@ function mountInsights(
 }
 
 describe("UsageInsights", () => {
+  it("updates totals and the breakdown when the display language changes", async () => {
+    const restore = captureI18nStateForTesting();
+    try {
+      const messages = { ...aggregates.messages, total: 12345, user: 10000, assistant: 2345 };
+      const { container } = mountInsights(
+        () => usageTotals(0, 0),
+        () => ({ ...aggregates, messages }),
+      );
+      await i18n.setLocale("de");
+      flush();
+      expect(text(container, ".usage-summary-value")).toBe("12.345");
+      expect(text(container, ".usage-summary-sub")).toContain("10.000");
+      expect(text(container, ".usage-summary-sub")).toContain("2.345");
+    } finally {
+      await restore();
+    }
+  });
+
   it("keeps an unmeasured cache rate neutral and rates measured results", () => {
     const [current, setCurrent] = createSignal(usageTotals(0, 0));
     const { container } = mountInsights(current, () => aggregates);
