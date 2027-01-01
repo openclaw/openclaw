@@ -841,13 +841,13 @@ function protectedPrekHome(dir: string) {
     const entry = lstatSync(file, { throwIfNoEntry: false });
     return !entry || cacheEntryAllowed(file, entry, "execute");
   };
-  const state = ["prek.log", "config-tracking.json", ".lock", ".write.lock"];
+  const state = new Set(["prek.log", "config-tracking.json", ".lock", ".write.lock"]);
   for (const entry of readdirSync(home, { withFileTypes: true })) {
     const file = join(home, entry.name);
     if (!safe(file)) {
       return undefined;
     }
-    if (state.includes(entry.name)) {
+    if (state.has(entry.name)) {
       if (!entry.isFile()) {
         return undefined;
       }
