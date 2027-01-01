@@ -259,6 +259,7 @@ export type SubagentAnnounceFlowOutcome =
   | "delivered"
   | "session_queued"
   | "requester_waiting"
+  | "awaiting_descendants"
   | "undelivered";
 
 export function isDurableAnnounceDelivery(delivery: SubagentAnnounceDeliveryResult): boolean {
@@ -284,7 +285,13 @@ export function resolveAnnounceCleanupOutcome(
   outcome: SubagentAnnounceFlowOutcome,
   facts: { delivered: boolean; handedOff: boolean },
 ): SubagentAnnounceFlowOutcome {
-  return facts.delivered ? "delivered" : facts.handedOff ? "requester_waiting" : outcome;
+  if (facts.delivered) {
+    return "delivered";
+  }
+  if (outcome === "awaiting_descendants") {
+    return outcome;
+  }
+  return facts.handedOff ? "requester_waiting" : outcome;
 }
 
 type AnnounceCleanupAction =
@@ -301,6 +308,7 @@ export function planAnnounceCleanup(params: {
   skipRequesterDelivery: boolean;
   outcome: SubagentAnnounceFlowOutcome;
   delivered: boolean;
+  requesterHandedOff?: boolean;
   expired?: boolean;
   activeDescendants?: number;
 }): AnnounceCleanupAction {
@@ -312,6 +320,12 @@ export function planAnnounceCleanup(params: {
   }
   if (params.outcome === "requester_waiting") {
     return "requester_waiting";
+  }
+  if (params.outcome === "awaiting_descendants") {
+    if (!params.expired) {
+      return "wait_for_descendants";
+    }
+    return params.requesterHandedOff ? "requester_waiting" : "history";
   }
   if (params.outcome === "session_queued") {
     return "session_queued";

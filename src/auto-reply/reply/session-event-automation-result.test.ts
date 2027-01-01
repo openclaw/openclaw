@@ -55,6 +55,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
@@ -71,6 +72,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { bindRequesterProfile } from "../requester-profile.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import * as eventContext from "./session-event-context.js";
@@ -90,6 +92,7 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: 
 const model = vi.mocked(runEmbeddedAgent);
 const summary = "Report ready.";
 const failure = "Synthetic automation failed.";
+const toolWarning = "⚠️ Exec failed (exit 1)";
 const request = "Check the synthetic report.";
 await Promise.all([
   import("../dispatch.js"),
@@ -583,7 +586,12 @@ it.for([
   { result: "progress" },
   { result: "no_change" },
   { result: "failed" },
+  { result: "steered-failure" },
+  { result: "answered-steer-failure" },
+  { result: "wake-failure" },
+  { result: "tool-warning" },
   { result: "thrown" },
+  { result: "refused" },
   { result: "progress", notification: "none" },
   { result: "progress", notification: "stale" },
   { result: "progress", notification: "late-one-shot" },
@@ -603,7 +611,10 @@ it.for([
   "settles automation $result ($notification/$messageTool/$alias/$labelResults) through its shared session owner",
   async (scenario, { signal }) => {
     const progress = scenario.result === "progress";
-    const failed = scenario.result === "failed" || scenario.result === "thrown";
+    const wake = scenario.result === "wake-failure";
+    const steered =
+      scenario.result === "steered-failure" || scenario.result === "answered-steer-failure";
+    const failed = scenario.result === "failed" || scenario.result === "thrown" || steered;
     const notification = "notification" in scenario ? scenario.notification : undefined;
     const nativeOnly = notification === "native-only";
     const otherConversation = notification === "other-conversation";
@@ -745,6 +756,9 @@ it.for([
             : { kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: due };
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
+        if (failed) {
+          job.failureAlert = false;
+        }
         let automationRunId: string | undefined;
         let modelAt = 0;
         model.mockReset().mockImplementation(async (params) => {
@@ -755,17 +769,19 @@ it.for([
             text: "Unsettled reasoning must stay private.",
             isReasoning: true,
           });
-          const tool = createCronTool({
-            config: params.config,
-            runId: automationRunId,
-            agentId: params.agentId,
-            agentSessionKey: params.sessionKey,
-            selfRemoveOnlyJobId: job.id,
-          });
-          await tool.execute("result", {
-            action: "record_result",
-            ...result,
-          });
+          if (!wake) {
+            const tool = createCronTool({
+              config: params.config,
+              runId: automationRunId,
+              agentId: params.agentId,
+              agentSessionKey: params.sessionKey,
+              selfRemoveOnlyJobId: job.id,
+            });
+            await tool.execute("result", {
+              action: "record_result",
+              ...result,
+            });
+          }
           const finalPayload = nativeOnly
             ? {
                 channelData: {
@@ -784,12 +800,36 @@ it.for([
               },
             });
           }
+          if (scenario.result === "tool-warning") {
+            return {
+              payloads: [
+                setReplyPayloadMetadata(
+                  { text: toolWarning, isError: true },
+                  { toolErrorWarning: { toolName: "exec" } },
+                ),
+              ],
+              meta: { durationMs: 1, terminalReply: { disposition: "silent" } },
+            };
+          }
           if (scenario.result === "thrown") {
             throw new Error(failure);
           }
-          if (failed) {
+          if (steered) {
+            const operation = expectDefined(params.replyOperation, "cron operation");
+            noteReplyOperationSteeredUserInput(operation);
+            if (scenario.result === "answered-steer-failure") {
+              operation.markSourceReplyDelivered();
+            }
+          }
+          if (failed || wake) {
             return {
-              payloads: [{ text: failure, isError: true }],
+              payloads: [
+                {
+                  text: failure,
+                  isError: true,
+                  failure: { provider: "test", failoverReason: "rate_limit" },
+                },
+              ],
               meta: { durationMs: 1, error: { kind: "retry_limit", message: failure } },
             };
           }
@@ -805,6 +845,45 @@ it.for([
           };
         });
         try {
+          if (wake) {
+            const receipt = enqueueSessionEventForHost(request, {
+              ...scope,
+              source: "cron",
+              deliveryContext: route,
+              replyExpectation: "allow-silence",
+              abortSignal: signal,
+            });
+            const outcome = await withinTest(receipt.settled, signal);
+            expect(outcome.status).toBe("failed");
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([
+              expect.stringContaining("rate limiting"),
+            ]);
+            return;
+          }
+          if (scenario.result === "refused") {
+            job.failureAlert = false;
+            const build = eventContext.buildSessionEventContext;
+            using context = vi.spyOn(eventContext, "buildSessionEventContext");
+            context.mockImplementationOnce((params) => {
+              const ctx = build(params);
+              bindRequesterProfile(ctx, {
+                id: "member-profile",
+                displayName: null,
+                operatorAuthority: { state: "denied", refusal: "role-denies" },
+                isCurrent: () => true,
+              });
+              return ctx;
+            });
+            const refused = await runScheduledEvent(state, signal, job, request);
+            expect(model).not.toHaveBeenCalled();
+            expect(sendText).not.toHaveBeenCalled();
+            expect(refused).toMatchObject({
+              status: "error",
+              delivered: false,
+              deliveryAttempted: false,
+            });
+            return;
+          }
           const outcome = await runScheduledEvent(state, signal, job, request);
           expect(outcome, outcome.error).toMatchObject({
             status: failed ? "error" : "ok",
@@ -829,8 +908,14 @@ it.for([
               message?.model === "automation-result" ||
               message?.idempotencyKey === `source-result:${automationRunId}`,
           );
+          const transcriptText =
+            scenario.result === "tool-warning"
+              ? toolWarning
+              : progress && !nativeOnly
+                ? summary
+                : undefined;
           expect(facts.map((fact) => fact?.content)).toEqual(
-            progress && !nativeOnly ? [[{ type: "text", text: summary }]] : [],
+            transcriptText ? [[{ type: "text", text: transcriptText }]] : [],
           );
           if (notificationDisabled) {
             const automation = asOptionalRecord(facts[0]?.openclawAutomation);
@@ -897,8 +982,18 @@ it.for([
                 outcome.deliverySuppressionReason,
               ),
             ).toBe("succeeded");
-          } else if (scenario.result === "failed") {
-            expect(sendText.mock.calls.some(([sent]) => sent.text.includes(failure))).toBe(true);
+          } else if (scenario.result === "tool-warning") {
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([toolWarning]);
+          } else if (scenario.result === "steered-failure") {
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([
+              expect.stringContaining("rate limiting"),
+            ]);
+          } else {
+            expect(sendText).not.toHaveBeenCalled();
+            expect(outcome).toMatchObject({ delivered: false, deliveryAttempted: false });
+            if (scenario.result === "failed") {
+              expect(outcome.summary).toEqual(expect.any(String));
+            }
           }
         } finally {
           await drainGlobalSingletonLifecycleState("restart");

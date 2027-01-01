@@ -220,6 +220,11 @@ export function readOperatorRefusalCause(
   });
 }
 
+export function isOwnerAccessMissing(error: unknown): error is Error {
+  const causes: string[] = ["requester-access-ended", "role-denies", "agent-not-in-role"];
+  return error instanceof Error && causes.includes(readOperatorRefusalCause(error.message) ?? "");
+}
+
 // Cron incident and streak hashes persisted the original wording. Keep their preimage without
 // changing the stored error or losing the action and any appended diagnostic detail.
 export function operatorRefusalHashInput(error: string | undefined): string | undefined {

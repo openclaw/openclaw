@@ -32,8 +32,12 @@ When a span references a local parent and the exporter cannot find that parent o
   - `session.history.wait_before`, `session.history.read` and `session.history.wait_after` split a traced history read into the wait for the worker, the worker's own time and the wait for the Gateway to pick up the result. `openclaw.phase.detail.read` identifies the read, for example `rpc` (a page), `delta` (changes since the last read) or `transcript-binding` (the ownership check before an older page). `openclaw.phase.detail.outcome` is `ok`, `error` or `unanswered`; an unanswered read has only the `wait_before` span.
   - For a persisted `progressCard.get` read, `openclaw.phase.detail.read` is `session-progress-card`. For `chat.history`, `pending-input` identifies the pending list and `pending-input-receipts` identifies the separate receipt lookup when the client sends `inputRunIds`.
   - `openclaw.phase.detail.intervalsTruncated=true` marks one total span for a phase that ran too many times to export each
-  - `gateway.startup`: one per Gateway start, with `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config` or `manual`), `previousExit` and `restartReason` (same prefix). The Gateway log has the same facts in `gateway boot: kind=… previousExit=… reason=…`.
+  - `gateway.startup`: one root per traced Gateway start. Startup phases such as `sidecars.total` appear as children. The root reports `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config` or `manual`) when boot history is available. `previousExit` and `restartReason` use the same prefix and appear only when known. The Gateway log shows the same facts in `gateway boot: kind=… previousExit=… reason=…`.
+  - The Gateway buffers up to 512 completed phases before sidecars are ready or the Gateway shuts down. If more finish, `openclaw.phase.detail.phasesDropped` on the root counts the omitted phases. Local stability reports still show completed phases immediately. Reloading the tracing exporter, even at the same URL, discards pending phases and the saved startup parent. If tracing starts or reloads after readiness, later phases start their own traces.
   - `gateway.plugin_reload`: one per plugin hot reload, with `trigger`, `outcome`, `pluginIds`, `generation` and `interruptedCalls` under the same prefix. `gateway.plugin_reload.interrupted_call` marks a plugin call that the reload stopped.
+  - Only phases measured as part of startup belong to `gateway.startup`. A phase without an owning operation starts a separate trace, even if it overlaps startup.
+- `openclaw.liveness.warning`
+  - A warning samples the whole Gateway process, not a startup phase or a run. With tracing on, a warning outside an active trace starts its own trace with `ERROR` status. Filter on `openclaw.liveness.reason` to find the cause. The [liveness metrics](/gateway/opentelemetry/model-calls-and-metrics#session-liveness-telemetry) are separate.
 - `openclaw.sqlite.request`
   - `db.system.name` (`sqlite`), `openclaw.sqlite.kind` (`read` or `writer`), `openclaw.sqlite.request_class`
   - Times in milliseconds: `openclaw.sqlite.queue_wait_ms`, `delivery_ms`, `admission_wait_ms`, `lock_wait_ms`, `execute_ms`, `commit_ms`, `native_commit_ms`, `wal_checkpoint_ms`, `wal_checkpoint_overlap_ms`
@@ -60,7 +64,9 @@ WHERE state = 'active' AND query LIKE '/*traceparent=%';
 
 ### Agent and model spans
 
-For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.run` by `openclaw.cron.job_id`. If the job has an explicit `displayName`, you can also filter by `openclaw.cron.job_name`. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+To find an automation attempt, filter `openclaw.cron.run` by `openclaw.cron.job_id`. Follow its trace to the command, script tools, or scheduled turn. For isolated, main, and named sessions, you can also filter `openclaw.message.processed` and `openclaw.harness.run` by job ID. If the job has an explicit `displayName`, filter by `openclaw.cron.job_name` too. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+
+When a failed automation starts a notice or repair turn, follow its `openclaw.message.processed` span back to the failed attempt. If no message or harness span is available, filter by `openclaw.cron.job_id` on `openclaw.cron.run` for a failed attempt or `openclaw.cron.check` for a check requesting repair. A schedule warning does not mark a previous run as failed. The connection lasts for the current Gateway process.
 
 - `openclaw.session_observer.run`
   - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
@@ -74,6 +80,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
 - `openclaw.harness.run`
+  - When the Gateway resumes an interrupted run, follow the span link to the previous harness run. The Gateway must save the context of a sampled, recording span before shutdown. This works with the built-in exporter or a preloaded OpenTelemetry SDK. The previous span is visible only if your exporter sent it to the collector.
   - `openclaw.harness.id`, `openclaw.harness.plugin`, `openclaw.outcome`, `openclaw.provider`, `openclaw.model`, `openclaw.channel`, optional `openclaw.agent`
   - On completion: `openclaw.harness.result_classification`, `openclaw.harness.yield_detected`, `openclaw.harness.items.started`, `openclaw.harness.items.completed`, `openclaw.harness.items.active`
   - On error: `openclaw.harness.phase`, `openclaw.errorCategory`, optional `openclaw.harness.cleanup_failed`
@@ -115,7 +122,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - Optional `openclaw.skill.fingerprint`: SHA-256 of the skill instructions the agent read
 - `openclaw.exec`
   - Host and sandbox processes follow the trace active at launch, even if they finish in the background. If the launch span is unavailable, an exported ancestor may be used. Filter for `openclaw.exec.root=true` to find standalone processes. If no local parent or ancestor is available, the span is marked `openclaw.parent_missing=true` instead.
-  - When a background command wakes the agent, look for the follow-up run under the tool that launched the command. A result recovered after a Gateway restart can start a new trace.
+  - When a background command wakes the agent, look for the follow-up run under the tool that launched it. A result recovered after a Gateway restart can start a new trace, including when a durable command survives the restart. If the Gateway stopped the command and saved the sampled launch context, follow the link on `openclaw.harness.run` back to the tool.
   - `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`, `openclaw.exec.command_length`, `openclaw.exec.exit_code`, `openclaw.exec.exit_signal`, `openclaw.exec.timed_out`
 
 ### Channel and health spans
@@ -126,6 +133,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.webhook`, `openclaw.error`
 - `openclaw.message.delivery`
   - `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`, `openclaw.delivery.result_count`
+  - Channel replies use the exported turn or run as their parent. Group participants share the upstream trace or an `openclaw.message.group` parent when no upstream span exists. Delivery status is `ERROR` on send failure, `OK` on reported success, and unset when the outcome is unknown.
 - `openclaw.session.stuck`
   - `openclaw.state`, `openclaw.ageMs`, `openclaw.queueDepth`
 - `openclaw.memory.pressure`
