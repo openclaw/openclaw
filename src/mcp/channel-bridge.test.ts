@@ -299,12 +299,22 @@ describe("OpenClawChannelBridge", () => {
       ),
     ).toBe(true);
     expect(writeSpy.mock.calls.map(([chunk]) => String(chunk))).toEqual([
-      "openclaw mcp: not forwarding Claude permission request zzzzz to chat: 1000 requests already pending; answer it in Claude's local terminal prompt\n",
+      "openclaw mcp: not forwarding Claude permission requests to chat: 1000 already pending; answer them in Claude's local terminal prompt\n",
     ]);
 
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "yyyyy" });
+    expect(subject.pendingClaudePermissions.has("yyyyy")).toBe(false);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+
+    const cursorBeforeDuplicate = subject.queue.at(-1)?.cursor;
     await subject.handleClaudePermissionRequest(permissionRequest);
     expect(subject.pendingClaudePermissions.size).toBe(1_000);
     expect(writeSpy).toHaveBeenCalledTimes(1);
+    expect(subject.queue.at(-1)).toMatchObject({
+      type: "claude_permission_request",
+      requestId: "abcde",
+    });
+    expect(subject.queue.at(-1)?.cursor).toBeGreaterThan(cursorBeforeDuplicate ?? 0);
 
     await subject.handleSessionMessageEvent({
       sessionKey: "agent:main:telegram:group:-100123",
@@ -320,8 +330,32 @@ describe("OpenClawChannelBridge", () => {
     expect(subject.pendingClaudePermissions.has("zzzzz")).toBe(true);
     expect(subject.pendingClaudePermissions.size).toBe(1_000);
 
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "yyyyy" });
+    expect(subject.pendingClaudePermissions.has("yyyyy")).toBe(false);
+    expect(writeSpy).toHaveBeenCalledTimes(2);
+
     await subject.close();
     expectDrained(subject);
+  });
+
+  test("skips the pending limit warning while stderr is backpressured", async () => {
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const drainSpy = vi.spyOn(process.stderr, "writableNeedDrain", "get").mockReturnValue(true);
+    for (let index = 0; index < 1_000; index += 1) {
+      await subject.handleClaudePermissionRequest({
+        ...permissionRequest,
+        requestId: `req-${index}`,
+      });
+    }
+
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "zzzzz" });
+    expect(subject.pendingClaudePermissions.has("zzzzz")).toBe(false);
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    drainSpy.mockReturnValue(false);
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "yyyyy" });
+    expect(subject.pendingClaudePermissions.has("yyyyy")).toBe(false);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
   });
 
   test("expired pending permissions do not block admission at the limit", async () => {

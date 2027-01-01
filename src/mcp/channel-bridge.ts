@@ -60,6 +60,7 @@ export class OpenClawChannelBridge {
   private readonly pendingWaiters = new Set<PendingWaiter>();
   private readonly pendingClaudePermissions = new Map<string, number>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
+  private pendingPermissionLimitWarned = false;
   private pendingSweepInterval: NodeJS.Timeout | null = null;
   private server: McpServer | null = null;
   private cursor = 0;
@@ -362,14 +363,20 @@ export class OpenClawChannelBridge {
     if (this.closed) {
       return;
     }
+    if (this.pendingClaudePermissions.size < PENDING_CLAUDE_PERMISSION_LIMIT) {
+      this.pendingPermissionLimitWarned = false;
+    }
     if (!this.pendingClaudePermissions.has(params.requestId)) {
       if (this.pendingClaudePermissions.size >= PENDING_CLAUDE_PERMISSION_LIMIT) {
-        this.sweepPendingExpired();
+        this.sweepExpiredClaudePermissions();
       }
       if (this.pendingClaudePermissions.size >= PENDING_CLAUDE_PERMISSION_LIMIT) {
-        process.stderr.write(
-          `openclaw mcp: not forwarding Claude permission request ${params.requestId} to chat: ${PENDING_CLAUDE_PERMISSION_LIMIT} requests already pending; answer it in Claude's local terminal prompt\n`,
-        );
+        if (!this.pendingPermissionLimitWarned && !process.stderr.writableNeedDrain) {
+          this.pendingPermissionLimitWarned = true;
+          process.stderr.write(
+            `openclaw mcp: not forwarding Claude permission requests to chat: ${PENDING_CLAUDE_PERMISSION_LIMIT} already pending; answer them in Claude's local terminal prompt\n`,
+          );
+        }
         return;
       }
     }
@@ -489,12 +496,16 @@ export class OpenClawChannelBridge {
     this.pendingSweepInterval.unref();
   }
 
-  private sweepPendingExpired(now: number = Date.now()): void {
+  private sweepExpiredClaudePermissions(now: number = Date.now()): void {
     for (const [id, createdAtMs] of this.pendingClaudePermissions) {
       if (now - createdAtMs >= PENDING_CLAUDE_PERMISSION_TTL_MS) {
         this.pendingClaudePermissions.delete(id);
       }
     }
+  }
+
+  private sweepPendingExpired(now: number = Date.now()): void {
+    this.sweepExpiredClaudePermissions(now);
     for (const [id, entry] of this.pendingApprovals) {
       const expiry =
         entry.approval.expiresAtMs ?? entry.trackedAtMs + PENDING_APPROVAL_DEFAULT_TTL_MS;
