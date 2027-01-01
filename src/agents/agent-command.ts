@@ -38,7 +38,10 @@ import { resolveAgentConfig } from "./agent-scope-config.js";
 import { persistAgentSession } from "./command/attempt-execution.shared.js";
 import { finishAgentCommandCleanup } from "./command/cleanup.js";
 import { createCompactionSessionIdReporter } from "./command/compaction-accounting.js";
-import { emitIngressModelUsageDiagnostic } from "./command/ingress-diagnostics.js";
+import {
+  captureIngressRunTrace,
+  emitIngressModelUsageDiagnostic,
+} from "./command/ingress-diagnostics.js";
 import { prepareCommandForegroundRun } from "./command/maintenance.js";
 import { resolveEmbeddedModelSelection } from "./command/model-selection.js";
 import { finalizeEmbeddedAgentCommand } from "./command/post-run.js";
@@ -694,15 +697,17 @@ async function agentCommandFromIngressInternal(
       );
       try {
         const preparedAgentDir = prepared.agentDir;
-        const run = async () =>
-          await agentCommandInternal(
-            prepared,
-            { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
-            ingressRuntime,
-            deps,
-            true,
+        const run = () =>
+          captureIngressRunTrace(prepared.runId, () =>
+            agentCommandInternal(
+              prepared,
+              { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
+              ingressRuntime,
+              deps,
+              true,
+            ),
           );
-        const result = generation
+        const { result, trace } = generation
           ? await run()
           : await withAgentPluginRegistry({
               config: prepared.cfg,
@@ -712,7 +717,7 @@ async function agentCommandFromIngressInternal(
 
         if (result && preparedAgentDir) {
           try {
-            await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+            await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir, trace);
           } catch {
             if (!isIncognitoCommand(prepared)) {
               log.warn("Could not report usage for the completed turn.");

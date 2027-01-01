@@ -141,6 +141,8 @@ export type CronJobsState<Row = CronJob> = {
   cronSessionFilter?: { sessionKey: string; sessionAgentId: string };
 };
 
+export type CronDraft = { job: CronJob; form: CronFormState; conflict: string | null };
+
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
   canRefreshRuns?: () => boolean;
   canExecuteJob?: (job: CronJob) => boolean;
