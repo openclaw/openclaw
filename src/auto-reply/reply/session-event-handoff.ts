@@ -136,7 +136,10 @@ import {
   settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
-import { recordSteeredReplyCompletion } from "./steered-reply-completion.js";
+import {
+  finishSteeredReplyCompletion,
+  recordSteeredReplyCompletion,
+} from "./steered-reply-completion.js";
 
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
@@ -511,7 +514,6 @@ export function enqueueSessionEventForHost(
   if (beforeNoticeExposure) {
     scheduledNoticeStarts.set(onStarted, prepareStart);
   }
-  const queuedReplyFinalizations: Promise<unknown>[] = [];
   const finish = () => {
     if (settlement) {
       return;
@@ -519,7 +521,6 @@ export function enqueueSessionEventForHost(
     settlement = "settling";
     stopRestartTyping?.();
     const complete = async () => {
-      await Promise.all(queuedReplyFinalizations);
       let inputSettled = true;
       try {
         await settleInput(
@@ -1046,7 +1047,10 @@ export function enqueueSessionEventForHost(
             : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
-          onDelivered: attachDeliveredMedia,
+          onDelivered: async () => {
+            await finishSteeredReplyCompletion(operation);
+            await attachDeliveredMedia();
+          },
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
             queuedInputSignal = sourceSignal;
@@ -1239,6 +1243,7 @@ export function enqueueSessionEventForHost(
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {
+          const finalizations: Promise<unknown>[] = [];
           if (batch.completion.kind === "failed") {
             failure ??= batch.completion.error;
           } else if (batch.completion.kind === "aborted") {
@@ -1254,7 +1259,7 @@ export function enqueueSessionEventForHost(
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
                 if (isRecord(deliveryResult) && deliveryResult.finalization instanceof Promise) {
-                  queuedReplyFinalizations.push(
+                  finalizations.push(
                     deliveryResult.finalization.catch((error: unknown) => {
                       failure ??= error instanceof Error ? error : String(error);
                     }),
@@ -1263,6 +1268,8 @@ export function enqueueSessionEventForHost(
               }
             }
             if (batch.completion.kind !== "progress") {
+              await finishSteeredReplyCompletion(operation);
+              await Promise.all(finalizations);
               await attachDeliveredMedia();
             }
           } catch (error) {

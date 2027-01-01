@@ -72,11 +72,7 @@ export function bindSteeredReplyCompletion(
   state.route = sourceRoute(run);
   state.retainContinuation = retainContinuation;
   void operation.ownerSettlement
-    .then(async () => {
-      if (!state.retained) {
-        await finishSteeredReplyCompletion(operation);
-      }
-    })
+    .then(() => finishSteeredReplyCompletion(operation))
     .catch((error: unknown) =>
       defaultRuntime.error?.(`steered reply completion: ${formatErrorMessage(error)}`),
     );
@@ -200,14 +196,15 @@ export function captureSteeredReplyPayloads(
     if (!captured) {
       return suppressed;
     }
+    const pending = {
+      visibleReplySent: false,
+      suppression: { reason: "adapter_returned_no_identity" },
+    };
+    if (state?.retained) {
+      return pending;
+    }
     const finalization = Promise.all(sources.map((source) => source.delivered.promise)).then(
-      (delivered) => {
-        const visibleReplySent = delivered.every(Boolean);
-        return {
-          visibleReplySent,
-          ...(!visibleReplySent ? { suppression: { reason: "adapter_returned_no_identity" } } : {}),
-        };
-      },
+      (delivered) => (delivered.every(Boolean) ? { visibleReplySent: true } : pending),
     );
     void finalization.catch(() => {});
     return { visibleReplySent: false, finalization };
@@ -220,7 +217,7 @@ export async function finishSteeredReplyCompletion(
   source?: InternalFollowupRun,
 ): Promise<void> {
   const state = read(operation);
-  if (!state || state.sources.length === 0) {
+  if (!state || state.sources.length === 0 || (state.retained && !completion)) {
     return;
   }
   const result = operation?.result;
