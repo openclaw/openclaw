@@ -428,6 +428,80 @@ function resolveImageCompressionGrid(policy?: ImageCompressionPolicy): {
   };
 }
 
+export function passthroughImageType(
+  buffer: Buffer,
+  contentType?: string,
+): "image/gif" | "image/webp" | undefined {
+  if (isAnimatedWebpBuffer(buffer)) {
+    return "image/webp";
+  }
+  return contentType === "image/gif" ? contentType : undefined;
+}
+
+function preservableImageType(
+  buffer: Buffer,
+  contentType: string | undefined,
+  cap: number,
+  policy?: ImageCompressionPolicy,
+): string | null {
+  if (buffer.length > cap) {
+    return null;
+  }
+  const declaredContentType = normalizeMimeType(contentType);
+  const probe = readImageProbeFromHeader(buffer);
+  const actualContentType = probe ? `image/${probe.format}` : undefined;
+  if (!probe || !isPreservableImageMime(actualContentType)) {
+    return null;
+  }
+  const declaredPreservableContentType = isPreservableImageMime(declaredContentType)
+    ? declaredContentType
+    : undefined;
+  if (declaredPreservableContentType && declaredPreservableContentType !== actualContentType) {
+    return null;
+  }
+  if (declaredContentType?.startsWith("image/") && !declaredPreservableContentType) {
+    return null;
+  }
+  const preferredSide = resolveImageCompressionGrid(policy).sides[0] ?? DEFAULT_VISION_MAX_SIDE;
+  if (
+    Math.max(probe.width, probe.height) > preferredSide ||
+    !imageSatisfiesHardDimensionPolicy(buffer, policy, probe)
+  ) {
+    return null;
+  }
+  return declaredPreservableContentType ?? actualContentType;
+}
+
+const pngContainerBytes = 8 + 3 * 12 + 13;
+const minZlibStreamBytes = 2 + 4 + 4;
+const minEncodedPngBytes = pngContainerBytes + minZlibStreamBytes;
+const jpegTableBytes = 69 + 40;
+const minEncodedJpegBytes = jpegTableBytes + 2 + 13 + 10 + 1 + 2;
+
+export function canSuggestLocalImage(
+  buffer: Buffer,
+  contentType: string,
+  maxBytes?: number,
+  policy?: ImageCompressionPolicy,
+): boolean {
+  if (passthroughImageType(buffer, contentType)) {
+    const limit = effectiveImageBytesCap(maxBytes ?? maxBytesForKind("image"), policy);
+    return (
+      buffer.length <= (limit ?? Infinity) && imageSatisfiesHardDimensionPolicy(buffer, policy)
+    );
+  }
+  const configuredLimit = effectiveImageBytesCap(maxBytes, policy);
+  if (configuredLimit === undefined || configuredLimit >= minEncodedJpegBytes) {
+    return true;
+  }
+  if (preservableImageType(buffer, contentType, configuredLimit, policy)) {
+    return true;
+  }
+  return (
+    configuredLimit >= minEncodedPngBytes && readImageProbeFromHeader(buffer)?.hasAlpha !== false
+  );
+}
+
 export async function optimizeImageBufferForWebMedia(params: {
   buffer: Buffer;
   contentType?: string;
@@ -438,44 +512,21 @@ export async function optimizeImageBufferForWebMedia(params: {
 }): Promise<WebMediaResult> {
   const baseCap = params.maxBytes ?? maxBytesForKind("image");
   const cap = effectiveImageBytesCap(baseCap, params.imageCompression) ?? baseCap;
-  const isAnimatedWebp = isAnimatedWebpBuffer(params.buffer);
-  let originalContentType = isAnimatedWebp ? "image/webp" : (params.contentType ?? null);
-  if (originalContentType === "image/gif" || isAnimatedWebp) {
+  const passthrough = passthroughImageType(params.buffer, params.contentType);
+  let originalContentType: string | null = passthrough ?? null;
+  if (passthrough) {
     if (params.buffer.length > cap) {
-      const format = isAnimatedWebp ? "Animated WebP" : "GIF";
+      const format = passthrough === "image/webp" ? "Animated WebP" : "GIF";
       throw new ImageOptimizationLimitError(formatCapLimit(format, cap, params.buffer.length), cap);
     }
     assertImageSatisfiesHardDimensionPolicy(params.buffer, params.imageCompression);
   } else {
-    originalContentType = (() => {
-      const { buffer, contentType, imageCompression: policy } = params;
-      if (buffer.length > cap) {
-        return null;
-      }
-      const declaredContentType = normalizeMimeType(contentType);
-      const probe = readImageProbeFromHeader(buffer);
-      const actualContentType = probe ? `image/${probe.format}` : undefined;
-      if (!probe || !isPreservableImageMime(actualContentType)) {
-        return null;
-      }
-      const declaredPreservableContentType = isPreservableImageMime(declaredContentType)
-        ? declaredContentType
-        : undefined;
-      if (declaredPreservableContentType && declaredPreservableContentType !== actualContentType) {
-        return null;
-      }
-      if (declaredContentType?.startsWith("image/") && !declaredPreservableContentType) {
-        return null;
-      }
-      const preferredSide = resolveImageCompressionGrid(policy).sides[0] ?? DEFAULT_VISION_MAX_SIDE;
-      if (
-        Math.max(probe.width, probe.height) > preferredSide ||
-        !imageSatisfiesHardDimensionPolicy(buffer, policy, probe)
-      ) {
-        return null;
-      }
-      return declaredPreservableContentType ?? actualContentType;
-    })();
+    originalContentType = preservableImageType(
+      params.buffer,
+      params.contentType,
+      cap,
+      params.imageCompression,
+    );
   }
   if (originalContentType) {
     return reconcileImageFileName({

@@ -233,6 +233,11 @@ export interface ReadToolOptions {
   maxBytes?: number;
   modelBudget?: ToolResultBudget;
   modelHasVision?: boolean;
+  resolveImageViewerPath?: (
+    absolutePath: string,
+    data: Buffer,
+    mimeType: string,
+  ) => string | undefined | Promise<string | undefined>;
   onReadAudio?: ((clip: {
     data: Buffer;
     mimeType: "audio/wav" | "audio/mpeg";
@@ -315,6 +320,20 @@ function getCompactReadClassification(
   }
 
   return undefined;
+}
+
+function isLiteralViewerPath(filePath: string): boolean {
+  if (filePath.startsWith("@") || normalizeMediaReferenceSource(filePath) !== filePath) {
+    return false;
+  }
+  const ref = classifyMediaReferenceSource(filePath);
+  return (
+    !ref.hasUnsupportedScheme &&
+    !ref.isDataUrl &&
+    !ref.isHttpUrl &&
+    !ref.isFileUrl &&
+    !ref.isMediaStoreUrl
+  );
 }
 
 async function resolveLocalReadPath(filePath: string, cwd: string): Promise<string> {
@@ -683,6 +702,18 @@ function createReadToolDefinitionInternal(
                 : [`Read image file [${mimeType}]`, processed.message];
               if (nonVisionImageNote) {
                 notes.push(nonVisionImageNote);
+                const viewerPath = processed.ok
+                  ? await options?.resolveImageViewerPath?.(absolutePath, imageBytes, mimeType)
+                  : undefined;
+                if (
+                  viewerPath &&
+                  isLiteralViewerPath(path) &&
+                  isLiteralViewerPath(relative(cwd, absolutePath))
+                ) {
+                  notes.push(
+                    `To inspect the image, call view_image with ${JSON.stringify({ path: viewerPath })}.`,
+                  );
+                }
               }
               content = [{ type: "text", text: notes.join("\n") }];
               if (processed.ok && !nonVisionImageNote) {

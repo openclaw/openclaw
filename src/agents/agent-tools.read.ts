@@ -539,6 +539,7 @@ type SandboxToolParams = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
+  resolveImageViewerPath?: import("./sessions/tools/read.js").ReadToolOptions["resolveImageViewerPath"];
   onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
 };
 
@@ -596,6 +597,7 @@ export function createSandboxedReadTool(params: SandboxToolParams) {
       maxBytes: resolveAdaptiveReadMaxBytes(params),
       modelBudget: resolveToolResultBudget(params.modelContextWindowTokens),
       modelHasVision: params.modelHasVision,
+      resolveImageViewerPath: params.resolveImageViewerPath,
       onReadAudio: params.onReadAudio,
     }),
   );

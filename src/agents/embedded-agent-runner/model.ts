@@ -10,15 +10,12 @@ import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { assertModelSupportsChat } from "../failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
-import {
-  modelTransportRoutesMatch,
-  modelTransportRoutesPhysicallyMatch,
-} from "../model-compat-catalog.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import { resolveModelWorkspaceDir } from "../model-discovery-context.js";
 import { modelKey, type ModelRef } from "../model-ref-shared.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
 import { buildSuppressedBuiltInModelError } from "../model-suppression.js";
-import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import { resolvePreparedModelRoute } from "../prepared-model-runtime.capture.js";
 import {
   getPreparedModelRuntimeSnapshot,
   loadPreparedModelRuntimeSnapshot,
@@ -153,15 +150,11 @@ export async function resolveModelAsync(
         ? stores.modelRegistry.fork(authStorage)
         : stores.modelRegistry;
     }
-    const matchesSelectedModel = (entry: { provider: string; id: string }) =>
-      entry.provider === normalizedRef.provider && entry.id === normalizedRef.model;
-    const declared = preparedModelRuntime?.modelCatalog.entries.find(matchesSelectedModel);
-    const catalog =
-      preparedModelRuntime && readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime);
-    const captured = catalog?.entries.find(
-      (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
+    const { matchesSelectedModel, catalog, captured, chat } = resolvePreparedModelRoute(
+      preparedModelRuntime,
+      normalizedRef,
     );
-    assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
+    assertModelSupportsChat(chat, normalizedRef);
     const finishModel = async (resolved: Model, refreshed?: ProviderRuntimeModel) => {
       // A fresh row for this route supersedes the admitted size even when the
       // server stopped reporting a count. A preparation miss is not a refresh.

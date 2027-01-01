@@ -176,7 +176,10 @@ type BundledProviderStaticCatalogResolverParams = Partial<BundledStaticCatalogPa
 };
 
 export function createBundledStaticCatalogModelResolver(
-  params?: Partial<BundledStaticCatalogParams> & { includeRuntimeDiscovery?: boolean },
+  params?: Partial<BundledStaticCatalogParams> & {
+    includeRuntimeDiscovery?: boolean;
+    allowTransportDonors?: boolean;
+  },
 ): (lookup: BundledStaticCatalogLookup) => ProviderRuntimeModel | undefined {
   const catalogParams = {
     ...params,
@@ -230,6 +233,9 @@ export function createBundledStaticCatalogModelResolver(
       ) {
         return modelFromStaticCatalogRow(row);
       }
+    }
+    if (params?.allowTransportDonors === false) {
+      return undefined;
     }
     const configured = findNormalizedProviderValue(params?.cfg?.models?.providers, provider);
     if (

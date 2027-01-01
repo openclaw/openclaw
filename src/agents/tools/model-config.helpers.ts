@@ -24,7 +24,7 @@ import {
   resolveEnvApiKey,
   type RuntimeProviderAuthLookup,
 } from "../model-auth.js";
-import type { ModelRef } from "../model-ref-shared.js";
+import type { ModelManifestNormalizationContext, ModelRef } from "../model-ref-shared.js";
 import { resolveConfiguredModelRef } from "../model-selection.js";
 
 export type ToolModelConfig = Exclude<AgentToolModelConfig, string>;
@@ -66,8 +66,13 @@ export function hasToolModelConfig(model: ToolModelConfig | undefined): boolean 
   );
 }
 
-export function resolveDefaultModelRef(cfg?: OpenClawConfig): ModelRef | undefined {
-  return cfg ? resolveConfiguredModelRef({ cfg, defaultProvider: DEFAULT_PROVIDER }) : undefined;
+export function resolveDefaultModelRef(
+  cfg?: OpenClawConfig,
+  manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"],
+): ModelRef | undefined {
+  return cfg
+    ? resolveConfiguredModelRef({ cfg, defaultProvider: DEFAULT_PROVIDER, manifestPlugins })
+    : undefined;
 }
 
 export function hasAuthForProvider(params: {
@@ -232,10 +237,12 @@ function hasAuthProfileTypeForProvider(params: {
 }
 
 function hasDirectProviderApiKeyAuthForTool(params: {
+  allowExternalCli?: boolean;
   provider: string;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
   authStore?: AuthProfileStore;
+  runtimeLookup?: RuntimeProviderAuthLookup;
   modelApi?: string;
 }): boolean {
   const providerEntryProfileAuth = resolveDirectProviderEntryAuthFromProfileReference(params);
@@ -248,6 +255,7 @@ function hasDirectProviderApiKeyAuthForTool(params: {
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
       modelApi: params.modelApi,
+      runtimeLookup: params.runtimeLookup,
       allowPluginSyntheticAuth: false,
       store: params.authStore,
     })
@@ -263,6 +271,7 @@ function hasDirectProviderApiKeyAuthForTool(params: {
 }
 
 function resolveDirectProviderEntryAuthFromProfileReference(params: {
+  allowExternalCli?: boolean;
   provider: string;
   cfg?: OpenClawConfig;
   authStore?: AuthProfileStore;
@@ -290,7 +299,7 @@ function resolveDirectProviderEntryAuthFromProfileReference(params: {
   if (storeResult !== undefined) {
     return storeResult;
   }
-  if (params.authStore) {
+  if (params.authStore && params.allowExternalCli !== false) {
     const externalStore = overlayExternalCliAuthStoreForProvider({
       provider: params.provider,
       authStore: params.authStore,
@@ -301,10 +310,12 @@ function resolveDirectProviderEntryAuthFromProfileReference(params: {
 }
 
 export function resolveOpenAiImageMediaCandidate(params: {
+  allowExternalCli?: boolean;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
   authStore?: AuthProfileStore;
   openAiModel: string;
+  runtimeLookup?: RuntimeProviderAuthLookup;
   resolveCodexMediaRoute?: () => { model: string } | undefined;
 }): OpenAiImageMediaCandidateDecision {
   if (
@@ -326,7 +337,9 @@ export function resolveOpenAiImageMediaCandidate(params: {
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
       authStore: params.authStore,
+      allowExternalCli: params.allowExternalCli,
       modelApi: OPENAI_RESPONSES_MODEL_API,
+      runtimeLookup: params.runtimeLookup,
     })
   ) {
     return {
@@ -340,7 +353,7 @@ export function resolveOpenAiImageMediaCandidate(params: {
       provider: OPENAI_PROVIDER_ID,
       cfg: params.cfg,
       authStore: params.authStore,
-      includeExternalCli: true,
+      includeExternalCli: params.allowExternalCli !== false,
       type: ["oauth", "token"],
     })
   ) {
@@ -375,6 +388,7 @@ export function buildToolModelConfigFromCandidates(params: {
   workspaceDir?: string;
   authStore?: AuthProfileStore;
   candidates: Array<string | null | undefined>;
+  runtimeLookup?: RuntimeProviderAuthLookup;
   isProviderConfigured?: (provider: string) => boolean | undefined;
 }): ToolModelConfig | null {
   if (hasToolModelConfig(params.explicit)) {
@@ -392,6 +406,7 @@ export function buildToolModelConfigFromCandidates(params: {
       params.isProviderConfigured?.(provider) ??
       hasProviderAuthForTool({
         provider,
+        runtimeLookup: params.runtimeLookup,
         cfg: params.cfg,
         workspaceDir: params.workspaceDir,
         authStore: params.authStore,

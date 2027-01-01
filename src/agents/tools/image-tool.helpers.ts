@@ -43,8 +43,8 @@ export function resolveProviderVisionModelFromConfig(params: {
 export function resolveCatalogVisionDefaultModel(
   cfg: OpenClawConfig | undefined,
   preparedModelRuntime: PreparedModelRuntimeSnapshot | undefined,
+  primary = resolveDefaultModelRef(cfg),
 ): ModelRef | undefined {
-  const primary = resolveDefaultModelRef(cfg);
   if (!primary || !preparedModelRuntime || isMinimaxVlmProvider(primary.provider)) {
     return undefined;
   }

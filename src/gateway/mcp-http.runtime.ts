@@ -5,6 +5,7 @@ import {
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import {
+  finalizeAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
@@ -422,6 +423,7 @@ async function constructMcpLoopbackTools(
           return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
+  finalizeAgentToolAvailability(tools, { toolExecutionAllow: context.toolExecutionAllow });
   const toolSchema = buildMcpToolSchema(tools);
   const schemaNames = new Set(toolSchema.map((tool) => tool.name));
   scoped.captureFinalToolAllowlists?.(

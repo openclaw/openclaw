@@ -5,7 +5,6 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../../test/helpers/run-node-script.js";
@@ -118,7 +117,7 @@ describe("read tool", () => {
     const result = await runNodeScript(
       [
         "--import",
-        fileURLToPath(new URL("../../../../scripts/tsx.mjs", import.meta.url)),
+        new URL("../../../../scripts/tsx.mjs", import.meta.url).href,
         "--input-type=module",
         "--eval",
         `import assert from "node:assert/strict";
@@ -301,6 +300,46 @@ console.log("headless-read-ok");`,
     } as never);
     expect(result.content.filter((part) => part.type === "image")).toHaveLength(0);
     expect(textContent(result)).toContain("does not support images");
+    expect(textContent(result)).not.toContain("view_image");
+  });
+
+  it.each(["MEDIA:pixel.png", "pixel.png ", " pixel.png", "file:pixel.png", "@pixel.png"])(
+    "omits the viewer hint for a literal filename the viewer reinterprets: %j",
+    async (name) => {
+      const readFile = vi.fn(async (_file: string) => PNG_BYTES);
+      const tool = createReadToolDefinition("/workspace", {
+        ...IMAGE_OPTIONS,
+        modelHasVision: false,
+        resolveImageViewerPath: () => "./pixel.png",
+        operations: {
+          resolvePath: (input) => "/workspace/" + input,
+          access: async () => {},
+          readFile,
+          detectImageMimeType: async () => "image/png",
+        },
+      });
+      const result = await executeRead(tool, { path: name });
+      expect(readFile.mock.calls[0]?.[0]).toBe("/workspace/" + name);
+      expect(textContent(result)).toContain("does not support images");
+      expect(textContent(result)).not.toContain("view_image");
+    },
+  );
+
+  it("suggests the resolved workspace image instead of expanding a home alias twice", async () => {
+    const tool = createReadToolDefinition("/workspace", {
+      ...IMAGE_OPTIONS,
+      modelHasVision: false,
+      resolveImageViewerPath: (absolutePath) =>
+        absolutePath === "/workspace/pixel.png" ? "./pixel.png" : undefined,
+      operations: {
+        resolvePath: () => "/workspace/pixel.png",
+        access: async () => {},
+        readFile: async () => PNG_BYTES,
+        detectImageMimeType: async () => "image/png",
+      },
+    });
+    const result = await executeRead(tool, { path: "~/workspace/pixel.png" });
+    expect(textContent(result)).toContain('view_image with {"path":"./pixel.png"}');
   });
 
   it("converts BMP files to PNG attachments", async () => {

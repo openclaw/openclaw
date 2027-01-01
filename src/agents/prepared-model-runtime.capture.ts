@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import {
   bindPreparedModelRuntimeAuth,
   copyPreparedModelRuntimeAuthBindings,
@@ -24,6 +25,28 @@ export function readCapturedPreparedModelRuntimeCatalog(
   snapshot: PreparedModelRuntimeSnapshot,
 ): ModelCatalogSnapshot | undefined {
   return snapshot.capturedModelCatalog?.admitted;
+}
+
+export function resolvePreparedModelRoute(
+  runtime: PreparedModelRuntimeSnapshot | undefined,
+  ref: { provider: string; model: string },
+) {
+  const matchesSelectedModel = (entry: { provider: string; id: string }) =>
+    entry.provider === ref.provider && entry.id === ref.model;
+  const declared = runtime?.modelCatalog.entries.find(matchesSelectedModel);
+  const catalog = runtime && readCapturedPreparedModelRuntimeCatalog(runtime);
+  const captured = catalog?.entries.find(
+    (entry) =>
+      matchesSelectedModel(entry) &&
+      modelTransportRoutesMatch(entry, declared ?? {}, runtime?.metadataSnapshot?.owners),
+  );
+  return {
+    matchesSelectedModel,
+    catalog,
+    captured,
+    declared,
+    chat: captured?.inference?.chat ?? declared?.inference?.chat,
+  };
 }
 
 export function readAdmittedPublishedModelCatalog(

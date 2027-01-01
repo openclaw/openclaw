@@ -7,6 +7,7 @@ import {
 import type { OpenClawConfig } from "../config/types.js";
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { listImageCapableConfiguredProviders } from "./config-provider-models.js";
 import {
   resolveAutoMediaKeyProvidersFromRegistry,
@@ -24,12 +25,18 @@ const registriesByManifest = new WeakMap<
 function buildMediaUnderstandingManifestMetadataRegistry(
   cfg?: OpenClawConfig,
   workspaceDir?: string,
+  metadataSnapshot?: PluginMetadataSnapshot | null,
 ): Map<string, MediaUnderstandingProvider> {
-  const snapshot = loadManifestMetadataSnapshot({
-    config: cfg,
-    env: process.env,
-    ...(workspaceDir ? { workspaceDir } : {}),
-  });
+  if (metadataSnapshot === null) {
+    return new Map();
+  }
+  const snapshot =
+    metadataSnapshot ??
+    loadManifestMetadataSnapshot({
+      config: cfg,
+      env: process.env,
+      ...(workspaceDir ? { workspaceDir } : {}),
+    });
   const cached = registriesByManifest.get(snapshot.manifestRegistry);
   if (cached) {
     return cached;
@@ -94,6 +101,7 @@ export function resolveDefaultMediaModel(params: {
   capability: MediaUnderstandingCapability;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
+  metadataSnapshot?: PluginMetadataSnapshot | null;
   providerRegistry?: Map<string, MediaUnderstandingProvider>;
   includeConfiguredImageModels?: boolean;
 }): string | undefined {
@@ -111,7 +119,11 @@ export function resolveDefaultMediaModel(params: {
   }
   const registry =
     params.providerRegistry ??
-    buildMediaUnderstandingManifestMetadataRegistry(params.cfg, params.workspaceDir);
+    buildMediaUnderstandingManifestMetadataRegistry(
+      params.cfg,
+      params.workspaceDir,
+      params.metadataSnapshot,
+    );
   return resolveDefaultMediaModelFromRegistry({
     providerId: params.providerId,
     capability: params.capability,
@@ -123,11 +135,16 @@ export function resolveAutoMediaKeyProviders(params: {
   capability: MediaUnderstandingCapability;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
+  metadataSnapshot?: PluginMetadataSnapshot | null;
   providerRegistry?: Map<string, MediaUnderstandingProvider>;
 }): string[] {
   const registry =
     params.providerRegistry ??
-    buildMediaUnderstandingManifestMetadataRegistry(params.cfg, params.workspaceDir);
+    buildMediaUnderstandingManifestMetadataRegistry(
+      params.cfg,
+      params.workspaceDir,
+      params.metadataSnapshot,
+    );
   const prioritized = resolveAutoMediaKeyProvidersFromRegistry({
     capability: params.capability,
     providerRegistry: registry,

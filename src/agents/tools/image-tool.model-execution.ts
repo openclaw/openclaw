@@ -3,6 +3,7 @@ import {
   normalizeMediaExecutionProviderId,
   normalizeMediaProviderId,
 } from "../../../packages/media-understanding-common/src/provider-id.js";
+import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "../../media-understanding/defaults.constants.js";
 import { matchesImageEntryCapability } from "../../media-understanding/entry-capabilities.js";
@@ -21,17 +22,23 @@ import {
 } from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import {
   bindOperatorModelExecution,
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { mergeModelMediaInput } from "../embedded-agent-runner/model.compat.js";
+import { resolveProviderModelInput } from "../embedded-agent-runner/model.inline-provider.js";
+import { resolveBundledStaticCatalogModel } from "../embedded-agent-runner/model.static-catalog.js";
 import { resolveImageCompressionModelPolicy } from "../image-compression-policy.js";
 import {
   resolveAllowedImageFallbackCandidates,
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
+import { findNormalizedProviderValue } from "../model-selection.js";
+import { resolvePreparedModelRoute } from "../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { resolveConfiguredImageModelRefs, type ImageModelConfig } from "./image-tool.helpers.js";
 import { applyAgentDefaultModelConfig } from "./model-config.helpers.js";
@@ -50,7 +57,25 @@ export function resolveImageModelConfigForOverride(params: {
   });
 }
 
+function hasPreparedImageHandler(
+  provider: string,
+  cfg?: OpenClawConfig,
+  runtime?: PreparedModelRuntimeSnapshot,
+): boolean {
+  const providers = runtime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
+  if (!providers || cfg?.plugins?.enabled === false) {
+    return false;
+  }
+  const selected = findCapabilityProviderById({
+    providers,
+    providerId: provider,
+    normalizeProviderId: normalizeMediaProviderId,
+  });
+  return typeof selected?.describeImage === "function";
+}
+
 export async function prepareImageCompressionPolicy(params: {
+  hintMetadata?: PluginMetadataSnapshot | null;
   abortSignal?: AbortSignal;
   cfg?: OpenClawConfig;
   imageModelConfig?: ImageModelConfig | null;
@@ -66,13 +91,60 @@ export async function prepareImageCompressionPolicy(params: {
   const effectiveCfg = effectiveImageModelConfig
     ? applyAgentDefaultModelConfig(params.cfg, "imageModel", effectiveImageModelConfig)
     : params.cfg;
+  const snapshot =
+    params.preparedModelRuntime?.metadataSnapshot ?? params.hintMetadata ?? undefined;
   const modelCandidates = resolveAllowedImageFallbackCandidates({
     cfg: effectiveCfg,
     modelOverride: params.modelOverride,
     operatorAuthority: params.operatorAuthority,
-    manifestPlugins: params.preparedModelRuntime?.metadataSnapshot,
+    manifestPlugins: params.hintMetadata === null ? [] : snapshot,
   });
   const quality = params.cfg?.agents?.defaults?.imageQuality;
+  if (params.hintMetadata !== undefined) {
+    const runtime = params.preparedModelRuntime;
+    let canView = false;
+    const models = modelCandidates.map(({ provider, model }) => {
+      const providerConfig = findNormalizedProviderValue(params.cfg?.models?.providers, provider);
+      const configured = findConfiguredProviderModel(providerConfig, provider, model);
+      const { captured, declared, chat } = resolvePreparedModelRoute(runtime, { provider, model });
+      const prepared = captured ?? declared;
+      const bundled =
+        snapshot &&
+        resolveBundledStaticCatalogModel({
+          provider,
+          modelId: model,
+          cfg: params.cfg,
+          workspaceDir: params.workspaceDir,
+          includeRuntimeDiscovery: true,
+          allowTransportDonors: false,
+          metadataSnapshot: snapshot,
+        });
+      if (
+        !configured &&
+        !prepared &&
+        !bundled &&
+        (!snapshot || (providerConfig?.api && providerConfig.baseUrl))
+      ) {
+        throw new Error("Image model limits are unavailable without provider discovery");
+      }
+      const input = resolveProviderModelInput({
+        provider,
+        modelId: model,
+        modelName: configured?.name ?? prepared?.name ?? bundled?.name,
+        input: configured?.input,
+        fallbackInput: prepared?.input ?? bundled?.input,
+      });
+      canView ||=
+        (chat !== false && input.includes("image")) ||
+        hasPreparedImageHandler(provider, params.cfg, runtime);
+      const defaults = mergeModelMediaInput(bundled?.mediaInput, prepared?.mediaInput);
+      return mergeModelMediaInput(defaults, configured?.mediaInput)?.image ?? {};
+    });
+    if (!canView) {
+      throw new Error("No image-capable model available");
+    }
+    return { imageCount: params.imageCount, models, ...(quality ? { quality } : {}) };
+  }
   const models = await Promise.all(
     modelCandidates.map((candidate) =>
       resolveImageCompressionModelPolicy({

@@ -12,6 +12,7 @@ import {
   resolveSkillReadPath,
   resolveWorkspaceSkillSourcePath,
 } from "../skills/workspace-skill-read-path.js";
+import { bindAgentToolAvailability, getLocalImageCheck } from "./agent-tool-availability.js";
 import {
   bindAgentToolActionDescriptor,
   type AgentToolActionDescriptor,
@@ -41,6 +42,7 @@ import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
+import { resolveSandboxedBridgeMediaPath } from "./sandbox-media-paths.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -328,6 +330,60 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         ),
       );
     }
+    let checkImage: ReturnType<typeof getLocalImageCheck>;
+    const sharedViewerPath = async (filePath: string) => {
+      if (sandbox && sandboxFsBridge) {
+        try {
+          const root = sandbox.workspaceDir;
+          const input = sandboxFsBridge.resolvePath({ filePath, cwd: root });
+          const relative = relativePathInsideSandboxRoot(
+            sandbox.containerWorkdir,
+            input.containerPath,
+          );
+          if (relative === null || relative.startsWith("@")) {
+            return undefined;
+          }
+          const { resolved } = await resolveSandboxedBridgeMediaPath({
+            sandbox: { root, bridge: sandboxFsBridge, workspaceOnly: options.workspaceOnly },
+            mediaPath: input.containerPath,
+          });
+          const viewer = sandboxFsBridge.resolvePath({ filePath: resolved, cwd: root });
+          return viewer.hostPath === input.hostPath && viewer.containerPath === input.containerPath
+            ? input.containerPath
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      if (relativePathInsideSandboxRoot(options.containmentRoot, filePath) === null) {
+        return undefined;
+      }
+      if (!checkImage?.cwd) {
+        return undefined;
+      }
+      const relative = path.relative(checkImage.cwd, filePath);
+      return path.isAbsolute(relative) || relative.startsWith("@")
+        ? undefined
+        : "./" + relative.split(path.sep).join("/");
+    };
+    const resolveImageViewerPath = async (
+      filePath: string,
+      buffer: Buffer,
+      contentType: string,
+    ) => {
+      if (!checkImage) {
+        return undefined;
+      }
+      const sharedPath = await sharedViewerPath(filePath);
+      if (!sharedPath) {
+        return undefined;
+      }
+      try {
+        return (await checkImage.accepts(buffer, contentType, sharedPath)) ? sharedPath : undefined;
+      } catch {
+        return undefined;
+      }
+    };
     const read = sandboxRoot
       ? createSandboxedReadTool({
           root: sandboxRoot,
@@ -335,6 +391,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
+          resolveImageViewerPath,
           onReadAudio: options.onReadAudio,
         })
       : createSkillRootReadTool(
@@ -343,6 +400,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             maxBytes: resolveAdaptiveReadMaxBytes(options),
             modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
             modelHasVision: options.modelHasVision,
+            resolveImageViewerPath,
             onReadAudio: options.onReadAudio,
           },
           resolveSelectedSkillRead,
@@ -383,25 +441,27 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           imageSanitization: options.imageSanitization,
           cwd: options.codingRoot,
         });
+    const readWithSkills = wrapReadToolWithSkillContent(
+      sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
+      skills?.map((skill) => ({
+        filePath: resolveSkillReadPath(skill),
+        readContent: skill.readContent,
+      })),
+      {
+        modelContextWindowTokens: options.modelContextWindowTokens,
+        imageSanitization: options.imageSanitization,
+        cwd: options.codingRoot,
+        containerWorkdir: sandbox?.containerWorkdir,
+        instructionPaths: options.skillInstructionPaths,
+        instructionDeliveryCache: options.skillInstructionDeliveryCache,
+      },
+    );
     base.push(
-      bindAgentToolReplaySafety(
-        wrapReadToolWithSkillContent(
-          sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
-          skills?.map((skill) => ({
-            filePath: resolveSkillReadPath(skill),
-            readContent: skill.readContent,
-          })),
-          {
-            modelContextWindowTokens: options.modelContextWindowTokens,
-            imageSanitization: options.imageSanitization,
-            cwd: options.codingRoot,
-            containerWorkdir: sandbox?.containerWorkdir,
-            instructionPaths: options.skillInstructionPaths,
-            instructionDeliveryCache: options.skillInstructionDeliveryCache,
-          },
-        ),
-        "bounded-read",
-      ),
+      bindAgentToolAvailability(bindAgentToolReplaySafety(readWithSkills, "bounded-read"), {
+        prepare(_tool, callableTools) {
+          checkImage = getLocalImageCheck(callableTools.get("view_image"));
+        },
+      }),
     );
     if (!options.readOnly && !sandboxRoot) {
       for (const createTool of [createHostWorkspaceEditTool, createHostWorkspaceWriteTool]) {

@@ -15,20 +15,38 @@ export type AgentToolAvailabilityBinding = {
   executionSchema?: (schema: unknown) => unknown;
 };
 
+type LocalImageCheck = {
+  cwd: string | undefined;
+  accepts: (buffer: Buffer, contentType: string, input: string) => Promise<boolean>;
+};
+
 const availabilityBindings = new WeakMap<
   object,
   {
     binding?: AgentToolAvailabilityBinding;
+    localImageCheck?: LocalImageCheck;
     executionDenied?: true;
     runPolicyDenied?: true;
   }
 >();
 
+export function bindLocalImageCheck<T extends AnyAgentTool>(
+  tool: T,
+  localImageCheck: LocalImageCheck,
+): T {
+  availabilityBindings.set(tool, { ...availabilityBindings.get(tool), localImageCheck });
+  return tool;
+}
+
+export function getLocalImageCheck(tool?: object): LocalImageCheck | undefined {
+  return tool && availabilityBindings.get(tool)?.localImageCheck;
+}
+
 export function bindAgentToolAvailability<T extends object>(
   tool: T,
   binding: AgentToolAvailabilityBinding,
 ): T {
-  availabilityBindings.set(tool, { binding });
+  availabilityBindings.set(tool, { ...availabilityBindings.get(tool), binding });
   return tool;
 }
 

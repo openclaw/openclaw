@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestAdmittedRunContext } from "../agents/admitted-run-context.test-support.js";
 import {
+  bindAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   isAgentToolRunPolicyDenied,
@@ -94,6 +95,26 @@ beforeEach(() => {
 });
 
 describe("resolveMcpLoopbackScopedTools", () => {
+  it("prepares the reader against the tools allowed by the exact grant", async () => {
+    const scoped = scopedToolFixture(["read", "view_image"]);
+    let viewer = true;
+    const reader = scoped.tools[0];
+    assert.isDefined(reader);
+    bindAgentToolAvailability(reader, {
+      prepare(_tool, callable) {
+        viewer = callable.has("view_image");
+      },
+    });
+    resolveGatewayScopedTools.mockReturnValue(scoped);
+    expect(toolNames(await resolveExact(scopeParams({ toolsAllow: ["read"] })))).toEqual(["read"]);
+    expect(viewer).toBe(false);
+    const toolsAllow = ["read", "view_image"];
+    await resolveExact(scopeParams({ toolsAllow }));
+    expect(viewer).toBe(true);
+    await resolveExact(scopeParams({ toolsAllow, toolExecutionAllow: ["read"] }));
+    expect(viewer).toBe(false);
+  });
+
   it("skips plugin setup when a runtime policy intersection includes an empty list", async () => {
     const toolsAllow = attachToolAllowlistIntersection([], [["read"], []]);
     await resolvePolicy(scopeParams({ toolsAllow }));
