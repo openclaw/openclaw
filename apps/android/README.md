@@ -316,9 +316,9 @@ cd apps/android
 ## Mermaid diagrams
 
 Chat renders completed `mermaid` code blocks inline. Tap a diagram for a
-full-screen view with pinch-to-zoom and panning. The corner menu switches to
-source or retries a temporary failure, and the copy button copies the original
-Mermaid source. Incomplete streaming blocks remain readable code.
+reader with pinch-to-zoom and panning. **Source** shows the original Mermaid
+text, which the copy button always copies. **Retry** appears after a temporary
+failure. Incomplete streaming blocks remain readable code.
 
 The renderer shares its pinned Mermaid version, sandbox, and SVG sanitizer with
 the Control UI. Android keeps bounded bitmap previews in memory and retains the

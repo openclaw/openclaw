@@ -155,15 +155,15 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
+**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar shows **Home**, then **Sessions**, **Automations**, and **Usage**. Tap **More** to open any other page, or **Edit pages** to pin, unpin, and reorder them.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
-- **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
+- **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
 - **New chat** creates an independent chat for the selected agent without stopping the current response.
-- To delete a chat, archive it, open **Threads → Archived**, long-press it, and choose **Delete…**.
+- To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete…**.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.
 
@@ -183,7 +183,7 @@ The offline queue budget does not raise these limits. A file within the limit mu
 
 ### Reactions
 
-Tap a reaction chip to toggle yours, or long-press a message and choose **Add reaction**. Controls follow operator and session-sharing permissions. See [Reactions](/concepts/multi-user#reactions).
+Long-press a message → **React**. Another emoji replaces yours. Tap reactions to see who reacted or remove yours. [Operator and session-sharing permissions](/concepts/multi-user#reactions) apply.
 
 ### Agent browser in chat
 
@@ -193,8 +193,8 @@ This uses the Gateway's Browser panel and `operator.admin` browser permission. T
 
 ### Sessions
 
-- **Threads → Automations** lists cron and system-created sessions, except the main chat, which stays in **Recent**. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
-- Long-press a thread and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
+- Filter **Sessions** by **Active**, **Unread**, **Activity** (running or waiting for you), **Snoozed**, or **Archived**. Cron, system-created, and Active Memory sessions stay out of these lists; **Search** still finds them.
+- Long-press a session and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
 - The sidebar marks sessions waiting for an answer or approval.
 
 ## Camera
@@ -221,7 +221,7 @@ When the app connects or moves to the background, the Gateway records `lastSeenA
 
 ## Workspace files (read-only)
 
-Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. It browses the active agent's workspace, with text and image previews and export through the share sheet. The Gateway limits preview size.
+In the sidebar, tap **More → Files**. It browses the active agent's workspace, with text and image previews and export through the share sheet. The Gateway limits preview size.
 
 ## Settings
 

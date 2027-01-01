@@ -1,9 +1,9 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatWidgetResource
-import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.parseYouTubeVideo
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -15,7 +15,7 @@ import android.icu.text.BreakIterator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,24 +23,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.HourglassEmpty
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
@@ -48,7 +39,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -102,7 +92,6 @@ internal fun ChatBubble(
   role: String,
   live: Boolean,
   content: List<ChatMessageContent>,
-  timestampMs: Long?,
   onReplyMessage: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
@@ -114,33 +103,31 @@ internal fun ChatBubble(
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
-  codeReaders: ChatCodeReaderRow? = null,
   inboundMediaBasePath: String? = null,
   embedScriptsAllowed: Boolean = false,
-  senderLabel: String? = null,
-  metadata: List<Pair<String, String>> = emptyList(),
+  agentName: String = nativeString("OpenClaw"),
+  details: ChatMessageDetails? = null,
+  /** Set when someone else wrote this request. */
+  peer: ChatPeer? = null,
   interrupted: Boolean = false,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
-  disclosure: @Composable () -> Unit = {},
+  onReadFull: (() -> Unit)? = null,
+  /** Null while the Gateway holds more of this reply than the chat has loaded. */
+  fullContent: List<ChatMessageContent>? = content,
+  truncated: Boolean = false,
+  folded: Boolean = false,
 ) {
   val normalizedRole = role.trim().lowercase(Locale.US)
   val isUser = normalizedRole == "user"
-  val peerSenderLabel = senderLabel?.trim()?.takeIf { isUser && it.isNotEmpty() }
   val speaker =
     when {
-      isUser -> peerSenderLabel ?: nativeString("You")
+      isUser -> if (peer == null) nativeString("You") else peer.name ?: nativeString("Unknown sender")
       normalizedRole == "system" -> nativeString("System")
       else -> nativeString("OpenClaw")
     }
-  val caption =
-    when {
-      live -> nativeString("OpenClaw · Live")
-      normalizedRole == "system" -> nativeString("System")
-      peerSenderLabel != null -> peerSenderLabel
-      else -> null
-    }
+  val caption = if (normalizedRole == "system") nativeString("System") else null
   val shownContent = remember(content, normalizedRole) { if (normalizedRole == "assistant") projectYouTubeEmbeds(content) else content }
   val visibleContent =
     shownContent.filter { part ->
@@ -172,15 +159,13 @@ internal fun ChatBubble(
   val transcript = attachmentMessage.transcript
   if (displayableContent.isEmpty() && transcript == null) return
 
-  val messageText = chatMessagePlainText(displayableContent)
+  val messageText = chatMessagePlainText(if (isUser) displayableContent else fullContent.orEmpty())
   // Copy, Select text, Share and Reply act on what the bubble shows, transcript included.
   val actionText = listOfNotNull(messageText.takeIf(String::isNotBlank), transcript).joinToString("\n\n")
   val reactionMessageId = entryId?.takeIf { !live && (isUser || normalizedRole == "assistant") }
-  val canReact = reactionMessageId != null && onReact != null
-  var reactionPickerOpen by remember(reactionMessageId, canReact) { mutableStateOf(false) }
-  val addReaction: (() -> Unit)? = if (canReact) ({ reactionPickerOpen = true }) else null
   val collapsibleUserText = shouldUseUserMessageDisclosure(isUser, displayableContent)
   var userMessageExpanded by rememberSaveable(messageId, messageText) { mutableStateOf(false) }
+  val heldPhoto = displayableContent.firstOrNull { it.type == "image" }
   val messageSpeech = speechState?.takeIf { it.messageId == messageId }
   val canListen = !live && messageId != null && normalizedRole == "assistant" && messageText.isNotBlank()
   val toggleListen: (() -> Unit)? =
@@ -194,20 +179,45 @@ internal fun ChatBubble(
     user = isUser,
     speaker = speaker,
     separateContent = true,
+    peer = peer != null,
     messageActions = { modifier, body ->
       ChatMessageActionHost(
         text = actionText,
+        preview = actionText.ifBlank { chatMessagePlainText(displayableContent) },
         onReply = onReplyMessage,
-        showSessionActions = isUser && entryId != null && sessionActionsEnabled,
+        author = if (normalizedRole == "assistant") agentName else speaker,
+        photo = heldPhoto?.let { photo -> { ChatExcerptPhoto(photo, loadImageArtifact) } },
+        details = details,
+        showSessionActions = isUser && peer == null && entryId != null && sessionActionsEnabled,
+        peer = peer != null,
         onRewind = entryId?.let { value -> { onRewindMessage(value) } },
         onFork = entryId?.let { value -> { onForkMessage(value) } },
         enabled = !live,
-        listenActive = messageSpeech?.isActive == true,
+        speechPhase = messageSpeech?.phase,
         onToggleListen = toggleListen,
-        onAddReaction = addReaction,
+        reactions =
+          reactionMessageId?.let { id ->
+            ChatMessageReactionState(reactions, reactionViewerId, onReact?.let { react -> { emoji, remove -> react(id, emoji, remove) } })
+          },
+        user = isUser,
+        onReadFull = onReadFull,
         modifier = modifier,
         content = body,
       )
+    },
+    footer = {
+      if (onReadFull != null && (folded || truncated)) {
+        ChatMoreButton(nativeString("Show full message"), Modifier, PaddingValues(vertical = 14.dp), onReadFull)
+      }
+      if (interrupted) {
+        Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+      }
+      messageSpeech?.let { speech ->
+        ChatSpeechControl(
+          phase = speech.phase,
+          onToggle = { onToggleListen(checkNotNull(messageId), messageText) },
+        )
+      }
     },
   ) {
     val orderedContent =
@@ -221,15 +231,14 @@ internal fun ChatBubble(
     val groups = remember(orderedContent) { chatMessageContentGroups(orderedContent) }
     val photoSlots = remember { Semaphore(CHAT_PHOTO_LOAD_LIMIT) }
     var transcriptShown = false
-    val firstTextGroup = if (codeReaders == null) -1 else groups.indexOfFirst { parts -> parts.any { it.type == "text" } }
     caption?.let {
-      Text(it, modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+      Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
-    groups.forEachIndexed { groupIndex, parts ->
+    groups.forEach { parts ->
       if (parts.first().isDetachedChatAttachment()) {
         ChatMessageAttachmentGroup(
           parts = parts,
-          user = isUser,
+          user = isUser && peer == null,
           resolverReady = inlineWidgetResolverReady,
           inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
@@ -237,7 +246,7 @@ internal fun ChatBubble(
           photoSlots = photoSlots,
         )
       } else {
-        ChatMessageTextSurface(isUser) {
+        ChatMessageTextSurface(isUser, peer != null) {
           if (collapsibleUserText && messageText.isNotBlank()) {
             ChatUserMessageText(
               textParts = displayableContent.mapNotNull { it.text },
@@ -246,18 +255,16 @@ internal fun ChatBubble(
               onExpandedChange = { userMessageExpanded = it },
             )
           }
-          val firstTextIndex = if (groupIndex == firstTextGroup) parts.indexOfFirst { it.type == "text" } else -1
-          parts.forEachIndexed { partIndex, part ->
+          parts.forEach { part ->
             when {
               part.type == "text" && !collapsibleUserText -> {
-                CompositionLocalProvider(LocalChatCodeReaderHandoff provides codeReaders.takeIf { partIndex == firstTextIndex }) {
-                  ChatMarkdown(
-                    text = part.text.orEmpty(),
-                    textColor = ClawTheme.colors.text,
-                    isStreaming = live,
-                    bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
-                  )
-                }
+                ChatMarkdown(
+                  text = if (folded) chatReplyPreview(part.text.orEmpty()) else part.text.orEmpty(),
+                  textColor = if (isUser) ClawTheme.colors.selectedText else ClawTheme.colors.text,
+                  isStreaming = live,
+                  bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+                  linkColor = if (isUser) ClawTheme.colors.selectedAccent else ClawTheme.colors.accent,
+                )
               }
 
               part.type == "text" -> {}
@@ -308,83 +315,9 @@ internal fun ChatBubble(
       }
     }
     if (transcript != null && !transcriptShown) {
-      ChatMessageTextSurface(isUser) {
+      ChatMessageTextSurface(isUser, peer != null) {
         ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
-    }
-    Column(Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      disclosure()
-      if (interrupted) {
-        Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-      }
-      messageSpeech?.let { speech ->
-        FullChatSpeechIndicator(
-          phase = speech.phase,
-          onToggle = { onToggleListen(checkNotNull(messageId), messageText) },
-        )
-      }
-      timestampMs?.let {
-        ChatMessageTimestamp(
-          timestampMs = it,
-          metadata = if (normalizedRole == "assistant" && !live) metadata else emptyList(),
-          modifier = Modifier.align(if (isUser) Alignment.End else Alignment.Start),
-        )
-      }
-      if (reactionMessageId != null) {
-        ChatMessageReactions(
-          reactions = reactions,
-          viewerId = reactionViewerId,
-          onReact = onReact?.let { react -> { emoji, remove -> react(reactionMessageId, emoji, remove) } },
-          onAddReaction = addReaction,
-        )
-      }
-    }
-  }
-  if (reactionPickerOpen && canReact) {
-    ChatReactionPicker(
-      reactions = reactions,
-      viewerId = reactionViewerId,
-      onDismiss = { reactionPickerOpen = false },
-      onSelect = { emoji, remove ->
-        onReact(checkNotNull(reactionMessageId), emoji, remove)
-        reactionPickerOpen = false
-      },
-    )
-  }
-}
-
-@Composable
-private fun FullChatSpeechIndicator(
-  phase: MessageSpeechPhase,
-  onToggle: () -> Unit,
-) {
-  val (icon, label) =
-    when (phase) {
-      MessageSpeechPhase.Preparing -> Icons.Default.HourglassEmpty to nativeString("Preparing audio…")
-      MessageSpeechPhase.Speaking -> Icons.AutoMirrored.Filled.VolumeUp to nativeString("Speaking…")
-      MessageSpeechPhase.Failed -> Icons.Default.Refresh to nativeString("Audio error · Retry")
-    }
-  Surface(
-    onClick = onToggle,
-    shape = RoundedCornerShape(999.dp),
-    color = ClawTheme.colors.surfacePressed,
-  ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Icon(
-        imageVector = icon,
-        contentDescription = null,
-        modifier = Modifier.size(14.dp),
-        tint = ClawTheme.colors.textMuted,
-      )
-      Text(
-        text = label,
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-      )
     }
   }
 }
@@ -432,8 +365,8 @@ private fun ChatUserMessageText(
       text = preview,
       modifier = anchor?.modifier ?: Modifier,
       onTextLayout = anchor?.onTextLayout,
-      style = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
-      color = ClawTheme.colors.text,
+      style = ClawTheme.type.body,
+      color = ClawTheme.colors.selectedText,
     )
   } else {
     Column(
@@ -449,9 +382,10 @@ private fun ChatUserMessageText(
       textParts.forEach { text ->
         ChatMarkdown(
           text = text,
-          textColor = ClawTheme.colors.text,
+          textColor = ClawTheme.colors.selectedText,
           isStreaming = false,
-          bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+          bodyStyle = ClawTheme.type.body,
+          linkColor = ClawTheme.colors.selectedAccent,
         )
       }
     }

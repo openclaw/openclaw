@@ -139,6 +139,7 @@ fun ChatMarkdown(
   textColor: Color,
   isStreaming: Boolean = false,
   bodyStyle: TextStyle = ClawTheme.type.body.copy(lineHeight = 25.sp),
+  linkColor: Color = ClawTheme.colors.accent,
   progressBars: Boolean = false,
 ) {
   val blocks = remember(text, isStreaming) { segmentChatMarkdown(text, isStreaming) }
@@ -147,18 +148,18 @@ fun ChatMarkdown(
     InlineStyles(
       inlineCodeBg = ClawTheme.colors.codeBg,
       inlineCodeColor = ClawTheme.colors.codeText,
-      linkColor = textColor,
+      linkColor = linkColor,
       baseCallout = bodyStyle,
     )
 
-  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars, if (LocalChatCodeReaderHandoff.current != null) "" else null)
+  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars)
   Column {
     for ((index, block) in blocks.withIndex()) {
       if (index > 0) Spacer(Modifier.height(16.dp))
       when (block) {
         is ChatMarkdownSourceBlock.Markdown -> {
           val documentBlocks = remember(block.source) { parseChatMarkdownBlocks(block.source) }
-          rendering.at(index).RenderMarkdownBlocks(documentBlocks)
+          rendering.RenderMarkdownBlocks(documentBlocks)
         }
 
         is ChatMarkdownSourceBlock.Math -> {
@@ -178,12 +179,9 @@ private data class MarkdownRendering(
   val inlineStyles: InlineStyles,
   val isStreaming: Boolean,
   val progressBars: Boolean,
-  val fencePath: String?,
   val inDisclosure: Boolean = false,
   val inList: Boolean = false,
-) {
-  fun at(index: Int): MarkdownRendering = if (fencePath == null) this else copy(fencePath = "$fencePath/$index")
-}
+)
 
 @Composable
 private fun MarkdownRendering.RenderMarkdownBlocks(
@@ -194,7 +192,7 @@ private fun MarkdownRendering.RenderMarkdownBlocks(
     if (index > 0) Spacer(Modifier.height(gap ?: gapBetween(blocks[index - 1], block)))
     when (block) {
       is ChatMarkdownRenderBlock.CommonMark -> {
-        at(index).RenderCommonMarkBlock(block.node)
+        RenderCommonMarkBlock(block.node)
       }
 
       is ChatMarkdownRenderBlock.LiteralHtml -> {
@@ -202,7 +200,7 @@ private fun MarkdownRendering.RenderMarkdownBlocks(
       }
 
       is ChatMarkdownRenderBlock.Disclosure -> {
-        at(index).RenderMarkdownDisclosure(block)
+        RenderMarkdownDisclosure(block)
       }
     }
   }
@@ -262,7 +260,6 @@ private fun MarkdownRendering.RenderCommonMarkBlock(current: Node) {
           // Streaming fences remain plain until closed. Finalized messages may validly
           // end at EOF without a closing fence under CommonMark.
           isComplete = !isStreaming || current.closingFenceLength != null,
-          readerState = { rememberFenceScroll(fencePath, current.literal.orEmpty(), current.info, isStreaming) },
         )
       }
     }
@@ -441,7 +438,7 @@ private fun MarkdownRendering.RenderList(list: Node) {
   // Nested lists already sit inside their parent's content column.
   Column(verticalArrangement = Arrangement.spacedBy(if ((list as ListBlock).isTight) 0.dp else 12.dp)) {
     items.forEachIndexed { index, item ->
-      at(index).copy(inList = true).RenderListItem(item, markers[index], markerStyle, markerWidth)
+      copy(inList = true).RenderListItem(item, markers[index], markerStyle, markerWidth)
     }
   }
 }
@@ -1018,6 +1015,73 @@ private fun buildPlainText(start: Node?): String {
   }
   return sb.toString()
 }
+
+/** The words of a message on one line, for a short preview of it. */
+internal fun chatMarkdownExcerpt(text: String): String =
+  markdownSiblings(parseChatMarkdown(text.take(1_000)).firstChild)
+    .map(::blockPlainText)
+    .joinToString(" ")
+    .replace(Regex("\\s+"), " ")
+    .trim()
+
+/** The words of a message as the chat shows them, for selecting part of it. Code and line breaks stay as written. */
+internal fun chatMarkdownReadableText(text: String): String = readableBlocks(parseChatMarkdown(text).firstChild, "\n\n")
+
+private fun readableBlocks(
+  start: Node?,
+  separator: String,
+): String = markdownSiblings(start).map(::readableBlock).filter(String::isNotEmpty).joinToString(separator)
+
+private fun readableBlock(node: Node): String =
+  when (node) {
+    is FencedCodeBlock -> {
+      node.literal.orEmpty().trimEnd()
+    }
+
+    is IndentedCodeBlock -> {
+      node.literal.orEmpty().trimEnd()
+    }
+
+    is HtmlBlock -> {
+      node.literal
+        .orEmpty()
+        .replace(Regex("<[^>]*>"), "")
+        .trim()
+    }
+
+    is Paragraph, is Heading, is TableCell -> {
+      buildPlainText(node.firstChild)
+    }
+
+    is OrderedList -> {
+      markdownSiblings(node.firstChild).toList().mapIndexed { index, item -> "${(node.markerStartNumber ?: 1) + index}. ${readableBlock(item)}" }.joinToString("\n")
+    }
+
+    is BulletList -> {
+      markdownSiblings(node.firstChild).joinToString("\n") { "• ${readableBlock(it)}" }
+    }
+
+    is TableRow -> {
+      markdownSiblings(node.firstChild).joinToString("\t", transform = ::readableBlock)
+    }
+
+    is ThematicBreak, is TaskListItemMarker -> {
+      ""
+    }
+
+    else -> {
+      readableBlocks(node.firstChild, "\n")
+    }
+  }
+
+private fun blockPlainText(node: Node): String =
+  when (node) {
+    is FencedCodeBlock -> node.literal.orEmpty()
+    is IndentedCodeBlock -> node.literal.orEmpty()
+    is Paragraph, is Heading, is TableCell -> buildPlainText(node.firstChild)
+    is HtmlBlock, is ThematicBreak, is TaskListItemMarker -> ""
+    else -> markdownSiblings(node.firstChild).joinToString(" ", transform = ::blockPlainText)
+  }
 
 private fun standaloneDataImage(paragraph: Paragraph): ParsedDataImage? {
   val only = paragraph.firstChild as? MarkdownImage ?: return null

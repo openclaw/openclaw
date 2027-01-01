@@ -6,6 +6,7 @@ import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
+import ai.openclaw.app.ui.commandApprovalDirectory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -94,7 +95,7 @@ class GatewayExecApprovalRuntimeTest {
         when {
           method.endsWith(".approval.list") -> {
             val kind = GatewayApprovalKind.entries.first { method == "${it.eventPrefix}.approval.list" }
-            """[{"id":"${kind.wireValue}","createdAtMs":100,"expiresAtMs":4000000000000,"request":{"sessionKey":"agent:main:inactive","command":"private runtime input"}}]"""
+            """[{"id":"${kind.wireValue}","createdAtMs":100,"expiresAtMs":4000000000000,"request":{"sessionKey":"agent:main:inactive","command":"private runtime input","cwd":"/workspace/launch-notes"}}]"""
           }
 
           method == "approval.get" -> {
@@ -445,11 +446,7 @@ class GatewayExecApprovalRuntimeTest {
         runtime.execApprovalInbox.value.approvals
           .single()
       assertEquals("/work/report dev ", offer.cwd)
-      assertTrue(
-        ai.openclaw.app.ui
-          .execApprovalMetadata(offer)
-          .contains("\"/work/report dev \""),
-      )
+      assertEquals("\"/work/report dev \"", commandApprovalDirectory(offer))
       assertEquals("Job “$automation” · Standing grant term: 7 days (revocable)", offer.scope?.jobSummary?.resolveNativeText())
       assertEquals("Always allow runs this exact command for \"$automation\" without asking, for 7 days (revocable)", offer.scope?.summary?.resolveNativeText())
       assertNull(parseLegacyGatewayExecApprovalGetPayload(details.replace(automation, " "), Json, offer.id, 100))

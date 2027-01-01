@@ -162,6 +162,7 @@ fun ShellScreen(
       val activeSidebarDestination =
         when (nav.activeTab) {
           Tab.Chat -> SidebarDestination.Home.takeIf { chatSessionKey == homeSessionKey }
+          Tab.Sessions -> if (nav.sessionFilter == SessionFilter.Activity) SidebarDestination.Activity else SidebarDestination.Threads
           Tab.Settings -> SidebarDestination.entries.firstOrNull { it.settingsRoute == nav.settingsRoute } ?: SidebarDestination.Settings
           else -> SidebarDestination.entries.firstOrNull { it.tab == nav.activeTab }
         }
@@ -174,6 +175,7 @@ fun ShellScreen(
             viewModel.switchChatSession(homeSessionKey, selectedAgentId)
           }
           nav.selectTab(destination.tab ?: error("Missing sidebar route for $destination"))
+          destination.sessionFilter?.let { nav.sessionFilter = it }
         }
         closeSidebar()
       }
@@ -196,13 +198,14 @@ fun ShellScreen(
               visible =
                 !commandOpen && pendingTrust == null &&
                   (permanentSidebar || sidebarDrawerState.isOpen || sidebarDrawerState.targetValue == DrawerValue.Open),
-              showCloseButton = !permanentSidebar,
+              modal = !permanentSidebar,
               onClose = closeSidebar,
               onDragActiveChange = { sidebarRowDragging = it },
               onNewSession = {
                 viewModel.startNewChat(worktree = false)
                 openChat()
               },
+              onOpenSearch = { commandOpen = true },
               onSelectAgent = { agentId ->
                 viewModel.selectChatAgent(agentId)
                 openChat()

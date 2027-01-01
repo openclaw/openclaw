@@ -4,17 +4,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.delay
 
 /** A capable Gateway has already ranked the visible pins in the requester's saved order. */
@@ -31,31 +21,28 @@ internal fun resolveSessionBrowserEntries(
   entries: List<ChatSessionEntry>,
   currentSessionKey: String,
   filter: SessionFilter,
-  recentFirst: Boolean,
   nowMs: Long = System.currentTimeMillis(),
   personalPins: Boolean = false,
-  searchQuery: String = "",
+  needsDecision: (ChatSessionEntry) -> Boolean = { false },
 ): List<ChatSessionEntry> {
-  val searching = searchQuery.isNotBlank()
   val filtered =
     when (filter) {
       SessionFilter.Recent -> {
-        entries.filter { session ->
-          isSessionVisibleInNavigation(session, currentSessionKey, nowMs) ||
-            (searching && session.archived != true && !session.isSnoozed(nowMs) && isActiveMemorySessionKey(session.key))
-        }
+        entries.filter { isSessionVisibleInNavigation(it, currentSessionKey, nowMs) && !isHomeSession(it.key, it) }
       }
 
-      SessionFilter.Current -> {
-        entries.filter { it.key == currentSessionKey && !it.isSnoozed(nowMs) }
+      SessionFilter.Unread -> {
+        entries.filter { isSessionVisibleInNavigation(it, currentSessionKey, nowMs) && it.unread == true }
+      }
+
+      SessionFilter.Activity -> {
+        entries.filter {
+          isSessionVisibleInNavigation(it, currentSessionKey, nowMs) && (needsDecision(it) || isSessionRunActive(it.hasActiveRun, it.status))
+        }
       }
 
       SessionFilter.Snoozed -> {
         entries.filter { it.archived != true && it.isSnoozed(nowMs) }
-      }
-
-      SessionFilter.Automations -> {
-        entries.filter { it.archived != true && isAutomationSession(it) }
       }
 
       // Gate on the entry's own archived flag so a pre-toggle active list can
@@ -64,8 +51,10 @@ internal fun resolveSessionBrowserEntries(
         entries.filter { it.archived == true }
       }
     }
-  val byActivity = compareBy<ChatSessionEntry> { it.lastActivityAt ?: it.updatedAtMs ?: 0L }
-  return filtered.sortedForSessionSections(personalPins, if (recentFirst) byActivity.reversed() else byActivity)
+  return filtered
+    .sortedForSessionSections(personalPins, compareByDescending { it.activityAtMs ?: 0L })
+    .sortedByDescending { it.pinned == true }
+    .sortedByDescending(needsDecision)
 }
 
 private val cronSessionDisplayKey = Regex("^(?:cron:|agent::*[^:]+:+cron:+[^:])")
@@ -123,8 +112,14 @@ internal data class SessionDescendantState(
   val hasFailure: Boolean = false,
   val hasAttention: Boolean = false,
 ) {
-  val hasActionableState: Boolean
-    get() = containsCurrent || hasRunning || hasUnread || hasFailure || hasAttention
+  val signal: SessionSignal?
+    get() =
+      when {
+        hasAttention -> SessionSignal.Decision
+        hasRunning -> SessionSignal.Working
+        hasUnread -> SessionSignal.Unread
+        else -> null
+      }
 
   fun merge(other: SessionDescendantState): SessionDescendantState =
     SessionDescendantState(
@@ -134,40 +129,7 @@ internal data class SessionDescendantState(
       hasFailure = hasFailure || other.hasFailure,
       hasAttention = hasAttention || other.hasAttention,
     )
-
-  fun presentationLabel(): String? = presentationLabels().takeIf { it.isNotEmpty() }?.joinToString(" · ")
-
-  @Composable
-  fun presentationSignals(): List<SessionDescendantSignal> =
-    buildList {
-      if (hasAttention) {
-        add(SessionDescendantSignal(nativeString("Needs attention"), Icons.Default.ErrorOutline, ClawTheme.colors.warning))
-      }
-      if (hasFailure) add(SessionDescendantSignal(nativeString("Thread failed"), Icons.Default.Close, ClawTheme.colors.danger))
-      if (containsCurrent) {
-        add(SessionDescendantSignal(nativeString("Current thread"), Icons.Default.StarBorder, ClawTheme.colors.success))
-      }
-      if (hasRunning) add(SessionDescendantSignal(nativeString("Running"), Icons.Default.PlayArrow, ClawTheme.colors.success))
-      if (hasUnread) {
-        add(SessionDescendantSignal(nativeString("Unread"), Icons.Outlined.ChatBubbleOutline, ClawTheme.colors.primary))
-      }
-    }
-
-  private fun presentationLabels(): List<String> =
-    buildList {
-      if (hasAttention) add(nativeString("Needs attention"))
-      if (hasFailure) add(nativeString("Thread failed"))
-      if (containsCurrent) add(nativeString("Current thread"))
-      if (hasRunning) add(nativeString("Running"))
-      if (hasUnread) add(nativeString("Unread"))
-    }
 }
-
-internal data class SessionDescendantSignal(
-  val label: String,
-  val icon: ImageVector,
-  val color: Color,
-)
 
 internal fun nextSessionStatusExpiry(
   entries: List<ChatSessionEntry>,
@@ -245,6 +207,7 @@ internal fun buildSessionTreeSections(
   collapsedSessionKeys: Set<String> = emptySet(),
   currentSessionKey: String = "",
   nowMs: Long = System.currentTimeMillis(),
+  decisionKeys: Set<String> = emptySet(),
 ): List<SessionTreeSection> {
   if (entries.isEmpty()) return emptyList()
   val parentByKey = sessionParentLinks(entries)
@@ -295,7 +258,11 @@ internal fun buildSessionTreeSections(
     }
   }
 
-  return groupSessionEntries(roots, knownGroups = knownGroups).map { section ->
+  fun holdsDecision(session: ChatSessionEntry): Boolean = session.key in decisionKeys || childrenByParent[session.key].orEmpty().any(::holdsDecision)
+
+  val (decisions, others) = roots.partition(::holdsDecision)
+  val first = listOf(SessionSection(title = null, entries = decisions)).filter { decisions.isNotEmpty() }
+  return (first + groupSessionEntries(others, knownGroups = knownGroups)).map { section ->
     SessionTreeSection(
       title = section.title,
       entries = section.entries.flatMap { root -> flatten(root, depth = 0) },
