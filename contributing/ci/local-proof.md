@@ -302,14 +302,17 @@ stops the command.
 For zizmor, the command uses version 1.31.1 from PATH or a completed hook
 environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
 matching GNU or musl ABI, and Windows x86/x64, it can also download the pinned
-upstream wheel and run its native executable directly. The wheel is kept under
+upstream wheel and install its verified executable under
 `$XDG_CACHE_HOME/openclaw/check-workflows` (default
-`~/.cache/openclaw/check-workflows`) and checked against its published SHA-256
-on every use. Run the command once online to populate this cache.
+`~/.cache/openclaw/check-workflows`). Use an executable filesystem for this
+cache. The command checks the wheel at installation and the executable against
+its pinned SHA-256 on every use. Run the command once online to populate it.
 
 For an offline checkout, supply a matching actionlint executable or a primed Go
-hook and a matching zizmor executable, cached hook or cached wheel. Existing
-pre-commit caches, including `PRE_COMMIT_HOME`, can be reused in place. The
+hook and a matching zizmor executable, cached hook or upstream wheel placed
+in the cache directory. A completed pre-commit cache, including
+`PRE_COMMIT_HOME`, can be reused. On POSIX the cache must be owned by the
+current user or administrator, with write access restricted to its owner. The
 original priming commands still work:
 
 ```bash

@@ -242,6 +242,18 @@ describe("check-workflows", () => {
     expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBe(
       realpathSync(exe),
     );
+    expect(cachedHookExecutable(repo, revision, "zizmor", () => false, home)).toBeUndefined();
+    if (process.getuid) {
+      // A read-only indexed cache can be complete without an inspectable Git checkout.
+      vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+      try {
+        expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBe(
+          realpathSync(exe),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
     expect(cachedHookExecutable(repo, "wrong", "zizmor", () => true, home)).toBeUndefined();
     expect(
       cachedHookExecutable(repo + "-other", revision, "zizmor", () => true, home),
@@ -271,7 +283,11 @@ describe("check-workflows", () => {
     );
     vi.stubEnv("XDG_CACHE_HOME", home);
     try {
-      await expect(stageZizmor("win_amd64", home)).rejects.toThrow("SHA-256 mismatch");
+      await expect(stageZizmor("win_amd64")).rejects.toThrow("SHA-256 mismatch");
+      const installed = path.join(cache, "1.31.1", "win_amd64");
+      mkdirSync(installed, { recursive: true });
+      writeFileSync(path.join(installed, "zizmor.exe"), "altered published executable");
+      await expect(stageZizmor("win_amd64")).rejects.toThrow("SHA-256 or ownership mismatch");
     } finally {
       vi.unstubAllEnvs();
     }

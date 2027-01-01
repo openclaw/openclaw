@@ -22,8 +22,8 @@ function commandExists(command: string, args: readonly string[] = ["--version"])
   return !result.error && result.status === 0;
 }
 
-function hasPinnedActionlint(): boolean {
-  const result = spawnSync("actionlint", ["--version"], { encoding: "utf8" });
+function hasPinnedActionlint(command = "actionlint"): boolean {
+  const result = spawnSync(command, ["--version"], { encoding: "utf8" });
   if (result.error || result.status !== 0) {
     return false;
   }
@@ -249,7 +249,7 @@ function runActionlintHook(files: string[]) {
     ACTIONLINT_REPO,
     ACTIONLINT_REVISION,
     "actionlint",
-    commandExists,
+    hasPinnedActionlint,
   );
   if (cached) {
     hookExit(runChecked(cached, [...(hookArgs ?? []), ...selected]));
@@ -316,15 +316,7 @@ async function runZizmor(files: string[]) {
     runPreCommitHook("zizmor", files);
     return;
   }
-  const tempDir = mkdtempSync(join(tmpdir(), "openclaw-check-workflows-zizmor-"));
-  let lintFailure: ReturnType<typeof runChecked>;
-  try {
-    const binary = await stageZizmor(platform, tempDir);
-    lintFailure = runChecked(binary, args);
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
-  }
-  hookExit(lintFailure);
+  hookExit(runChecked(await stageZizmor(platform), args));
 }
 
 const workflows = readdirSync(WORKFLOW_DIR)

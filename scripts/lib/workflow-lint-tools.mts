@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,23 +14,53 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import JSZip from "jszip";
 
 // PyPI's published zizmor 1.31.1 wheels contain a native executable, including on Windows.
 export const ZIZMOR_VERSION = "1.31.1";
 const wheels = {
-  macosx_10_12_x86_64: "9696d3c10919a3a2eb086c102f1bc10717f53ef3700a0d6c55a709c274995476",
-  macosx_11_0_arm64: "4a70ee3c2721122aff04d5bbad5e448d15384f45de2ecb3c9493fe9dac2bc95f",
-  manylinux_2_24_aarch64: "d9b36840c560a8abe39d9ef3d077239aabf6d572c5c2b629c970592a617dbf6f",
-  manylinux_2_28_armv7l: "d8a5f86fbf93e65e9d42de9eb4c1855d195c5e9cdeef4f228093ad6711bd8ee4",
-  manylinux_2_28_x86_64: "58e878eb2dbd2c6183c105e1ac28c14f7dd1eca44a783f1fe2a69647d012c410",
-  musllinux_1_2_aarch64: "c5ccb17fd820bb1ddc63cc9a715e97c063025487e585f640389a86d9dfc97cda",
-  musllinux_1_2_armv7l: "385732e55ca152a013b0863213b67be32f94157775354b8ad23cc9c5d70cdc82",
-  musllinux_1_2_x86_64: "e7fdf82d31cc67eb1d5030bf2372b25ee2a1c3ad05017e18da70ed138c4accd6",
-  win32: "d1d2cdc23e7b11f2d6cbda0df3bee62ee7993a60647650f51c316ccd33365469",
-  win_amd64: "3b35b393e8d437e275c7e399047c9892ccc290f3fc5e6aeb9f65a5d3b2a470e0",
+  macosx_10_12_x86_64: {
+    wheel: "9696d3c10919a3a2eb086c102f1bc10717f53ef3700a0d6c55a709c274995476",
+    binary: "171595997a5d0542f787779cadc2ef7321f54fc50a2e3ed3261d07406cdf1525",
+  },
+  macosx_11_0_arm64: {
+    wheel: "4a70ee3c2721122aff04d5bbad5e448d15384f45de2ecb3c9493fe9dac2bc95f",
+    binary: "6308a392298bd5161bc78ec6a8e5d54d20fb84284bd845088fa52eaa341fbe83",
+  },
+  manylinux_2_24_aarch64: {
+    wheel: "d9b36840c560a8abe39d9ef3d077239aabf6d572c5c2b629c970592a617dbf6f",
+    binary: "3739db83f215bf243ebf162af1627188164582eb76bb8c46aaaab3558e967c65",
+  },
+  manylinux_2_28_armv7l: {
+    wheel: "d8a5f86fbf93e65e9d42de9eb4c1855d195c5e9cdeef4f228093ad6711bd8ee4",
+    binary: "1c7a7e3d81d663786d460c36b6fbd4f4da692719acbd86518757b60bfca330ba",
+  },
+  manylinux_2_28_x86_64: {
+    wheel: "58e878eb2dbd2c6183c105e1ac28c14f7dd1eca44a783f1fe2a69647d012c410",
+    binary: "5c7ded5347e2f3c96046457668405dffbceda2ad065a26abd59717252c51686f",
+  },
+  musllinux_1_2_aarch64: {
+    wheel: "c5ccb17fd820bb1ddc63cc9a715e97c063025487e585f640389a86d9dfc97cda",
+    binary: "8bad31a558322de5de0a3ba78d6443fe60c8f680ced2c19c479e213f6971a0b6",
+  },
+  musllinux_1_2_armv7l: {
+    wheel: "385732e55ca152a013b0863213b67be32f94157775354b8ad23cc9c5d70cdc82",
+    binary: "2686639dfb6420213ed18602dcaf96facc69a4cf34fa72f0441ba7aea50fb3b4",
+  },
+  musllinux_1_2_x86_64: {
+    wheel: "e7fdf82d31cc67eb1d5030bf2372b25ee2a1c3ad05017e18da70ed138c4accd6",
+    binary: "1531663bb46f0e48370ce46277df632d49d79b29c795e7aae820c90e5e633aaf",
+  },
+  win32: {
+    wheel: "d1d2cdc23e7b11f2d6cbda0df3bee62ee7993a60647650f51c316ccd33365469",
+    binary: "053d4a86a733c088c24c2367ad2c5beeef31201feefd20ed87876b3f61cb467b",
+  },
+  win_amd64: {
+    wheel: "3b35b393e8d437e275c7e399047c9892ccc290f3fc5e6aeb9f65a5d3b2a470e0",
+    binary: "1c7de768b09fe70d7099049f37ed6eaae1416499d1987ff8292209ae17e466a3",
+  },
 } as const;
 
 type WheelPlatform = keyof typeof wheels;
@@ -76,6 +107,59 @@ function cacheHome() {
   return process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
 }
 
+function sha256(bytes: Buffer) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+// Shared hook state can be provisioned by the administrator. On POSIX, check
+// each component before trusting its index, installation marker or program.
+function trustedCachePath(file: string, root: string) {
+  const uid = process.getuid?.();
+  for (let current = file; ; current = dirname(current)) {
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink()) return false;
+    if (uid !== undefined && ((stat.uid !== uid && stat.uid !== 0) || (stat.mode & 0o022) !== 0)) {
+      return false;
+    }
+    if (current === root) return true;
+    if (dirname(current) === current) return false;
+  }
+}
+
+function installExecutable(file: string, bytes: Buffer, digest: string) {
+  if (sha256(bytes) !== digest) throw new Error(`SHA-256 mismatch for ${basename(file)}`);
+  const dir = dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const root = realpathSync(cacheHome());
+  const installed = join(realpathSync(dir), basename(file));
+  if (
+    !trustedCachePath(dirname(installed), root) ||
+    (process.getuid && statSync(dirname(installed)).uid !== process.getuid())
+  ) {
+    throw new Error("The workflow lint executable cache must be owned by the current user");
+  }
+  const matches = () =>
+    trustedCachePath(installed, root) && sha256(readFileSync(installed)) === digest;
+  if (existsSync(installed)) {
+    if (!matches()) throw new Error(`SHA-256 or ownership mismatch for ${basename(file)}`);
+    return installed;
+  }
+  const staging = mkdtempSync(join(dirname(installed), ".install-"));
+  try {
+    const staged = join(staging, basename(file));
+    writeFileSync(staged, bytes, { mode: 0o700 });
+    try {
+      renameSync(staged, installed);
+    } catch (error) {
+      // Windows may already be executing another installer's identical binary.
+      if (!matches()) throw error;
+    }
+    return installed;
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 export function cachedHookExecutable(
   repo: string,
   revision: string,
@@ -83,8 +167,10 @@ export function cachedHookExecutable(
   usable: (file: string) => boolean,
   home = process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"),
 ) {
-  const index = join(home, "db.db");
-  if (!existsSync(index)) {
+  if (!existsSync(home)) return;
+  const root = realpathSync(home);
+  const index = join(root, "db.db");
+  if (!trustedCachePath(index, root)) {
     return;
   }
   // pre-commit keys the checkout by URL, revision and dependencies. The unadorned URL
@@ -100,14 +186,16 @@ export function cachedHookExecutable(
   } finally {
     db.close();
   }
-  if (dirname(checkout) !== realpathSync(home)) {
+  if (dirname(checkout) !== root || !trustedCachePath(checkout, root)) {
     return;
   }
   const head = spawnSync("git", ["-C", checkout, "rev-parse", "--verify", "HEAD"], {
     encoding: "utf8",
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
   });
-  if (head.status !== 0 || head.stdout.trim() !== revision) {
+  // Windows delegates checkout ownership to Git. POSIX has already checked the
+  // cache owner and permissions, including for a read-only administrator install.
+  if (head.status === 0 ? head.stdout.trim() !== revision : !process.getuid) {
     return;
   }
   const envPrefix = tool === "actionlint" ? "golangenv-" : "py_env-";
@@ -121,24 +209,48 @@ export function cachedHookExecutable(
     // Only reuse completed hook installs; a failed/retried install can leave a partial env.
     const stateV1 = join(dir, ".install_state_v1");
     const installed =
-      existsSync(join(dir, ".install_state_v2")) ||
-      (existsSync(stateV1) &&
+      trustedCachePath(join(dir, ".install_state_v2"), root) ||
+      (trustedCachePath(stateV1, root) &&
         JSON.stringify(JSON.parse(readFileSync(stateV1, "utf8"))) ===
           '{"additional_dependencies":[]}');
     if (
       installed &&
       statSync(exe, { throwIfNoEntry: false })?.isFile() &&
-      realpathSync(exe) === exe &&
-      usable(exe)
+      trustedCachePath(exe, root)
     ) {
-      return exe;
+      let candidate = exe;
+      const uid = process.getuid?.();
+      if (uid !== undefined && (statSync(exe).uid !== uid || statSync(checkout).uid !== uid)) {
+        // Probe and run administrator-provisioned bytes only from our own executable cache.
+        const bytes = readFileSync(exe);
+        const digest = sha256(bytes);
+        candidate = installExecutable(
+          join(cacheHome(), "openclaw", "check-workflows", revision, digest, basename(exe)),
+          bytes,
+          digest,
+        );
+      }
+      if (usable(candidate)) return candidate;
     }
   }
 }
 
-export async function stageZizmor(platform: WheelPlatform, tempDir: string) {
+export async function stageZizmor(platform: WheelPlatform) {
   const filename = `zizmor-${ZIZMOR_VERSION}-py3-none-${platform}.whl`;
   const cache = join(cacheHome(), "openclaw", "check-workflows");
+  const name = platform.startsWith("win") ? "zizmor.exe" : "zizmor";
+  const exe = join(cache, ZIZMOR_VERSION, platform, name);
+  const digests = wheels[platform];
+  if (existsSync(exe)) {
+    if (
+      !trustedCachePath(join(realpathSync(dirname(exe)), name), realpathSync(cacheHome())) ||
+      (process.getuid && statSync(exe).uid !== process.getuid()) ||
+      sha256(readFileSync(exe)) !== digests.binary
+    ) {
+      throw new Error(`SHA-256 or ownership mismatch for ${name}`);
+    }
+    return exe;
+  }
   const cached = join(cache, filename);
   const cachedWheel = existsSync(cached);
   let bytes: Buffer;
@@ -152,26 +264,13 @@ export async function stageZizmor(platform: WheelPlatform, tempDir: string) {
     }
     bytes = Buffer.from(await response.arrayBuffer());
   }
-  if (createHash("sha256").update(bytes).digest("hex") !== wheels[platform]) {
+  if (sha256(bytes) !== digests.wheel) {
     throw new Error(`SHA-256 mismatch for ${filename}`);
   }
-  if (!cachedWheel) {
-    mkdirSync(cache, { recursive: true, mode: 0o700 });
-    const staging = mkdtempSync(join(cache, ".install-"));
-    try {
-      writeFileSync(join(staging, filename), bytes, { mode: 0o600 });
-      renameSync(join(staging, filename), cached);
-    } finally {
-      rmSync(staging, { recursive: true, force: true });
-    }
-  }
-  const name = process.platform === "win32" ? "zizmor.exe" : "zizmor";
   const archive = await JSZip.loadAsync(bytes);
   const entry = archive.file(`zizmor-${ZIZMOR_VERSION}.data/scripts/${name}`);
   if (!entry) {
     throw new Error(`Missing native executable in ${filename}`);
   }
-  const exe = join(tempDir, name);
-  writeFileSync(exe, await entry.async("nodebuffer"), { mode: 0o700 });
-  return exe;
+  return installExecutable(exe, await entry.async("nodebuffer"), digests.binary);
 }
