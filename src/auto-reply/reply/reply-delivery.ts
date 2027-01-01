@@ -224,6 +224,12 @@ export function createBlockReplyDeliveryHandler(params: {
       mediaNormalizedPayload.text = undefined;
     }
     const intentId = options?.deliveryIntentId;
+    if (
+      intentId !== undefined &&
+      !hasOutboundReplyContent(mediaNormalizedPayload, { trimText: true })
+    ) {
+      return undefined;
+    }
     const blockPayload = copyReplyPayloadMetadata(
       payload,
       intentId !== undefined && quotedPayloads.has(intentId)

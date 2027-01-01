@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import * as ttsProviderRegistry from "../../tts/provider-registry.js";
 import { setSpeechRuntimeAvailabilityGuard } from "../../tts/runtime-availability.js";
@@ -419,4 +420,57 @@ it.each([
     { text: "Visible.", voice: false, quote: undefined },
     { text: undefined, voice: true, quote: "message-7" },
   ]);
+});
+
+function savedUpdate(text: string) {
+  const message: {
+    role: string;
+    content: { type: string; text: string }[];
+    openclawDelivery?: Parameters<typeof buildSavedAssistantReply>[1];
+  } = { role: "assistant", content: [{ type: "text", text }] };
+  applyAssistantDeliveryDirectives(message);
+  return buildSavedAssistantReply(message.content[0]?.text ?? "", message.openclawDelivery);
+}
+
+it.each(
+  (["first", "batched"] as const).flatMap((mode) =>
+    [
+      "[[reply_to:message-7]]",
+      "[[reply_to:message-7]][[audio_as_voice]]",
+      "[[audio_as_voice]]",
+      "[[reply_to:message-7]][[tts:text]][[/tts:text]]",
+      "[[reply_to:message-7]][[tts:text]]  [[/tts:text]]",
+      "[[reply_to:message-7]][[audio_as_voice]][[tts:text]] [[/tts:text]]",
+      "[[reply_to:message-7]][[tts:voice=nova]]",
+      "[[reply_to:message-7]][[audio_as_voice]][[tts:voice=nova]]",
+    ].map((text) => ({ mode, text })),
+  ),
+)(
+  "settles an update of directives alone without using the quote ($mode, $text)",
+  async (scenario) => {
+    const sent = await runQuotedUpdates({
+      mode: scenario.mode,
+      run: async (send) => {
+        await send(savedUpdate(scenario.text), "directives");
+        await send(savedUpdate("[[reply_to:message-8]]Visible."), "visible");
+      },
+    });
+    expect(sent).toEqual([{ text: "Visible.", voice: false, quote: "message-8" }]);
+  },
+);
+
+it.each([
+  { name: "channel data", content: { channelData: { telegram: { effect: "confetti" } } } },
+  { name: "media", content: { mediaUrl: audioPath } },
+  { name: "text", content: { text: "Words." } },
+])("sends a voice-flagged update that has $name", async ({ content }) => {
+  const sent = await runQuotedUpdates({
+    mode: "first",
+    run: async (send) => {
+      const reply = { audioAsVoice: true, replyToId: "message-7", replyToTag: true, ...content };
+      await send(reply, "content");
+      await send(savedUpdate("[[reply_to:message-8]]Visible."), "visible");
+    },
+  });
+  expect(sent.map(({ quote }) => quote)).toEqual(["message-7", undefined]);
 });
