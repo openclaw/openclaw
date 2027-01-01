@@ -104,7 +104,7 @@ export function reportConfigReloadFailure(params: {
     return retry;
   }
   const held = automatic && deferred instanceof PluginAdmittedWorkTimeoutError;
-  for (const instance of held ? deferred.instances : []) {
+  for (const instance of held ? deferred.blockingInstances : []) {
     const holds = (pluginRetryTimeouts.get(instance) ?? 0) + 1;
     pluginRetryTimeouts.set(instance, holds);
     if (holds === MAX_HELD_RETRIES) {

@@ -58,13 +58,9 @@ export function captureTurnHandoverRequest(
       return;
     }
     const yieldNow = canYield && reserved.every(canYield);
-    if (
+    const nextStepOnly =
       !yieldNow &&
-      reserved.some((instance) => readPluginReplacementOperation(instance)?.waitForUsedTurns)
-    ) {
-      log.info(`plugin ${plugins} reload waiting for the turn using it to finish`);
-      return;
-    }
+      reserved.some((instance) => readPluginReplacementOperation(instance)?.waitForUsedTurns);
     const requested = refresh.request(
       "reload",
       yieldNow
@@ -74,6 +70,7 @@ export function captureTurnHandoverRequest(
                 instance.replacementPending || instance.disposing || instance.owner?.revoked,
             )
         : handoverReady,
+      nextStepOnly,
     );
     if (requested && yieldNow) {
       pendingYields.forEach((yieldHold) => yieldHold());

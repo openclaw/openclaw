@@ -8,10 +8,12 @@ import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.j
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { withPluginRetentionOwner } from "../plugins/plugin-retention-diagnostics.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import { reportConfigReloadFailure } from "./config-reload-candidates.js";
 import {
   createPluginReloadCleanup,
   PluginAdmittedWorkDeferredError,
@@ -45,7 +47,9 @@ it.each([
     const registry = createEmptyPluginRegistry();
     const pluginRecord = createPluginRecord({ id: "fixture", status: "loaded" });
     pluginRecord.turnHandover = true;
-    registry.plugins.push(pluginRecord);
+    const idle = createPluginRecord({ id: "idle", status: "loaded", turnHandover: true });
+    registry.plugins.push(pluginRecord, idle);
+    const idleInstance = new PluginInstance(idle.id, { record: idle, registry });
     const instance = new PluginInstance(pluginRecord.id, { record: pluginRecord, registry });
     const acquisitionOwner = {
       sessionKey: "private-session",
@@ -65,7 +69,7 @@ it.each([
     const signal = new AbortController().signal;
     const cleanup = createPluginReloadCleanup({
       previousRegistry: registry,
-      changedPluginIds: new Set([pluginRecord.id]),
+      changedPluginIds: new Set([pluginRecord.id, idle.id]),
       port: 0,
       pluginWorkspaceDir: undefined,
       getCron: () => {
@@ -77,14 +81,14 @@ it.each([
       recordWarning: vi.fn(),
       retainRetirement: vi.fn(),
     });
-    const ids = new Set([pluginRecord.id]);
+    const ids = new Set([pluginRecord.id, idle.id]);
     if (retries) {
       pluginRetryTimeouts.set(instance, retries);
     }
     const releaseReservation = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
     expect(instance.replacementPending).toBe(true);
     const status = vi.fn();
-    const observation = cleanup.drainRetainedWork(new Set([pluginRecord.id]), signal, status, {
+    const observation = cleanup.drainRetainedWork(ids, signal, status, {
       includeConsumers: true,
       includeCalls: true,
     });
@@ -98,10 +102,30 @@ it.each([
       await vi.advanceTimersByTimeAsync(budget);
       expect(await observed).toBeInstanceOf(PluginAdmittedWorkDeferredError);
       expect(await observed).toMatchObject({
-        message: expect.stringContaining(
-          `plugin fixture admitted work did not settle within ${budget / 1_000}s`,
-        ),
+        message: expect.stringContaining(`admitted work did not settle within ${budget / 1_000}s`),
       });
+      expect(await observed).toMatchObject({ blockingInstances: [instance] });
+      reportConfigReloadFailure({
+        error: new PluginRuntimeApplicationError(
+          "timeout",
+          {
+            operationId: "test",
+            generation: 1,
+            pluginIds: [...ids],
+            phase: "drain",
+            committed: false,
+          },
+          { cause: await observed, retryAfterDrain: true },
+        ),
+        candidate: null,
+        retry: undefined,
+        signal: AbortSignal.abort(),
+        automatic: true,
+        onIdle: vi.fn(),
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      });
+      expect(pluginRetryTimeouts.get(instance)).toBe(retries + 1);
+      expect(pluginRetryTimeouts.has(idleInstance)).toBe(false);
       expect(instance.retainedWorkCount).toBe(1);
       expect(instance.acceptingCalls).toBe(true);
       expect(instance.retentionSnapshot().references[0]!.referenceId).toBe(referenceId);

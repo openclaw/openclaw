@@ -61,6 +61,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   readonly pinnedWorkCount: number;
   readonly admittedWorkCount: number;
   waitForAdmittedWork(signal: AbortSignal): Promise<void>;
+  hasRetainedWork(options?: { includeConsumers?: boolean; includeCalls?: boolean }): boolean;
   waitForRetainedWork(
     signal: AbortSignal,
     options?: { includeConsumers?: boolean; includeCalls?: boolean },

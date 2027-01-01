@@ -138,11 +138,22 @@ export function installAttemptPermissionPrompt(input: {
     };
   });
   const previousPrepareNextTurn = activeSession.agent.prepareNextTurn;
-  const prepareNextTurn: typeof activeSession.agent.prepareNextTurn = async (signal) => {
-    if (attempt.pluginRuntimeRefreshPending?.()) {
+  const previousWithContext = activeSession.agent.prepareNextTurnWithContext;
+  const prepareNextTurn = async (
+    signal?: AbortSignal,
+    turn?: Parameters<NonNullable<typeof activeSession.agent.prepareNextTurnWithContext>>[0],
+  ): Promise<Awaited<ReturnType<NonNullable<typeof activeSession.agent.prepareNextTurn>>>> => {
+    const needsNextStep =
+      !turn ||
+      turn.toolResults.length > 0 ||
+      turn.message.content.some((part) => part.type === "toolCall");
+    if (attempt.pluginRuntimeRefreshPending?.(needsNextStep)) {
       return { stop: true };
     }
-    const snapshot = await previousPrepareNextTurn?.call(activeSession.agent, signal);
+    const snapshot =
+      previousWithContext && turn
+        ? await previousWithContext.call(activeSession.agent, turn, signal)
+        : await previousPrepareNextTurn?.call(activeSession.agent, signal);
     if (prepareSystemPromptUpdate) {
       return {
         ...snapshot,
@@ -174,10 +185,16 @@ export function installAttemptPermissionPrompt(input: {
         }
       : snapshot;
   };
+  const prepareWithContext: typeof activeSession.agent.prepareNextTurnWithContext = (
+    turn,
+    signal,
+  ) => prepareNextTurn(signal, turn);
   activeSession.agent.prepareNextTurn = prepareNextTurn;
+  activeSession.agent.prepareNextTurnWithContext = prepareWithContext;
   attempt.registerPluginRuntimeRefreshConsumer?.(
     () =>
       activeSession.agent.prepareNextTurn === prepareNextTurn &&
+      activeSession.agent.prepareNextTurnWithContext === prepareWithContext &&
       activeSession.agent.state.isStreaming &&
       !input.runAbortSignal.aborted,
   );

@@ -69,6 +69,7 @@ export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredEr
     instances: readonly PluginInstanceHandle[],
     cause: PluginHostCleanupTimeoutError,
     timeoutMs: number,
+    readonly blockingInstances: readonly PluginInstanceHandle[] = instances,
   ) {
     const ids = [...pluginIds].join(", ");
     super(
@@ -418,6 +419,9 @@ export function createPluginReloadCleanup({
           observedInstances,
           error,
           admittedWorkTimeoutMs,
+          observedInstances.filter((instance) =>
+            instance.hasRetainedWork({ includeConsumers, includeCalls }),
+          ),
         );
       }
       throw error;

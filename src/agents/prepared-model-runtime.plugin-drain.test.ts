@@ -276,7 +276,8 @@ it("keeps an admitted tool callable until its turn reaches the handover step", a
       expect(retryReady).toBe(false);
       const releaseRetry = instance.reserveReplacement(longRetry);
       await nextTurn();
-      expect(control.stopAtStep()).toBe(false);
+      expect(control.stopAtStep(false)).toBe(false);
+      expect(control.stopAtStep(true)).toBe(true);
       releaseRetry();
       const cancel = instance.reserveReplacement();
       try {

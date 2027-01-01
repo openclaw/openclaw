@@ -340,16 +340,21 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
+  hasRetainedWork({ includeConsumers = true, includeCalls = false } = {}): boolean {
+    return (
+      (includeCalls && this.ordinaryCallCount > 0) ||
+      (includeConsumers ? this.retainedWorkCount : this.retainedWork.size) > 0
+    );
+  }
+
   waitForRetainedWork(
     signal: AbortSignal,
-    { includeConsumers = true, includeCalls = false } = {},
+    options: { includeConsumers?: boolean; includeCalls?: boolean } = {},
   ): Promise<void> {
     return waitForPluginInstanceSettlement(
       this.pluginId,
       this.waiters,
-      () =>
-        (!includeCalls || this.ordinaryCallCount === 0) &&
-        (includeConsumers ? this.retainedWorkCount : this.retainedWork.size) === 0,
+      () => !this.hasRetainedWork(options),
       signal,
     );
   }
