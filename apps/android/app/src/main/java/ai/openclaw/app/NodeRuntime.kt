@@ -7048,7 +7048,7 @@ class NodeRuntime internal constructor(
       val config = root?.get("config").asObjectOrNull()
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
-        prefs.setGatewayAccentArgb(resolveGatewayAccentArgb(config))
+        prefs.setGatewayAccentArgb(gatewayScope.stableId, resolveGatewayAccentArgb(config))
         _gatewaySourcePreviewConfig.value =
           connectedEndpoint?.let { endpoint ->
             resolveGatewaySourcePreviewConfig(config, gatewayControlPageBaseUrl(endpoint), gatewayScope.generation)
