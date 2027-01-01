@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
   getSubagentRunsForRequesterSession,
@@ -297,16 +298,25 @@ export function resolveStartupRestartMarker(
                 sourceRunId: orphanedRun,
                 ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
                 ...(crashed?.sourcePolicy !== undefined && { sourcePolicy: crashed.sourcePolicy }),
-                ...(retained?.toolsAllow && {
-                  sourcePolicy: { toolsAllow: retained.toolsAllow },
-                }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},
         )
       : undefined);
   if (marker) {
-    return { orphanedRun, marker, reason: undefined };
+    const limit = restartResumeMarkerMatchesRun(marker, retained?.runId)
+      ? retained?.toolsAllow
+      : undefined;
+    return {
+      orphanedRun,
+      marker: limit
+        ? {
+            ...marker,
+            sourcePolicy: { ...asOptionalRecord(marker.sourcePolicy), toolsAllow: limit },
+          }
+        : marker,
+      reason: undefined,
+    };
   }
   if (orphanedRun) {
     return { orphanedRun, marker, reason: "orphaned-run-interrupted" };

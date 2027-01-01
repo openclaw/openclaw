@@ -34,8 +34,46 @@ it.skipIf(process.platform === "win32").for([
   { reader: "alice", rule: "only alice may", ran: true },
   { reader: "alice", rule: "a plugin started it without tools", ran: false, plugin: true },
   { reader: "alice", rule: "a plugin started it", ran: true, plugin: true },
-  { reader: "alice", rule: "a waiting plugin run", ran: false, plugin: true, waits: true },
-  { reader: "alice", rule: "a killed plugin helper", ran: false, plugin: true, killed: true },
+  { reader: "alice", rule: "a waiting plugin run", ran: true, plugin: true, waits: true },
+  {
+    reader: "alice",
+    rule: "a waiting plugin run without tools",
+    ran: false,
+    plugin: true,
+    waits: true,
+  },
+  {
+    reader: "alice",
+    rule: "a queued plugin helper",
+    ran: true,
+    plugin: true,
+    waits: true,
+    helps: true,
+  },
+  {
+    reader: "alice",
+    rule: "a queued plugin helper without tools",
+    ran: false,
+    plugin: true,
+    waits: true,
+    helps: true,
+  },
+  {
+    reader: "alice",
+    rule: "a killed plugin helper",
+    ran: true,
+    plugin: true,
+    killed: true,
+    helps: true,
+  },
+  {
+    reader: "alice",
+    rule: "a killed plugin helper without tools",
+    ran: false,
+    plugin: true,
+    killed: true,
+    helps: true,
+  },
 ] as const)(
   "keeps $reader's tools when a stopped turn continues ($rule)",
   { timeout: 180_000 },
@@ -43,7 +81,8 @@ it.skipIf(process.platform === "win32").for([
     const plugin = "plugin" in row;
     const waits = "waits" in row;
     const killed = "killed" in row;
-    const sessionKey = `agent:main:${killed ? "subagent" : "dashboard"}:reader-tools`;
+    const helps = "helps" in row;
+    const sessionKey = `agent:main:${helps ? "subagent" : "dashboard"}:reader-tools`;
     const held = createDeferred();
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
@@ -211,8 +250,20 @@ it.skipIf(process.platform === "win32").for([
         );
         await instance.stopGateway();
         const config = asRecord(JSON.parse(await readFile(instance.configPath, "utf8")));
+        const agents = asRecord(config.agents);
         await instance.state.writeConfig({
           ...config,
+          ...(waits &&
+            helps && {
+              agents: {
+                ...agents,
+                defaults: {
+                  ...asRecord(agents.defaults),
+                  maxConcurrent: 1,
+                  subagents: { ...asRecord(asRecord(agents.defaults).subagents), maxConcurrent: 1 },
+                },
+              },
+            }),
           ...(plugin && {
             plugins: {
               enabled: true,
@@ -231,18 +282,18 @@ it.skipIf(process.platform === "win32").for([
           },
         });
         await instance.startGateway();
-        if (!killed) {
+        if (!helps) {
           await connected(people.alice, (call) =>
             call("sessions.create", { key: sessionKey, agentId: "main", visibility: "shared" }),
           );
         }
         if (waits) {
           await connected(people.bob, (call) =>
-            call("chat.send", {
-              sessionKey,
+            call(helps ? "reader-probe.run" : "chat.send", {
+              sessionKey: helps ? "agent:main:subagent:reader-busy" : sessionKey,
               message: "KEEP_BUSY",
               idempotencyKey: randomUUID(),
-              deliver: false,
+              ...(!helps && { deliver: false }),
             }),
           );
           await within(held.promise);
@@ -274,6 +325,7 @@ it.skipIf(process.platform === "win32").for([
         expect(child.kill(killed ? "SIGKILL" : "SIGTERM")).toBe(true);
         await closed;
         await instance.stopGateway();
+        expect(beforeStop.callId === "").toBe(waits);
         probe = afterStart;
         await instance.startGateway();
         const after = await within(afterStart.output.promise);
