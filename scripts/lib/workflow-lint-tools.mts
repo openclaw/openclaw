@@ -411,19 +411,17 @@ export function pinnedActionlintBuild(version: string, revision: string, checkou
   if (checkout === undefined) {
     return false;
   }
-  // A restored hook can have new timestamps. Git 2.53 diff refreshes its
-  // index even with optional locks disabled. Status respects that setting.
-  const result = hookGit(checkout, [
+  const trackedStatus = hookGit(checkout, [
     "status",
     "--porcelain=v2",
     "--branch",
     "--no-ahead-behind",
     "--untracked-files=no",
   ]);
-  if (result.status !== 0) {
+  if (trackedStatus.status !== 0) {
     return false;
   }
-  const entries = result.stdout.trimEnd().split(/\r?\n/u);
+  const entries = trackedStatus.stdout.trimEnd().split(/\r?\n/u);
   return (
     entries.includes(`# branch.oid ${revision}`) && entries.every((line) => line.startsWith("# "))
   );

@@ -95,14 +95,12 @@ function hookPattern(source: string) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
       const next = pattern[++i]!;
-      // Pre-commit matches Unicode words and decimal digits. JavaScript's
-      // \w and \d omit non-ASCII names even in Unicode mode.
       if (next === "w" || next === "W") {
         if (inClass && next === "W") {
           throw new Error("Use a negated word class instead of nested \\W");
         }
-        const word = "\\p{L}\\p{N}_";
-        compact += inClass ? word : `[${next === "W" ? "^" : ""}${word}]`;
+        const unicodeWord = "\\p{L}\\p{N}_";
+        compact += inClass ? unicodeWord : `[${next === "W" ? "^" : ""}${unicodeWord}]`;
       } else if (next === "d" || next === "D") {
         compact += next === "d" ? "\\p{Nd}" : "\\P{Nd}";
       } else {
