@@ -261,12 +261,12 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     const finalizedToolArgs =
       tool.finalizeBeforeToolCallParams?.(hookResult.params, preparedToolArgs) ?? hookResult.params;
     executedToolArgs = finalizedToolArgs as Record<string, unknown>;
-    try {
-      params.onToolCallPrepared?.({ toolName, args: executedToolArgs });
-    } catch {}
     if (params.validateFinalArgs) {
       await params.validateFinalArgs(executedToolArgs);
     }
+    try {
+      params.onToolCallPrepared?.({ toolName, args: executedToolArgs });
+    } catch {}
     if (params.authorizeToolCall && !params.authorizeToolCall()) {
       reportToolCallResult(
         { outcome: "blocked", deniedReason: "client-grant-revoked" },

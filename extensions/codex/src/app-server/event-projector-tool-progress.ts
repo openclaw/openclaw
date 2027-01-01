@@ -323,7 +323,7 @@ export class CodexToolProgressProjection {
       ...(isFailure ? { failure } : {}),
       nativeMutation: {
         mutatingAction,
-        replaySafe: !mutatingAction,
+        replaySafe: !isSideEffectingNativeToolItem(params.item),
       },
     });
     if (terminalResolution) {

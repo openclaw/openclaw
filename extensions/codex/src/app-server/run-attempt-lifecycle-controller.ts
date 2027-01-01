@@ -13,7 +13,7 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { readCodexNotificationItem, readRawResponseToolCallId } from "./attempt-notifications.js";
-import { isSideEffectingNativeToolItem, itemName } from "./event-projector-items.js";
+import { isMutatingNativeToolItem, itemName } from "./event-projector-items.js";
 import {
   recordNativeWaitResults,
   type CodexNativeSubagentDeliveryReceipts,
@@ -725,21 +725,17 @@ export function createCodexAttemptLifecycleController(
       emitExecutionPhaseOnce("assistant_output_started", { phase: "assistant_output_started" });
       return;
     }
-    const started = notification.method === "item/started";
-    if (!started && notification.method !== "item/completed") {
+    if (notification.method !== "item/started") {
       return;
     }
     const item = readCodexNotificationItem(notification.params);
-    const tool = item ? itemName(item) : undefined;
-    if (started && item && tool) {
+    const tool = item && (itemName(item) ?? (isMutatingNativeToolItem(item) && item.type));
+    if (item && tool) {
       emitExecutionPhaseOnce(`tool:${item.id}`, {
         phase: "tool_execution_started",
         tool,
         itemId: item.id,
       });
-    }
-    if (item && item.type !== "dynamicToolCall") {
-      params.onToolEffect?.(item.id, isSideEffectingNativeToolItem(item));
     }
   };
   const emitFastModeAutoProgress = async (payload: {

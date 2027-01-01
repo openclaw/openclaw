@@ -9,6 +9,7 @@ import "./run.cross-provider-fallback-error-context.test-support.js";
 import "./run.empty-error-retry.test-support.js";
 import "./run.fast-mode-auto.test-support.js";
 import "./run.harness-prompt-error.test-support.js";
+import "./run.tool-effects.test-support.js";
 import "./run.prompt-timeout-fallback.test-support.js";
 import "./run.projection-retry.test-support.js";
 import "./run.recovery-cancellation.test-support.js";

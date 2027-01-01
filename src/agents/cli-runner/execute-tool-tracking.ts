@@ -102,7 +102,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   };
   const mayHaveEffect = ({ toolName, args }: McpLoopbackToolCallStart) =>
     !isReplaySafeToolCall(normalizeCliToolName(stripOpenClawMcpToolPrefix(toolName)), args);
-  const unsettledEffects = new Set<Record<string, unknown>>();
+  const possibleEffects = new Set<Record<string, unknown>>();
   let inFlightUnclassifiedMcpRequests = 0;
   let inFlightMessagingToolCalls = 0;
   const inFlightPreparedMessagingCalls = new Set<McpLoopbackToolCallStart>();
@@ -363,7 +363,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       },
       onToolCallUpdate: ({ previous, current }) => {
         if (!isToolCallDispatcherName(current.toolName) && mayHaveEffect(current)) {
-          unsettledEffects.add(current.args);
+          possibleEffects.add(current.args);
         }
         const candidates = cliLoopbackCalls.filter((candidate) =>
           matchesCliLoopbackCall(previous.toolName, previous.args, candidate.current),
@@ -399,8 +399,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         inFlightPreparedMessagingCalls.delete(call);
       },
       onToolCallResult: (call) => {
-        if (unsettledEffects.delete(call.args) && call.outcome !== "blocked") {
-          context.params.onPotentialSideEffects?.();
+        if (call.outcome === "blocked" || readToolEffectReceipt(call.result)) {
+          possibleEffects.delete(call.args);
         }
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
@@ -659,7 +659,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     try {
       finalizeParsedTools();
     } finally {
-      if (unsettledEffects.size > 0) {
+      if (possibleEffects.size > 0) {
         context.params.onPotentialSideEffects?.();
       }
       if (gatewayCaptureKey) {

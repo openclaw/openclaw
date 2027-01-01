@@ -201,8 +201,6 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   inputAttachmentMedia?: RunEmbeddedAgentParams["media"];
   trajectoryRecorder?: EmbeddedRunAttemptTrajectoryRecorder | null;
   onToolOutcome?: ToolOutcomeObserver;
-  /** Reports whether a tool call may have changed something, decided where its real arguments are known. */
-  onToolEffect?: (toolCallId: string, possible: boolean) => void;
   isTurnTainted?: () => boolean;
   onAttemptTimeoutArmed?: () => void;
   onAttemptDeadlineChanged?: (deadline: CommandQueueTaskDeadline) => void;

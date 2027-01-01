@@ -26,11 +26,7 @@ import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
 import { log } from "./logger.js";
 import type { EmbeddedPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
-import {
-  createEmbeddedRunReplayState,
-  observeReplayMetadata,
-  replayMetadataFromState,
-} from "./replay-state.js";
+import { createEmbeddedRunReplayState, replayMetadataFromState } from "./replay-state.js";
 import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
@@ -334,19 +330,10 @@ export async function runPreparedEmbeddedLoop(
         maxRunLoopIterations: runRetryBudget.maxAttempts,
       });
       const accounting = contextRecoveryState.beginAttempt(abortSignal);
-      const possibleEffects = new Set<string>();
-      const onToolEffect = (toolCallId: string, possible: boolean) =>
-        void possibleEffects[possible ? "add" : "delete"](toolCallId);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
         runParams: refresh.withDeliveryCallbacks({
           ...params,
-          onExecutionPhase: (info) => {
-            if (info.phase === "tool_execution_started") {
-              onToolEffect(info.toolCallId ?? info.itemId ?? "unidentified", true);
-            }
-            params.onExecutionPhase?.(info);
-          },
           onCompactionRequestBudget: accounting.onCompactionRequestBudget,
           onContextAccountingEvent: accounting.onContextAccountingEvent,
         }),
@@ -385,7 +372,6 @@ export async function runPreparedEmbeddedLoop(
               bootstrapPromptWarningSignaturesSeen,
               resolveRuntimeFallbackReason,
               observeToolOutcome,
-              onToolEffect,
               isTurnTainted: turnTaintState.isTainted,
               allocateToolOutcomeOrdinal: terminalToolPresentation.allocateOrdinal,
             },
@@ -432,9 +418,6 @@ export async function runPreparedEmbeddedLoop(
         );
       } catch (error) {
         accounting.close();
-        if (possibleEffects.size > 0) {
-          params.onPotentialSideEffects?.();
-        }
         providerReview.failure(error);
         const canReprepareHandoff =
           dispatchHandoff !== undefined &&
@@ -495,13 +478,6 @@ export async function runPreparedEmbeddedLoop(
         // so recording it as off would prevent an actual off retry.
         if (runtime.thinking.kind === "resolved") {
           runtime.attemptedThinking.add(dispatch.providerThinkingLevel ?? runtime.thinking.level);
-        }
-        if (
-          dispatchedAttempt.rawAttempt.runtimeContinuationStarted ||
-          observeReplayMetadata(accumulatedReplayState, dispatchedAttempt.rawAttempt.replayMetadata)
-            .hadPotentialSideEffects
-        ) {
-          params.onPotentialSideEffects?.();
         }
         const refusal = await providerReview.settle(dispatchedAttempt.rawAttempt);
         failoverRetryController.observeAttempt(dispatchedAttempt.rawAttempt);

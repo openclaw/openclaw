@@ -7,6 +7,7 @@ import {
   peekPreExecutionBlockedToolCall,
 } from "./agent-tools.before-tool-call.state.js";
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
+import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
@@ -58,9 +59,35 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
+export function trackToolEffects(runId: string) {
+  const openCalls = new Map<string, EmbeddedAgentExecutionPhaseInfo>();
+  let changed = false;
+  return {
+    start(info: EmbeddedAgentExecutionPhaseInfo) {
+      if (info.phase === "tool_execution_started") {
+        openCalls.set(info.toolCallId ?? info.itemId ?? "unidentified", info);
+      }
+    },
+    finish: (toolCallId: string, sideEffectEvidence?: boolean) => {
+      openCalls.delete(toolCallId);
+      changed ||= sideEffectEvidence === true;
+    },
+    mayHaveChanged: () =>
+      changed ||
+      [...openCalls].some(([id, { tool = "", toolCallId }]) => {
+        if (isToolCallDispatcherName(tool) || peekPreExecutionBlockedToolCall(id, runId)) {
+          return false;
+        }
+        const args = peekAdjustedParamsForToolCall(id, runId) ?? (toolCallId ? undefined : {});
+        return args === undefined || !isReplaySafeToolCall(tool, args);
+      }),
+  };
+}
+
 export function createToolTerminalObserver(
   runId: string,
   cronWork?: RunModelWorkState,
+  onFinished?: (toolCallId: string, sideEffectEvidence: boolean) => void,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
@@ -196,6 +223,7 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
+    onFinished?.(observation.toolCallId ?? "", executionStarted && !replaySafe);
     const unresolved =
       unresolvedPublications.values().next().value ?? lastToolError ?? pendingCatalogMiss;
     return {

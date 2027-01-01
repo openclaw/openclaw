@@ -1,15 +1,24 @@
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { executeMcpLoopbackToolCall } from "../../gateway/mcp-http.handlers.js";
 import {
   markMcpLoopbackToolCallFinished,
   markMcpLoopbackToolCallStarted,
-  type McpLoopbackToolCallOutcome,
   recordMcpLoopbackToolCallResult,
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
+import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
+import { markToolExecutionRefused } from "../tool-effect-receipt.js";
+import type { AnyAgentTool } from "../tools/common.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
@@ -442,6 +451,8 @@ describe("CLI user message excerpt capture", () => {
 });
 
 describe("possible side effects", () => {
+  afterEach(resetGlobalHookRunner);
+
   function createEffectTracking(capture: boolean) {
     const context = buildPreparedCliRunContext();
     const report = vi.fn();
@@ -468,37 +479,126 @@ describe("possible side effects", () => {
     },
   );
 
+  type GatewayCall = Parameters<typeof executeMcpLoopbackToolCall>[0];
+  const send = { action: "send" };
+  const expired = new AbortController();
+  expired.abort(new Error("stopped"));
+  const fails = async () => {
+    throw new Error("tool failed");
+  };
   it.each<{
-    toolName: string;
+    state: string;
     args: Record<string, unknown>;
-    result?: McpLoopbackToolCallOutcome;
+    execute?: AnyAgentTool["execute"];
+    call?: Partial<GatewayCall>;
+    signal?: AbortSignal;
+    toolName?: string;
+    open?: true;
+    refusedByHook?: true;
     reports: number;
   }>([
-    { toolName: "message", args: { action: "send" }, result: { outcome: "completed" }, reports: 1 },
-    { toolName: "message", args: { action: "read" }, result: { outcome: "completed" }, reports: 0 },
+    { state: "a finished read", args: { action: "read" }, reports: 0 },
+    { state: "a finished send", args: send, reports: 1 },
+    { state: "a failed read", args: { action: "read" }, execute: fails, reports: 0 },
+    { state: "a failed send", args: send, execute: fails, reports: 1 },
+    { state: "an open read", args: { action: "read" }, open: true, reports: 0 },
+    { state: "an open send", args: send, open: true, reports: 1 },
+    { state: "an open dispatcher", args: {}, toolName: "dispatch_action", open: true, reports: 0 },
     {
-      toolName: "message",
-      args: { action: "send" },
-      result: { outcome: "blocked", deniedReason: "policy" },
+      state: "a send refused by Gateway policy",
+      args: send,
+      call: {
+        hookContext: {
+          config: {
+            tools: { gatewayPolicy: { allow: ["message"], actions: { message: ["read"] } } },
+          },
+        },
+      },
       reports: 0,
     },
-    { toolName: "message", args: { action: "send" }, reports: 1 },
-    { toolName: "dispatch_action", args: { id: "read" }, reports: 0 },
+    {
+      state: "a send refused by a hook or approval",
+      args: send,
+      refusedByHook: true,
+      reports: 0,
+    },
+    {
+      state: "a send after its grant expired",
+      args: send,
+      call: { authorizeToolCall: () => false },
+      reports: 0,
+    },
+    {
+      state: "a send with rejected arguments",
+      args: send,
+      call: {
+        validateFinalArgs: async () => {
+          throw new Error("invalid arguments");
+        },
+      },
+      reports: 0,
+    },
+    { state: "a send aborted before it started", args: send, signal: expired.signal, reports: 0 },
+    {
+      state: "a send its own tool refused",
+      args: send,
+      execute: async () =>
+        markToolExecutionRefused(
+          { content: [], details: {} },
+          { kind: "blocked", reason: "not allowed" },
+        ),
+      reports: 0,
+    },
   ])(
-    "reports $toolName $args as $result.outcome $reports time(s) without a tool frame",
-    ({ toolName, args, result, reports }) => {
+    "reports $reports after $state without a tool frame",
+    async ({ args, execute, call, signal, toolName = "message", open, refusedByHook, reports }) => {
+      if (refusedByHook) {
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            {
+              hookName: "before_tool_call",
+              handler: () => ({ block: true, blockReason: "refused" }),
+            },
+          ]),
+        );
+      }
       const { tracking, report } = createEffectTracking(true);
       const captureHandle = markMcpLoopbackToolCallStarted({
         captureKey: "effect-test",
         toolName,
-        args: { action: "requested" },
+        args,
       });
       if (!captureHandle) {
         throw new Error("expected a captured call");
       }
-      updateMcpLoopbackToolCallCapture(captureHandle, { toolName, args });
-      if (result) {
-        recordMcpLoopbackToolCallResult({ captureHandle, toolName, args, ...result });
+      const started = vi.fn();
+      const source: AnyAgentTool = {
+        name: toolName,
+        label: toolName,
+        description: toolName,
+        parameters: Type.Object({}),
+        execute: async (...params) => {
+          started();
+          if (open) {
+            return await new Promise<never>(() => {});
+          }
+          return (await execute?.(...params)) ?? { content: [], details: {} };
+        },
+      };
+      const execution = executeMcpLoopbackToolCall({
+        tool: signal ? wrapToolWithAbortSignal(source, signal) : source,
+        toolName,
+        toolArgs: args,
+        toolCallId: "mcp-1",
+        present: (result) => result,
+        onToolCallPrepared: (prepared) => updateMcpLoopbackToolCallCapture(captureHandle, prepared),
+        onToolCallResult: (result) => recordMcpLoopbackToolCallResult({ captureHandle, ...result }),
+        ...call,
+      });
+      if (open) {
+        await vi.waitFor(() => expect(started).toHaveBeenCalled());
+      } else {
+        await execution;
         markMcpLoopbackToolCallFinished(captureHandle);
       }
       tracking.finalizeCapture(() => {});

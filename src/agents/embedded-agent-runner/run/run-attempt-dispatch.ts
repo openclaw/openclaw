@@ -35,7 +35,7 @@ import {
 import { createStableSkillAuthoring } from "../../stable-skill-authoring.js";
 import { copyToolGrant } from "../../tool-policy-shared.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
-import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
+import { createToolTerminalObserver, trackToolEffects } from "../../tool-terminal-outcome.js";
 import { preparePluginHarnessWorkspace, resolveHarnessWorkspace } from "../../workspace-sandbox.js";
 import { appendRecreatedNotice, settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { log } from "../logger.js";
@@ -80,10 +80,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const { runInput, preparedRuntime, contextEngine, sessionPromptState, terminalRetryState } =
     input;
   const params = runInput.runParams;
-  const observeToolTerminal = createToolTerminalObserver(
-    params.runId,
-    params.trigger === "cron" ? params.modelWorkState : undefined,
-  );
+  const toolEffects = trackToolEffects(params.runId);
   const { workspaceResolution, workspaceDir, bootstrapWorkspaceDir, isCanonicalWorkspace } =
     runInput;
   const { agentDir, resolvedSessionKey, resolvedToolResultFormat } = runInput;
@@ -620,13 +617,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: (observation) => {
-      const terminal = observeToolTerminal(observation);
-      if (observation.toolCallId && (terminal.sideEffectEvidence || !observation.nativeMutation)) {
-        input.onToolEffect(observation.toolCallId, terminal.sideEffectEvidence);
-      }
-      return terminal;
-    },
+    observeToolTerminal: createToolTerminalObserver(
+      params.runId,
+      params.trigger === "cron" ? params.modelWorkState : undefined,
+      toolEffects.finish,
+    ),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,
@@ -647,7 +642,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     thinkingExplicit: params.thinkingExplicit,
     cyberAccessProgram: attemptAccessProgram,
     onToolOutcome: input.observeToolOutcome,
-    onToolEffect: input.onToolEffect,
     isTurnTainted: input.isTurnTainted,
     allocateToolOutcomeOrdinal: input.allocateToolOutcomeOrdinal,
     onToolStreamBoundary: maybeAnnounceFastModeAutoOff,
@@ -696,14 +690,16 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     deferTerminalLifecycle: params.deferTerminalLifecycle ?? params.deferTerminalLifecycleEnd,
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,
     onDeferredLifecycleAbort: params.onDeferredLifecycleAbort,
-    onExecutionPhase: pluginWorkspace
-      ? (info) => {
-          if (info.phase === "turn_accepted" || info.phase === "model_call_started") {
-            settleRecreatedNotice(params.sessionKey, { ...params, runtimeContextFragments });
-          }
-          params.onExecutionPhase?.(info);
-        }
-      : params.onExecutionPhase,
+    onExecutionPhase: (info) => {
+      toolEffects.start(info);
+      if (
+        pluginWorkspace &&
+        (info.phase === "turn_accepted" || info.phase === "model_call_started")
+      ) {
+        settleRecreatedNotice(params.sessionKey, { ...params, runtimeContextFragments });
+      }
+      params.onExecutionPhase?.(info);
+    },
     ...promptAdditions,
     extraSystemPromptTurnContext: params.extraSystemPromptTurnContext,
     preparedTtsPreferences: params.preparedTtsPreferences,
@@ -845,7 +841,12 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       nativePlacement?.assertCurrent();
       return runEmbeddedAttemptWithBackend(attemptParams, nativeSessionRuntime, params.media);
     });
+    toolEffects.finish("continuation", rawAttempt.runtimeContinuationStarted);
+    toolEffects.finish("attempt", rawAttempt.replayMetadata?.hadPotentialSideEffects ?? true);
   } finally {
+    if (toolEffects.mayHaveChanged()) {
+      params.onPotentialSideEffects?.();
+    }
     attemptControls.close();
     try {
       if (trajectoryRecorder) {

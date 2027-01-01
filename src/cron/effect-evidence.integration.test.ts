@@ -92,6 +92,12 @@ it.each<{ after: string; ending: string; tool?: ToolCase; runs: number }>([
     runs: 1,
   },
   { after: "a write", ending: "deadline, result returned", tool: write, runs: 1 },
+  {
+    after: "a write whose result never came",
+    ending: "deadline, result returned",
+    tool: { name: "write", fate: "unreported" },
+    runs: 1,
+  },
   { after: "a write", ending: "overload, retried in the run", tool: write, runs: 1 },
   { after: "a read", ending: "overload, retried in the run", tool: read, runs: 2 },
   { after: "no tool", ending: "overload", runs: 2 },

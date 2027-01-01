@@ -64,7 +64,8 @@ vi.mock("../model-auth.js", async () => ({
   resolveEnvApiKey: vi.fn(() => undefined),
 }));
 
-vi.mock("../tool-terminal-outcome.js", () => ({
+vi.mock("../tool-terminal-outcome.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../tool-terminal-outcome.js")>()),
   createToolTerminalObserver: vi.fn(() => vi.fn()),
 }));
 
