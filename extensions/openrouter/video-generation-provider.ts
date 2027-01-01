@@ -9,6 +9,7 @@ import {
   createProviderHttpError,
   createProviderOperationDeadline,
   createProviderOperationTimeoutError,
+  extractProviderRequestId,
   formatProviderHttpErrorMessage,
   inspectTlsCertificateError,
   pollProviderOperation,
@@ -133,10 +134,11 @@ class OversizedOpenRouterVideoStatusError extends Error {}
 
 function createOpenRouterVideoStatusError(response: Response, label: string): ProviderHttpError {
   const { headers, status } = response;
+  const requestId = extractProviderRequestId(response);
   const retryAfterSeconds = parseRetryAfterHeaderSeconds(headers.get("retry-after"));
   return new ProviderHttpError(
-    formatProviderHttpErrorMessage({ label, status, statusPrefix: "HTTP " }),
-    { status, retryAfterMs: retryAfterSeconds && Math.ceil(retryAfterSeconds * 1_000) },
+    formatProviderHttpErrorMessage({ label, status, requestId, statusPrefix: "HTTP " }),
+    { status, requestId, retryAfterMs: retryAfterSeconds && Math.ceil(retryAfterSeconds * 1_000) },
   );
 }
 
@@ -321,16 +323,21 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           timeoutMessage: `${deadline.label} did not finish in time`,
           wait: async () => {
             const retryAfterMs =
-              lastFailure instanceof ProviderHttpError ? lastFailure.retryAfterMs : undefined;
-            const pollIntervalMs = Math.max(POLL_INTERVAL_MS, retryAfterMs ?? 0);
+              (lastFailure instanceof ProviderHttpError && lastFailure.retryAfterMs) || 0;
+            const pollIntervalMs = Math.max(POLL_INTERVAL_MS, retryAfterMs);
             const remainingMs = resolveProviderOperationTimeoutMs({
               deadline: pollDeadline,
               defaultTimeoutMs: pollIntervalMs + 1,
             });
+            if (remainingMs <= retryAfterMs) {
+              throw new Error(
+                `Stopped checking ${deadline.label}: OpenRouter asked to wait ${retryAfterMs / 1_000}s before the next check, but checking ends in ${remainingMs / 1_000}s. The job may still finish; look it up at OpenRouter by its ID.`,
+              );
+            }
+            await waitProviderOperationPollInterval({ deadline: pollDeadline, pollIntervalMs });
             if (remainingMs <= pollIntervalMs) {
               throw createProviderOperationTimeoutError(pollDeadline);
             }
-            await waitProviderOperationPollInterval({ deadline: pollDeadline, pollIntervalMs });
           },
           read: async () => {
             const stillPending = { ...submitted, status: "pending" };
