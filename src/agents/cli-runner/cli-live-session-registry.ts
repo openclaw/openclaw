@@ -311,13 +311,12 @@ async function waitForAdmission(
   const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
   let deadline = slotDeadlines.get(instance);
-  const waitingForUserCleanup = () => foreground && entry.cleanupScope !== undefined;
-  if (!waitingForUserCleanup() && deadline !== undefined && deadline <= performance.now()) {
+  if (deadline === 0 || (!foreground && deadline !== undefined && deadline <= performance.now())) {
     throw createSessionLimitError(context, signal, entry.cleanupScope);
   }
   const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
     signal.throwIfAborted();
-    if (waitingForUserCleanup()) {
+    if (foreground && entry.cleanupScope) {
       return racePromiseWithAbortSignal(operation, signal);
     }
     const start = performance.now();
@@ -326,9 +325,6 @@ async function waitForAdmission(
         ? resolveTimeoutMs("agent.cli-session-slot-user", Infinity, context.params.config)
         : resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config);
       deadline = start + timeoutMs;
-      if (deadline !== Infinity) {
-        slotDeadlines.set(instance, deadline);
-      }
     }
     const remaining = Math.min(
       deadline - start,
@@ -344,7 +340,11 @@ async function waitForAdmission(
     if (remaining <= 0) {
       return expire();
     }
-    await raceWithTimeout(operation(), Math.ceil(remaining), expire, { signal });
+    const pending = operation();
+    if (deadline !== Infinity && !starting.has(signal)) {
+      slotDeadlines.set(instance, deadline);
+    }
+    await raceWithTimeout(pending, Math.ceil(remaining), expire, { signal });
   };
   onWait?.(true);
   try {
