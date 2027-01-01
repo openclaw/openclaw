@@ -21,29 +21,29 @@ export const {
 
 /**
  * @deprecated Await loadAuthProfileStoreForRuntimeAsync from openclaw/plugin-sdk/agent-runtime
- * with readOnly: true and allowKeychainPrompt: false. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ * with readOnly: true and allowKeychainPrompt: false. Removal is pending until published plugins have migrated.
  */
 export const loadAuthProfileStoreForSecretsRuntime =
   nativePluginBindings.authStore.loadAuthProfileStoreForSecretsRuntime;
 
 /**
  * @deprecated Use updateAuthProfileStoreWithLock from openclaw/plugin-sdk/provider-auth.
- * Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ * Removal is pending until published plugins have migrated.
  */
 export const saveAuthProfileStore = nativePluginBindings.authStore.saveAuthProfileStore;
 
-/** @deprecated Use loadAuthProfileStoreForRuntimeAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use loadAuthProfileStoreForRuntimeAsync. Removal is pending until published plugins have migrated. */
 export const loadAuthProfileStoreForRuntime =
   nativePluginBindings.authStore.loadAuthProfileStoreForRuntime;
 
-/** @deprecated Use loadAuthProfileStoreWithoutExternalProfilesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use loadAuthProfileStoreWithoutExternalProfilesAsync. Removal is pending until published plugins have migrated. */
 export const loadAuthProfileStoreWithoutExternalProfiles =
   nativePluginBindings.authStore.loadAuthProfileStoreWithoutExternalProfiles;
-/** @deprecated Use ensureAuthProfileStoreAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use ensureAuthProfileStoreAsync. Removal is pending until published plugins have migrated. */
 export const ensureAuthProfileStore = nativePluginBindings.authStore.ensureAuthProfileStore;
-/** @deprecated Use ensureAuthProfileStoreWithoutExternalProfilesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use ensureAuthProfileStoreWithoutExternalProfilesAsync. Removal is pending until published plugins have migrated. */
 export const ensureAuthProfileStoreWithoutExternalProfiles =
   nativePluginBindings.authStore.ensureAuthProfileStoreWithoutExternalProfiles;
-/** @deprecated Use ensureAuthProfileStoreForLocalUpdateAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use ensureAuthProfileStoreForLocalUpdateAsync. Removal is pending until published plugins have migrated. */
 export const ensureAuthProfileStoreForLocalUpdate =
   nativePluginBindings.authStore.ensureAuthProfileStoreForLocalUpdate;

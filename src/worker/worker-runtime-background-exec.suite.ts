@@ -59,6 +59,7 @@ const moduleLoaderUrl = resolveRuntimeWorkerUrl(workerBackgroundExecEntrypoints.
 const thinkingUrl = resolveRuntimeWorkerUrl(workerBackgroundExecEntrypoints.thinking);
 const sdkEntrypoints = [
   workerBackgroundExecEntrypoints.providerModelMetadata,
+  workerBackgroundExecEntrypoints.providerThinkingRuntime,
   workerBackgroundExecEntrypoints.stringCoerceRuntime,
 ] as const;
 

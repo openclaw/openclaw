@@ -9,6 +9,8 @@ import { registerChatQueueBlockedEnglish } from "../../../i18n/locales/en-chat-q
 import {
   chatQueueMovableSegments,
   isMovableChatQueueItem,
+  isMovableGatewayQueueItem,
+  isFollowUpQueueMode,
 } from "../../../lib/chat/chat-queue-order.ts";
 import type {
   ChatQueueItem,
@@ -42,16 +44,17 @@ type ChatQueueProps = {
   displayQueue?: ChatQueueDisplayItem[];
   connected?: boolean;
   offline?: boolean;
-  canAbort?: boolean;
   canRemoveServerQueued?: boolean;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
+  onSteerNow?: (runId: string) => void;
   availability?: Pick<
     ChatComposerProps,
     "canSend" | "connected" | "disabledReason" | "providerPaused" | "submitDisabledReason"
   >;
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
+  hiddenPausedCount?: number;
   onQueueResume?: () => void;
   onQueueClear?: () => void;
   queuedEdit?: ChatComposerProps["queuedEdit"];
@@ -205,11 +208,11 @@ function mountQueueEditInput(
 
 export function renderChatQueueSolid(props: ChatQueueProps) {
   const visibleQueue = createMemo(() => {
-    const items = (props.displayQueue ?? props.queue).filter(
+    const items: ChatQueueDisplayItem[] = (props.displayQueue ?? props.queue).filter(
       (item) =>
-        item.sendState !== "submitting" &&
-        item.sendState !== "sending" &&
-        !shouldRenderQueuedSendInThread(item),
+        !shouldRenderQueuedSendInThread(item) &&
+        (item.waitingForInjection ||
+          (item.sendState !== "submitting" && item.sendState !== "sending")),
     );
     const edit = props.queuedEdit;
     if (
@@ -224,20 +227,30 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
   const reorder = createMemo<ChatQueueReorder>(() => {
     const visibleIds = new Set(visibleQueue().map((item) => item.id));
     return {
-      segments: chatQueueMovableSegments(
-        props.queue,
-        (item) =>
-          visibleIds.has(item.id) &&
-          isMovableChatQueueItem(item) &&
-          item.id !== props.queuedEdit?.editingId,
-      ).map((rows) => rows.map((row) => row.id)),
-      offered: visibleQueue().filter(isMovableChatQueueItem).length > 1,
+      segments: [
+        ...chatQueueMovableSegments(
+          visibleQueue().filter((item) => item.serverQueued),
+          isMovableGatewayQueueItem,
+        ),
+        ...chatQueueMovableSegments(
+          props.queue,
+          (item) =>
+            visibleIds.has(item.id) &&
+            isMovableChatQueueItem(item) &&
+            item.id !== props.queuedEdit?.editingId,
+        ),
+      ].map((rows) => rows.map((row) => row.id)),
+      offered:
+        visibleQueue().filter(
+          (item) => isMovableChatQueueItem(item) || isMovableGatewayQueueItem(item),
+        ).length > 1,
     };
   });
-  const pausedCount = createMemo(
-    () => visibleQueue().filter((item) => props.pausedQueueIds?.has(item.id)).length,
+  const visiblePausedCount = createMemo(
+    () => visibleQueue().filter((item) => item.paused || props.pausedQueueIds?.has(item.id)).length,
   );
-  const mixedPause = () => pausedCount() > 0 && pausedCount() < visibleQueue().length;
+  const pausedCount = () => visiblePausedCount() + (props.hiddenPausedCount ?? 0);
+  const mixedPause = () => pausedCount() > 0 && visiblePausedCount() < visibleQueue().length;
   const globalState = createMemo(() => {
     const head = props.queue.find((item) => item.sendState !== "failed" || item.localCommandName);
     return head?.sendState === "held" && isQueuedSendInlineState(head)
@@ -270,8 +283,8 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
   });
   return (
     <>
-      {visibleQueue().length > 0 ? (
-        <div class="chat-queue" role="status" aria-live="polite">
+      {visibleQueue().length > 0 || pausedCount() > 0 ? (
+        <div class="chat-queue">
           {globalState()?.tone === "paused" ? (
             <div class="chat-queue__paused" data-chat-queue-global-state="paused">
               <span class="chat-queue__leading">
@@ -284,7 +297,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
                 </span>
               </span>
               <span class="chat-queue__actions">
-                {props.onQueueClear ? (
+                {props.onQueueClear && visiblePausedCount() > 0 ? (
                   <button
                     class={["chat-queue__action", "chat-queue__clear"]}
                     type="button"
@@ -348,7 +361,10 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
               );
             }}
           >
-            <For each={visibleQueue()} keyed={(item) => item.id}>
+            <For
+              each={visibleQueue()}
+              keyed={(item) => item.sendRunId ?? item.pendingRunId ?? item.id}
+            >
               {(item) => (
                 <ChatQueueItem
                   item={item()}
@@ -393,7 +409,8 @@ function ChatQueueItem(rowProps: {
     const image = images()?.[0];
     return image ? getChatAttachmentPreviewUrl(image) : null;
   });
-  const paused = () => rowProps.controls.pausedQueueIds?.has(item().id) === true;
+  const paused = () =>
+    item().paused === true || rowProps.controls.pausedQueueIds?.has(item().id) === true;
   const failed = () => item().sendState === "failed" || item().sendState === "held";
   const reconnecting = () =>
     !item().serverQueued &&
@@ -404,7 +421,15 @@ function ChatQueueItem(rowProps: {
     rowProps.mixedPause && !paused() && item().queueMode !== "steer"
       ? t("chat.queue.states.followup")
       : null;
+  const steering = () =>
+    item().steering ||
+    (item().waitingForInjection &&
+      !isFollowUpQueueMode(item().queueMode) &&
+      (item().sendState === "submitting" || item().sendState === "sending"));
   const stateLabel = (): string | null => {
+    if (steering()) {
+      return t("chat.pendingInputs.steering");
+    }
     if (item().cancelled) {
       return t("chat.queue.notSent");
     }
@@ -415,7 +440,7 @@ function ChatQueueItem(rowProps: {
       return t("chat.queue.states.waitingForBackground");
     }
     if (item().serverQueued) {
-      return t("chat.queue.states.followup");
+      return paused() ? null : t("chat.queue.states.followup");
     }
     const queueItem: ChatQueueItem = item();
     const offline: boolean = !item().serverQueued && rowProps.controls.offline === true;
@@ -442,13 +467,15 @@ function ChatQueueItem(rowProps: {
     }
   };
   const steered = () => item().queueMode === "steer" && stateLabel() === null;
-  const busy = () => item().sendState === "executing-command";
+  const busy = () =>
+    item().sendState === "executing-command" ||
+    item().sendState === "submitting" ||
+    item().sendState === "sending";
   const editing = () => edit()?.editingId === item().id;
   const mentionText = () => edit()?.editingText ?? item().text;
   const mentions = () => edit()?.editingMentions;
   const steerOffered = () =>
     Boolean(
-      rowProps.controls.canAbort &&
       rowProps.controls.availability?.connected !== false &&
       rowProps.controls.availability?.canSend !== false &&
       rowProps.controls.onQueueSteer,
@@ -466,7 +493,10 @@ function ChatQueueItem(rowProps: {
   const showsHandle = () => Boolean(move()) && reorder().offered;
   const canMove = () => showsHandle() && moveIndex() >= 0 && segment().length > 1;
   const editable = () =>
-    Boolean(edit()?.onEdit) && isMovableChatQueueItem(item()) && !item().localCommandName;
+    Boolean(edit()?.onEdit) &&
+    (isMovableGatewayQueueItem(item())
+      ? item().editable === true
+      : isMovableChatQueueItem(item()) && !item().localCommandName);
   const canEdit = () => editable() && !edit()?.editingId;
   const text = () =>
     item().text.trim() ||
@@ -765,13 +795,25 @@ function ChatQueueItem(rowProps: {
             </button>
           </>
         ) : null}
-        {busy() || editing() ? null : (
+        {item().sendNow && rowProps.controls.onSteerNow ? (
+          <button
+            class="chat-queue__action chat-queue__steer"
+            type="button"
+            onClick={() => rowProps.controls.onSteerNow?.(item().pendingRunId!)}
+          >
+            <Icon name="arrowUp" />
+            <span>{t("chat.pendingInputs.sendNow")}</span>
+          </button>
+        ) : null}
+        {busy() || editing() || steering() ? null : (
           <button
             class="chat-queue__remove"
             type="button"
             disabled={
               item().removing ||
-              (item().serverQueued && !item().cancelled && !rowProps.controls.canRemoveServerQueued)
+              (item().serverQueued &&
+                !item().cancelled &&
+                (item().unconfirmed || !rowProps.controls.canRemoveServerQueued))
             }
             aria-busy={item().removing ? "true" : undefined}
             aria-label={t("chat.queue.removeQueuedMessage")}

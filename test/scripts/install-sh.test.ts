@@ -4674,6 +4674,41 @@ SH
 
   defineInstallerPnpmContract(installerContract);
 
+  it.each([
+    [
+      "fail",
+      "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error.",
+    ],
+    [
+      "silent",
+      "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error.",
+    ],
+    [
+      "success",
+      "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the pnpm version and a short description of the failure at https://community.openclaw.ai/",
+    ],
+  ])("prints the pnpm provisioning remedy when npm install returns %s", (outcome, remedy) => {
+    const tmp = tempDirs.make("openclaw-pnpm-remedy-");
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(tmp, "package.json"), '{"packageManager":"pnpm@12.0.0"}');
+    writeFileSync(join(bin, "corepack"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+    writeNpmInstallRetryFixture(join(bin, "npm"));
+    linkNodeExecutable(bin);
+    const result = runInstallShell(`${strictInstaller}\nensure_pnpm ${JSON.stringify(tmp)}`, {
+      PATH: `${bin}:/usr/bin:/bin`,
+      TMPDIR: tmp,
+      HOME: tmp,
+      NPM_FAKE_OUTCOME: outcome,
+      NPM_FAKE_ERROR: "npm ERR! code EACCES",
+      NPM_FAKE_CALLS: join(tmp, "calls"),
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stdout).toContain("Could not provision pnpm 12.0.0");
+    expect(result.stdout).toContain("Support: https://community.openclaw.ai/");
+    expect(result.stdout).toContain(remedy);
+  });
+
   it("does not treat /dev/tty permissions as a controlling terminal", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
       if has_controlling_tty; then echo "has_tty=1"; else echo "has_tty=0"; fi

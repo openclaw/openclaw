@@ -26,6 +26,7 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
   quoteOnly?: true;
   batchedMessages?: GroupHistoryPart[];
   pendingWithdrawals?: Set<string>;
+  forwarded?: true;
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -43,6 +44,19 @@ const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistory
 
 function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) {
   return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
+}
+
+const FORWARDED_HISTORY_MARKER = "[Forwarded message, original sender unknown]";
+
+export function renderGroupHistoryBody(entry: GroupHistoryEntry): string {
+  return entry.forwarded ? `${FORWARDED_HISTORY_MARKER}\n${entry.body}` : entry.body;
+}
+
+function renderGroupHistoryParts(parts: GroupHistoryPart[]): string {
+  const { body } = joinGroupText(parts);
+  return parts.length > 0 && parts.every((part) => part.forwarded)
+    ? renderGroupHistoryBody({ sender: "", body, forwarded: true })
+    : body;
 }
 
 export function groupHistoryScope(
@@ -139,15 +153,32 @@ export function groupHistoryScope(
               return body === originalCaption
                 ? undefined
                 : {
-                    body,
-                    historyWithoutCaption: joinGroupText(
+                    body:
+                      body && selectedCaption?.forwarded
+                        ? renderGroupHistoryBody({ sender: "", body, forwarded: true })
+                        : body,
+                    historyWithoutCaption: renderGroupHistoryParts(
                       target?.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
-                    ).body,
+                    ),
                   };
             },
           }
         : undefined,
-    parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
+    parts: (entry: HistoryEntry): GroupHistoryPart[] | undefined => {
+      const row = sources.get(entry);
+      if (!row || row.batchedMessages || !row.forwarded) {
+        return row?.batchedMessages;
+      }
+      return [
+        {
+          id: row.id,
+          body: row.body,
+          forwarded: true,
+          timestamp: row.timestamp,
+          structuredContext: row.structuredContext,
+        },
+      ];
+    },
     retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
       const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
       windows.set(scope, active);
@@ -168,12 +199,14 @@ export function groupHistoryScope(
           return entry.body;
         }
         entry.structuredContext = source.structuredContext;
-        if (source.batchedMessages && source.id !== entry.messageId) {
+        if (source.batchedMessages) {
           entry.messageId = source.id;
           entry.timestamp = source.timestamp;
-          delete entry.media;
+          if (entry.media) {
+            entry.media = source.media;
+          }
         }
-        return source.body;
+        return renderGroupHistoryBody(source);
       };
     },
   };
@@ -185,6 +218,9 @@ export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEn
     timestamp,
     id: parts.at(-1)?.id,
     media: mediaType ? [{ contentType: mediaType }] : undefined,
+    ...(parts.length > 0 && parts.every((part) => part.forwarded)
+      ? { forwarded: true as const }
+      : {}),
     ...joinGroupText(parts),
     batchedMessages: parts.map((part) => ({ ...part })),
     senderJid: senderIds.find((value) => value.includes("@")),
@@ -247,7 +283,10 @@ export async function editGroupHistory(
       editGroupHistoryEntry(row, messageId, replacement);
     } else {
       const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
-      if (row.id === messageId) {
+      const media = row.media?.filter((item) => (item.messageId ?? row.id) !== messageId);
+      if (media?.length) {
+        row.media = media;
+      } else {
         delete row.media;
       }
       row.batchedMessages = siblings;
@@ -259,6 +298,7 @@ export async function editGroupHistory(
       } else {
         delete row.id;
         delete row.timestamp;
+        delete row.forwarded;
         const current = histories.get(key);
         if (current?.includes(row)) {
           histories.set(
@@ -295,13 +335,20 @@ function editGroupHistoryEntry(
   messageId: string,
   replacement: ReturnType<typeof groupText>,
 ): void {
+  const update = (part: Pick<GroupHistoryEntry, "body" | "structuredContext">) => {
+    const album = part.structuredContext?.find((context) => context.type === "album");
+    Object.assign(part, replacement);
+    if (album && !part.structuredContext?.some((context) => context.type === "album")) {
+      part.structuredContext = [...(part.structuredContext ?? []), album];
+    }
+  };
   if (!entry.batchedMessages) {
-    Object.assign(entry, replacement);
+    update(entry);
     return;
   }
   for (const part of entry.batchedMessages) {
     if (part.id === messageId) {
-      Object.assign(part, replacement);
+      update(part);
       delete part.omission;
     }
   }

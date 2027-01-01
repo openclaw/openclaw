@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import {
@@ -166,6 +167,10 @@ export async function waitForTestChatRun(
       { runId, timeoutMs: 30_000 },
       { timeoutMs: null, signal },
     );
+    if (result.status === "pending") {
+      await sleep(20, undefined, { signal });
+      continue;
+    }
     if (!isDeepStrictEqual(result, { runId, status: "timeout" })) {
       return result;
     }

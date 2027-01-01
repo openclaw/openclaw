@@ -261,6 +261,7 @@ export async function handleDirectiveOnly(
         provider: selected.provider,
         previousProvider: provider,
         model: selected.model,
+        previousModel: model,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,
         prepareNativeCatalog: (operation) => operation(),
@@ -575,6 +576,7 @@ export async function handleDirectiveOnly(
     sessionStore[sessionKey] = sessionEntry;
     if (storePath) {
       const persistence = await persistSessionDirectiveSnapshot({
+        agentId: activeAgentId,
         storePath,
         sessionKey,
         initialEntry: initialSessionEntry,

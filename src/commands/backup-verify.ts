@@ -473,10 +473,7 @@ async function verifyResolvedBackupArchive(
     archiveStat = await fs.stat(archivePath);
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
-      throw new Error(
-        "Archive does not exist. Check the path and run `openclaw backup verify <archive>` again.",
-        { cause: error },
-      );
+      throw new Error("Archive does not exist. Check the path and try again.", { cause: error });
     }
     throw new Error(
       `Archive could not be inspected. ${formatErrorMessage(error)} Check the path and file permissions, then try again.`,
@@ -492,8 +489,10 @@ async function verifyResolvedBackupArchive(
   onProgress?.({ stage: "verify-archive-read", phase: "start", totalBytes: archiveStat.size });
   onProgress?.({ stage: "verify-spool", phase: "start" });
   await using spool = new BackupArchiveSpool(onProgress);
-  const listing = await listBackupArchiveEntries(archivePath, (entry, normalized) =>
-    spool.capture(entry, normalized),
+  const listing = await listBackupArchiveEntries(
+    archivePath,
+    (entry, normalized) => spool.capture(entry, normalized),
+    trustedContents !== undefined ? "created" : "existing",
   ).catch((error: unknown) => {
     throw new Error(
       `Archive could not be read or parsed. ${formatErrorMessage(error)} Check the file permissions and archive integrity, then try again.`,

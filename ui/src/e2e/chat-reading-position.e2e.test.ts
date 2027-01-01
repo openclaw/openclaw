@@ -481,8 +481,9 @@ suite.define(() => {
       await thread.getByText("Field note 80.", { exact: false }).waitFor();
       await waitForTranscriptScrollIdle(thread);
       await requestOlder(page, thread, engine, gateway);
-      const target = thread.locator('.chat-virtual-row[data-virtual-row-key^="activity:"]');
-      await target.locator("button[aria-expanded], summary").first().click();
+      const activity = thread.locator("button.chat-activity-group__summary");
+      await activity.click();
+      await expect.poll(() => activity.getAttribute("aria-expanded")).toBe("true");
       await waitForTranscriptScrollIdle(thread);
       await thread.evaluate((element) => {
         element.scrollTop += 20;
@@ -611,7 +612,7 @@ suite.define(() => {
             await scrollUp(page, thread, engine, 400);
             await waitForTranscriptScrollIdle(thread);
           }
-          const tool = thread.locator(".chat-tool-row").first();
+          const tool = thread.locator("button.chat-tool-row[aria-expanded]");
           const edge =
             anchor === "tool row"
               ? await thread.evaluate((element) => Math.round(element.clientHeight / 3) - 8)

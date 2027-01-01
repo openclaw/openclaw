@@ -11,6 +11,7 @@ import {
   type ToolPairingMessageFact,
 } from "../session/tool-pairing-facts.js";
 import { collectToolPairingMessageFact } from "../session/tool-result-pairing.js";
+import { releasesEarlierImages } from "../session/transcript-model.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   formatCompactionUserLabel,
@@ -142,6 +143,7 @@ function findPreviousTurnStart(
 export interface CompactionRetentionConstraints {
   storedHistory?: {
     maxBytes: number;
+    targetBytes: number;
     maxEvents: number;
     entryBytes: ReadonlyMap<string, number>;
     emptyTailEntryId: string;
@@ -164,6 +166,8 @@ export type CompactionCutEntryFact = {
   isCutPoint: boolean;
   isTurnStart: boolean;
   isBackgroundResultPlacement: boolean;
+  hasImageResult: boolean;
+  releasesImages: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -179,6 +183,9 @@ export function collectCompactionCutEntryFact(
     isTurnStart: message ? isTurnStartMessage(message) : false,
     isBackgroundResultPlacement:
       entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    hasImageResult:
+      message?.role === "toolResult" && message.content.some((block) => block.type === "image"),
+    releasesImages: message !== undefined && releasesEarlierImages(message),
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
@@ -241,6 +248,49 @@ function createToolPairCutResolver(
     resolveCutPoint,
     completeStart: boundaryGroup?.complete ? boundaryGroup.start : undefined,
   };
+}
+
+function createEntryCutResolver(
+  entries: readonly (CompactionCutEntryFact | undefined)[],
+  startIndex: number,
+  endIndex: number,
+  boundary?: number,
+) {
+  const toolMessages: ToolPairingMessageFact[] = [];
+  const toolEntryIndexes: number[] = [];
+  for (let i = startIndex; i < endIndex; i++) {
+    const pairing = entries[i]?.pairing;
+    if (
+      pairing?.role === "toolResult" ||
+      (pairing?.role === "assistant" && pairing.calls.length > 0)
+    ) {
+      toolMessages.push(pairing);
+      toolEntryIndexes.push(i);
+    }
+  }
+  return createToolPairCutResolver(toolMessages, toolEntryIndexes, boundary);
+}
+
+/** Where the tool batch starts whose images the model has not seen, or `endIndex` without one. */
+function findUnseenImageStart(
+  entries: readonly (CompactionCutEntryFact | undefined)[],
+  startIndex: number,
+  endIndex: number,
+  resolveCutPoint: (index: number) => number,
+): number {
+  for (let i = endIndex - 1; i >= startIndex && !entries[i]?.releasesImages; i--) {
+    if (entries[i]?.hasImageResult) {
+      return resolveCutPoint(i);
+    }
+  }
+  return endIndex;
+}
+
+/** The entries that every compaction keeps because the model has not seen their images. */
+export function selectUnseenImageEntries<E extends SessionTreeEntry>(entries: readonly E[]): E[] {
+  const facts = entries.map((entry) => collectCompactionCutEntryFact(entry));
+  const { resolveCutPoint } = createEntryCutResolver(facts, 0, facts.length);
+  return entries.slice(findUnseenImageStart(facts, 0, facts.length, resolveCutPoint));
 }
 
 function adjacentMetadata(entry: CompactionCutEntryFact | undefined) {
@@ -309,8 +359,6 @@ export function findCutPointFromFacts(
   let firstMessage = endIndex;
   let lastPlacement = -1;
   let lastAllowedCut = endIndex - 1;
-  const toolMessages: ToolPairingMessageFact[] = [];
-  const toolEntryIndexes: number[] = [];
   for (let i = startIndex; i < endIndex; i++) {
     const entry = entries[i];
     if (
@@ -328,14 +376,6 @@ export function findCutPointFromFacts(
     }
     if (entry?.isCutPoint) {
       cutIndex = i;
-    }
-    const pairing = entry?.pairing;
-    if (
-      pairing?.role === "toolResult" ||
-      (pairing?.role === "assistant" && pairing.calls.length > 0)
-    ) {
-      toolMessages.push(pairing);
-      toolEntryIndexes.push(i);
     }
   }
   if (cutIndex === undefined) {
@@ -358,9 +398,10 @@ export function findCutPointFromFacts(
       break;
     }
   }
-  const { resolveCutPoint, completeStart } = createToolPairCutResolver(
-    toolMessages,
-    toolEntryIndexes,
+  const { resolveCutPoint, completeStart } = createEntryCutResolver(
+    entries,
+    startIndex,
+    endIndex,
     boundary,
   );
   lastAllowedCut = resolveCutPoint(lastAllowedCut);
@@ -374,6 +415,9 @@ export function findCutPointFromFacts(
       cutIndex = completeStart;
     }
   }
+  // A summary cannot carry images, so a tool batch with images the model has not seen stays.
+  const unseenStart = findUnseenImageStart(entries, startIndex, endIndex, resolveCutPoint);
+  cutIndex = Math.min(cutIndex, unseenStart);
   if (retention) {
     let retainedTokens = 0;
     let fittingCut = endIndex;
@@ -407,7 +451,11 @@ export function findCutPointFromFacts(
       const entry = entries[i];
       retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
       retainedEvents++;
-      if (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents) {
+      const maxBytes = fittingCut === endIndex ? stored.maxBytes : stored.targetBytes;
+      if (
+        (unseenStart < cutIndex || i < unseenStart) &&
+        (retainedBytes > maxBytes || retainedEvents > stored.maxEvents)
+      ) {
         break;
       }
       if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {

@@ -15,6 +15,7 @@ import {
   type ContextHandoffRecord,
   emitContextHandoff,
   withContextHandoff,
+  withShortenedRequest,
 } from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
@@ -96,6 +97,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "abortSignal"
   >;
   beforePrompt?: () => Promise<void>;
+  onForegroundRequest?: () => void;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -197,6 +199,34 @@ export async function submitEmbeddedAttemptPrompt(input: {
         activeSession.sessionManager
           ? captureSessionModelContextView(activeSession.sessionManager)
           : undefined;
+      const assertActiveBeforeScope =
+        input.assertHostActive?.assertScopeCurrent ??
+        (input.assertHostActive?.prepareSessionSourceScope ? undefined : input.assertHostActive);
+      const assertBeforeScope = () => {
+        options?.signal?.throwIfAborted();
+        assertActiveBeforeScope?.();
+      };
+      assertBeforeScope();
+      const persistenceStartedAt = !attemptDispatched && recordPrepWait ? Date.now() : undefined;
+      await userTurnRecorder?.waitForRuntimePersistence();
+      assertBeforeScope();
+      await input.persistToolResultProjections();
+      if (persistenceStartedAt !== undefined) {
+        recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+      }
+      assertBeforeScope();
+      const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+      const tokenPressureStartedAt = measure && foregroundRequest ? Date.now() : undefined;
+      const fixedTokenPressure = foregroundRequest
+        ? input.prepareRequestTokenPressure?.(context, model)
+        : undefined;
+      if (tokenPressureStartedAt !== undefined) {
+        recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
+      }
+      const observation = foregroundRequest
+        ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
+        : undefined;
+      assertBeforeScope();
       return runWithSessionSourceScope(
         input.assertHostActive,
         async () => {
@@ -204,27 +234,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal?.throwIfAborted();
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
-          const persistenceStartedAt =
-            !attemptDispatched && recordPrepWait ? Date.now() : undefined;
-          await userTurnRecorder?.waitForRuntimePersistence();
-          assertRequestCurrent();
-          await input.persistToolResultProjections();
-          if (persistenceStartedAt !== undefined) {
-            recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
-          }
-          assertRequestCurrent();
-          const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
-          const tokenPressureStartedAt = measure && foregroundRequest ? Date.now() : undefined;
-          const fixedTokenPressure = foregroundRequest
-            ? input.prepareRequestTokenPressure?.(context, model)
-            : undefined;
-          if (tokenPressureStartedAt !== undefined) {
-            recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
-          }
-          const observation = foregroundRequest
-            ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
-            : undefined;
-          assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
           let requestContext = context;
           if (foregroundRequest && compactBeforeRequest) {
@@ -253,12 +262,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
               assertRequestCurrent();
               if (fitted) {
                 requestContext = fitted;
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 await input.onModelRequest?.(
                   model,
                   fitted,
                   options?.signal,
                   input.prepareRequestTokenPressure?.(fitted, model),
                 );
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 assertRequestCurrent();
               }
             };
@@ -334,7 +345,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
           }
           input.startProviderRequestPreparation?.();
+          if (foregroundRequest) {
+            input.onForegroundRequest?.();
+          }
           const stream = await baseStreamFn(model, requestContext, requestOptions);
+          if (requestContext !== context) {
+            const result = stream.result.bind(stream);
+            stream.result = async () => withShortenedRequest(await result());
+          }
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.

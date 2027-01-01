@@ -20,6 +20,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
+import ai.openclaw.app.ui.chat.rememberChatOfflineNotice
 import ai.openclaw.app.ui.design.AgentAvatarSource
 import ai.openclaw.app.ui.design.ClawAgentAvatar
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -168,6 +169,8 @@ fun ShellScreen(
       val chatSessions by viewModel.chatSessions.collectAsState()
       val chatSessionKey by viewModel.chatSessionKey.collectAsState()
       val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
+      val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+      val offlineNotice = key(activeGatewayStableId) { rememberChatOfflineNotice(gatewayConnectionDisplay) }
 
       LaunchedEffect(requestedHomeDestination) {
         val destination = requestedHomeDestination ?: return@LaunchedEffect
@@ -234,8 +237,11 @@ fun ShellScreen(
         if (commandOpen || pendingTrust != null) closeSidebar()
       }
 
+      val selectedAgentId = chatSessionOwnerAgentId ?: gatewayDefaultAgentId
+      val homeSessionKey = viewModel.homeSessionKey()
       val activeSidebarDestination =
         when (nav.activeTab) {
+          Tab.Chat -> SidebarDestination.Home.takeIf { chatSessionKey == homeSessionKey }
           Tab.Settings -> SidebarDestination.entries.firstOrNull { it.settingsRoute == nav.settingsRoute } ?: SidebarDestination.Settings
           else -> SidebarDestination.entries.firstOrNull { it.tab == nav.activeTab }
         }
@@ -244,6 +250,9 @@ fun ShellScreen(
         if (route != null) {
           nav.openSettingsRoute(route)
         } else {
+          if (destination == SidebarDestination.Home && homeSessionKey != null) {
+            viewModel.switchChatSession(homeSessionKey, selectedAgentId)
+          }
           nav.selectTab(destination.tab ?: error("Missing sidebar route for $destination"))
         }
         closeSidebar()
@@ -259,7 +268,7 @@ fun ShellScreen(
             OpenClawSidebar(
               viewModel = viewModel,
               agents = gatewayAgents,
-              selectedAgentId = chatSessionOwnerAgentId ?: gatewayDefaultAgentId,
+              selectedAgentId = selectedAgentId,
               sessions = chatSessions,
               activeSessionKey = chatSessionKey,
               activeDestination = activeSidebarDestination,
@@ -309,6 +318,7 @@ fun ShellScreen(
 
             Tab.Chat -> {
               UnifiedChatShellScreen(
+                offlineNotice = offlineNotice,
                 viewModel = viewModel,
                 tabletopPanes = foldBounds.tabletop,
                 features = features,
@@ -317,7 +327,7 @@ fun ShellScreen(
                 onOpenDashboard = nav::openSessionDashboard,
                 onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
                 onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
-                allowDesktopHandoffPresentation =
+                chatUnobscured =
                   !commandOpen && pendingTrust == null && gatewayAddition == null &&
                     (permanentSidebar || (sidebarDrawerState.currentValue == DrawerValue.Closed && sidebarDrawerState.targetValue == DrawerValue.Closed)),
               )

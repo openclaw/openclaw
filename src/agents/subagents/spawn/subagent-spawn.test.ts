@@ -646,6 +646,100 @@ describe("spawnSubagentDirect seam flow", () => {
     expect(hoisted.registerSubagentRunMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    {
+      cap: "tools.swarm.maxChildrenPerGroup",
+      swarm: { maxChildrenPerGroup: 2, maxTotalPerGroup: 20 },
+    },
+    {
+      cap: "tools.swarm.maxTotalPerGroup",
+      swarm: { maxChildrenPerGroup: 20, maxTotalPerGroup: 2 },
+    },
+  ])("holds $cap while parallel collector registration is unpublished", async ({ cap, swarm }) => {
+    configureSwarm({ enabled: true, ...swarm });
+    const publication = createDeferred();
+    const published: Record<string, unknown>[] = [];
+    hoisted.listSwarmRunsForGroupMock.mockImplementation(() => published);
+    hoisted.registerSubagentRunMock.mockImplementation(async (run: unknown) => {
+      await publication.promise;
+      published.push(requireRecord(run));
+    });
+    const settled: Awaited<ReturnType<typeof spawnCollector>>[] = [];
+    const spawns = Array.from({ length: 6 }, (_unused, index) =>
+      spawnCollector(`parallel child ${index}`, { groupId: "shared" }).then((result) => {
+        settled.push(result);
+        return result;
+      }),
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(
+          settled.filter((result) => result.status === "forbidden").length === 4 ||
+            hoisted.registerSubagentRunMock.mock.calls.length === 6,
+        ).toBe(true),
+      );
+    } finally {
+      publication.resolve();
+    }
+    const results = await Promise.all(spawns);
+    expect(results.map((result) => result.status).toSorted()).toEqual([
+      "accepted",
+      "accepted",
+      "forbidden",
+      "forbidden",
+      "forbidden",
+      "forbidden",
+    ]);
+    for (const result of results.filter((entry) => entry.status === "forbidden")) {
+      expect(result.error).toContain(cap);
+    }
+    expect(hoisted.registerSubagentRunMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts a published collector once before registration returns", async () => {
+    configureSwarm({ enabled: true, maxChildrenPerGroup: 2, maxTotalPerGroup: 2 });
+    const visible = createDeferred();
+    const release = createDeferred();
+    const runs: Record<string, unknown>[] = [];
+    hoisted.listSwarmRunsForGroupMock.mockImplementation(() => runs);
+    hoisted.registerSubagentRunMock.mockImplementation(async (run: unknown) => {
+      runs.push({ ...requireRecord(run), execution: { status: "queued" } });
+      if (runs.length === 1) {
+        visible.resolve();
+        await release.promise;
+      }
+    });
+    const first = spawnCollector("first", { groupId: "handoff" });
+    try {
+      await visible.promise;
+      expect((await spawnCollector("second", { groupId: "handoff" })).status).toBe("accepted");
+      expect(runs).toHaveLength(2);
+    } finally {
+      release.resolve();
+      await first;
+    }
+  });
+
+  it("keeps the last slot available until collector preparation succeeds", async () => {
+    configureSwarm({ enabled: true, maxChildrenPerGroup: 1 });
+    const entered = createDeferred();
+    const release = createDeferred();
+    hoisted.prepareModelChoiceMock.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { kind: "unavailable", error: "model unavailable" };
+    });
+    const first = spawnCollector("invalid", { groupId: "preparing", model: "fixture/blocked" });
+    try {
+      await entered.promise;
+      expect((await spawnCollector("valid", { groupId: "preparing" })).status).toBe("accepted");
+    } finally {
+      release.resolve();
+    }
+    expect((await first).error).toContain("model unavailable");
+    expect(hoisted.registerSubagentRunMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])("reconciles ambiguous dispatch (terminal=%s)", async (terminal) => {
     const accepted = { runId: "accepted-ambig-run", status: "in_flight" };
     const dispatch = vi.fn().mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));

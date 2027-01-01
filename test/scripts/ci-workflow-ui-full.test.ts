@@ -2,7 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import { isReleaseOnlyUiTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
-import { createUiTestShardGroups } from "../../scripts/lib/ci-ui-test-plan.mts";
+import {
+  createUiTestShardGroups,
+  UI_REAL_GATEWAY_TEST_CONFIG,
+} from "../../scripts/lib/ci-ui-test-plan.mts";
 import { getUiE2eRealGatewayTestFiles } from "../vitest/vitest.ui-paths.mjs";
 import {
   CI_MANIFEST_FIXTURE_TARGETS as targets,
@@ -128,26 +131,28 @@ it.each([
 
 it.each([
   { eventName: "workflow_dispatch", releaseContext: true, shardCount: 3, mainTier: false },
+  { eventName: "workflow_dispatch", releaseContext: false, shardCount: 3, mainTier: false },
   { eventName: "pull_request", releaseContext: false, shardCount: 2, mainTier: false },
   { eventName: "schedule", releaseContext: false, shardCount: 3, mainTier: true },
   { eventName: "workflow_dispatch", releaseContext: false, shardCount: 3, mainTier: true },
 ] as const)(
-  "partitions the real-Gateway suites across $shardCount shards for $eventName",
+  "partitions the real-Gateway suites across $shardCount shards for $eventName (release=$releaseContext, main=$mainTier)",
   ({ eventName, releaseContext, shardCount, mainTier }) => {
+    const exactBuild = eventName === "workflow_dispatch" && !releaseContext && !mainTier;
     const planner = new URL("../../scripts/lib/ci-ui-test-plan.mts", import.meta.url).href;
     const result = runCiManifestFixture({
       bundledPlanner: true,
       eventName,
       historicalCompatibility: false,
       targetContextCompatibility: releaseContext,
-      targetFiles: getUiE2eRealGatewayTestFiles(),
+      targetFiles: [...getUiE2eRealGatewayTestFiles(), UI_REAL_GATEWAY_TEST_CONFIG],
       runNode: false,
       uiRealGatewayShards: false,
       uiTestGroupsSource: `export { createUiTestShardGroups, createUiRealGatewayTestShards } from ${JSON.stringify(planner)};`,
       scopeEnv: {
         OPENCLAW_CI_FULL: String(eventName === "pull_request"),
         OPENCLAW_CI_RUN_UI_TESTS: "true",
-        OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40),
+        OPENCLAW_CI_WORKFLOW_REVISION: (exactBuild ? "b" : "a").repeat(40),
         OPENCLAW_CI_VALIDATION_TIER: mainTier ? "main" : "full",
       },
     });

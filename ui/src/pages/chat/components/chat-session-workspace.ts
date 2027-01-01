@@ -319,6 +319,9 @@ export function prepareSessionWorkspace(
   const client = state.client;
   const publish = () => sessionWorkspaceForHost(state).publish();
   const searchFiles = (search: string) => {
+    if (search !== workspace.browserSearch) {
+      workspace.pendingReveal = undefined;
+    }
     if (mobile && search !== workspace.browserSearch) {
       mobile.scrollTop = 0;
       if (!workspace.browserPath && search.trim()) {
@@ -348,7 +351,7 @@ export function prepareSessionWorkspace(
       : undefined,
     directories: workspace.directories,
     sessionFilesDisplay: state.settings?.sessionFilesDisplay ?? SESSION_FILES_DISPLAY_DEFAULTS,
-    readResult: workspace.readResult,
+    readResult: workspace.list && workspace.pendingReveal ? undefined : workspace.readResult,
     list: workspace.list?.sessionKey === state.sessionKey ? workspace.list : null,
     loading: workspace.loading,
     error: workspace.error ?? workspace.artifacts?.error ?? null,

@@ -22,6 +22,8 @@ import { ChatPaneHeader } from "./components/chat-pane-header.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
 import { ChatPaneMobileHeader } from "./components/chat-pane-mobile-header.tsx";
 import { ChatWorkingIndicator } from "./components/chat-working-indicator.tsx";
+import { SideChatSwitcher } from "./components/side-chat-switcher.tsx";
+import { sideChatItems, switchableSideChats } from "./side-chats.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 registerNewSessionSetupEnglish();
@@ -138,6 +140,11 @@ function PendingSessionCreateContent(
     const row = context.sessions.state.result?.sessions.find(
       (candidate) => candidate.key === props.sessionKey,
     );
+    const sideChats = switchableSideChats(
+      snapshot.client,
+      context.sessions.state.result?.sessions,
+      draft?.sideChat?.parentSessionKey,
+    );
     const agentId = parseAgentSessionKey(props.sessionKey)?.agentId ?? "";
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     const creatingAgent =
@@ -159,7 +166,7 @@ function PendingSessionCreateContent(
         mergedChrome: props.mergedChrome,
         gatewayStatus: props.gatewayStatus,
         title:
-          displayName ??
+          (sideChats.length ? t("chat.sessionHeader.newSideChat") : displayName) ??
           (row ? resolveSessionDisplayName(props.sessionKey, row) : t("newSession.title")),
         titlePending:
           submitting &&
@@ -174,6 +181,14 @@ function PendingSessionCreateContent(
         workspaceLabel: null,
         workspaceIcon: null,
         parentSession: null,
+        ...(draft?.sideChat && sideChats.length
+          ? {
+              sideChats: {
+                items: sideChatItems(sideChats, t("chat.sessionHeader.sideChat")),
+                onSelect: draft.sideChat.select,
+              },
+            }
+          : {}),
         branch: null,
         branches: [],
         branchSwitchDisabledReason: null,
@@ -268,6 +283,7 @@ function PendingSessionCreateContent(
               titlePending={view().header.titlePending}
               incognito={view().header.incognito}
               navDrawerOpen={props.navDrawerOpen}
+              draftControls={<SideChatSwitcher model={view().header.sideChats} mobile />}
               notice={
                 props.gatewayStatus?.kind && props.gatewayStatus.kind !== "connected"
                   ? {

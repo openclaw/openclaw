@@ -20,7 +20,21 @@ export type StreamingMarkdownCursor = {
   mathScanEnd: number;
 };
 
+export type StreamingMarkdownTable = {
+  options: string;
+  initialMath: number;
+  math: number;
+  markdown: string;
+  header: string;
+  prefix: string;
+  suffix: string;
+  direct: boolean;
+  version: symbol;
+  cells: number;
+};
+
 type StreamingMarkdownState = {
+  table?: StreamingMarkdownTable;
   input?: { source: string; normalized: string };
   split?: {
     cursor: StreamingMarkdownCursor;

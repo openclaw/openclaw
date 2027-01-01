@@ -12,6 +12,7 @@ import type { RunEmbeddedAgentParamsWithSessionFile, SummaryFallback } from "./i
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { createEmbeddedRunProgressController } from "./progress-controller.js";
+import type { RunModelWorkState } from "./retry-budget.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
@@ -19,6 +20,7 @@ import type { createEmbeddedRunTerminalRetryState } from "./terminal-retry-state
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export type PreparedEmbeddedRunInput = {
+  toolRepeatRecovery?: RunModelWorkState["toolRepeatRecovery"];
   modelCallSequence?: { value: number };
   projectMemoryBudget?: ProjectMemoryBudget;
   onInitialWriterPrepared: (resource: AsyncDisposable) => void;

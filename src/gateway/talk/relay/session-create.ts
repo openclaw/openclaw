@@ -31,7 +31,7 @@ import {
   scheduleForcedAgentConsult,
   submitRealtimeAgentConsultWorkingResponse,
 } from "./forced-consults.js";
-import { resolveTalkRealtimeRelayPresentation } from "./issues.js";
+import { resolveTalkRealtimeRelayPresentation, UNCLASSIFIED_PROVIDER_ERROR } from "./issues.js";
 import { RelayLateResults } from "./late-results.js";
 import {
   adoptTalkRealtimeRelaySession,
@@ -82,7 +82,7 @@ export function createTalkRealtimeRelaySession(
     params.connId,
     "realtime relay",
   );
-  const { publicModel, publicError, voice, ...voiceSelection } =
+  const { publicModel, publicError, reconnectFailureMessage, voice, ...voiceSelection } =
     resolveTalkRealtimeRelayPresentation(params);
   const relaySessionId = randomUUID();
   const expiresAtMs = Date.now() + RELAY_SESSION_TTL_MS;
@@ -129,6 +129,8 @@ export function createTalkRealtimeRelaySession(
   let ready = false;
   let continuityResetActive = false;
   let failureEmitted = false;
+  let reconnecting = false;
+  let dropExplained = false;
   let sessionFailureRequested = false;
   const constructionTerminal: {
     current?: { kind: "error"; error: Error } | { kind: "close"; reason: RealtimeVoiceCloseReason };
@@ -360,8 +362,19 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       if (event.direction !== "server") {
-        if (event.type === "session.reconnect.ready") {
+        if (event.type === "session.reconnect.scheduled") {
+          reconnecting = true;
+        } else if (event.type === "session.reconnect.ready") {
+          reconnecting = false;
+          dropExplained = false;
           outputOwnership.providerReady();
+        } else if (
+          !dropExplained &&
+          (event.type === "session.reconnect.blocked" ||
+            event.type === "session.reconnect.exhausted")
+        ) {
+          failureEmitted = true;
+          emitError(realtimeRelayIssue(reconnectFailureMessage(event.detail), "stream"));
         }
         return;
       }
@@ -595,6 +608,7 @@ export function createTalkRealtimeRelaySession(
       }
       const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
       failureEmitted = true;
+      dropExplained = reconnecting && issue.message !== UNCLASSIFIED_PROVIDER_ERROR;
       emitError(issue);
     },
     onClose: (reason) => {

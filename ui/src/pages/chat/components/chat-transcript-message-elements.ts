@@ -9,9 +9,19 @@ export function createTranscriptMessageElements(
   const mounted = new Map<string, HTMLElement>();
   const indicators = new Set<HTMLElement>();
   let changed: ((previous: HTMLElement | undefined) => void) | undefined;
-  let prepareLayout: (() => (() => void) | undefined) | undefined;
+  let applyLayout: (() => void) | undefined;
+  let missedLayout = false;
   return {
-    prepareInitialLayout: () => prepareLayout?.(),
+    applyInitialLayout(): void {
+      missedLayout = !applyLayout;
+      applyLayout?.();
+    },
+    applyMissedLayout(): void {
+      if (missedLayout && applyLayout) {
+        missedLayout = false;
+        applyLayout();
+      }
+    },
     get elements(): ReadonlyMap<string, HTMLElement> {
       return mounted;
     },
@@ -47,20 +57,20 @@ export function createTranscriptMessageElements(
     },
     subscribe(
       listener: (previous: HTMLElement | undefined) => void,
-      prepare?: typeof prepareLayout,
+      apply?: typeof applyLayout,
     ): () => void {
       changed = listener;
-      prepareLayout = prepare;
+      applyLayout = apply;
       return () => {
         changed = undefined;
-        prepareLayout = undefined;
+        applyLayout = undefined;
       };
     },
     dispose(): void {
       mounted.clear();
       indicators.clear();
       changed = undefined;
-      prepareLayout = undefined;
+      applyLayout = undefined;
     },
   };
 }

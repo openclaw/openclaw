@@ -45,6 +45,7 @@ import {
   activateSecretsRuntimeSnapshotWithSource,
   getActiveSecretsRuntimeSnapshot,
 } from "../secrets/runtime.js";
+import { waitForSessionRunIdle } from "../sessions/session-controller.wait.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -586,6 +587,8 @@ it.for([
         expect((await probeGateway(port, "/readyz")).status).toBe(200);
         expect(await rpcReq(chatClient!, "chat.send", chatParams)).toMatchObject({ ok: true });
         await withinTest(dispatched.promise, signal);
+        const idle = await waitForSessionRunIdle(chatParams.sessionKey, undefined, { signal });
+        expect(idle).toBe(true);
         if (checkHostJournalReads) {
           expect(hostJournalReads).toBe(0);
         }
