@@ -41,6 +41,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { readPendingOwed } from "../sessions/owed.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import {
   createAgentDatabaseInspectionRefusal,
   recordAgentDatabaseAdmissions,
@@ -60,6 +61,7 @@ import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
+  stopTaskExecProcesses,
   listServicesWithoutRequester,
   stopRestoredExecServices,
 } from "./bash-process-control.js";
@@ -884,67 +886,127 @@ void it("keeps child output readable after clearing the finished root", async (t
   });
 });
 
-void it(
-  "re-adopts a finished durable command's surviving child after restart",
-  { skip: process.platform !== "linux" },
-  async (t) => {
-    await scenario(async (state) => {
-      await initializeDurableProcesses();
-      const { id } = await launch(state, false);
-      const session = getSession(id)!;
-      using child = spawn("cat", { stdio: ["pipe", "ignore", "ignore"] });
-      const closed = once(child, "close");
-      await once(child, "spawn");
-      const pid = child.pid;
-      assert.ok(pid);
-      t.mock.method(systemdDurableSupervisor, "read", async () => ({
-        state: "exited" as const,
-        reason: "exit" as const,
-        exitCode: 7,
-        exitSignal: null,
-        result: "success",
-        survivors: [{ pid, command: "cat" }],
-      }));
-      t.mock.method(
-        systemdDurableSupervisor,
-        "cleanup",
-        async () => child.exitCode !== null || child.signalCode !== null,
-      );
-      try {
-        await session.durable!.observe();
-        await waitForExecSession(session);
-        const store = createDurableProcessStore();
-        const [record] = await store.list();
-        assert.equal(record?.result?.exitCode, 7);
-        const scope = { scopeKeys: [sessionKey], agentId: "main" };
+for (const cleanup of ["kill", "reset", "task"] as const) {
+  void it(
+    "keeps a restored durable child under " + cleanup + " cleanup",
+    { skip: process.platform !== "linux" },
+    async (t) => {
+      await scenario(async (state) => {
+        const task =
+          cleanup === "task"
+            ? {
+                runId: "recovered-child-task",
+                childSessionKey: "agent:main:subagent:recovered-child",
+                childSessionIdentity: { sessionId, lifecycleRevision: "revision" },
+                childAgentId: "main",
+                spawnMode: "run" as const,
+              }
+            : undefined;
+        if (task) {
+          seedSubagentRunForReadTest(task);
+          t.after(() => subagentRuns.clear());
+        }
+        const key = task?.childSessionKey ?? sessionKey;
+        await initializeDurableProcesses();
+        const { id } = await launch(state, false, undefined, undefined, "printf worker", task);
+        const session = getSession(id)!;
+        if (task) {
+          await session.durable!.setTaskRunId?.(task.runId);
+        }
+        using child = spawn("cat", { stdio: ["pipe", "ignore", "ignore"] });
+        const closed = once(child, "close");
+        await once(child, "spawn");
+        const pid = child.pid;
+        assert.ok(pid);
+        let holdRead = false;
+        const releaseRead = createDeferredCore();
+        t.mock.method(systemdDurableSupervisor, "read", async () => {
+          if (holdRead) {
+            await releaseRead.promise;
+          }
+          return {
+            state: "exited" as const,
+            reason: "exit" as const,
+            exitCode: 7,
+            exitSignal: null,
+            result: "success",
+            survivors: [{ pid, command: "cat" }],
+          };
+        });
+        t.mock.method(
+          systemdDurableSupervisor,
+          "cleanup",
+          async () => child.exitCode !== null || child.signalCode !== null,
+        );
         const survivors = () =>
-          readBackgroundProcesses(scope).processes.filter(
+          readBackgroundProcesses({ scopeKeys: [key], agentId: "main" }).processes.filter(
             (process) => process.processId !== id && process.status === "running",
           );
-        assert.equal(survivors().length, 1);
-        await disposeDurableProcesses();
-        await forgetReleasedProcesses(sessionKey);
-        resetProcessRegistryForTests();
-        await initializeDurableProcesses();
-        const restored = getSession(id)!;
-        await restored.durable!.observe();
-        await waitForExecSession(restored);
-        const [survivor] = survivors();
-        assert.ok(survivor, "the live child must be tracked after restoring its finished root");
-        assert.equal(getSession(survivor.processId)?.pid, pid);
-        const [saved] = await store.list();
-        assert.deepEqual(saved?.result, record?.result);
-        assert.equal(saved?.endedAt, record?.endedAt);
-        const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-        await tool.execute("kill", { action: "kill", sessionId: survivor.processId });
-        await closed;
-      } finally {
-        child.kill();
-        await closed;
-      }
-    });
-  },
-);
+        try {
+          await session.durable!.observe();
+          await waitForExecSession(session);
+          const store = createDurableProcessStore();
+          const [record] = await store.list();
+          assert.equal(record?.result?.exitCode, 7);
+          if (task) {
+            assert.equal(record?.startedByTaskRunId, task.runId);
+          }
+          assert.equal(survivors().length, 1);
+          await disposeDurableProcesses();
+          await forgetReleasedProcesses(key);
+          resetProcessRegistryForTests();
+          holdRead = cleanup === "reset";
+          await initializeDurableProcesses();
+          const restored = getSession(id);
+          if (cleanup === "reset") {
+            assert.ok(restored);
+            const observing = restored.durable!.observe();
+            const resetStarted = createDeferredCore();
+            const resetting = stopSessionExecProcesses([key], () => resetStarted.resolve());
+            await resetStarted.promise;
+            releaseRead.resolve();
+            await Promise.all([observing, resetting]);
+          } else {
+            if (restored) {
+              await restored.durable!.observe();
+              await waitForExecSession(restored);
+            }
+            const [survivor] = survivors();
+            assert.ok(survivor, "the live child must be tracked after restoring its finished root");
+            assert.equal(getSession(survivor.processId)?.pid, pid);
+            await nextTurn();
+            assert.equal(isPidDefinitelyDead(pid), false);
+            if (task) {
+              seedSubagentRunForReadTest({
+                ...task,
+                endedAt: Date.now(),
+                outcome: { status: "ok" },
+              });
+              await stopTaskExecProcesses(
+                (process) => process.startedByTaskRunId === task.runId,
+                () => {},
+              );
+            } else {
+              const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
+              await tool.execute("kill", { action: "kill", sessionId: survivor.processId });
+              await closed;
+            }
+          }
+          assert.ok(isPidDefinitelyDead(pid), "Recovered child survived " + cleanup + " cleanup");
+          await closed;
+          const [saved] = await store.list();
+          assert.deepEqual(saved?.result, record?.result);
+          assert.equal(saved?.endedAt, record?.endedAt);
+        } finally {
+          releaseRead.resolve();
+          await Promise.all(survivors().map((row) => getSession(row.processId)?.adopted?.stop()));
+          child.kill();
+          await closed;
+        }
+      });
+    },
+  );
+}
 
 void it("reports a restored follow-up exit without calling a polled result unread", async () => {
   await scenario(async (state, managerFile) => {
@@ -1093,7 +1155,7 @@ void it("returns only output no acknowledged poll returned on the first poll aft
   });
 });
 
-void it("records a downtime exit as one display-only session result", async () => {
+void it("records a downtime exit as one display-only session result", async (t) => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
     const { id } = await launch(state, true);
@@ -1131,14 +1193,25 @@ void it("records a downtime exit as one display-only session result", async () =
       assert.ok(output);
       assert.match(output, /code 7/);
       assert.match(output, /worker final output/);
-      await disposeDurableProcesses();
-      resetProcessRegistryForTests();
-      await initializeDurableProcesses();
-      const reAdopted = getSession(id)!;
-      await tool.execute("retained", { action: "poll", sessionId: id });
-      await waitForExecSession(reAdopted);
-      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
-      assert.equal(await readRetiredOutput(outputKey), output);
+      for (const unavailable of [false, true]) {
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+        if (unavailable) {
+          const refuse = async () => {
+            throw new Error("status unavailable during retained-result recovery");
+          };
+          t.mock.method(systemdDurableSupervisor, "read", refuse);
+        }
+        await initializeDurableProcesses();
+        const reAdopted = getSession(id)!;
+        await tool.execute("retained-list", { action: "list" });
+        const retained = await tool.execute("retained", { action: "poll", sessionId: id });
+        await waitForExecSession(reAdopted);
+        assert.equal(getFinishedSession(id)?.exitCode, 7);
+        assert.match(JSON.stringify(retained), /worker final output/);
+        assert.equal(peekSystemEventEntries(sessionKey).length, 0);
+        assert.equal(await readRetiredOutput(outputKey), output);
+      }
     } finally {
       suspended!.release("fixture complete");
     }

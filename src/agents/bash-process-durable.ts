@@ -436,6 +436,9 @@ async function restoreDurableProcesses(
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
+        if (finishedOnRestore) {
+          session.startedByTaskRunId = record.startedByTaskRunId;
+        }
         const outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated,
@@ -649,7 +652,13 @@ function bind(
         createAbortError(
           "Gateway shutdown interrupted this status check. OpenClaw will check the durable command again after startup.",
         ),
-    );
+    ).catch((error: unknown) => {
+      if (!record.result) {
+        throw error;
+      }
+      warn();
+      return { state: "unavailable" as const };
+    });
     const file = await open(record.logPath, "r").catch((error: unknown) => {
       if (!hasErrnoCode(error, "ENOENT")) {
         throw error;
@@ -722,7 +731,9 @@ function bind(
       timedOut: record.result.reason === "overall-timeout",
       noOutputTimedOut: false,
     });
-    await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
+    if (observed.state !== "unavailable") {
+      await supervisor().cleanup(record.unitName, { assertCurrent: persistence.assertCurrent });
+    }
   };
   let deferredCleanup: (() => Promise<void>) | undefined;
   const observeStatus = (resumeTaskCleanup?: () => Promise<void>) =>
