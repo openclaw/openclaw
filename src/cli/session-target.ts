@@ -77,7 +77,7 @@ function sessionsListHint(gatewayUrl: string | undefined, explicitProfile?: stri
     : `Run \`${formatRecoveryCommand("openclaw sessions list --all-agents --json --status-only", {
         OPENCLAW_PROFILE: explicitProfile,
         OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
-      })}\` to choose a full session key.`;
+      })}\` to choose a full session key. If hasMore is true and your key is missing, rerun the command with --limit all.`;
 }
 
 function controlUiBaseUrl(gatewayUrl: string): string {
