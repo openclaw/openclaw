@@ -388,7 +388,7 @@ export function ProviderCatalog(props: {
             <div class="plugin-card-title-row">
               <h3 title={optionLabel(entry())}>{optionLabel(entry())}</h3>
             </div>
-            <span class="text-ellipsis">{entry().hint}</span>
+            <span>{entry().hint}</span>
           </div>
           <div class="plugin-catalog-card__action">
             <button

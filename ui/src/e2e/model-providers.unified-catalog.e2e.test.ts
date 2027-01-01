@@ -407,7 +407,30 @@ suite.define(() => {
             elements.map((element) => element.getAttribute("data-models-catalog-provider")),
           );
         expect(new Set(allIds).size).toBe(allIds.length);
-        for (const width of [1280, 400]) {
+        const expectReadable = async (count: number) => {
+          const copy = catalog.locator(
+            "[data-models-catalog-provider] .model-provider-login__copy",
+          );
+          expect(await copy.count()).toBe(count);
+          expect(
+            await copy.evaluateAll((rows) =>
+              rows.flatMap((row) =>
+                [...row.querySelectorAll<HTMLElement>("h3, span")]
+                  .filter(
+                    (text) =>
+                      !text.checkVisibility({ visibilityProperty: true }) ||
+                      text.scrollWidth > text.clientWidth ||
+                      text.scrollHeight > text.clientHeight,
+                  )
+                  .map((text) => text.textContent),
+              ),
+            ),
+          ).toEqual([]);
+          expect(
+            await catalog.evaluate((element) => element.scrollWidth <= element.clientWidth),
+          ).toBe(true);
+        };
+        for (const width of [1280, 820, 400]) {
           await page.setViewportSize({ width, height: 900 });
           const lastPopular = await catalog
             .locator(".model-provider-catalog__popular > article")
@@ -431,14 +454,12 @@ suite.define(() => {
               .evaluateAll((elements) =>
                 elements.every(
                   (element) =>
-                    getComputedStyle(element).whiteSpace === "nowrap" &&
+                    getComputedStyle(element).whiteSpace === "normal" &&
                     element.getAttribute("title") === element.textContent,
                 ),
               ),
           ).toBe(true);
-          expect(
-            await catalog.evaluate((element) => element.scrollWidth <= element.clientWidth),
-          ).toBe(true);
+          await expectReadable(99);
           expect(lastPopular!.y + lastPopular!.height).toBeLessThan(bounds!.y + bounds!.height);
           const frame = await takeControlUiScreenshotFrame(
             page,
@@ -459,34 +480,13 @@ suite.define(() => {
         const before = await gateway.getRequests();
         await search.fill("llama");
         await expect.poll(() => catalog.locator("[data-models-catalog-provider]").count()).toBe(5);
-        for (const width of [1280, 400]) {
+        for (const width of [1280, 820, 400]) {
           await page.setViewportSize({ width, height: 900 });
           const frame = await takeControlUiScreenshotFrame(page, catalog, [search], {
             animations: "disabled",
           });
           await writeFile(path.join(suite.artifactDir, `after-search-${width}.png`), frame.png);
-          if (width === 400) {
-            const copy = catalog.locator(
-              "[data-models-catalog-provider] .model-provider-login__copy",
-            );
-            expect(await copy.count()).toBe(5);
-            expect(
-              await copy.evaluateAll((rows) =>
-                rows.flatMap((row) =>
-                  [...row.querySelectorAll<HTMLElement>("h3, span")]
-                    .filter(
-                      (text) =>
-                        text.scrollWidth > text.clientWidth ||
-                        text.scrollHeight > text.clientHeight,
-                    )
-                    .map((text) => text.textContent),
-                ),
-              ),
-            ).toEqual([]);
-            expect(
-              await catalog.evaluate((element) => element.scrollWidth <= element.clientWidth),
-            ).toBe(true);
-          }
+          await expectReadable(5);
         }
         await catalog.getByRole("tab", { name: "All providers", exact: true }).focus();
         await page.keyboard.press("ArrowRight");
@@ -498,12 +498,13 @@ suite.define(() => {
           )
           .toBe("true");
         expect(await catalog.locator("[data-models-catalog-provider]").count()).toBe(4);
-        for (const width of [1280, 400]) {
+        for (const width of [1280, 820, 400]) {
           await page.setViewportSize({ width, height: 900 });
           const frame = await takeControlUiScreenshotFrame(page, catalog, [search], {
             animations: "disabled",
           });
           await writeFile(path.join(suite.artifactDir, `after-local-${width}.png`), frame.png);
+          await expectReadable(4);
         }
         await search.fill("");
         await expect.poll(() => catalog.locator("[data-models-catalog-provider]").count()).toBe(7);

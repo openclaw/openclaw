@@ -70,6 +70,22 @@
   gap: var(--space-1);
 }
 
+.model-provider-catalog .model-provider-catalog__option .plugin-card-title-row h3 {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+@media (max-width: 640px) {
+  .model-provider-catalog__popular {
+    row-gap: var(--space-1);
+  }
+
+  .model-provider-catalog__remaining {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .model-provider-catalog__option .plugin-catalog-card__action {
   max-width: 100%;
   margin-inline-start: auto;
