@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -8,6 +8,7 @@ import {
   listSkillCopyFiles,
   MAX_SKILL_SUPPORT_FILE_BYTES,
   readSkillCopyFile,
+  readSkillFile,
   SKILL_FILE,
   splitSkillFrontmatter,
 } from "openclaw/plugin-sdk/skill-authoring-runtime";
@@ -35,6 +36,7 @@ import {
 } from "./skills-root.js";
 
 const REASON_FILE = ".reason";
+const BASE_FILE = ".base";
 const DRAFT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{5,120}$/u;
 const MAX_DRAFTS = 50;
 const draftMutations = new KeyedAsyncQueue();
@@ -102,6 +104,11 @@ export async function listWorkshopDrafts(
   return drafts.toSorted((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id));
 }
 
+async function skillRevision(config: OpenClawConfig, agentId: string, skillName: string) {
+  const content = await readSkillFile({ config, agentId, skillName, filePath: SKILL_FILE });
+  return content === null ? "missing" : createHash("sha256").update(content).digest("hex");
+}
+
 export async function saveWorkshopDraft(
   config: OpenClawConfig,
   agentId: string,
@@ -130,6 +137,7 @@ export async function saveWorkshopDraft(
       overwrite: false,
       ...(params.assertLive ? { assertBeforeMutation: params.assertLive } : {}),
     });
+  await write(BASE_FILE, await skillRevision(config, agentId, params.name));
   const reason = params.reason?.trim();
   if (reason) {
     await write(REASON_FILE, `${reason}\n`);
@@ -221,6 +229,11 @@ async function applyDraft(
     );
   }
   const draftRoot = await root(draftDir);
+  const base = (await draftRoot.exists(BASE_FILE))
+    ? (
+        await draftRoot.read(BASE_FILE, { maxBytes: 64, symlinks: "reject", hardlinks: "reject" })
+      ).buffer.toString("utf8")
+    : undefined;
   const files: Array<[string, Buffer]> = [];
   for (const file of draft.files) {
     const content = (
@@ -251,6 +264,14 @@ async function applyDraft(
             if (exists !== live) {
               throw new WorkshopWriteError(
                 `Skill "${name}" changed while the draft was being applied; open the draft again.`,
+              );
+            }
+            if (
+              base !== undefined &&
+              base !== (await skillRevision(ctx.config, ctx.agentId, name))
+            ) {
+              throw new WorkshopWriteError(
+                `Skill "${name}" changed since this draft was saved. Review the current skill and save a new draft.`,
               );
             }
             const versionId = await publishSkillOverlay(paths, files);

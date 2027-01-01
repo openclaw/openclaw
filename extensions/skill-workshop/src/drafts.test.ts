@@ -14,6 +14,7 @@ const {
   archiveWorkshopSkill,
   createWorkshopSkill,
   listWorkshopChanges,
+  patchWorkshopSkill,
   restoreWorkshopSkill,
   viewWorkshopSkill,
   writeWorkshopSkillFile,
@@ -70,6 +71,25 @@ it("records one undoable change when two clients apply the same draft", async ()
   expect((await viewWorkshopSkill({}, "main", "deploy")).content).toBe(
     skillFile("deploy", "Run make deploy."),
   );
+});
+
+it("keeps the draft and the newer skill edit when approval is stale", async () => {
+  const id = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "Run make ship."),
+  });
+  await patchWorkshopSkill(ctx, {
+    name: "deploy",
+    oldText: "make deploy",
+    newText: "make release",
+  });
+
+  await expect(applyWorkshopDraft(ctx, id, "deploy")).rejects.toThrow(/changed since/);
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toBe(
+    skillFile("deploy", "Run make release."),
+  );
+  expect((await listWorkshopDrafts({}, "main")).map((draft) => draft.id)).toEqual([id]);
+  expect(await listWorkshopChanges("main", {})).toHaveLength(2);
 });
 
 it("applies a multi-file draft as one change that a single undo reverts", async () => {

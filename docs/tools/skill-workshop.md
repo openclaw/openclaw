@@ -81,7 +81,9 @@ not load them.
 Review drafts in either place:
 
 - **Control UI:** the **Drafts** list on **Plugins → Skill workshop**. **Apply** saves the change, and
-  you can undo it. **Discard** deletes the draft.
+  you can undo it. If **Apply** reports that the skill has changed, the draft stays pending and
+  the current skill stays intact. Review the current skill and save a new draft with the changes
+  you still want. **Discard** deletes the draft.
 - **Chat:** `/learn drafts` has the agent compare the drafts with your skills, propose which to keep,
   and ask before it saves. `/learn drafts <skill>` covers one skill. You can add a focus, for example
   `/learn drafts deploy-staging keep only the rollback step`.
