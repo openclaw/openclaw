@@ -1025,6 +1025,109 @@ it.each(["date", "disconnect", "identity", "select", "unmount"] as const)(
   },
 );
 
+it("keeps the expanded eighth creator and its focused button visible when ninth overtakes it", async () => {
+  const { page, actions, reads } = await fixture();
+  const trigger = page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[7]!;
+  expect(page.querySelector<HTMLDetailsElement>(moreSelector)?.open).toBe(false);
+  trigger.focus();
+  trigger.click();
+  actions.accepted();
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 91 · 100%"]),
+  );
+  const rows = [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+  actions.publish();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  reads[2]!.settled = true;
+  reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  expect(reads[3]!.params.creatorKey).toBe("7");
+  const checkDisclosure = () => {
+    expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+      "8",
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+    ]);
+    expect(page.querySelectorAll(".usage-creator-tokens")[8] === trigger).toBe(true);
+    expect(document.activeElement === trigger).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const detail = page.querySelector(".usage-creator-models");
+    expect(visible(detail)).toBe(true);
+    expect(detail?.closest("details:not([open])")).toBeNull();
+  };
+  checkDisclosure();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  checkDisclosure();
+  trigger.click();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+  const summary = page.querySelector(".usage-creators-more summary");
+  expect(summary).not.toBeNull();
+  expect(document.activeElement === summary).toBe(true);
+});
+
+it("keeps focus with a creator promoted from an open More section", async () => {
+  const { page, actions, reads } = await fixture();
+  const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+  more.open = true;
+  const trigger = more.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  trigger.focus();
+  trigger.click();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  const rows = [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+  actions.publish();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  reads[2]!.settled = true;
+  reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  const promoted = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  expect(promoted.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement === promoted).toBe(true);
+  expect(more.open).toBe(true);
+  reads[3]!.settled = true;
+  reads[3]!.reply.resolve(report(reads[3]!.params, rows));
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 200 · 100%"]),
+  );
+});
+
+it("retains a wrapped model list while refreshing the same creator total", async () => {
+  const { page, actions, reads } = await fixture([
+    session(
+      "Avery",
+      Array.from({ length: 6 }, (_, i) => ["first", 10, "model-" + i]),
+    ),
+    session("Jordan", [["second", 5, "Beta"]]),
+  ]);
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  actions.accepted();
+  await waitForSolid(() =>
+    expect(page.querySelectorAll(".usage-creator-models li")).toHaveLength(6),
+  );
+  const list = page.querySelector(".usage-creator-models ul");
+  actions.publish();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  actions.accepted();
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  expect(page.querySelector(".usage-creator-models ul") === list).toBe(true);
+  expect(page.querySelectorAll(".usage-creator-models li")).toHaveLength(6);
+  expect(list?.getAttribute("aria-busy")).toBe("true");
+  reads[3]!.settled = true;
+  reads[3]!.reply.resolve(
+    report(reads[3]!.params, [session("Avery", [["first", 60, "New model"]])]),
+  );
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["New model 60 · 100%"]),
+  );
+});
+
 it.each(["unchanged", "changed", "pending"] as const)(
   "keeps the creator expanded on publication (%s)",
   async (scenario) => {
@@ -1057,6 +1160,9 @@ it.each(["unchanged", "changed", "pending"] as const)(
       await page.updateComplete;
     }
     expect(page.read().data.creatorBreakdown?.status).toBe("loading");
+    if (changed) {
+      expect(page.querySelector(".usage-creator-models")?.textContent).not.toContain("%");
+    }
     refreshed.settled = true;
     refreshed.reply.resolve(report(refreshed.params, rows));
     await waitForSolid(() =>

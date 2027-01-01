@@ -238,6 +238,14 @@ export function UsageCreators(props: UsageCreatorsProps) {
   const ranking = createMemo<readonly UsageCreatorGroup[]>((previous) =>
     rankingVisible() ? sortedGroups() : (previous ?? []),
   );
+  const leadingRows = createMemo<readonly UsageCreatorGroup[]>((previous) => {
+    const rows = ranking();
+    const active = props.breakdown?.key;
+    const retained = active && previous?.some((row) => row.key === active);
+    const count = retained ? Math.max(8, rows.findIndex((row) => row.key === active) + 1) : 8;
+    return rows.slice(0, count);
+  });
+  const moreCount = () => ranking().length - leadingRows().length;
   const total = createMemo(() => {
     const value = metric();
     return ranking().reduce((sum, group) => sum + value(group), 0);
@@ -258,6 +266,8 @@ export function UsageCreators(props: UsageCreatorsProps) {
         return null;
     }
   });
+  let expandedControl: HTMLButtonElement | undefined;
+  let moreSummary: HTMLElement | undefined;
   const CreatorTable = (tableProps: { rows: readonly UsageCreatorGroup[] }) => (
     <table class="usage-creators-table">
       <thead>
@@ -345,81 +355,102 @@ export function UsageCreators(props: UsageCreatorsProps) {
                   </Show>
                 </tr>
                 <Show when={props.breakdown?.key === group().key && !props.modelScope}>
-                  <tr class="usage-creator-models">
-                    <td colspan={4}>
-                      <Show
-                        when={
-                          props.breakdown?.status === "ready" ? props.breakdown.rows : undefined
+                  {(_expanded) => {
+                    onSettled(() => {
+                      const button = disclosure;
+                      expandedControl = button;
+                      return () => {
+                        if (expandedControl === button) {
+                          expandedControl = undefined;
                         }
-                        fallback={
-                          <span role="status">
-                            {props.breakdown?.status === "loading"
-                              ? t("usage.loading.badge")
-                              : props.breakdown?.status === "partial"
-                                ? t("usage.partialShort")
-                                : props.breakdown?.status === "error"
-                                  ? t("lazyView.errorTitle")
-                                  : t("usage.creators.breakdownUnavailable")}
-                            <Show
-                              when={
-                                props.breakdown?.status === "error" ||
-                                props.breakdown?.status === "partial"
-                              }
-                            >
-                              {(_shown) => {
-                                let retry!: HTMLButtonElement;
-                                onSettled(() => () => {
-                                  if (retry.ownerDocument.activeElement === retry) {
-                                    disclosure?.focus();
+                        if (!button || button.ownerDocument.activeElement !== button) {
+                          return;
+                        }
+                        const doc = button.ownerDocument;
+                        queueMicrotask(() => {
+                          if (!button.isConnected && doc.activeElement === doc.body) {
+                            (expandedControl ?? moreSummary)?.focus();
+                          }
+                        });
+                      };
+                    });
+                    return (
+                      <tr class="usage-creator-models">
+                        <td colspan={4}>
+                          <Show
+                            when={props.breakdown?.rows}
+                            fallback={
+                              <span role="status">
+                                {props.breakdown?.status === "loading"
+                                  ? t("usage.loading.badge")
+                                  : props.breakdown?.status === "partial"
+                                    ? t("usage.partialShort")
+                                    : props.breakdown?.status === "error"
+                                      ? t("lazyView.errorTitle")
+                                      : t("usage.creators.breakdownUnavailable")}
+                                <Show
+                                  when={
+                                    props.breakdown?.status === "error" ||
+                                    props.breakdown?.status === "partial"
                                   }
-                                });
-                                return (
-                                  <>
-                                    {" "}
-                                    <button
-                                      ref={(button) => (retry = button)}
-                                      type="button"
-                                      class="btn btn--sm"
-                                      aria-label={t("usage.creators.retryBreakdown", {
-                                        name: creatorLabel(group()),
-                                      })}
-                                      onClick={() => props.breakdown?.retry()}
-                                    >
-                                      {t("common.retry")}
-                                    </button>
-                                  </>
-                                );
-                              }}
-                            </Show>
-                          </span>
-                        }
-                      >
-                        {(rows) => (
-                          <ul
-                            class="daily-chart-legend"
-                            aria-label={t("usage.creators.tokensByModel", {
-                              name: creatorLabel(group()),
-                              tokens: formatUsageTokens(tokens(group())),
-                            })}
+                                >
+                                  {(_shown) => {
+                                    let retry!: HTMLButtonElement;
+                                    onSettled(() => () => {
+                                      if (retry.ownerDocument.activeElement === retry) {
+                                        disclosure?.focus();
+                                      }
+                                    });
+                                    return (
+                                      <>
+                                        {" "}
+                                        <button
+                                          ref={(button) => (retry = button)}
+                                          type="button"
+                                          class="btn btn--sm"
+                                          aria-label={t("usage.creators.retryBreakdown", {
+                                            name: creatorLabel(group()),
+                                          })}
+                                          onClick={() => props.breakdown?.retry()}
+                                        >
+                                          {t("common.retry")}
+                                        </button>
+                                      </>
+                                    );
+                                  }}
+                                </Show>
+                              </span>
+                            }
                           >
-                            <For each={rows()}>
-                              {(entry) => (
-                                <li>
-                                  <span>{entry.model}</span>{" "}
-                                  <b>
-                                    {formatUsageTokens(entry.tokens)} ·{" "}
-                                    {entry.tokens === tokens(group())
-                                      ? formatRate(1, 0)
-                                      : formatProviderShare(entry.tokens / tokens(group()))}
-                                  </b>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        )}
-                      </Show>
-                    </td>
-                  </tr>
+                            {(rows) => (
+                              <ul
+                                class="daily-chart-legend"
+                                aria-busy={props.breakdown?.status === "loading" ? "true" : "false"}
+                                aria-label={t("usage.creators.tokensByModel", {
+                                  name: creatorLabel(group()),
+                                  tokens: formatUsageTokens(tokens(group())),
+                                })}
+                              >
+                                <For each={rows()}>
+                                  {(entry) => (
+                                    <li>
+                                      <span>{entry.model}</span>{" "}
+                                      <b>
+                                        {formatUsageTokens(entry.tokens)} ·{" "}
+                                        {entry.tokens === tokens(group())
+                                          ? formatRate(1, 0)
+                                          : formatProviderShare(entry.tokens / tokens(group()))}
+                                      </b>
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            )}
+                          </Show>
+                        </td>
+                      </tr>
+                    );
+                  }}
                 </Show>
               </>
             );
@@ -480,12 +511,14 @@ export function UsageCreators(props: UsageCreatorsProps) {
             </ul>
           </Show>
           <Show when={ranking().length}>
-            <CreatorTable rows={ranking().slice(0, 8)} />
+            <CreatorTable rows={leadingRows()} />
           </Show>
-          {ranking().length > 8 ? (
+          {moreCount() > 0 ? (
             <details class="usage-creators-more">
-              <summary>{t("usage.creators.more", { count: String(ranking().length - 8) })}</summary>
-              <CreatorTable rows={ranking().slice(8)} />
+              <summary ref={(element) => (moreSummary = element)}>
+                {t("usage.creators.more", { count: String(moreCount()) })}
+              </summary>
+              <CreatorTable rows={ranking().slice(leadingRows().length)} />
             </details>
           ) : undefined}
         </div>

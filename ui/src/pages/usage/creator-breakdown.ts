@@ -96,8 +96,10 @@ export function createCreatorBreakdown(
       notify();
       return;
     }
+    if (target?.total !== current.total || value.status !== "ready") {
+      value = { status: "loading" };
+    }
     target = current;
-    value = { status: "loading" };
     void request.run(current);
   }
   function reconcile() {
@@ -138,7 +140,15 @@ export function createCreatorBreakdown(
       }
       retry();
     },
-    read: () => (target ? { key: target.key, ...value, retry } : null),
+    read: () =>
+      target
+        ? {
+            key: target.key,
+            status: request.pending ? ("loading" as const) : value.status,
+            rows: value.status === "ready" ? value.rows : undefined,
+            retry,
+          }
+        : null,
     reconcile,
     dispose: close,
   };
