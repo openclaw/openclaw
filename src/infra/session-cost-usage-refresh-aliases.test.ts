@@ -70,9 +70,10 @@ it("scans each SQLite history once across aliases and worker restarts", async ()
         expect(onMissingTranscripts).not.toHaveBeenCalled();
         const reads = await probe.read();
         expect(reads.some((read) => read.kind === "archive-query")).toBe(false);
-        return reads.filter(
-          (read) => read.kind === "transcript-stats" && read.summary && read.bounded,
-        ).length;
+        expect(reads.filter((read) => read.kind === "transcript-stats" && read.summary)).toEqual(
+          [],
+        );
+        return reads.filter((read) => read.kind === "transcript-stats" && read.bounded).length;
       };
 
       const single = await refresh([control.file]);
@@ -155,27 +156,27 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
              FROM session_usage_sources s WHERE session_id = ?`,
           )
           .get(sessionId);
-      const refresh = async (pages: number) => {
+      const refresh = async () => {
         await rotateDatabaseWorkers(costRefreshLane);
         await probe.clear();
         expect(await refreshCostUsageCacheForAgent({ agentId, sessionFiles: [file] })).toBe(
           "refreshed",
         );
         const reads = await probe.read();
-        expect(
-          reads.filter((read) => read.kind === "transcript-stats" && read.summary && read.bounded),
-        ).toHaveLength(pages);
+        expect(reads.filter((read) => read.kind === "transcript-stats" && read.summary)).toEqual(
+          [],
+        );
         const row = readStats();
         expect(row?.actual).toBeGreaterThan(0);
         expect(row?.stored).toBe(row?.actual);
         expect(row?.generation).toBe(row?.liveGeneration);
         return row;
       };
-      await refresh(2);
+      expect(await refresh()).toMatchObject({ tokens: 3, maxSeq: 128, eventCount: 129 });
       write((owner) =>
         appendTranscriptEventsInTransaction(owner, scope, [reply("second", "first", 5)], options),
       );
-      const beforeEdit = await refresh(0);
+      const beforeEdit = await refresh();
       const edited = question(1);
       write((owner) => {
         const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
@@ -196,7 +197,7 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
         sourceGeneration: carried?.liveGeneration,
       });
       expect(carried?.liveGeneration).not.toBe(beforeEdit?.generation);
-      expect(await refresh(0)).toMatchObject({ tokens: 19, maxSeq: 130, eventCount: 131 });
+      expect(await refresh()).toMatchObject({ tokens: 19, maxSeq: 130, eventCount: 131 });
       const first = question(0);
       write((owner) => {
         const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
@@ -220,8 +221,8 @@ it("skips statistics recounts when write-through advances, carries a rewrite, or
       } finally {
         db.exec("DROP TRIGGER fail_usage");
       }
-      await refresh(0);
-      await refresh(0);
+      await refresh();
+      await refresh();
       const cached = await loadSessionCostSummariesFromCache({
         agentId,
         sessions: [{ sessionFile: file }],

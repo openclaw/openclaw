@@ -36,6 +36,7 @@ import {
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type {
   OpenShellFsBridgeContext,
+  OpenShellMirrorSyncContext,
   OpenShellSandboxBackend,
   OpenShellSkillsWorkspacePublication,
 } from "./backend.types.js";
@@ -51,6 +52,7 @@ import {
   captureMirrorBaseline,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorHostOnlyPath,
   isMirrorWorkdir,
   isOwnedMirrorStage,
   mirrorPublicationExcludes,
@@ -759,8 +761,8 @@ class OpenShellSandboxBackendImpl {
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
-      syncLocalPathToRemote: (localPath, remotePath) =>
-        this.syncLocalPathToRemote(localPath, remotePath),
+      syncLocalPathToRemote: (localPath, remotePath, context) =>
+        this.syncLocalPathToRemote(localPath, remotePath, context),
     });
     return {
       get pathMappings() {
@@ -1074,10 +1076,19 @@ class OpenShellSandboxBackendImpl {
     }
   }
 
-  async syncLocalPathToRemote(localPath: string, remotePath: string): Promise<void> {
+  async syncLocalPathToRemote(
+    localPath: string,
+    remotePath: string,
+    context: OpenShellMirrorSyncContext,
+  ): Promise<void> {
     await this.ensureSandboxExists();
     await this.maybeSeedRemoteWorkspace();
     const target = this.resolveRemoteTarget(remotePath);
+    const localRelative = path.relative(context.localRoot, localPath);
+    const localParts = localRelative ? localRelative.split(path.sep) : [];
+    if (await isMirrorHostOnlyPath(context.localRoot, localParts, context.depthOffset)) {
+      throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
+    }
     const stats = await lstatIfExists(localPath, "ENOENT");
     if (!stats || stats.isSymbolicLink()) {
       await this.removeRemotePath(remotePath, { recursive: true, ignoreMissing: true });

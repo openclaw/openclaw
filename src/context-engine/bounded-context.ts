@@ -8,19 +8,21 @@ export function boundContextEngineAssembly(
   maxBytes: number | undefined,
   tokenBudget?: number,
   additionalBytes?: ReadonlyMap<AssembleResult["messages"][number], number>,
+  options?: { enforceTokenBudget?: boolean },
 ): AssembleResult {
   if (maxBytes === undefined) {
     return assembled;
   }
   const { messages } = assembled;
-  const cut = selectBoundedContextStart(messages, maxBytes, tokenBudget, (index) => {
+  const measure = (index: number) => {
     const message = messages[index]!;
     const extraBytes = additionalBytes?.get(message) ?? 0;
     return {
       bytes: Buffer.byteLength(JSON.stringify(message), "utf8") + extraBytes,
       tokens: estimateTokens(message) + (extraBytes ? Math.ceil(extraBytes / 4) : 0),
     };
-  });
+  };
+  const cut = selectBoundedContextStart(messages, maxBytes, tokenBudget, measure, options);
   if (!cut) {
     return assembled;
   }

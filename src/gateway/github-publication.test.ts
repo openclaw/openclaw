@@ -150,7 +150,7 @@ describe("Gateway GitHub publication", () => {
       expect(warning).toHaveBeenCalledTimes(3);
       for (const method of ["deferOrphanedRequests", "read", "personalStatus"]) {
         expect(warning).toHaveBeenCalledWith(
-          `Plugin publication-compat-diagnostic: ${method} is deprecated; use ${method}Async instead. This method no longer performs publication work; use its replacement. Final compatibility day: 2026-12-31. Removal ships in the first January 2027 stable release; no SDK major is required.`,
+          `Plugin publication-compat-diagnostic: ${method} is deprecated; use ${method}Async instead. This method no longer performs publication work; use its replacement. Please migrate; removal is pending until published plugins have migrated.`,
           { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
         );
       }

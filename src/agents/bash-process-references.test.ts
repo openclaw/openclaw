@@ -13,6 +13,7 @@ describe("bash-process-references", () => {
     const session = createProcessSessionFixture({ id, startedAt, backgrounded: true });
     session.scopeKey = "scope-a";
     addSession(session);
+    return session;
   }
 
   it("keeps scoped session labels valid when the limit bisects an emoji", () => {
@@ -40,6 +41,19 @@ describe("bash-process-references", () => {
     expect(
       listActiveProcessSessionReferences({ scopeKey: "scope-a" }).map(({ sessionId }) => sessionId),
     ).toEqual(Array.from({ length: 8 }, (_, index) => `session-${9 - index}`));
+  });
+
+  it("excludes a session before applying the active process limit", () => {
+    for (let index = 1; index <= 8; index += 1) {
+      registerScopedSession(`session-${index}`, 1_000 + index);
+    }
+    const newest = registerScopedSession("session-9", 1_009);
+
+    expect(
+      listActiveProcessSessionReferences({ scopeKey: "scope-a", exclude: newest }).map(
+        ({ sessionId }) => sessionId,
+      ),
+    ).toEqual(Array.from({ length: 8 }, (_, index) => `session-${8 - index}`));
   });
 
   it("preserves timestamp precedence when registration order differs", () => {

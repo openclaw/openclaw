@@ -42,12 +42,21 @@ async function seedChatIndex(sources?: Array<"memory" | "sessions">) {
   return cfg;
 }
 
-it.each([false, true])(
-  "switches between chats and notes across recall toggles (sessions only: %s)",
-  async (sessionsOnly) => {
+it.each([
+  { sessionsOnly: false, keepRecall: false },
+  { sessionsOnly: true, keepRecall: false },
+  { sessionsOnly: true, keepRecall: true },
+])(
+  "switches between chats and notes (sessions only: $sessionsOnly, keep recall: $keepRecall)",
+  async ({ sessionsOnly, keepRecall }) => {
     const sources: "sessions"[] | undefined = sessionsOnly ? ["sessions"] : undefined;
     const cfg = await seedChatIndex(sources);
-    const notes = await getFreshManager(createCfg({ sources }));
+    const notes = await getFreshManager(
+      createCfg({
+        sources: keepRecall ? ["memory"] : sources,
+        rememberAcrossConversations: keepRecall,
+      }),
+    );
     const hits = await notes.search("Zebra", { lexicalOnly: true });
     expect(hits[0]?.snippet).toContain("Zebra");
     expect(await notes.search("Nebula", { sources: ["sessions"], lexicalOnly: true })).toEqual([]);
@@ -58,6 +67,37 @@ it.each([false, true])(
     expect(chats[0]?.snippet).toContain("Nebula");
   },
 );
+
+async function chatsOnlyAfterNotesIndex(chatsAdded: boolean) {
+  await seedTranscript("before", "The project is called Nebula.");
+  const notes = await getFreshManager(createCfg({ rememberAcrossConversations: true }), "cli");
+  await notes.sync({ reason: "cli" });
+  await notes.close();
+  if (chatsAdded) {
+    const mixed = await getFreshManager(
+      createCfg({ sources: ["memory", "sessions"], rememberAcrossConversations: true }),
+      "cli",
+    );
+    await mixed.sync({ reason: "cli" });
+    await mixed.close();
+  }
+  const chats = await getFreshManager(
+    createCfg({ sources: ["sessions"], rememberAcrossConversations: true }),
+  );
+  const hits = await chats.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
+  return { chats, hits };
+}
+
+it("switches to chats only from a notes index built before any feature read chats", async () => {
+  const { hits } = await chatsOnlyAfterNotesIndex(false);
+  expect(hits[0]?.snippet).toContain("Nebula");
+});
+
+it("keeps requiring a rebuild for chats only after chats join a notes index", async () => {
+  const { chats, hits } = await chatsOnlyAfterNotesIndex(true);
+  expect(hits).toEqual([]);
+  expect(chats.status().custom?.indexIdentity).toMatchObject({ code: "sources" });
+});
 
 it("requires explicit repair when opting out also changes the tokenizer", async () => {
   await seedChatIndex(["sessions"]);

@@ -561,12 +561,7 @@ it("uses names already available to chat rows without exposing unresolved routin
   const session = { key, kind: "direct" as const, label: "Research", updatedAt: 1, activeRunIds };
   for (const [name, args, known, unresolved] of [
     ["sessions_history", { sessionKey: key }, "Read chat Research", "Read chat"],
-    [
-      "sessions_send",
-      { sessionKey: key },
-      "Delivery unconfirmed · Research",
-      "Delivery unconfirmed",
-    ],
+    ["sessions_send", { sessionKey: key }, "Send message to Research", "Send message"],
     ["agents_wait", { ids: ["run"] }, "Waited for Research", "Waited for agents"],
   ] as const) {
     for (const [subagentSessions, expected] of [
@@ -584,8 +579,8 @@ it("uses names already available to chat rows without exposing unresolved routin
 });
 
 it.each([
-  [undefined, "Delivery unconfirmed · Release review"],
-  [{ status: "other" }, "Delivery unconfirmed · Release review"],
+  [undefined, "Send message to Release review"],
+  [{ status: "other" }, "Send message to Release review"],
   [{ status: "accepted", targetDisposition: "queued" }, "Sent message to Release review"],
   [{ status: "queued", runStarted: false }, "Queued message to Release review"],
   [
@@ -632,11 +627,11 @@ it.each([
       isError: true,
       outputText: JSON.stringify({
         status: "error",
-        error: "Gateway admission is still pending; inspect this run before retrying.",
+        error: "The run failed.",
         sentBeforeError: true,
       }),
     },
-    "Delivery unconfirmed",
+    "Queued message",
   ],
   [{ name: "sessions_send", isError: true, details: { status: "timeout" } }, "Send message"],
   [

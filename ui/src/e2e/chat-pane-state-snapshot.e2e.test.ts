@@ -645,6 +645,14 @@ suite.define(() => {
           sessionId: first.sessionId,
           sendState: "waiting-idle",
         },
+        {
+          id: "queued-first-thread-steer",
+          text: "Steer the first thread",
+          createdAt: 2,
+          routingSessionKey: first.key,
+          sessionId: first.sessionId,
+          sendState: "waiting-idle",
+        },
       ]);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
       const pane = page.locator(".chat-pane-cache__pane--active");
@@ -668,39 +676,40 @@ suite.define(() => {
       await row.locator(".chat-queue__edit-input").fill("Edited first thread queued input");
       await row.locator(".chat-queue__edit-submit").click();
       await row.filter({ hasText: "Edited first thread queued input" }).waitFor();
-      expect(await readOutboxQueue(page)).toEqual([
-        expect.objectContaining({
-          text: "Edited first thread queued input",
-          routingSessionKey: first.key,
-        }),
+      const edited = await readOutboxQueue(page);
+      expect(edited).toHaveLength(2);
+      expect(edited).toEqual(
+        expect.arrayContaining(
+          ["Edited first thread queued input", "Steer the first thread"].map((text) =>
+            expect.objectContaining({ text, routingSessionKey: first.key }),
+          ),
+        ),
+      );
+      await browserExpect(row.locator(".chat-queue__text")).toHaveText([
+        "Edited first thread queued input",
+        "Steer the first thread",
       ]);
       await page.screenshot({
         path: join(suite.artifactDir, "matrix-queue-owner.png"),
         fullPage: true,
       });
-      await row.getByRole("button", { name: "Steer queued message", exact: true }).click();
-      const send = await gateway.waitForRequest("chat.send");
-      let acknowledgementPending = true;
-      try {
+      const sent = async (message: string, queueMode: string) => {
+        const send = await gateway.waitForRequest("chat.send", { match: { message } });
         expect(send.params).toMatchObject({
           sessionKey: first.key,
           sessionId: first.sessionId,
-          message: "Edited first thread queued input",
+          message,
+          queueMode,
         });
-        await gateway.resolveDeferred("chat.send", {
-          status: "started",
-          runId: (send.params as { idempotencyKey: string }).idempotencyKey,
-        });
-        acknowledgementPending = false;
-        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      } finally {
-        if (acknowledgementPending) {
-          await gateway.resolveDeferred("chat.send", {
-            status: "started",
-            runId: (send.params as { idempotencyKey: string }).idempotencyKey,
-          });
-        }
-      }
+      };
+      await sent("Edited first thread queued input", "followup");
+      await gateway.resolveDeferred("chat.send");
+      await row
+        .filter({ hasText: "Steer the first thread" })
+        .getByRole("button", { name: "Steer queued message", exact: true })
+        .click();
+      await sent("Steer the first thread", "steer");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(2);
     });
   });
   it("reorders an opaque thread without rewriting its hidden sibling", async () => {

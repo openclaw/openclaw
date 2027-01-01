@@ -412,9 +412,14 @@ export function buildDeveloperInstructions(
     }
   }
   const hasSessionsSpawn = toolNames.has("sessions_spawn");
-  const spawnProperties = asOptionalRecord(
-    asOptionalRecord(sessionsSpawnTool?.parameters)?.properties,
-  );
+  const spawnSchema = asOptionalRecord(sessionsSpawnTool?.parameters);
+  const spawnProperties = asOptionalRecord(spawnSchema?.properties);
+  const workerPlacement =
+    spawnSchema?.additionalProperties === false &&
+    spawnProperties !== undefined &&
+    Object.hasOwn(spawnProperties, "task") &&
+    !Object.hasOwn(spawnProperties, "visible") &&
+    !Object.hasOwn(spawnProperties, "runtime");
   const spawnRuntime = asOptionalRecord(spawnProperties?.runtime);
   const managedDelegationTool = sessionsSpawnTool
     ? !spawnProperties || !Object.hasOwn(spawnProperties, "runtime")
@@ -454,10 +459,13 @@ export function buildDeveloperInstructions(
             sessionKey: params.sessionKey,
           }),
           isMinimal: params.promptMode === "minimal" || params.promptMode === "none",
-          hiddenDelegationTool: sessionsSpawnTool
-            ? (managedDelegationTool ?? `\`${sessionsSpawnTool.name}\``)
-            : "",
+          workerPlacement,
+          hiddenDelegationTool:
+            sessionsSpawnTool && !workerPlacement
+              ? (managedDelegationTool ?? `\`${sessionsSpawnTool.name}\``)
+              : "",
           hasVisibleSessionSpawn: hasSessionsSpawn,
+          sessionsSpawnToolName: sessionsSpawnTool?.name,
           hasSessionsYield,
           hasSubagentsList: toolNames.has("subagents"),
           hasSessionsSend: toolNames.has("sessions_send"),

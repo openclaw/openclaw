@@ -69,7 +69,7 @@ Expand **More settings** for these rows:
 
 ### First-run Models
 
-Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
+Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. If the Gateway computer has no AI access yet, the page first asks whether you already pay for an AI subscription. You can use your subscription, [start free with OpenRouter](/providers/openrouter#start-free), enter an API key, or run a local model. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
 
 Reloading the browser resumes an unfinished setup. If the Gateway restarted, choose **Check again**.
 
@@ -427,7 +427,7 @@ The **MCP** page edits OpenClaw-managed servers under `mcp.servers`.
 1. Add, enable, disable, or remove servers. Choose Streamable HTTP, SSE, or stdio; stdio commands accept quoted arguments.
 2. Edit the `mcp` section for environment, working directory, headers, TLS/mTLS, OAuth, tool filters, and Codex settings.
 3. Edits save automatically. You cannot undo removing a server.
-4. To check servers, use `openclaw mcp status --verbose` or `openclaw mcp doctor --probe`. To reload them, use `openclaw mcp reload`.
+4. Check servers: `openclaw mcp status --verbose`, or `openclaw mcp doctor --probe` with the Gateway stopped. Reload them: `openclaw mcp reload`.
 
 See [MCP](/cli/mcp).
 

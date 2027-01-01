@@ -91,6 +91,7 @@ export function ContextNotice(props: ContextNoticeProps) {
         displayName: provider.displayName,
         plan: usage.plan,
         accountEmail: usage.accountEmail,
+        updatedAt: usage.updatedAt,
         windows,
         budgets,
       },

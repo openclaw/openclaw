@@ -152,7 +152,7 @@ function resolveBindingsState(input: DevicesProps) {
     ...resolveAgentBindings(input.configForm),
     ready: Boolean(input.configForm),
     disabled:
-      !input.canAdmin ||
+      !input.canEditBindings ||
       input.configLoading ||
       input.configSaving ||
       input.configFormMode === "raw",

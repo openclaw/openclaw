@@ -156,7 +156,9 @@ export function countSettledTurnDeliveryPayloads(params: {
         (key) =>
           key !== "assistantMessageIndex" &&
           key !== "assistantTranscriptOwned" &&
-          key !== "assistantTranscriptIdempotencyKey",
+          key !== "assistantTranscriptIdempotencyKey" &&
+          key !== "precedingInputSends" &&
+          key !== "carriedMediaSends",
       );
     if (hasComposedVisibleAnswer || hasDeliveryMetadata) {
       return true;

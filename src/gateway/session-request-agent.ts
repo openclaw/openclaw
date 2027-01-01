@@ -3,6 +3,7 @@ import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import {
   AgentSelectionRequiredError,
   listAgentIds,
+  resolveConfiguredAgentIdSelector,
   tryResolveDefaultAgentId,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope.js";
@@ -151,6 +152,19 @@ export function resolveRequestedSessionAgentInput(
   return agent && !agent.ok
     ? invalidSessionRequest(`Unknown agent id "${explicitAgentId}"`)
     : ok(agent?.value);
+}
+
+export function resolveRequestedSessionReadAgentSelector(
+  cfg: OpenClawConfig,
+  explicitAgentId: string | undefined,
+): Result<string | undefined, ErrorShape> {
+  if (!explicitAgentId?.trim()) {
+    return ok(explicitAgentId);
+  }
+  const resolved = resolveConfiguredAgentIdSelector(cfg, explicitAgentId);
+  return resolved === undefined
+    ? invalidSessionRequest(`Unknown agent id "${explicitAgentId}"`)
+    : ok(resolved);
 }
 
 export function selectRequestedSessionAgentId(

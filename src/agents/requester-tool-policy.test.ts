@@ -14,10 +14,11 @@ import {
   prepareAgentHarnessNativeToolPolicies,
   resolvePluginHarnessToolPolicies,
 } from "./harness/execution-environment.js";
-import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import { isOwnerWebChatTurn, resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { collectExplicitAllowlist } from "./tool-policy.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 const codex = await loadBundledPluginFacade<{
@@ -25,7 +26,11 @@ const codex = await loadBundledPluginFacade<{
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
 
+const ownerOrigin = { sessionKey: "agent:main:subagent:older", messageProvider: "webchat" };
+
 describe("resolveRequesterToolPolicies", () => {
+  const parentRoom = "agent:main:telegram:group:-100123";
+
   const requester = "agent:main:discord:direct:alice";
   const runtimeDeny = { deny: ["group:runtime", "group:fs"] };
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-requester-policy-");
@@ -297,6 +302,178 @@ describe("resolveRequesterToolPolicies", () => {
     expect(isToolAllowedByPolicies("sessions_create", before.runtimePolicies)).toBe(false);
     const after = await resolve({ telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } });
     expect(after).toMatchObject({ toolPolicyScope: "turn", toolPolicyRestricted: true });
+  });
+
+  it.each([
+    { who: "nobody signed in", origin: undefined, denied: true },
+    {
+      who: "a signed-in person in this chat",
+      origin: { sessionKey: "agent:main:subagent:older", operatorProfileId: "bob" },
+      denied: true,
+    },
+    {
+      who: "a signed-in person from another chat",
+      origin: { sessionKey: "agent:main:main", operatorProfileId: "bob" },
+      denied: false,
+    },
+  ])(
+    "applies the parent room's tool rules to an older child chat: $who",
+    async ({ origin, denied }) => {
+      const policies = await resolvePolicy({
+        config: config({
+          channels: { telegram: { groups: { "-100123": { tools: { deny: ["web_search"] } } } } },
+        }),
+        agentId: "main",
+        sessionKey: "agent:main:subagent:older",
+        spawnedBy: "agent:main:telegram:group:-100123",
+        requesterOrigin: origin,
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+    },
+  );
+
+  it.each([
+    { chat: "a group's helper", entry: { spawnedBy: parentRoom }, person: "bob", denied: true },
+    { chat: "a group's helper", entry: { spawnedBy: parentRoom }, person: undefined, denied: true },
+    {
+      chat: "a chat opened by a group's agent",
+      entry: { $creatorSession: { sessionKey: parentRoom } },
+      person: "bob",
+      denied: true,
+    },
+    {
+      chat: "a group's helper with saved limits",
+      entry: {
+        spawnedBy: parentRoom,
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: ["exec"],
+      },
+      person: "bob",
+      denied: true,
+      saved: ["exec"],
+    },
+    {
+      chat: "a group's helper with saved limits, by the owner",
+      entry: {
+        spawnedBy: parentRoom,
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: ["exec"],
+      },
+      person: "bob",
+      requesterIsOwner: true,
+      denied: false,
+      saved: ["exec"],
+    },
+    {
+      chat: "a direct chat's helper",
+      entry: { spawnedBy: "agent:main:telegram:direct:42" },
+      person: "bob",
+      denied: false,
+    },
+    { chat: "a chat without a parent", entry: {}, person: "bob", denied: false },
+  ])(
+    "applies the parent room's tool rules to web chat in $chat (person=$person)",
+    async ({ entry, person, requesterIsOwner, denied, saved }) => {
+      const sessionKey = "agent:main:subagent:older";
+      const policies = await resolvePolicy({
+        config: config({
+          channels: { telegram: { groups: { "-100123": { tools: { deny: ["web_search"] } } } } },
+        }),
+        agentId: "main",
+        sessionKey,
+        preparedSessionCapabilityStore: { [sessionKey]: entry },
+        requesterIsOwner,
+        spawnedBy: requesterIsOwner ? parentRoom : undefined,
+        requesterOrigin: {
+          sessionKey,
+          operatorProfileId: person,
+          messageProvider: "webchat",
+          chatType: "direct",
+        },
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+      expect(policies.inheritedToolPolicy?.deny).toEqual(saved);
+    },
+  );
+
+  it.each([
+    { run: "the owner's web chat", expected: true },
+    { run: "another person's web chat", senderIsOwner: false, expected: false },
+    { run: "a run without a recorded sender", requesterOrigin: undefined, expected: false },
+    { run: "a scheduled run", scheduledToolPolicy: { mode: "account" }, expected: false },
+    {
+      run: "a follow-up for someone else",
+      requesterOrigin: { ...ownerOrigin, asker: { ...ownerOrigin, senderId: "bob" } },
+      expected: false,
+    },
+  ])("only counts a verified owner's own web chat as the owner's: $run", (row) => {
+    expect(
+      isOwnerWebChatTurn({
+        messageProvider: "webchat",
+        senderIsOwner: true,
+        requesterOrigin: ownerOrigin,
+        ...row,
+      }),
+    ).toBe(row.expected);
+  });
+
+  it("limits a script without a scheduled policy to its owner's tools", () => {
+    const owner = { messageProvider: "webchat", senderId: "bob" };
+    const resolve = (scheduledOwnerSender?: typeof owner) =>
+      resolveRequesterToolPolicies({
+        config: {
+          session: { store: storePath },
+          tools: { toolsBySender: { "id:bob": { deny: ["exec"] } } },
+        },
+        sessionKey: requester,
+        scheduledOwnerSender,
+      }).senderPolicy;
+    expect(resolve(owner)).toEqual({ deny: ["exec"] });
+    expect(resolve()).toBeUndefined();
+  });
+
+  it("keeps an owner's optional tool opt-in out of a combined scheduled limit", () => {
+    const result = resolveRequesterToolPolicies({
+      config: {
+        session: { store: storePath },
+        tools: { toolsBySender: { "id:bob": { alsoAllow: ["group:fs"] } } },
+        channels: {
+          telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+        },
+      },
+      sessionKey: "agent:main:telegram:group:dev",
+      senderPolicyMode: "never",
+      scheduledOwnerSender: { messageProvider: "telegram", senderId: "bob" },
+    });
+    expect(result.senderPolicy).toEqual({ deny: ["exec"] });
+    const withDeny = resolveRequesterToolPolicies({
+      config: {
+        session: { store: storePath },
+        tools: {
+          toolsBySender: { "id:bob": { alsoAllow: ["group:fs"], deny: ["process"] } },
+        },
+        channels: {
+          telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+        },
+      },
+      sessionKey: "agent:main:telegram:group:dev",
+      senderPolicyMode: "never",
+      scheduledOwnerSender: { messageProvider: "telegram", senderId: "bob" },
+    });
+    expect(withDeny.senderPolicy).toEqual({ deny: ["process", "exec"] });
+    expect(collectExplicitAllowlist([withDeny.senderPolicy])).toEqual([]);
+    const wildcard = resolveRequesterToolPolicies({
+      config: {
+        session: { store: storePath },
+        tools: { toolsBySender: { "id:bob": { allow: ["*"], deny: ["process"] } } },
+      },
+      sessionKey: requester,
+      senderPolicyMode: "never",
+      scheduledOwnerSender: { messageProvider: "webchat", senderId: "bob" },
+    });
+    expect(wildcard.senderPolicy).toEqual({ deny: ["process"] });
   });
 
   it("classifies sender/channel restriction provenance", () => {

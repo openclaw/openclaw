@@ -35,7 +35,7 @@ class WhatsAppToolInputError extends Error {
 }
 
 const OWNER_ONLY_REFUSAL =
-  "OpenClaw didn’t run WhatsApp login. This turn doesn’t have Gateway owner authority. Ask the Gateway owner to run it. Do not retry whatsapp_login.";
+  "OpenClaw didn’t run WhatsApp login. This turn doesn’t have Gateway owner authority. Ask the Gateway owner to perform the requested WhatsApp login action in an owner-authorized chat.";
 
 export function createWhatsAppLoginTool(context: OpenClawPluginToolContext): ChannelAgentTool {
   return {

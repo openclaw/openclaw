@@ -142,9 +142,9 @@ function serviceArgs(
   };
 }
 
-async function fixture(kind: "gateway" | "node" | "user") {
+async function fixture(kind: "gateway" | "node" | "user", stateName = ".openclaw") {
   const home = tempDirs.make("openclaw-systemd-");
-  const stateDir = path.join(home, ".openclaw");
+  const stateDir = path.join(home, stateName);
   const env: Record<string, string> = { HOME: home };
   if (kind !== "user") {
     env.OPENCLAW_STATE_DIR = stateDir;
@@ -1467,11 +1467,25 @@ describe("stageSystemdService", () => {
     await expectFiles({ [backupPath]: { contents: previous, mode: 0o640 }, [unitPath]: null });
   });
 
-  it("clears stale inline-managed keys from env file on re-stage (#76860)", async () => {
-    const { stage, stateDir, unitPath, envFilePath } = await fixture("gateway");
+  it.each([
+    { kind: "gateway", source: "inline", value: "1", dotenv: "1", expected: undefined },
+    { kind: "node", source: "inline", value: "1", dotenv: "1", expected: "1" },
+    { kind: "node", source: undefined, value: "0", dotenv: "0", expected: undefined },
+    { kind: "node", source: undefined, value: "1", dotenv: undefined, expected: "1" },
+  ] as const)("filters $kind CA ($source, $dotenv)", async (testCase) => {
+    const { kind, source, value, dotenv, expected } = testCase;
+    const {
+      env: { HOME: home },
+      stage,
+      stateDir,
+      unitPath,
+      envFilePath: gatewayEnvFilePath,
+      nodeEnvFilePath,
+    } = await fixture(kind, "custom-state");
+    const envFilePath = kind === "node" ? nodeEnvFilePath : gatewayEnvFilePath;
     await writeUnit(
       unitPath,
-      "[Service]\nExecStart=/usr/bin/openclaw gateway run\nEnvironment=OPENCLAW_SERVICE_MANAGED_ENV_KEYS=STALE_MANAGED_KEY\n",
+      `[Service]\nExecStart=/usr/bin/openclaw ${kind} run\nEnvironment=OPENCLAW_SERVICE_MANAGED_ENV_KEYS=STALE_MANAGED_KEY\n`,
     );
     await writeUnit(
       envFilePath,
@@ -1486,18 +1500,24 @@ describe("stageSystemdService", () => {
 
     await writeUnit(
       path.join(stateDir, ".env"),
-      "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\n",
+      "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\n" +
+        `OPENCLAW_HOME=${home}\nOPENCLAW_STATE_DIR=${stateDir}\n` +
+        (dotenv === undefined ? "" : `NODE_USE_SYSTEM_CA=${dotenv}\n`),
       0o600,
     );
 
     await stage({
       environment: {
+        OPENCLAW_HOME: home,
+        OPENCLAW_STATE_DIR: stateDir,
         OPENCLAW_GATEWAY_TOKEN: "fresh-gateway-token",
         LLM_API_KEY: "dotenv-key",
+        OPENCLAW_SERVICE_KIND: kind,
         constructor: "inline-constructor",
         toString: "dotenv-string",
         OPENROUTER_API_KEY: "or-operator-key",
         NODE_OPTIONS: "",
+        NODE_USE_SYSTEM_CA: value,
         OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "OPENCLAW_GATEWAY_TOKEN",
       },
       environmentValueSources: {
@@ -1505,6 +1525,7 @@ describe("stageSystemdService", () => {
         LLM_API_KEY: "inline",
         OPENROUTER_API_KEY: "file",
         NODE_OPTIONS: "inline",
+        NODE_USE_SYSTEM_CA: source,
         OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "inline",
       },
     });
@@ -1523,8 +1544,11 @@ describe("stageSystemdService", () => {
       expect(envFile).not.toContain(key);
     }
     expect(unit).toContain("Environment=NODE_OPTIONS=\n");
+    expect(unit.match(/^Environment=NODE_USE_SYSTEM_CA=(.*)$/m)?.[1]).toBe(expected);
     expect(unit).toContain("Environment=OPENCLAW_GATEWAY_TOKEN=fresh-gateway-token");
     expect(unit).toContain("Environment=constructor=inline-constructor");
+    expect(unit).toContain(`Environment=OPENCLAW_HOME=${home}\n`);
+    expect(unit).toContain(`Environment=OPENCLAW_STATE_DIR=${stateDir}\n`);
     expect(unit).not.toContain("Environment=toString=dotenv-string");
     expect(unit).not.toContain("Environment=OPENROUTER_API_KEY=or-operator-key");
     expect(unit).not.toContain("Environment=LLM_API_KEY=dotenv-key");
