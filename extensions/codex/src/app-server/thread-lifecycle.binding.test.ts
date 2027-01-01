@@ -2449,6 +2449,106 @@ describe("Codex app-server thread lifecycle bindings", () => {
     });
   });
 
+  it.each([
+    ["default per page", undefined, undefined, 6_000, 6_000, "started"],
+    ["short catalog", 30, undefined, 70, 70, "started"],
+    ["two pages", 30, 100, 70, 70, "started"],
+    ["slow second page", 1_000, 50, 20, 70, "resumed"],
+    ["extended lookup", undefined, 15_000, 70, 11_000, "started"],
+    ["abort on page two", undefined, 100, 70, 70, "cancelled"],
+    ["pending adoption", 30, 100, 70, 70, "incompatible"],
+  ] as const)(
+    "keeps model-switch page limits independent of discovery: %s",
+    async (_name, catalog, configured, firstMs, secondMs, outcome) => {
+      const { sessionFile, workspaceDir } = createPaths();
+      await writeCodexAppServerBinding(sessionFile, {
+        threadId: "existing",
+        cwd: workspaceDir,
+        model: "old-model",
+        ...(outcome === "incompatible" && { pendingResumeConfiguration: true }),
+      });
+      const saved = await readCodexAppServerBinding(sessionFile);
+      const params = createParams(sessionFile, workspaceDir);
+      params.modelId = "new-model";
+      params.config = {
+        timeouts: {
+          ...(catalog !== undefined && { "plugin.codex.model-discovery": catalog }),
+          ...(configured !== undefined && { "plugin.codex.thread.model-switch-page": configured }),
+        },
+      };
+      const controller = new AbortController();
+      const wire = await createLeasedCodexLifecycleHarness({
+        agentDir: path.join(tempDir, "agent"),
+        persistedThreads: ["existing"],
+        respond: async (method, input) => {
+          if (method === "model/list") {
+            const second =
+              input !== null &&
+              typeof input === "object" &&
+              "cursor" in input &&
+              input.cursor === "second";
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, second ? secondMs : firstMs);
+            });
+            const model = createModelFixture(second ? "new-model" : "old-model");
+            return {
+              data: [{ ...model, multiAgentVersion: second ? "v2" : "v1" }],
+              nextCursor: second ? null : "second",
+            };
+          }
+          if (method === "thread/start" || method === "thread/resume") {
+            return {
+              ...threadStartResult(method === "thread/start" ? "new-thread" : "existing"),
+              model: params.modelId,
+            };
+          }
+          return readEmptyNativeConfig(method);
+        },
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        const run = startOrResumeThread({ client: wire.client, params, signal: controller.signal });
+        await Promise.race([wire.waitForMethod("model/list"), run]);
+        const threadId = outcome === "started" ? "new-thread" : "existing";
+        await vi.advanceTimersByTimeAsync(firstMs);
+        if (outcome === "cancelled") {
+          controller.abort(new Error("cancel model switch"));
+        }
+        await vi.advanceTimersByTimeAsync(secondMs);
+        vi.useRealTimers();
+        if (outcome === "cancelled") {
+          await expect(run).rejects.toThrow("cancel model switch");
+        } else if (outcome === "incompatible") {
+          await expect(run).rejects.toThrow("incompatible session policy");
+        } else {
+          await expect(run).resolves.toMatchObject({ threadId, lifecycle: { action: outcome } });
+        }
+        const pages = wire.request.mock.calls.filter(([method]) => method === "model/list");
+        expect(pages.map(([, input, options]) => [input, options?.timeoutMs])).toEqual(
+          [null, "second"].map((cursor) => [
+            expect.objectContaining({ cursor, includeHidden: true }),
+            configured ?? 10_000,
+          ]),
+        );
+        const binding = await readCodexAppServerBinding(sessionFile);
+        expect(binding?.threadId).toBe(threadId);
+        if (outcome === "cancelled" || outcome === "incompatible") {
+          expect(binding).toEqual(saved);
+        }
+        expect(
+          wire.request.mock.calls
+            .map(([method]) => method)
+            .filter((method) => method === "thread/start" || method === "thread/resume"),
+        ).toEqual(
+          outcome === "started" ? ["thread/start"] : outcome === "resumed" ? ["thread/resume"] : [],
+        );
+      } finally {
+        controller.abort();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["native-model", "aborted", "closed-host", "parent-owned"] as const)(
     "preserves the binding when cold preparation is %s",
     async (condition) => {

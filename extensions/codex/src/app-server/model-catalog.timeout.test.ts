@@ -314,6 +314,52 @@ describe("Codex catalog refresh deadline", () => {
     },
   );
 
+  it.each([
+    { catalog: 100, page: 20000, ready: false },
+    { catalog: 1000, page: 30, ready: true },
+  ])(
+    "keeps one catalog deadline of $catalog ms independent of the model-switch page limit",
+    async ({ catalog, page, ready }) => {
+      const owner = createCodexAppServerModelCatalog("codex");
+      const config = {
+        timeouts: {
+          "plugin.codex.model-discovery": catalog,
+          "plugin.codex.thread.model-switch-page": page,
+        },
+      };
+      const request = transport.request.getMockImplementation();
+      if (!request) {
+        throw new Error("Missing catalog transport fixture");
+      }
+      let pages = 0;
+      transport.request.mockImplementation(async (method: string) => {
+        if (method !== "model/list") {
+          return request(method);
+        }
+        modelRequestStarted.resolve();
+        await delay(70);
+        pages += 1;
+        return {
+          data: [createModelFixture("entry-" + pages)],
+          nextCursor: pages === 1 ? "second" : null,
+        };
+      });
+      const load = owner.load({ ...params, config }, pluginConfig);
+      const result = ready
+        ? expect(load).resolves.toMatchObject({ entries: [{ id: "entry-1" }, { id: "entry-2" }] })
+        : expect(load).rejects.toThrow(/timed out/);
+      await advance(140);
+      await result;
+      expectReleasedAfter(
+        "account/read",
+        "config/read",
+        "model/list",
+        "model/list",
+        ...(ready ? ["account/read"] : []),
+      );
+    },
+  );
+
   it("allows the same native fallback for standalone listing", async () => {
     const result = expect(listAllCodexAppServerModels()).resolves.toMatchObject({
       models: [{ id: model.id }],

@@ -7,11 +7,7 @@ import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
-import {
-  DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
-  listCodexThreadModels,
-  type CodexAppServerModel,
-} from "./models.js";
+import { listCodexThreadModels, type CodexAppServerModel } from "./models.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import type {
@@ -43,17 +39,11 @@ async function loadCodexMultiAgentVersions(
   signal: AbortSignal | undefined,
   config?: OpenClawConfig,
 ): Promise<CodexMultiAgentVersions> {
+  const timeoutMs = resolveTimeoutMs("plugin.codex.thread.model-switch-page", 10_000, config);
   const { models } = await listCodexThreadModels(
     client,
     <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-      client.request<T>(method, requestParams, {
-        signal,
-        timeoutMs: resolveTimeoutMs(
-          "plugin.codex.model-discovery",
-          DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
-          config,
-        ),
-      }),
+      client.request<T>(method, requestParams, { signal, timeoutMs }),
     signal,
   );
   const versions = new Map<string, CodexMultiAgentVersion>();
