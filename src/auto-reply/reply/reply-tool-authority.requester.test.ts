@@ -15,6 +15,7 @@ import {
 } from "./reply-run-registry.test-helpers.js";
 import {
   captureInboundRequesterOrigin,
+  inboundRequesterRestrictsTools,
   resolveInboundConversationToolPolicy,
 } from "./reply-tool-authority-inbound.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
@@ -341,6 +342,23 @@ describe("reply requester authority", () => {
       expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual(expected);
     },
   );
+
+  it.each([
+    { who: "the owner", scopes: ["operator.admin"], restricted: false },
+    { who: "another person", scopes: ["operator.write"], restricted: true },
+  ])("limits web chat in a group by its tool rules for $who", ({ scopes, restricted }) => {
+    const ctx = {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:group:-100123",
+      GatewayClientScopes: scopes,
+    };
+    const config = {
+      channels: { telegram: { groups: { "-100123": { tools: { deny: ["exec"] } } } } },
+    };
+    expect(inboundRequesterRestrictsTools({ ctx, config })).toBe(restricted);
+  });
 
   it("passes the thread's parent conversation to the channel group policy", () => {
     const plugin: ChannelPlugin = {

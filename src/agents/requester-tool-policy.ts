@@ -397,8 +397,8 @@ function resolveConversationToolPolicy(
     params.requesterOrigin.sessionKey === params.sessionKey;
   const senderPolicyMode = params.senderPolicyMode ?? "always";
   const channel = normalizeMessageChannel(requester.messageProvider);
-  const parentRoomKey = params.requesterIsOwner ? undefined : readParentRoomKey(params);
-  const direct = normalizeChatType(requester.chatType) === "direct" && !parentRoomKey;
+  const roomKey = params.requesterIsOwner ? undefined : readRoomKey(params);
+  const direct = normalizeChatType(requester.chatType) === "direct" && !roomKey;
   const configuredDirectPolicy =
     direct && channel && params.config && requester.conversationId
       ? getLoadedChannelPlugin(channel)?.security?.resolveDirectToolPolicy?.({
@@ -423,7 +423,7 @@ function resolveConversationToolPolicy(
           sessionKey:
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
           spawnedBy:
-            parentRoomKey ??
+            roomKey ??
             (params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy),
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
@@ -464,7 +464,7 @@ function readPolicySessionEntry(
   }
 }
 
-function readParentRoomKey(params: RequesterToolPolicyParams): string | undefined {
+function readRoomKey(params: RequesterToolPolicyParams): string | undefined {
   const origin = params.requesterOrigin ?? params;
   if (
     !params.sessionKey ||
@@ -475,7 +475,7 @@ function readParentRoomKey(params: RequesterToolPolicyParams): string | undefine
   }
   const entry = readPolicySessionEntry(params, params.sessionKey);
   const parentKey = resolveSessionLimitSource(entry).sessionKey;
-  return resolveSessionKeyConversationScope(parentKey) ? parentKey : undefined;
+  return [parentKey, params.sessionKey].find((key) => resolveSessionKeyConversationScope(key));
 }
 
 /**
