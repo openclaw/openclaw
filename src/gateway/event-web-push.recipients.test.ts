@@ -195,6 +195,7 @@ it.each([true, false])(
     askQuestion(delivery, ordinary);
     await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
     const ttl = mocks.send.mock.calls[0]![0].deliveryOptions.TTL;
+    expect(mocks.send.mock.calls[0]![0].payload.ordinaryQuestion).toBe(ordinary ? true : undefined);
     if (ordinary) {
       expect(ttl).toBeGreaterThan(14 * 60);
       expect(ttl).toBeLessThanOrEqual(15 * 60);

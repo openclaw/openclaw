@@ -285,6 +285,7 @@ export function createWebPushNotificationDestination(
                         payload: {
                           title: group.title,
                           body: group.body,
+                          ...(intent.question ? { ordinaryQuestion: true } : {}),
                           ...(group.icon ? { icon: group.icon } : {}),
                           tag: intent.tag,
                           renotify: false,

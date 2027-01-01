@@ -230,7 +230,11 @@ export function createWebPushCapabilityRuntime(params: {
         )) ?? [];
       await Promise.all(
         notifications.map(async (notification) => {
-          if (!notification.tag.startsWith("openclaw-question-")) {
+          if (
+            !notification.tag.startsWith("openclaw-question-") ||
+            !isRecord(notification.data) ||
+            notification.data.ordinaryQuestion !== true
+          ) {
             return;
           }
           const resolved =

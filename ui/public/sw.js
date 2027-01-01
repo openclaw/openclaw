@@ -941,12 +941,13 @@ self.addEventListener("push", (event) => {
     data: {
       url: data.url || self.registration.scope,
       explicitUrl: Boolean(data.url),
+      ...(data.ordinaryQuestion === true ? { ordinaryQuestion: true } : {}),
     },
   };
 
   event.waitUntil(
     self.registration.showNotification(data.title || "OpenClaw", options).then(async () => {
-      if (typeof options.tag !== "string" || !options.tag.startsWith("openclaw-question-")) {
+      if (data.ordinaryQuestion !== true) {
         return;
       }
       const clients = await self.clients.matchAll({ type: "window" });

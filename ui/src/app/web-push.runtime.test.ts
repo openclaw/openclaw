@@ -69,13 +69,18 @@ afterEach(() => {
 
 it("dismisses settled question alerts on reconnect, resolution and late delivery without clearing other alerts", async () => {
   vi.stubGlobal("Notification", { permission: "granted" });
-  const notification = (id: string) => ({ tag: `openclaw-question-${id}`, close: vi.fn() });
+  const notification = (id: string) => ({
+    tag: `openclaw-question-${id}`,
+    data: { ordinaryQuestion: true },
+    close: vi.fn(),
+  });
   const pending = notification("pending");
   const answered = notification("answered");
   const missing = notification("missing");
   const inaccessible = notification("inaccessible");
   const finished = { tag: "openclaw-agent-finished-run", close: vi.fn() };
-  const notifications = [pending, answered, missing, inaccessible, finished];
+  const unmarked = { tag: "openclaw-question-unmarked", close: vi.fn() };
+  const notifications = [pending, answered, missing, inaccessible, finished, unmarked];
   const registered = Object.assign(registration(existingSubscription()), {
     getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
       notifications.filter((item) => !options?.tag || options.tag === item.tag),
@@ -114,12 +119,14 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
     publishEvent(gatewayEventFrame("question.resolved", { id: "pending", status: "cancelled" }));
     await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
     expect(request).not.toHaveBeenCalled();
+    publishEvent(gatewayEventFrame("question.resolved", { id: "unmarked", status: "answered" }));
     const late = notification("late");
     notifications.push(late);
     navigator.serviceWorker.dispatchEvent(
       new MessageEvent("message", { data: { type: "openclaw:question-notification" } }),
     );
     await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+    expect(unmarked.close).not.toHaveBeenCalled();
     expect(finished.close).not.toHaveBeenCalled();
     expect(inaccessible.close).not.toHaveBeenCalled();
   } finally {

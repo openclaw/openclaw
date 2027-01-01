@@ -387,6 +387,7 @@ type NotificationClickScenario = {
 type ServiceWorkerPushPayload = {
   title: string;
   body: string;
+  ordinaryQuestion?: boolean;
   renotify?: boolean;
   tag?: string;
   url?: string;
@@ -526,16 +527,23 @@ describe("notification avatars", () => {
     const worker = createNotificationServiceWorker("https://gateway.example.test/control/", [
       "https://gateway.example.test/control/chat",
     ]);
-    await worker.dispatchPush({
+    const notification = await worker.dispatchPush({
       title: "Question",
       body: "Waiting",
       tag: "openclaw-question-backups",
+      ordinaryQuestion: true,
     });
+    expect(notification.options.data).toMatchObject({ ordinaryQuestion: true });
     expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledExactlyOnceWith(
       { type: "openclaw:question-notification" },
       [],
     );
     await worker.dispatchPush({ title: "Agent finished", body: "Done" });
+    await worker.dispatchPush({
+      title: "Secret request",
+      body: "Waiting",
+      tag: "openclaw-question-secret",
+    });
     expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledOnce();
   });
 
