@@ -7,6 +7,7 @@ import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { restoreArchivedSession } from "../sessions/session-archive-restore.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
@@ -473,6 +474,47 @@ test("side chats follow their main chat until they are moved to the sidebar", as
   ]);
   expect(read(moved)?.sessionId).toBe("side-chat-moved");
   expect(read(fork)?.sessionId).toBe("fork");
+});
+
+test("a side chat that cannot be restored does not stop its main chat from reopening", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const mainChat = "agent:main:dashboard:main-chat";
+  const stuck = "agent:main:dashboard:a-stuck-side-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const archived = { archivedAt: 1, $archivedWithParentAt: 1 };
+  const child = { ...archived, parentSessionKey: mainChat, createdSurface: "side-chat" } as const;
+  await writeSessionStore({
+    agentId: "main",
+    storePath,
+    entries: {
+      [mainChat]: sessionStoreEntry("main-chat", { archivedAt: 1 }),
+      [stuck]: sessionStoreEntry("stuck-side-chat", child),
+      [sideChat]: sessionStoreEntry("side-chat", child),
+    },
+  });
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  const restored = await restoreArchivedSession({
+    agentId: "main",
+    storePath,
+    sessionKey: mainChat,
+    entry: read(mainChat)!,
+    assertCurrent() {},
+    placementContext: {
+      workerSessionPlacementService: {
+        ...placementReader(() => undefined),
+        getMany(sessionIds: readonly string[]) {
+          if (sessionIds.includes("stuck-side-chat")) {
+            throw new Error("cloud worker unavailable");
+          }
+          return new Map();
+        },
+      },
+    },
+  });
+  expect(restored).toMatchObject({ sessionId: "main-chat" });
+  expect(restored?.archivedAt).toBeUndefined();
+  expect(read(sideChat)?.archivedAt).toBeUndefined();
+  expect(read(stuck)?.archivedAt).toBe(1);
 });
 
 test("reconciliation repairs prior archives without interrupting work or modifying missing-parent rows", async ({

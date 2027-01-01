@@ -17,6 +17,8 @@ import {
   resolveWorkerPlacementArchiveRestoreError,
   type SessionWorkerPlacementContext,
 } from "../gateway/worker-environments/session-placement-lifecycle.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runSessionMutation } from "./session-controller.lifecycle.js";
 import { parseAgentSessionKey } from "./session-key-utils.js";
 
@@ -152,10 +154,17 @@ export async function restoreArchivedSession(params: {
   });
   const agentId = params.agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
   if (unarchived && agentId) {
+    const reportFailure = (key: string, error: unknown) =>
+      createSubsystemLogger("sessions").warn(
+        `side chat restore did not finish for ${key}: ${formatErrorMessage(error)}`,
+      );
     const sideChats = await listSideChats(getRuntimeConfigSnapshot() ?? {}, {
       agentId,
       sessionKey,
       storePath,
+    }).catch((error: unknown) => {
+      reportFailure(sessionKey, error);
+      return [];
     });
     for (const sideChat of sideChats) {
       if (wasArchivedWithMainChat(sideChat.entry)) {
@@ -165,7 +174,7 @@ export async function restoreArchivedSession(params: {
           entry: sideChat.entry,
           placementContext,
           sessionKey: sideChat.sessionKey,
-        });
+        }).catch((error: unknown) => reportFailure(sideChat.sessionKey, error));
       }
     }
   }
