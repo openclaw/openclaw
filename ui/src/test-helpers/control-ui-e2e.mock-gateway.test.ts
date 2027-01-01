@@ -1234,7 +1234,56 @@ it.for(["cases", "sequence"] as const)(
       await flushMockTimers();
       await client.request("first", "config.get", { first: true });
       expect(await client.request("again", "config.get", { probe: true })).toMatchObject(expected);
+      expect(await client.request("repeat", "config.get", { probe: true })).toMatchObject(expected);
     }
+  },
+);
+
+it.for(["cases", "sequence"] as const)(
+  "lets an unused entry in %s select the same file as a confirmed read",
+  async (mode, { gatewayPage }) => {
+    const initial = { hash: "initial", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": initial },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const config = { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    const saved = await request("save", "config.set", { baseHash: initial.hash, raw });
+    const reply = { hash: saved.hash, raw, config };
+    getGateway(gatewayPage.window).setMethodResponse(
+      "config.get",
+      mode === "sequence"
+        ? { sequence: [reply, reply] }
+        : {
+            cases: [
+              { match: { restore: true }, response: reply },
+              { match: { confirm: true }, response: reply },
+            ],
+          },
+    );
+    expect(await request("confirm", "config.get", { confirm: true })).toMatchObject(reply);
+    const edit = { logging: { level: "warn" } };
+    const next = await request("edit", "config.set", {
+      baseHash: reply.hash,
+      raw: JSON.stringify(edit),
+    });
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await client.request("replay", "config.get", { confirm: true })).toMatchObject({
+      hash: next.hash,
+      config: edit,
+    });
+    expect(await client.request("restore", "config.get", { restore: true })).toMatchObject(reply);
+    expect(
+      await client.request("write", "config.set", { baseHash: reply.hash, raw: "{}" }),
+    ).toMatchObject({
+      ok: true,
+      config: {},
+    });
   },
 );
 

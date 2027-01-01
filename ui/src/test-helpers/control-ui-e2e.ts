@@ -1019,13 +1019,14 @@ function installControlUiMockGateway(
     return readMockSnapshot(updated, true);
   }
 
-  function selectConfigFixture(next: unknown) {
-    const reads = scenario.methodResponses["config.get"];
-    const replies =
-      responseFixtures.sequence(reads) ??
-      responseFixtures.cases(reads)?.map((entry) => entry.response);
-    const index = replies?.findIndex((reply) => preferenceFixtures.sameValue(reply, next)) ?? -1;
-    if (configReadbackIndexes.has(index) && configHash(next) !== configState?.hash) {
+  function selectConfigFixture(next: unknown, scriptIndex?: number) {
+    // Identical replies can represent different choices. Only a confirmed entry
+    // should be ignored when the script replays after another save.
+    if (
+      scriptIndex !== undefined &&
+      configReadbackIndexes.has(scriptIndex) &&
+      configHash(next) !== configState?.hash
+    ) {
       return false;
     }
     if (projectsConfigFile(next, configFixture)) {
@@ -1057,8 +1058,8 @@ function installControlUiMockGateway(
           ) {
             configState = refreshSavedConfig(configState, next);
           }
-          if (index >= 0) {
-            configReadbackIndexes.add(index);
+          if (scriptIndex !== undefined) {
+            configReadbackIndexes.add(scriptIndex);
           }
         }
       }
@@ -1729,7 +1730,9 @@ function installControlUiMockGateway(
       if (scripted && !configured.found && !rawFileOnLoad) {
         return {};
       }
-      const selectedFile = scripted && selectConfigFixture(configured.found ? view : rawFileOnLoad);
+      const selectedFile =
+        scripted &&
+        selectConfigFixture(configured.found ? view : rawFileOnLoad, configured.scriptIndex);
       const literalFile = configScriptOnLoad && configured.found && selectedFile;
       if (scripted && (!rawFileOnLoad || literalFile)) {
         return configState ?? configFixture;
