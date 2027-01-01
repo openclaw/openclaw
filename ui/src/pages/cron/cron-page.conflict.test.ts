@@ -6,7 +6,7 @@ import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
-import { createCronViewJob, scheduledJob } from "./view.test-support.ts";
+import { createCronViewJob, openCronMenu, scheduledJob } from "./view.test-support.ts";
 
 const changedDefinition = () =>
   Object.assign(new Error("Definition changed"), {
@@ -124,6 +124,57 @@ it.each([
     expect(prompt()).toBe(outcome === "kept" ? "My new prompt" : ""),
   );
   dom.expectCalls(request, ["cron.add"], creating ? 1 : 0);
+  page.remove();
+});
+
+it.each([
+  { way: "the list", outcome: "kept" },
+  { way: "another page", outcome: "kept" },
+  { way: "the original", outcome: "kept" },
+  { way: "Cancel", outcome: "gone" },
+  { way: "creating it", outcome: "gone" },
+])("text of a copied automation after $way is $outcome", async ({ way, outcome }) => {
+  const source = scheduledJob("source", { name: "Report" });
+  const other = scheduledJob("other", { name: "Backup" });
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([source, other]),
+    "cron.add": () => scheduledJob("created"),
+  });
+  const mounted = mountCronPage(createTestGatewayClient(request));
+  let { page } = mounted;
+  const copy = async (id: string) => {
+    await harness.openJob(page, id);
+    await dom.waitForElement(page, ".cron-job-menu");
+    await openCronMenu(page, ".cron-job-menu");
+    dom.click(page, '.cron-job-menu [data-value="clone"]');
+    await dom.waitForElement(page, "#cron-payload-text");
+    await page.settle();
+  };
+  const name = () => page.querySelector<HTMLInputElement>("#cron-name")?.value;
+  await copy(source.id);
+  expect(name()).toBe("Report copy");
+  dom.fillInput(page, "#cron-name", "My copy");
+  await page.settle();
+  if (way === "another page") {
+    page.remove();
+    page = harness.createPage(harness.createContext(mounted.gateway), { render: true });
+  } else if (way === "the original") {
+    await harness.openJob(page, source.id);
+  } else if (way === "Cancel") {
+    page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
+  } else if (way === "creating it") {
+    page.submitForm();
+    await harness.waitForCronPage(() => dom.expectCalls(request, ["cron.add"], 1));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
+  } else {
+    await leaveToList(page);
+  }
+  await page.settle();
+  await copy(other.id);
+  expect(name()).toBe("Backup copy");
+  await leaveToList(page);
+  await copy(source.id);
+  expect(name()).toBe(outcome === "kept" ? "My copy" : "Report copy");
   page.remove();
 });
 
