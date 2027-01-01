@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
+import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedHookExecutable,
@@ -84,6 +85,10 @@ const workflowConfig = filters.extend({
   ),
 });
 
+const unicodeWord = "\\p{L}\\p{N}_";
+const word = `[${unicodeWord}]`;
+const boundary = `(?:(?<!${word})(?=${word})|(?<=${word})(?!${word}))`;
+
 function hookPattern(source: string) {
   const flags = /^\(\?([imsx]+)\)/u.exec(source);
   const mode = flags?.[1] ?? "";
@@ -95,11 +100,12 @@ function hookPattern(source: string) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
       const next = pattern[++i]!;
-      if (next === "w" || next === "W") {
+      if (!inClass && (next === "b" || next === "B")) {
+        compact += next === "b" ? boundary : `(?!${boundary})`;
+      } else if (next === "w" || next === "W") {
         if (inClass && next === "W") {
           throw new Error("Use a negated word class instead of nested \\W");
         }
-        const unicodeWord = "\\p{L}\\p{N}_";
         compact += inClass ? unicodeWord : `[${next === "W" ? "^" : ""}${unicodeWord}]`;
       } else if (next === "d" || next === "D") {
         compact += next === "d" ? "\\p{Nd}" : "\\P{Nd}";
@@ -159,6 +165,16 @@ function selectPinnedHook(
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
+function runHookBatches(command: string, args: string[], files: string[]) {
+  for (const batch of chunkFormatFilesForCommand(files, [command, ...args])) {
+    const failure = runChecked(command, [...args, ...batch]);
+    if (failure) {
+      return failure;
+    }
+  }
+  return null;
+}
+
 function hookExit(failure: ReturnType<typeof runChecked>) {
   if (failure) {
     exitWithFailure({ ...failure, status: 1 });
@@ -169,12 +185,14 @@ function runActionlint({ args: hookArgs, selected }: SelectedHook) {
   if (!selected.length) {
     return;
   }
-  const actionlint = hasPinnedActionlint()
-    ? "actionlint"
-    : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint);
-  const inputs = [...(hookArgs ?? []), ...selected];
-  if (actionlint) {
-    run(actionlint, inputs);
+  const lint = (command: string) => runHookBatches(command, hookArgs ?? [], selected);
+  const direct = hasPinnedActionlint()
+    ? lint("actionlint")
+    : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
+  if (direct !== undefined) {
+    if (direct) {
+      exitWithFailure(direct);
+    }
     return;
   }
   const cached = cachedHookExecutable(
@@ -184,7 +202,7 @@ function runActionlint({ args: hookArgs, selected }: SelectedHook) {
     hasPinnedActionlint,
   );
   if (cached) {
-    hookExit(runChecked(cached, inputs));
+    hookExit(lint(cached));
     return;
   }
   const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
@@ -235,24 +253,24 @@ async function runZizmor({ args: hookArgs, selected }: SelectedHook) {
   if (!selected.length) {
     return;
   }
-  const args = [...(hookArgs ?? ["--no-progress"]), ...selected];
+  const args = hookArgs ?? ["--no-progress"];
   const version = `zizmor ${ZIZMOR_VERSION}`;
   if (matchesVersion("zizmor", version)) {
-    hookExit(runChecked("zizmor", args));
+    hookExit(runHookBatches("zizmor", args, selected));
     return;
   }
   const cached = cachedHookExecutable(ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", (file) =>
     matchesVersion(file, version),
   );
   if (cached) {
-    hookExit(runChecked(cached, args));
+    hookExit(runHookBatches(cached, args, selected));
     return;
   }
   const platform = zizmorWheel();
   const executable = platform
     ? await stageZizmor(platform, downloadTimeoutMs)
     : cargoLintTool("zizmor", ZIZMOR_VERSION);
-  hookExit(runChecked(executable, args));
+  hookExit(runHookBatches(executable, args, selected));
 }
 
 try {

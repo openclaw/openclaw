@@ -294,8 +294,9 @@ The command uses actionlint built from the revision in `.pre-commit-config.yaml`
 If the installed version differs, it reuses a verified local build or tries
 `go install` for that revision, then the pinned Go hook. A successful build
 works offline, even without Go on PATH. A warm Go module cache alone can still
-require a registry lookup. If Go cannot write a new build or the cache
-filesystem prevents execution, the command tries the pinned hook.
+require a registry lookup. If the cache prevents writing or running a build,
+the checker tries Go in a private temporary directory and removes it after the run.
+If Go cannot install there, the pinned hook can still run.
 On Unix, new Go and Cargo builds use private
 permissions even with a shared umask. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
@@ -306,8 +307,9 @@ If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
 are accepted. The checker validates the hook filters and arguments first.
-The repository filters support verbose patterns and Unicode word and decimal
-digit matching. Use `[^\w]` for a non-word character instead of nesting `\W`
+The repository filters support verbose patterns, Unicode word boundaries,
+word characters and decimal digits. The checker batches long paths to fit the
+Windows command line. Use `[^\w]` for a non-word character instead of nesting `\W`
 inside a character class.
 It applies `SKIP` to exact hook IDs before looking for any executable.
 For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and

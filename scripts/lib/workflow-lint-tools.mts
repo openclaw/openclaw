@@ -16,7 +16,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
@@ -24,7 +24,36 @@ import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 
 export const PREK_VERSION = "0.6.2";
 const PREK_BUILDS = [`prek ${PREK_VERSION}`, `prek ${PREK_VERSION} (8b60ba11d 2026-12-21)`];
-export const ZIZMOR_VERSION = "1.31.1";
+function securityFastPins() {
+  const installer = readFileSync(
+    new URL("../../.github/actions/install-security-scanners.sh", import.meta.url),
+    "utf8",
+  );
+  const versions = [
+    ...installer.matchAll(
+      /^zizmor_wheel="zizmor-(\d+\.\d+\.\d+)-py3-none-\$wheel_platform\.whl"$/gmu,
+    ),
+  ];
+  const version = versions[0]?.[1];
+  const digests = new Map<string, string>();
+  for (const [, platform, digest] of installer.matchAll(
+    /^[ \t]+wheel_platform=(\w+)\r?\n[ \t]+zizmor_digest=([a-f0-9]{64}) ;;/gmu,
+  )) {
+    if (!platform || !digest || digests.has(platform)) {
+      throw new Error("Expected one security-fast wheel digest per platform");
+    }
+    digests.set(platform, digest);
+  }
+  const arm64 = digests.get("manylinux_2_24_aarch64");
+  const x64 = digests.get("manylinux_2_28_x86_64");
+  if (versions.length !== 1 || !version || !arm64 || !x64) {
+    throw new Error("Missing or ambiguous zizmor pins in install-security-scanners.sh");
+  }
+  return { version, arm64, x64 };
+}
+
+const securityFast = securityFastPins();
+export const ZIZMOR_VERSION = securityFast.version;
 const wheels = {
   macosx_10_12_x86_64: {
     wheel: "9696d3c10919a3a2eb086c102f1bc10717f53ef3700a0d6c55a709c274995476",
@@ -35,7 +64,7 @@ const wheels = {
     binary: "6308a392298bd5161bc78ec6a8e5d54d20fb84284bd845088fa52eaa341fbe83",
   },
   manylinux_2_24_aarch64: {
-    wheel: "d9b36840c560a8abe39d9ef3d077239aabf6d572c5c2b629c970592a617dbf6f",
+    wheel: securityFast.arm64,
     binary: "3739db83f215bf243ebf162af1627188164582eb76bb8c46aaaab3558e967c65",
   },
   manylinux_2_28_armv7l: {
@@ -43,7 +72,7 @@ const wheels = {
     binary: "1c7a7e3d81d663786d460c36b6fbd4f4da692719acbd86518757b60bfca330ba",
   },
   manylinux_2_28_x86_64: {
-    wheel: "58e878eb2dbd2c6183c105e1ac28c14f7dd1eca44a783f1fe2a69647d012c410",
+    wheel: securityFast.x64,
     binary: "5c7ded5347e2f3c96046457668405dffbceda2ad065a26abd59717252c51686f",
   },
   musllinux_1_2_aarch64: {
@@ -299,52 +328,98 @@ function stagedBuild(dir: string, destination: string) {
   return built;
 }
 
-export function goActionlint(revision: string, validate: (file: string) => boolean) {
+function tryActionlintBuild(prepare: () => string | undefined, cached = false) {
+  try {
+    return prepare();
+  } catch (error) {
+    if (!cached && error instanceof CacheOwnershipError) {
+      return null;
+    }
+    if (
+      types.isNativeError(error) &&
+      "code" in error &&
+      (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM") &&
+      (!cached || ("syscall" in error && error.syscall === "access"))
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export function goActionlint<T>(
+  revision: string,
+  validate: (file: string) => boolean,
+  lint: (file: string) => T,
+) {
   const file = buildPath("actionlint", revision);
   const cached = existsSync(file);
-  if (!cached && spawnSync("go", ["version"], { stdio: "ignore" }).status !== 0) {
+  const hasGo = () => spawnSync("go", ["version"], { stdio: "ignore" }).status === 0;
+  if (!cached && !hasGo()) {
     return undefined;
   }
-  try {
-    return cacheExecutable(
-      file,
-      `Expected actionlint ${revision} at ${file}`,
-      (exe) => {
-        accessSync(exe, constants.X_OK);
-        return validate(exe);
-      },
-      (stage) => {
-        const result = spawnSync(
-          "go",
-          ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
-          {
-            stdio: "inherit",
-            env: { ...process.env, GOBIN: stage },
-          },
-        );
-        if (result.status !== 0) {
-          console.warn(
-            `[check-workflows] Go could not acquire pinned actionlint (${result.error?.message ?? result.status}); trying the pinned hook.`,
-          );
-          return undefined;
-        }
-        return stagedBuild(stage, file);
+  const acquire = (stage: string) => {
+    const result = spawnSync(
+      "go",
+      ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
+      {
+        stdio: "inherit",
+        env: { ...process.env, GOBIN: stage },
       },
     );
-  } catch (error) {
-    if (
-      (!cached && error instanceof CacheOwnershipError) ||
-      (types.isNativeError(error) &&
-        "code" in error &&
-        (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM") &&
-        (!cached || ("syscall" in error && error.syscall === "access")))
-    ) {
+    if (result.status !== 0) {
       console.warn(
-        "[check-workflows] Cannot write or execute cached actionlint. Trying the pinned hook.",
+        `[check-workflows] Go could not acquire pinned actionlint (${result.error?.message ?? result.status}); trying the pinned hook.`,
       );
       return undefined;
     }
-    throw error;
+    return stagedBuild(stage, file);
+  };
+  const verify = (exe: string) => {
+    accessSync(exe, constants.X_OK);
+    return validate(exe);
+  };
+  const mismatch = `Expected actionlint ${revision} at ${file}`;
+  const installed = tryActionlintBuild(
+    () =>
+      cacheExecutable(file, mismatch, verify, (stage) => {
+        if (process.platform !== "win32") {
+          const probe = join(stage, ".execute-check");
+          writeFileSync(probe, "", { flag: "wx", mode: 0o700 });
+          accessSync(probe, constants.X_OK);
+        }
+        return acquire(stage);
+      }),
+    cached,
+  );
+  if (installed !== null) {
+    return installed ? lint(installed) : undefined;
+  }
+  if (cached && !hasGo()) {
+    return undefined;
+  }
+  console.warn("[check-workflows] Cannot use the actionlint cache. Trying a temporary Go build.");
+  let stage: string | undefined;
+  try {
+    const temporary = tryActionlintBuild(() => {
+      stage = mkdtempSync(join(tmpdir(), "openclaw-actionlint-"));
+      const dir = realpathSync(stage);
+      const executable = acquire(dir);
+      if (
+        executable &&
+        (!trustedCachePath(executable, dir) ||
+          !statSync(executable).isFile() ||
+          !verify(executable))
+      ) {
+        throw new Error(`Expected actionlint ${revision} at ${executable}`);
+      }
+      return executable;
+    });
+    return temporary ? lint(temporary) : undefined;
+  } finally {
+    if (stage) {
+      rmSync(stage, { recursive: true, force: true });
+    }
   }
 }
 

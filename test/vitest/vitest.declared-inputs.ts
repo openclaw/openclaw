@@ -101,6 +101,7 @@ export const vitestDeclaredInputs = [
   ].map((input) => ["test/scripts/bounded-git-bootstrap.test.ts", input] as const),
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
+  ["test/scripts/check-workflows.test.ts", ".github/actions/install-security-scanners.sh"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   [

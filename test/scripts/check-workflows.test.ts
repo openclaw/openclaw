@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -268,7 +269,9 @@ describe("check-workflows", () => {
       expect(afterSkip.match(/^node /gmu)).toHaveLength(3);
     }
     if (scenario.go === "pass" || scenario.actionlint === "hook-build") {
-      writeFileSync(path.join(workflowDir, "東京_１２.yml"), "");
+      for (const name of ["東京_１２", "東京", "東京語", "東京_１２a"]) {
+        writeFileSync(path.join(workflowDir, name + ".yml"), "");
+      }
       writeFileSync(
         configPath,
         config.replace(
@@ -279,7 +282,7 @@ describe("check-workflows", () => {
             "          (?ix)^\\.github/workflows/ (",
             "            [T#]wo\\ & [ ]words # literal whitespace",
             "            |other\\#file",
-            "            |\\w[\\w-]+\\d",
+            "            |\\b東京(?:\\B_\\w\\d)?\\b",
             "          )\\.yml$",
             "        args: ['-verbose']",
             "",
@@ -289,7 +292,7 @@ describe("check-workflows", () => {
       const filtered = run();
       expect(filtered.status, filtered.stderr).toBe(0);
       expect(readFileSync(marker + ".args", "utf8")).toBe(
-        "-verbose\n.github/workflows/two & words.yml\n.github/workflows/東京_１２.yml\n",
+        "-verbose\n.github/workflows/two & words.yml\n.github/workflows/東京.yml\n.github/workflows/東京_１２.yml\n",
       );
     }
   });
@@ -404,11 +407,95 @@ describe("check-workflows", () => {
       vi.stubEnv("XDG_CACHE_HOME", cache);
       vi.stubEnv("PATH", home);
       try {
-        expect(goActionlint("fixture", () => true)).toBeUndefined();
+        expect(
+          goActionlint(
+            "fixture",
+            () => true,
+            () => "ran",
+          ),
+        ).toBeUndefined();
       } finally {
         vi.unstubAllEnvs();
         chmodSync(cache, 0o700);
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["pass", "mismatch", "lint-failure"])(
+    "uses a private Go build for a non-private cache, then cleans up after %s",
+    (outcome) => {
+      const home = tempDirs.make("check-workflows-temp-go-");
+      const cache = path.join(home, "cache");
+      mkdirSync(cache);
+      chmodSync(cache, 0o770);
+      writeCommand(home, "go", [
+        'if [ "$1" = version ]; then exit 0; fi',
+        'printf "%s" "$GOBIN" > "$XDG_CACHE_HOME/stage"',
+        '/bin/cp "$XDG_CACHE_HOME/../go" "$GOBIN/actionlint"',
+      ]);
+      vi.stubEnv("XDG_CACHE_HOME", cache);
+      vi.stubEnv("PATH", home);
+      const lint = vi.fn((file: string) => {
+        expect(statSync(file).mode & 0o777).toBe(0o700);
+        return outcome === "lint-failure" ? 7 : 0;
+      });
+      try {
+        const check = () => goActionlint("fixture", () => outcome !== "mismatch", lint);
+        if (outcome === "mismatch") {
+          expect(check).toThrow("Expected actionlint fixture");
+          expect(lint).not.toHaveBeenCalled();
+        } else {
+          expect(check()).toBe(outcome === "lint-failure" ? 7 : 0);
+          expect(lint).toHaveBeenCalledOnce();
+        }
+        const stage = readFileSync(path.join(cache, "stage"), "utf8");
+        expect(path.basename(stage)).toMatch(/^openclaw-actionlint-/u);
+        expect(existsSync(stage)).toBe(false);
+      } finally {
+        chmodSync(cache, 0o700);
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([0, 1])(
+    "runs long zizmor lists in order and propagates a second-batch error (%i)",
+    (failure) => {
+      const { temp, workflowDir } = workflowFixture();
+      const files = Array.from(
+        { length: 240 },
+        (_, i) => String(i).padStart(3, "0") + "-" + "long-workflow-".repeat(10) + ".yml",
+      );
+      for (const file of files) {
+        writeFileSync(path.join(workflowDir, file), "");
+      }
+      const marker = path.join(temp, "batches");
+      writeCommand(temp, "zizmor", [
+        'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
+        'printf "%s\\n" "$@" >> "$MARKER"',
+        'if [ -e "$MARKER.first" ]; then exit "$SECOND"; fi',
+        ': > "$MARKER.first"',
+      ]);
+      writeCommand(temp, "node", ['echo postcheck >> "$MARKER"']);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: {
+          HOME: temp,
+          PATH: temp,
+          SKIP: "actionlint",
+          MARKER: marker,
+          SECOND: failure ? "12" : "0",
+        },
+      });
+      expect(result.status, result.stderr).toBe(failure);
+      const args = readFileSync(marker, "utf8").trimEnd().split("\n");
+      expect(args.filter((arg) => arg === "--config")).toHaveLength(2);
+      expect(args.filter((arg) => arg === ".github/zizmor.yml")).toHaveLength(2);
+      expect(args.filter((arg) => arg.startsWith(".github/workflows/"))).toEqual(
+        [...files, "a.yaml"].map((file) => ".github/workflows/" + file),
+      );
+      expect(args.filter((arg) => arg === "postcheck")).toHaveLength(failure ? 0 : 3);
     },
   );
 
