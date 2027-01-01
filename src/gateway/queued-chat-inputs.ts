@@ -605,6 +605,7 @@ export async function continueSessionQueuedInputs(
     let awaitingAdmission = true;
     let recoveringScriptWake = false;
     let expiredGeneration: string | undefined;
+    let withdrawnInputId: string | undefined;
     try {
       if (owedKind && typeof owedText === "string") {
         const requester = JSON.stringify(owedSource) ?? "";
@@ -728,8 +729,8 @@ export async function continueSessionQueuedInputs(
               acceptedAt: row.accepted_at,
             },
             recoverQueuedInput: agentRequest && row,
-            stopQueuedInput: (assertStopCurrent) =>
-              failQueuedInput(
+            stopQueuedInput: async (assertStopCurrent) => {
+              const stopped = await failQueuedInput(
                 context,
                 target,
                 row,
@@ -739,9 +740,17 @@ export async function continueSessionQueuedInputs(
                 },
                 "user-stop",
                 replayGeneration,
-              ),
+              );
+              if (stopped) {
+                withdrawnInputId = row.input_id;
+              }
+              return stopped;
+            },
             onAdmitted: () => {
               awaitingAdmission = false;
+            },
+            onWithdrawn: (inputId) => {
+              withdrawnInputId = inputId;
             },
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
@@ -794,7 +803,8 @@ export async function continueSessionQueuedInputs(
         if (
           outcome?.status === "timeout" &&
           outcome.stopReason === "timeout" &&
-          outcome.timeoutPhase === "queue"
+          outcome.timeoutPhase === "queue" &&
+          withdrawnInputId !== row.input_id
         ) {
           expiredGeneration = replayGeneration;
         }
@@ -825,7 +835,9 @@ export async function continueSessionQueuedInputs(
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );
-      await failQueuedInput(context, target, row, assertCurrent, endCause);
+      if (withdrawnInputId !== row.input_id) {
+        await failQueuedInput(context, target, row, assertCurrent, endCause);
+      }
     } finally {
       admitted?.release();
     }

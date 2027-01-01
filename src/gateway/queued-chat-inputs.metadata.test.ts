@@ -392,6 +392,7 @@ const recoveryModes = [
   "uncertain timeout",
   "restart",
   "staged timeout",
+  "staged refused timeout",
   "staged restart",
   "entry close restart",
   "CLI Stop",
@@ -630,11 +631,31 @@ it.each(recoveryModes)(
         isStreaming: () => true,
       });
       let finishes = 0;
-      if (mode === "uncertain timeout") {
+      const stagedTimeout = timeout && mode.startsWith("staged ");
+      if (mode === "staged refused timeout") {
+        let refused = false;
+        dispatch.mockImplementationOnce((method, request, options) =>
+          send(method, request, {
+            ...options,
+            sessionMutationCommitGuard() {
+              options.sessionMutationCommitGuard?.();
+              if (finishes && !refused) {
+                refused = true;
+                throw new Error("Admission refused after timeout");
+              }
+            },
+          }),
+        );
+      }
+      if (mode === "uncertain timeout" || stagedTimeout) {
         cleanup.use(
           interceptFinish(runId, () => {
-            if (++finishes === 1) {
+            finishes++;
+            if (mode === "uncertain timeout" && finishes === 1) {
               throw new SqliteWorkerError("Timeout write unconfirmed", "outcome-unknown");
+            }
+            if (stagedTimeout && finishes > 1) {
+              throw new Error("Duplicate timeout finish");
             }
           }),
         );
@@ -835,6 +856,15 @@ it.each(recoveryModes)(
         expect(dispatch).toHaveBeenCalledTimes(1);
         expect(agentCommandMock).not.toHaveBeenCalled();
         return;
+      }
+      if (mode === "staged refused timeout") {
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("Admission refused after timeout"),
+        );
+        expect(await replay).toBeUndefined();
+      }
+      if (stagedTimeout) {
+        expect(finishes).toBe(1);
       }
       if (timeout) {
         expect(agentCommandMock).toHaveBeenCalledOnce();
