@@ -181,12 +181,29 @@ async function prepareSandboxNodeArchive(output: string, signal?: AbortSignal): 
   }
 }
 
+const releasedSkillRevisions = new Map([
+  ["skills/model-usage", ["ac1ed36d18d6723278f5f5a08ae64513e4f15a246dce7aadc15ee54cb71ff7ff"]],
+  [
+    "skills/skill-creator",
+    [
+      "fb9c197547588a79f375727b81731f39e8a7ad15d44ddb072ae5265c96fabede",
+      "40e8c5b5325a6ed1752673299e96ceb2f0cf8ee3a22f6d64b95d765958fcd20d",
+    ],
+  ],
+]);
+
 export async function preparePackagedSandboxRuntime(
   rootDir: string,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
   const declarations = await collectBundledSandboxSkills(rootDir);
+  for (const [origin, revisions] of releasedSkillRevisions) {
+    const skill = declarations.skills[origin];
+    if (skill && origin === `skills/${skill.name}`) {
+      skill.predecessors = revisions;
+    }
+  }
   signal?.throwIfAborted();
   const output = path.join(rootDir, SANDBOX_NODE_ASSETS);
   await fs.mkdir(output, { recursive: true });

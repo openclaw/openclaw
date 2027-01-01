@@ -238,6 +238,33 @@ it.each(["absent", "undeclared"])(
   },
 );
 
+it("binds released skill revisions to their declared package origins and names", async () => {
+  const directory = await packageFixture(true);
+  await preparedArchive(directory);
+  const sample = path.join(directory, "skills/sample/SKILL.md");
+  const text = await fs.readFile(sample, "utf8");
+  for (const name of ["model-usage", "skill-creator"]) {
+    const skill = path.join(directory, "skills", name);
+    await fs.mkdir(skill);
+    await fs.writeFile(path.join(skill, "SKILL.md"), text.replace("name: sample", "name: " + name));
+  }
+  await preparePackagedSandboxRuntime(directory);
+  const manifestPath = path.join(directory, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  expect(manifest.skills["skills/model-usage"].predecessors).toEqual([
+    "ac1ed36d18d6723278f5f5a08ae64513e4f15a246dce7aadc15ee54cb71ff7ff",
+  ]);
+  expect(manifest.skills["skills/skill-creator"].predecessors).toHaveLength(2);
+  expect(manifest.skills["skills/sample"].predecessors).toBeUndefined();
+  await fs.writeFile(
+    path.join(directory, "skills/model-usage/SKILL.md"),
+    text.replace("name: sample", "name: renamed"),
+  );
+  await preparePackagedSandboxRuntime(directory);
+  const renamed = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  expect(renamed.skills["skills/model-usage"].predecessors).toBeUndefined();
+});
+
 it("verifies declared cached assets and records a whole-tree revision offline", async () => {
   const directory = await packageFixture(true);
   await fs.mkdir(path.join(directory, "skills/old-helper/scripts"), { recursive: true });

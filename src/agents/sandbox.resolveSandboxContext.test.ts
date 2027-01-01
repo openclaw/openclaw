@@ -226,6 +226,75 @@ describe("resolveSandboxContext", () => {
     },
   );
 
+  it.each(["docker", "podman"])(
+    "qualifies %s helpers on the protected mount for read-only /agent",
+    async (backend) => {
+      syncSkillsToWorkspaceMock.mockClear();
+      const workspaceDir = await createSandboxFixtureDir("protected-skills");
+      const config = sandboxConfig(backend, {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+        workspaceAccess: "ro",
+        docker: { workdir: "/agent" },
+      });
+      using _ = backendFixture(backend, async () =>
+        createBackend({
+          id: backend,
+          runtimeId: "protected-skills",
+          runtimeLabel: "Protected skills",
+        }),
+      );
+      const context = await resolveSandboxContext({
+        config,
+        sessionKey: "agent:main:protected-skills",
+        workspaceDir,
+      });
+      try {
+        expect(context?.backendId).toBe(backend);
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalled();
+        for (const [options] of syncSkillsToWorkspaceMock.mock.calls) {
+          expect(options.sandboxRuntime?.guestSkillsDir).toBe("/openclaw/skills");
+        }
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    },
+  );
+
+  it("rechecks managed SSH skills on the selected target before advertising them", async () => {
+    const workspaceDir = await createSandboxFixtureDir("ssh-skills");
+    const backend = createBackend({ id: "ssh", runtimeId: "remote", runtimeLabel: "SSH" });
+    using _ = backendFixture("ssh", async () => backend);
+    const contexts = new Set<string>();
+    for (const target of ["a.example", "b.example"]) {
+      const config = sandboxConfig("ssh", {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+        workspaceAccess: "rw",
+        ssh: { target },
+      });
+      syncSkillsToWorkspaceMock.mockClear().mockImplementationOnce(async ({ sandboxRuntime }) => {
+        sandboxRuntime?.onSelection();
+        return [];
+      });
+      const context = await resolveSandboxContext({
+        config,
+        sessionKey: "agent:main:ssh-skills",
+        workspaceDir,
+      });
+      try {
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalledTimes(2);
+        const [[before], [after]] = syncSkillsToWorkspaceMock.mock.calls;
+        expect(before.readOnlyTarget).toBe(false);
+        expect(before.sandboxRuntime?.backend).toBeUndefined();
+        expect(after.sandboxRuntime?.backend).toBe(context?.backend);
+        expect(after.sandboxRuntime?.contextKey).toBe(before.sandboxRuntime?.contextKey);
+        contexts.add(after.sandboxRuntime!.contextKey);
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    }
+    expect(contexts.size).toBe(2);
+  });
+
   it("bypasses the selected main session in global scope", async () => {
     const cfg: OpenClawConfig = {
       session: { scope: "global" },

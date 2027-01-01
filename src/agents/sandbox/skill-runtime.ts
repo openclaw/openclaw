@@ -10,6 +10,7 @@ import {
 } from "../../shared/node-runtime-release.js";
 import {
   SANDBOX_BUN_FLAGS,
+  SANDBOX_JS_EXEC,
   sandboxNodeExecutable,
   type SandboxSkillRuntimeInvocation,
   type VerifiedSandboxNode,
@@ -31,23 +32,26 @@ type ContainerSkillRuntimeOwner = {
   assertCurrent: () => void;
 };
 
-const containerOwners = new WeakMap<SandboxBackendHandle, ContainerSkillRuntimeOwner>();
+type SandboxSkillRuntimeOwner =
+  | ContainerSkillRuntimeOwner
+  | Pick<ContainerSkillRuntimeOwner, "runInstalledProbe">;
+const runtimeOwners = new WeakMap<SandboxBackendHandle, SandboxSkillRuntimeOwner>();
 const admittedRuntimes = new Map<
   string,
   { runtime: Extract<SandboxSkillRuntimeAdmission, { kind: "bundled" }>; stamp: string }
 >();
 
-export function bindContainerSkillRuntimeOwner(
+export function bindSandboxSkillRuntimeOwner(
   backend: SandboxBackendHandle,
-  owner: ContainerSkillRuntimeOwner,
+  owner: SandboxSkillRuntimeOwner,
 ): void {
-  containerOwners.set(backend, owner);
+  runtimeOwners.set(backend, owner);
 }
 
 export type SandboxSkillRuntimeAdmission =
   | {
       kind: "installed";
-      image: string;
+      image?: string;
       container: string;
       family: "node" | "bun";
       executable: string;
@@ -74,11 +78,90 @@ export function createSkillRuntimeBudget(parent?: AbortSignal): SkillRuntimeBudg
   return { signal: parent ? AbortSignal.any([parent, deadline]) : deadline, timeoutMs };
 }
 
+function parseReply(output: Buffer): unknown {
+  try {
+    return JSON.parse(output.toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+async function probeInstalledRuntime(
+  owner: SandboxSkillRuntimeOwner,
+  signal: AbortSignal,
+  requiredRuntime?: SandboxSkillRuntimeInvocation,
+): Promise<Pick<SandboxSkillRuntimeInvocation, "family" | "executable"> | undefined> {
+  if (requiredRuntime?.kind === "bundled") {
+    return undefined;
+  }
+  const installedProbe = [
+    "const [executable,expectedFamily]=process.argv.slice(-2)",
+    'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
+    `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
+    'const supported=family===expectedFamily&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
+    "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable}));if(!supported)process.exitCode=3;",
+  ].join(";");
+  const probeInstalled = `probe() {
+  runtime=$1
+  required=$2
+  set -- ${SANDBOX_BUN_FLAGS}
+  if help=$(${SANDBOX_JS_EXEC} "$runtime" "$@" --help 2>/dev/null); then
+    case "$help" in *--no-env-file*) ;; *) return 3 ;; esac
+    family=bun
+  else
+    version=$(${SANDBOX_JS_EXEC} "$runtime" --version 2>/dev/null) || return 3
+    case "$version" in v[0-9]*) family=node; set -- ;; *) return 3 ;; esac
+  fi
+  [ -z "$required" ] || [ "$required" = "$family" ] || return 3
+  ${SANDBOX_JS_EXEC} "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
+}`;
+  const installed = await owner.runInstalledProbe({
+    script: `${probeInstalled}\n${
+      requiredRuntime
+        ? 'probe "$1" "$2"'
+        : `for name in node bun; do
+  previous=
+  for search in "$PATH" "\${imagePath:-}"; do
+    [ -n "$search" ] || continue
+    runtime=$(PATH="$search" command -v "$name") || continue
+    case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac
+    [ "$runtime" != "$previous" ] || continue
+    previous=$runtime
+    result=$(probe "$runtime" "" 2>/dev/null) && { printf '%s' "$result"; exit 0; }
+  done
+done
+exit 3`
+    }`,
+    args: requiredRuntime ? [requiredRuntime.executable, requiredRuntime.family] : undefined,
+    allowFailure: true,
+    signal,
+  });
+  signal.throwIfAborted();
+  if (installed.code === 0) {
+    const actual = parseReply(installed.stdout);
+    if (
+      isRecord(actual) &&
+      (actual.platform === "linux" || (!("engine" in owner) && actual.platform === "darwin")) &&
+      actual.supported === true &&
+      (actual.family === "node" || actual.family === "bun") &&
+      typeof actual.executable === "string" &&
+      /^\/[^`\r\n\0]+$/u.test(actual.executable) &&
+      (!requiredRuntime ||
+        (actual.executable === requiredRuntime.executable &&
+          actual.family === requiredRuntime.family))
+    ) {
+      return { family: actual.family, executable: actual.executable };
+    }
+  }
+  return undefined;
+}
+
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
   rootIdentity: string;
   signal?: AbortSignal;
+  requireFresh?: boolean;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
   stage?: (arch: LinuxNodeRuntimeArch, budget: SkillRuntimeBudget) => Promise<VerifiedSandboxNode>;
   verifyExisting?: (
@@ -89,13 +172,22 @@ export async function admitSandboxSkillRuntime(params: {
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
   params.signal?.throwIfAborted();
-  const owner = backend && containerOwners.get(backend);
+  const owner = backend && runtimeOwners.get(backend);
   if (!backend || !owner) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
-  owner.assertCurrent();
   const budget = createSkillRuntimeBudget(params.signal);
   const { signal } = budget;
+  if (!("engine" in owner)) {
+    const installed = await probeInstalledRuntime(owner, signal, params.requiredRuntime);
+    return installed
+      ? { kind: "installed", container: backend.runtimeId, ...installed }
+      : {
+          kind: "pending",
+          reason: `Provide ${INSTALLED_RUNTIME} on the remote host for non-interactive SSH commands, then resume a sandboxed turn.`,
+        };
+  }
+  owner.assertCurrent();
   const admissionKey = JSON.stringify([
     owner.targetKey,
     owner.containerId,
@@ -104,6 +196,9 @@ export async function admitSandboxSkillRuntime(params: {
     params.rootIdentity,
     params.guestSkillsDir,
   ]);
+  if (params.requireFresh) {
+    admittedRuntimes.delete(admissionKey);
+  }
   const cached = admittedRuntimes.get(admissionKey);
   if (
     cached &&
@@ -153,84 +248,14 @@ export async function admitSandboxSkillRuntime(params: {
     return image;
   };
   const image = await inspectImage();
-  const parseReply = (output: Buffer): unknown => {
-    try {
-      return JSON.parse(output.toString("utf8"));
-    } catch {
-      return undefined;
-    }
-  };
   if (params.requiredRuntime?.kind !== "bundled") {
-    const installedProbe = [
-      "const [executable,expectedFamily]=process.argv.slice(-2)",
-      'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
-      `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
-      'const supported=family===expectedFamily&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
-      "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable}));if(!supported)process.exitCode=3;",
-    ].join(";");
-    const probeInstalled = `unset NODE_OPTIONS NODE_PATH
-probe() {
-  runtime=$1
-  required=$2
-  set -- ${SANDBOX_BUN_FLAGS}
-  if help=$("$runtime" "$@" --help 2>/dev/null); then
-    case "$help" in *--no-env-file*) ;; *) return 3 ;; esac
-    family=bun
-  else
-    version=$("$runtime" --version 2>/dev/null) || return 3
-    case "$version" in v[0-9]*) family=node; set -- ;; *) return 3 ;; esac
-  fi
-  [ -z "$required" ] || [ "$required" = "$family" ] || return 3
-  "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
-}`;
-    const installed = await owner.runInstalledProbe({
-      script: `${probeInstalled}\n${
-        params.requiredRuntime
-          ? 'probe "$1" "$2"'
-          : `for name in node bun; do
-  previous=
-  for search in "$PATH" "\${imagePath:-}"; do
-    [ -n "$search" ] || continue
-    runtime=$(PATH="$search" command -v "$name") || continue
-    case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac
-    [ "$runtime" != "$previous" ] || continue
-    previous=$runtime
-    result=$(probe "$runtime" "" 2>/dev/null) && { printf '%s' "$result"; exit 0; }
-  done
-done
-exit 3`
-      }`,
-      args: params.requiredRuntime
-        ? [params.requiredRuntime.executable, params.requiredRuntime.family]
-        : undefined,
-      allowFailure: true,
-      signal,
-    });
+    const installed = await probeInstalledRuntime(owner, signal, params.requiredRuntime);
     owner.assertCurrent();
-    if (installed.code === 0) {
-      const actual = parseReply(installed.stdout);
-      if (
-        isRecord(actual) &&
-        actual.platform === "linux" &&
-        actual.supported === true &&
-        (actual.family === "node" || actual.family === "bun") &&
-        typeof actual.executable === "string" &&
-        /^\/[^`\r\n\0]+$/u.test(actual.executable) &&
-        (!params.requiredRuntime ||
-          (actual.executable === params.requiredRuntime.executable &&
-            actual.family === params.requiredRuntime.family))
-      ) {
-        if ((await inspectImage()) !== image) {
-          throw new Error("Sandbox image changed during runtime admission.");
-        }
-        return {
-          kind: "installed",
-          image,
-          container: owner.containerId,
-          family: actual.family,
-          executable: actual.executable,
-        };
+    if (installed) {
+      if ((await inspectImage()) !== image) {
+        throw new Error("Sandbox image changed during runtime admission.");
       }
+      return { kind: "installed", image, container: owner.containerId, ...installed };
     }
   }
   if (params.requiredRuntime?.kind === "installed" || (!params.requiredRuntime && !params.stage)) {
@@ -292,7 +317,8 @@ exit 3`
   }
   const probe = await backend.runShellCommand({
     script:
-      'unset NODE_OPTIONS NODE_PATH; exec "$1" --no-addons -e \'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node,sha256:crypto.createHash("sha256").update(fs.readFileSync(process.execPath)).digest("hex")}))\'',
+      `exec ${SANDBOX_JS_EXEC} ` +
+      '"$1" --no-addons -e \'const fs=require("node:fs"),crypto=require("node:crypto");process.stdout.write(JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node,sha256:crypto.createHash("sha256").update(fs.readFileSync(process.execPath)).digest("hex")}))\'',
     args: [executable],
     allowFailure: true,
     signal,

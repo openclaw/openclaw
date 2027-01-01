@@ -85,8 +85,8 @@ shell and the image's PATH. If neither provides a usable runtime, it can run pac
 through the read-only skills mount on Linux x64 or ARM64. The same checks apply to the
 default image, the common image, and custom images. The actual guest must run the verified
 executable before OpenClaw selects the helper.
-The selected skill instructions show that executable's path. This does not change the
-container's PATH, install packages, enable network access, or restart an active session.
+Use the command in the skill instructions. It runs the checked executable with `NODE_OPTIONS`
+and `NODE_PATH` unset. The container's PATH and installed packages stay unchanged.
 
 For slower hosts, use [operation timeouts](/gateway/configuration-reference#operation-timeouts).
 `sandbox.skill-runtime-admission` allows 30,000 ms for qualification, including staging.
@@ -99,7 +99,8 @@ in the build environment.
 
 A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
 sandboxed turn can qualify an update. Reading a prompt alone never starts the container.
-If no qualified selection exists, OpenClaw reports that the runtime is pending instead of
+During an upgrade, a bundled helper that still matches an authorized release stays available
+if the replacement cannot run. If no qualified selection exists, OpenClaw reports that the runtime is pending instead of
 advertising a helper it cannot execute. Other ready skills remain available, with a recovery
 notice for each pending helper. Resume a sandboxed turn to qualify it.
 

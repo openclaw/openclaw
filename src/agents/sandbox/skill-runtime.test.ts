@@ -13,7 +13,7 @@ import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-r
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import * as engine from "./container-engine.js";
 import * as mounts from "./mount-plan.js";
-import { admitSandboxSkillRuntime, bindContainerSkillRuntimeOwner } from "./skill-runtime.js";
+import { admitSandboxSkillRuntime, bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
 afterEach(() => vi.restoreAllMocks());
 afterEach(() => vi.unstubAllEnvs());
@@ -65,7 +65,7 @@ function setup() {
     runInstalledProbe: run,
     assertCurrent: vi.fn(),
   };
-  bindContainerSkillRuntimeOwner(backend, owner);
+  bindSandboxSkillRuntimeOwner(backend, owner);
   const verified = {
     executable: `.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`,
     stamp: "original",
@@ -112,6 +112,21 @@ it.each([
     );
   },
 );
+
+it("requires fresh guest execution before retiring a predecessor even when the host stamp matches", async () => {
+  const f = setup();
+  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled" });
+  f.run.mockResolvedValue({
+    code: 126,
+    stdout: Buffer.alloc(0),
+    stderr: Buffer.from("Permission denied"),
+  });
+  expect(await admitSandboxSkillRuntime({ ...f.input, requireFresh: true })).toMatchObject({
+    kind: "pending",
+  });
+  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "pending" });
+  expect(f.input.verifyExisting).not.toHaveBeenCalled();
+});
 
 it.each(["missing", "replaced", "retained", "refused"])(
   "rechecks a cached sandbox runtime when its files are %s",
@@ -403,7 +418,8 @@ it.skipIf(process.platform !== "linux").for([
     );
     const execute = promisify(execFile);
     let shadowCommand = false;
-    const env: NodeJS.ProcessEnv = { PATH: path.relative(root, bin) };
+    const imageEnv = { NODE_OPTIONS: "--require=./missing-preload.cjs", NODE_PATH: "/missing" };
+    const env: NodeJS.ProcessEnv = { PATH: path.relative(root, bin), ...imageEnv };
     f.run.mockReset().mockImplementation(async (request) => {
       const result = spawnSync(
         "/bin/sh",
@@ -471,13 +487,17 @@ it.skipIf(process.platform !== "linux").for([
     );
     const invocation = /run JavaScript helpers with `([^`]+)`/.exec(document!.content)![1];
     const helper =
-      'if(process.env.OPENCLAW_WRAPPER_CONTROL!=="qualified")process.exit(9);console.log(process.env.OPENCLAW_TEST_PROFILE??"absent")';
+      'if(process.env.OPENCLAW_WRAPPER_CONTROL!=="qualified"||process.env.NODE_OPTIONS!==undefined||process.env.NODE_PATH!==undefined||process.argv[2]!=="quoted argument")process.exit(9);console.log(process.env.OPENCLAW_TEST_PROFILE??"absent")';
     await fs.writeFile(path.join(root, "helper.mjs"), helper);
     for (const profile of [undefined, "caller"]) {
-      const { stdout } = await execute("/bin/sh", ["-c", `${invocation} ./helper.mjs`], {
-        cwd: root,
-        env: { PATH: bin, OPENCLAW_TEST_PROFILE: profile },
-      });
+      const { stdout } = await execute(
+        "/bin/sh",
+        ["-c", `${invocation} ./helper.mjs "quoted argument"`],
+        {
+          cwd: root,
+          env: { PATH: bin, ...imageEnv, OPENCLAW_TEST_PROFILE: profile },
+        },
+      );
       expect(stdout.trim()).toBe(profile ?? "absent");
     }
     await expect(

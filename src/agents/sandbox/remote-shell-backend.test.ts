@@ -19,6 +19,7 @@ import {
   type RemoteShellSandboxSession,
 } from "./remote-shell-transport.js";
 import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
+import { admitSandboxSkillRuntime } from "./skill-runtime.js";
 
 type RemoteShellUploadParams = Parameters<RemoteShellSandboxSession["uploadDirectory"]>[0];
 
@@ -555,6 +556,72 @@ const sessionFor = (
   createRemoteShellSandboxSession({
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
+
+it.runIf(process.platform === "linux" || process.platform === "darwin")(
+  "probes installed SSH helpers without seeding, refreshing, or staging files",
+  async () => {
+    const root = await fs.realpath(tempDirs.make("remote-skill-probe-"));
+    const node = path.join(root, "node");
+    const session = sessionFor(root, undefined, {
+      PATH: root,
+      NODE_OPTIONS: "--require=/missing-probe-module.cjs",
+    });
+    const dispose = vi.spyOn(session, "dispose");
+    const upload = vi.spyOn(session, "uploadDirectory");
+    const runCommand = vi.spyOn(session, "runCommand");
+    const backend = await createBackend(root, async () => session);
+    const stage = vi.fn();
+    const params = { backend, rootIdentity: root, guestSkillsDir: "/workspace/skills", stage };
+    expect(await admitSandboxSkillRuntime(params)).toMatchObject({
+      kind: "pending",
+      reason: expect.stringContaining("non-interactive SSH"),
+    });
+    await fs.symlink(process.execPath, node);
+    const requiredRuntime = { kind: "installed", family: "node", executable: node } as const;
+    expect(await admitSandboxSkillRuntime(params)).toMatchObject(requiredRuntime);
+    await fs.unlink(node);
+    expect(await admitSandboxSkillRuntime({ ...params, requiredRuntime })).toMatchObject({
+      kind: "pending",
+    });
+    expect(
+      await admitSandboxSkillRuntime({
+        ...params,
+        requiredRuntime: { ...requiredRuntime, kind: "bundled" },
+      }),
+    ).toMatchObject({ kind: "pending" });
+    expect(runCommand).toHaveBeenCalledTimes(3);
+    expect(dispose).toHaveBeenCalledTimes(3);
+    expect(upload).not.toHaveBeenCalled();
+    expect(stage).not.toHaveBeenCalled();
+    expect(await fs.readdir(root)).toEqual([]);
+  },
+);
+
+it("disposes the SSH probe session on cancellation before the command starts", async () => {
+  const controller = new AbortController();
+  const stop = new Error("cancelled probe");
+  const session = {
+    runCommand: vi.fn(),
+    uploadDirectory: vi.fn(),
+    prepareExec: vi.fn(),
+    dispose: vi.fn(async () => {}),
+  };
+  const backend = await createBackend(tempDirs.make("remote-skill-cancel-"), async () => {
+    controller.abort(stop);
+    return session;
+  });
+  await expect(
+    admitSandboxSkillRuntime({
+      backend,
+      rootIdentity: "fixture",
+      guestSkillsDir: "/workspace/skills",
+      signal: controller.signal,
+    }),
+  ).rejects.toBe(stop);
+  expect(session.runCommand).not.toHaveBeenCalled();
+  expect(session.uploadDirectory).not.toHaveBeenCalled();
+  expect(session.dispose).toHaveBeenCalledOnce();
+});
 
 async function createSkillsFixture() {
   const root = await fs.realpath(tempDirs.make("remote-shell-skills-"));

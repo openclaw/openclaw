@@ -46,6 +46,7 @@ Keys under `agents.defaults.sandbox.ssh`:
 
 - OpenClaw copies the local workspace to the remote machine once, on first use. After that, tools and reply attachments use the remote copy.
 - Changes are not copied back to the Gateway. Later local edits are not visible on the remote machine.
+- With `workspaceAccess: "rw"`, OpenClaw refreshes managed skills separately. For bundled JavaScript helpers it checks Node or Bun (1.3.3 or later) through non-interactive SSH before the refresh. If neither works, it keeps a verified, authorized earlier helper when available. Otherwise the skill stays pending. Make the runtime available on the remote PATH and retry. You do not need to recreate the workspace.
 - `openclaw sandbox recreate` **deletes the remote workspace** and copies the local one again on the next use. Save remote changes first.
 - `unsafe remote sandbox workspace path` means other users can change a directory in the path. The workspace root and its parents must belong to root or the SSH user, and must not be writable by others, except for sticky directories such as `/tmp`. Fix the directory in the error or choose another `workspaceRoot`.
 - The sandboxed browser and `sandbox.docker.*` settings do not work with this backend.

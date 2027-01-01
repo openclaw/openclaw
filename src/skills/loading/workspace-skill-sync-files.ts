@@ -35,6 +35,7 @@ import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
   parseSyncedSkillRuntime,
   planSkillRetirement,
+  type SyncedSkillGeneration,
 } from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
@@ -62,7 +63,11 @@ export type SkillsSyncFilesystemOperation =
       cachedStamp?: string;
     }
   | { operation: "remove-manifest"; target: SkillsSyncTarget }
-  | { operation: "retire-generations"; target: SkillsSyncTarget }
+  | {
+      operation: "retire-generations";
+      target: SkillsSyncTarget;
+      qualified: SyncedSkillGeneration[];
+    }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
   | {
       operation: "stage-node";
@@ -193,6 +198,7 @@ export async function runSkillsSyncFilesystem(
       const retirement = await planSkillRetirement(
         request.target.directory,
         runtime,
+        request.qualified,
         async (arch) => {
           assertCurrent();
           try {

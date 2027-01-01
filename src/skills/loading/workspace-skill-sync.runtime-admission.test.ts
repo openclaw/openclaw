@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
   remapExplicitSkillSelectionPath,
   resolveSandboxSkillRuntimeInputs,
@@ -33,6 +34,7 @@ import {
 import { useLoadingFixture, writeSkillFixture } from "./loading.test-support.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
+import type { SyncedSkillGeneration } from "./workspace-skill-runtime-generation.js";
 import {
   retireWorkspaceSkillGenerations,
   syncWorkspaceSkills,
@@ -40,6 +42,17 @@ import {
 
 const fixture = useLoadingFixture("sandbox-skill-runtime-", "state");
 afterEach(() => vi.restoreAllMocks());
+
+function guest(runtimeId = "resumed"): SandboxBackendHandle {
+  return {
+    id: "docker",
+    runtimeId,
+    runtimeLabel: "fixture",
+    workdir: "/workspace",
+    buildExecSpec: vi.fn(),
+    runShellCommand: vi.fn(),
+  };
+}
 
 async function createFixture(skillDirectory = "demo") {
   const packageRoot = await fixture.createDir("package");
@@ -94,6 +107,22 @@ async function createFixture(skillDirectory = "demo") {
       onSelection: bound,
     },
   });
+  const qualify = async (skillFilter?: string[]) => {
+    let qualified: SyncedSkillGeneration[] = [];
+    const params = syncOptions();
+    await syncWorkspaceSkills({
+      ...params,
+      skillFilter,
+      sandboxRuntime: {
+        ...params.sandboxRuntime,
+        backend: guest(),
+        onQualified: (rows) => {
+          qualified = rows;
+        },
+      },
+    });
+    return qualified;
+  };
   const sync = (skillFilter?: string[], eligibility?: SkillEligibilityContext) =>
     syncWorkspaceSkills({ ...syncOptions(), skillFilter, eligibility });
   return {
@@ -109,9 +138,54 @@ async function createFixture(skillDirectory = "demo") {
     bound,
     selection,
     syncOptions,
+    qualify,
     sync,
   };
 }
+
+it("cancels a waiting sync immediately without letting retirement pass its publisher", async () => {
+  const f = await createFixture();
+  const entered = createDeferred();
+  const release = createDeferred();
+  f.admission.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+    return { kind: "pending", reason: "Guest unavailable." };
+  });
+  const publisher = f.sync();
+  await Promise.race([entered.promise, publisher]);
+  const controller = new AbortController();
+  const params = f.syncOptions();
+  const waiter = syncWorkspaceSkills({
+    ...params,
+    sandboxRuntime: { ...params.sandboxRuntime, signal: controller.signal },
+  });
+  const retired = vi.fn();
+  const last = retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    qualified: [],
+    assertCurrent: () => {},
+    retire: async () => {
+      retired();
+    },
+  });
+  const reason = new Error("Canceled a waiting turn");
+  try {
+    const result = waiter.catch((error: unknown) => error);
+    controller.abort(reason);
+    await expect(Promise.race([result, nextEventLoopTurn()])).resolves.toMatchObject({
+      name: "AbortError",
+      cause: reason,
+    });
+    expect(retired).not.toHaveBeenCalled();
+    expect(f.admission).toHaveBeenCalledTimes(1);
+  } finally {
+    release.resolve();
+    await Promise.all([publisher, last]);
+  }
+  expect(retired).toHaveBeenCalledTimes(1);
+  expect(f.admission).toHaveBeenCalledTimes(1);
+});
 
 it("reuses an ordinary copy while admitting and rechecking a packaged sibling", async () => {
   const f = await createFixture();
@@ -383,8 +457,7 @@ it.each(["runtime", "embedded"] as const)(
   },
 );
 
-it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
-  const f = await createFixture();
+async function seedLegacy(f: Awaited<ReturnType<typeof createFixture>>) {
   const legacy = path.join(f.target, "skills", "demo");
   await fs.mkdir(legacy, { recursive: true });
   await fs.writeFile(path.join(legacy, "helper.py"), 'print("working legacy")\n');
@@ -397,6 +470,63 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
       sourceVersion: 0,
     }),
   );
+  return legacy;
+}
+
+it("selects only a matching released helper until the guest can run its replacement", async () => {
+  const f = await createFixture();
+  const legacy = await seedLegacy(f);
+  const readPath = path.join(legacy, "SKILL.md");
+  const helper = path.join(legacy, "helper.py");
+  await fs.writeFile(
+    readPath,
+    "---\nname: demo\ndescription: Released helper\n---\nRun python3 helper.py.\n",
+  );
+  const revision = prepareSkillBundle(await readSkillBundleTree(legacy)).revision;
+  const manifestPath = path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  manifest.skills["skills/demo"].predecessors = [revision];
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+
+  const [original] = await f.sync();
+  expect(original).toMatchObject({
+    skillName: "demo",
+    readPath,
+    sourceArtifact: "skills/demo",
+    sourceRevision: revision,
+  });
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await f.sync([])).toEqual([]);
+  expect(await f.sync()).toEqual([original]);
+  const released = await fs.readFile(helper);
+  await fs.writeFile(helper, "changed");
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
+  await fs.writeFile(helper, released);
+  f.pending.mockClear();
+  f.selection.backend = guest();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [updated] = await f.sync();
+  expect(updated?.sourceRevision).toBe(f.revision);
+  expect(await fs.readFile(updated!.readPath, "utf8")).toContain("'/usr/bin/node'");
+  f.admission.mockResolvedValue({ kind: "pending", reason: "Runtime unavailable." });
+  expect(await f.sync()).toEqual([original]);
+  expect(f.pending).not.toHaveBeenCalled();
+  await fs.access(updated!.readPath);
+  f.config.skills!.allowBundled = [];
+  expect(await f.sync()).toEqual([]);
+  await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
+  const f = await createFixture();
+  const legacy = await seedLegacy(f);
   expect(await f.sync()).toEqual([]);
   expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
   expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
@@ -423,6 +553,7 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
   expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
   await retireWorkspaceSkillGenerations({
     targetWorkspaceDir: f.target,
+    qualified: [],
     assertCurrent: () => {},
     retire: async (run) => run(() => {}),
   });
@@ -449,7 +580,7 @@ it.each(["node", "bun"] as const)(
     });
     const [usage] = await f.sync();
     expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
-      `run JavaScript helpers with \`'/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
+      `run JavaScript helpers with \`/bin/sh -c 'unset NODE_OPTIONS NODE_PATH && exec "$@"' openclaw-skill '/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
     );
     expect(usage!.sourceRevision).toBe(sourceRevision);
   },
@@ -487,14 +618,7 @@ it("defers an older Bun projection until it can publish the corrected invocation
   await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
   expect(await f.sync()).toEqual([]);
   expect(f.pending).toHaveBeenCalled();
-  f.selection.backend = {
-    id: "docker",
-    runtimeId: "resumed",
-    runtimeLabel: "fixture",
-    workdir: "/workspace",
-    buildExecSpec: vi.fn(),
-    runShellCommand: vi.fn(),
-  };
+  f.selection.backend = guest();
   f.admission.mockClear();
   expect(await f.sync()).toEqual([]);
   expect(f.admission).not.toHaveBeenCalled();
@@ -547,14 +671,7 @@ it.each(["node", "bun", "bundled"] as const)(
           };
     f.admission.mockResolvedValue(admitted);
     const [original] = await f.sync();
-    f.selection.backend = {
-      id: "docker",
-      runtimeId: "new-container",
-      runtimeLabel: "fixture",
-      workdir: "/workspace",
-      buildExecSpec: vi.fn(),
-      runShellCommand: vi.fn(),
-    };
+    f.selection.backend = guest("new-container");
     await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
     f.admission
       .mockClear()
@@ -662,9 +779,18 @@ it("keeps the last committed selection of each stopped context through idle reti
   await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B update");\n');
   await f.publish();
   const [latestB] = await f.sync();
+  f.admission
+    .mockResolvedValueOnce({ kind: "pending", reason: "Permission denied" })
+    .mockResolvedValueOnce({ kind: "pending", reason: "Permission denied" });
+  expect(await f.qualify()).toEqual([]);
+  expect(f.admission).toHaveBeenLastCalledWith(expect.objectContaining({ requireFresh: true }));
+  await fs.access(contextB!.readPath);
+  const qualified = await f.qualify();
+  expect(qualified.map((row) => row.contextKey)).toEqual([f.selection.contextKey]);
   const retire = () =>
     retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified,
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -984,6 +1110,7 @@ it.each(["cold", "document", "directory"] as const)(
     expect(await fs.readFile(second!.readPath, "utf8")).toContain("Packaged helper");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: await f.qualify(),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1252,6 +1379,7 @@ it.each([false, true])(
     expect(await f.sync()).toEqual([]);
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: [],
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1279,6 +1407,7 @@ it.each([false, true])(
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: await f.qualify(),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1346,6 +1475,7 @@ it.each([
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: [],
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1391,6 +1521,7 @@ it.each([
     }
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: await f.qualify(),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1451,6 +1582,7 @@ it.each([
     expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: [],
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1471,6 +1603,7 @@ it.each([
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
+      qualified: await f.qualify(selected),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });
@@ -1575,6 +1708,7 @@ it("repairs a damaged helper beside the active copy without moving its healthy s
   expect(await f.sync()).toEqual(repaired);
   await retireWorkspaceSkillGenerations({
     targetWorkspaceDir: f.target,
+    qualified: await f.qualify(),
     assertCurrent: () => {},
     retire: async (run) => run(() => {}),
   });

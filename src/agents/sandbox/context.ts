@@ -296,9 +296,10 @@ async function resolveSandboxContextWithAuthority(
           const { agentWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } = layout;
           let { skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } = layout;
           localWorkspace?.assertCurrent();
-          if (cfg.backend === "docker" || cfg.backend === "podman") {
-            lifetime.defer(retainSandboxContainerUsage(scopeKey));
-          }
+          const setupUse =
+            cfg.backend === "docker" || cfg.backend === "podman"
+              ? lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) => release())
+              : undefined;
 
           phases.mark("attempt.setup.sandbox.mounts");
           const docker = await resolveSandboxDockerUser({
@@ -457,7 +458,7 @@ async function resolveSandboxContextWithAuthority(
 
             if (layout.completeSkillRuntime) {
               ({ skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } =
-                await layout.completeSkillRuntime(backend));
+                await layout.completeSkillRuntime(backend, setupUse));
               ownedParams.assertCurrent?.();
             }
 

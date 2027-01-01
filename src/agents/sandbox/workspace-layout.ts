@@ -6,7 +6,11 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
-import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbox-workspace-paths.js";
+import {
+  MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
+  resolveAgentWorkdirSandboxSkillsRoot,
+} from "../../shared/sandbox-workspace-paths.js";
+import type { SyncedSkillGeneration } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
@@ -56,7 +60,10 @@ export async function ensureSandboxWorkspaceLayout(
   skillUsagePaths?: SkillUsagePath[];
   skillsSelectionBound?: boolean;
   skillsPending?: string;
-  completeSkillRuntime?: (backend: SandboxBackendHandle) => Promise<SandboxSkillDelivery>;
+  completeSkillRuntime?: (
+    backend: SandboxBackendHandle,
+    setupUse?: () => void,
+  ) => Promise<SandboxSkillDelivery>;
   workspaceDir: string;
 }> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.workspace");
@@ -102,16 +109,27 @@ export async function ensureSandboxWorkspaceLayout(
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
   const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
+  const managedSshSkills = cfg.backend === "ssh" && cfg.workspaceAccess === "rw";
   const contextKey = sha256Hex(
-    JSON.stringify([scopeKey, cfg.backend, cfg.workspaceAccess, cfg.docker]),
+    JSON.stringify([
+      scopeKey,
+      cfg.backend,
+      cfg.workspaceAccess,
+      cfg.docker,
+      ...(managedSshSkills ? [cfg.ssh.target, cfg.ssh.workspaceRoot] : []),
+    ]),
   );
   const guestSkillsDir = path.posix.join(
-    cfg.docker.workdir,
+    resolveAgentWorkdirSandboxSkillsRoot({
+      workdir: cfg.docker.workdir,
+      workspaceAccess: cfg.workspaceAccess,
+    }) ?? cfg.docker.workdir,
     ...(cfg.workspaceAccess === "rw" ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
     "skills",
   );
   async function syncSandboxSkillsToWorkspace(
     backend?: SandboxBackendHandle,
+    onQualified?: (qualified: SyncedSkillGeneration[]) => void,
   ): Promise<SandboxSkillDelivery> {
     using syncPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.skills");
     let skillsSelectionBound = false;
@@ -148,20 +166,21 @@ export async function ensureSandboxWorkspaceLayout(
       const skillUsagePaths = await syncWorkspaceSkills({
         sourceWorkspaceDir: agentWorkspaceDir,
         targetWorkspaceDir,
-        readOnlyTarget: cfg.backend === "docker" || cfg.backend === "podman",
+        readOnlyTarget: containerSkills,
         config,
         agentId,
         eligibility,
         skillsSnapshot,
         assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
-        ...(containerSkills
+        ...(containerSkills || managedSshSkills
           ? {
               sandboxRuntime: {
                 backend,
                 guestSkillsDir,
                 contextKey,
                 signal: params.abortSignal,
+                onQualified,
                 onPending: (reason: string, skillName: string) => {
                   pending.set(skillName, reason);
                 },
@@ -198,6 +217,7 @@ export async function ensureSandboxWorkspaceLayout(
       };
     } catch (error) {
       assertCurrent?.();
+      params.abortSignal?.throwIfAborted();
       if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
         throw error;
       }
@@ -210,21 +230,6 @@ export async function ensureSandboxWorkspaceLayout(
     }
   }
   const syncedSkills = await syncSandboxSkillsToWorkspace();
-  if (lifetime && containerSkills && syncedSkills.skillsSelectionBound) {
-    const { retireUnusedSandboxSkillGenerations } = await import("./skill-runtime-retirement.js");
-    await retireUnusedSandboxSkillGenerations({
-      workspaceDir,
-      targetWorkspaceDir,
-      stateOwnerPath: guard?.stateOwnerPath,
-      assertCurrent: assertCurrent ?? (() => {}),
-      retire: localWorkspace
-        ? localWorkspace.retireUnusedRuntime
-        : async (run) => {
-            await runtimeUse!.retireUnused(run);
-          },
-    });
-    assertCurrent?.();
-  }
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
   const ensureSkillMounts = async () => {
     const created = await prepareSandboxMountSources(
@@ -254,9 +259,31 @@ export async function ensureSandboxWorkspaceLayout(
     ...syncedSkills,
     ...(params.deferRuntimeAdmission && syncedSkills.skillsSelectionBound
       ? {
-          completeSkillRuntime: async (backend: SandboxBackendHandle) => {
-            const result = await syncSandboxSkillsToWorkspace(backend);
+          completeSkillRuntime: async (backend: SandboxBackendHandle, setupUse?: () => void) => {
+            let qualified: SyncedSkillGeneration[] = [];
+            const result = await syncSandboxSkillsToWorkspace(backend, (current) => {
+              qualified = current;
+            });
             assertCurrent?.();
+            if (lifetime && setupUse && qualified.length) {
+              const { retireUnusedSandboxSkillGenerations } =
+                await import("./skill-runtime-retirement.js");
+              await retireUnusedSandboxSkillGenerations({
+                workspaceDir,
+                targetWorkspaceDir,
+                qualified,
+                setupUse,
+                signal: params.abortSignal,
+                stateOwnerPath: guard?.stateOwnerPath,
+                assertCurrent: assertCurrent ?? (() => {}),
+                retire: localWorkspace
+                  ? localWorkspace.retireUnusedRuntime
+                  : async (run) => {
+                      await runtimeUse!.retireUnused(run);
+                    },
+              });
+              assertCurrent?.();
+            }
             return result;
           },
         }

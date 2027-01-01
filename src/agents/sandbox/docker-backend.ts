@@ -54,7 +54,7 @@ import {
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
 import type { SandboxRegistryEntry } from "./registry.js";
-import { bindContainerSkillRuntimeOwner } from "./skill-runtime.js";
+import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
 
@@ -168,7 +168,7 @@ async function createContainerSandboxBackend(
         assertCommandCurrent?: () => void,
       ) => {
         if (boundEngine.id === "docker") {
-          await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+          await validateSandboxContainerEngineTarget(boundEngine, engineTarget, command.signal);
         }
         assertCommandCurrent?.();
         return execContainerRaw(
@@ -359,7 +359,7 @@ async function createContainerSandboxBackend(
         );
         return bridge;
       };
-      bindContainerSkillRuntimeOwner(handle, {
+      bindSandboxSkillRuntimeOwner(handle, {
         engine: boundEngine,
         targetKey: engineTarget?.key ?? boundEngine.id,
         containerId,
