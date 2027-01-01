@@ -10,6 +10,7 @@ import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionMessageSubscription
+import ai.openclaw.app.chat.ChatSessionPeople
 import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceUrls
@@ -1458,6 +1459,7 @@ class NodeRuntime internal constructor(
   }
 
   private val gatewayStatusLock = Any()
+  internal val chatPeople = ChatSessionPeople(scope, json)
 
   private val operatorSession: GatewaySession =
     GatewaySession(
@@ -1503,8 +1505,10 @@ class NodeRuntime internal constructor(
           publishAgentDiscoveryUnavailable("Loading available agents…")
         }
         refreshAgents()
+        operatorSession.captureRequestLease()?.let { chatPeople.connect(it, operatorSession.sessionRouting, hello.hasMultiplePeople) }
       },
       onDisconnected = { message ->
+        chatPeople.disconnect()
         operatorAgentBootstrapJob?.cancel()
         operatorAgentBootstrapJob = null
         if (wearRealtimeTalkControllerLazy.isInitialized()) wearRealtimeTalkController.abort()
@@ -2142,6 +2146,10 @@ class NodeRuntime internal constructor(
     }.also {
       it.applyMainSessionKey(_mainSessionKey.value)
     }
+
+  init {
+    scope.launch { chat.reactionViewerId.collect(chatPeople::setViewer) }
+  }
 
   private val messageSpeechControllerLazy =
     lazy {
@@ -6387,6 +6395,7 @@ class NodeRuntime internal constructor(
       wearRealtimeTalkController.handleGatewayEvent(event, payloadJson)
     }
     chat.handleGatewayEvent(event, payloadJson)
+    payloadJson?.let { chatPeople.handleEvent(event, it) }
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()

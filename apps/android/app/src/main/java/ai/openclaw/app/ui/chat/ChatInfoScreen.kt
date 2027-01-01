@@ -81,6 +81,8 @@ internal data class ChatInfoState(
   val archived: Boolean = false,
   val canManage: Boolean = false,
   val contextUsage: ChatContextUsage? = null,
+  /** Zero on a Gateway that only one person uses. */
+  val people: Int = 0,
   val changes: ChatInfoChanges = ChatInfoChanges.None,
 )
 
@@ -88,6 +90,7 @@ internal class ChatInfoActions(
   val onBack: () -> Unit,
   val onRename: () -> Unit,
   val onOpenContext: () -> Unit,
+  val onOpenPeople: () -> Unit,
   val onOpenDashboard: () -> Unit,
   val onOpenChanges: () -> Unit,
   val onRetryChanges: () -> Unit,
@@ -134,6 +137,8 @@ internal fun ChatInfoScreen(
       }
   }
 
+  val people by viewModel.chatPeople.collectAsState()
+  var peopleOpen by remember(owner) { mutableStateOf(false) }
   val reviewDiff = rememberChatPicker(viewModel)
   rememberWindowDisplayFeatureState { publication -> reviewDiff.publishFeatures(publication) }
   SideEffect { reviewDiff.refreshTarget() }
@@ -151,6 +156,7 @@ internal fun ChatInfoScreen(
         archived = session?.archived == true,
         canManage = session != null && canManageChat(session, scopes),
         contextUsage = resolveChatContextUsage(sessionKey, mainSessionKey, sessions),
+        people = people.people.size,
         changes = changes,
       ),
     actions =
@@ -158,6 +164,7 @@ internal fun ChatInfoScreen(
         onBack = onBack,
         onRename = { session?.let(sessionActions::rename) },
         onOpenContext = { contextOpen = true },
+        onOpenPeople = { peopleOpen = true },
         onOpenDashboard = { onOpenDashboard(sessionKey) },
         onOpenChanges = { reviewDiff.open(owner, sessionKey) },
         onRetryChanges = { changesRefresh++ },
@@ -167,6 +174,7 @@ internal fun ChatInfoScreen(
   )
 
   if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
+  if (peopleOpen) ChatPeopleSheet(people, onDismiss = { peopleOpen = false })
   val context = LocalContext.current
   reviewDiff.visible?.let { opening ->
     key(opening) {
@@ -296,6 +304,14 @@ private fun ChatInfoControls(
     value = chatInfoContextPercent(state.contextUsage),
     onClick = actions.onOpenContext,
   )
+  if (!state.main && state.people > 0) {
+    ClawRow(
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_people),
+      title = nativeString("People"),
+      value = state.people.toString(),
+      onClick = actions.onOpenPeople,
+    )
+  }
   ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard), title = nativeString("Dashboard"), onClick = actions.onOpenDashboard)
 }
 
