@@ -166,7 +166,7 @@ type ChannelCoreManagedDeliveryInfo = Omit<
   | "bindPendingFinalDelivery"
   | "onPlatformSendDispatch"
   | "onPlatformSendRejected"
->;
+> & { abortSignal?: AbortSignal };
 
 type ChannelProviderOwnedDeliveryInfo = ChannelDeliveryInfo & {
   assertPlatformSendAuthorized: () => void;

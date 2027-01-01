@@ -1,4 +1,6 @@
 import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/account-resolution";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { resolveOutboundMediaUrls, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -6,7 +8,10 @@ import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
 import { listAccountIds, resolveAccount } from "./accounts.js";
 import { sendMessage } from "./client.js";
-import { resolveSynologyPublicWebhookRouteKey } from "./hosted-media-route.js";
+import {
+  resolveSynologyPublicWebhookRouteKey,
+  SynologyAttachmentError,
+} from "./hosted-media-route.js";
 import { getSynologyRuntime } from "./runtime.js";
 import { sendSynologyAttachment } from "./send-media.js";
 import type { ResolvedSynologyChatAccount } from "./types.js";
@@ -19,7 +24,7 @@ import { createSynologyIngressMonitor } from "./webhook-ingress.js";
 
 const CHANNEL_ID = "synology-chat";
 const ATTACHMENT_FAILURE_NOTICE =
-  "⚠️ One or more files may not have arrived. The Gateway log has the reason.";
+  "⚠️ One or more files may not have arrived. Ask for them again. If that fails, whoever runs this assistant can find the reason in the Gateway log.";
 
 type SynologyGatewayLog = {
   info?: (message: string) => void;
@@ -198,6 +203,19 @@ export function validateSynologyGatewayAccountStartup(params: {
   return { ok: true };
 }
 
+function describeAttachmentFailure(error: unknown): string {
+  if (error instanceof SynologyAttachmentError) {
+    return error.message;
+  }
+  const code = extractErrorCode(error);
+  const status = extractErrorCode({ code: (error as { status?: unknown } | undefined)?.status });
+  const details = [
+    code && /^[\w-]{1,40}$/.test(code) ? code : undefined,
+    status && /^\d{3}$/.test(status) ? `HTTP ${status}` : undefined,
+  ].filter(Boolean);
+  return `The file could not be loaded${details.length > 0 ? ` (${details.join(", ")})` : ""}.`;
+}
+
 async function deliverSynologyReply(
   params: Omit<Parameters<typeof sendSynologyAttachment>[0], "mediaUrl" | "caption"> & {
     payload: ReplyPayload;
@@ -214,19 +232,39 @@ async function deliverSynologyReply(
         target.account.allowInsecureSsl,
       ),
     );
-  let visibleReplySent = payload.text ? await sendText(payload.text) : false;
+  let visibleReplySent = false;
+  let partialTextError: unknown;
+  if (payload.text) {
+    try {
+      visibleReplySent = await sendText(payload.text);
+    } catch (error) {
+      if (!isChannelPartialDeliveryError(error)) {
+        throw error;
+      }
+      partialTextError = error;
+    }
+  }
   let attachmentFailed = false;
   for (const mediaUrl of resolveOutboundMediaUrls(payload)) {
+    if (target.signal?.aborted) {
+      break;
+    }
     try {
       await sendSynologyAttachment({ ...target, mediaUrl });
       visibleReplySent = true;
     } catch (error) {
+      if (target.signal?.aborted) {
+        break;
+      }
       attachmentFailed = true;
-      log?.error?.(`Reply attachment failed for ${target.to}`, error);
+      log?.error?.(`Reply attachment failed for ${target.to}: ${describeAttachmentFailure(error)}`);
     }
   }
-  if (attachmentFailed && (await sendText(ATTACHMENT_FAILURE_NOTICE))) {
+  if (attachmentFailed && !target.signal?.aborted && (await sendText(ATTACHMENT_FAILURE_NOTICE))) {
     visibleReplySent = true;
+  }
+  if (partialTextError) {
+    throw partialTextError;
   }
   return { visibleReplySent };
 }
@@ -352,12 +390,13 @@ export async function registerSynologyWebhookRoute(params: {
                     durable: () => ({
                       to: sendUserId,
                     }),
-                    deliver: async (payload) =>
+                    deliver: async (payload, info) =>
                       await deliverSynologyReply({
                         account,
                         to: sendUserId,
                         payload,
                         log: logAdapter,
+                        signal: info.abortSignal,
                         mediaAccess: resolveOutboundMediaAccessForConfig(currentCfg),
                         mediaLocalRoots: getAgentScopedMediaLocalRoots(currentCfg, route.agentId),
                       }),

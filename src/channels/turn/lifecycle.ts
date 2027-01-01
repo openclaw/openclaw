@@ -387,8 +387,14 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const pendingAttempts: PendingChannelDeliveryAttempt[] = [];
   const suppressedAttempts: PendingChannelDeliveryAttempt[] = [];
   let agentRun: [runId?: string, executionIdentityToken?: ExecutionToken] = [];
+  const baseReplyOptions: InternalGetReplyOptions | undefined = replyPipeline.replyOptions;
+  let turnSignal: AbortSignal | undefined;
   const replyOptions: InternalGetReplyOptions = {
-    ...replyPipeline.replyOptions,
+    ...baseReplyOptions,
+    onReplyOperationOwned: (operation) => {
+      turnSignal = operation.abortSignal;
+      return baseReplyOptions?.onReplyOperationOwned?.(operation);
+    },
     assertChannelAuthority: params.assertAuthority,
     pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
@@ -547,10 +553,10 @@ async function dispatchChannelTurnWithDeliveryOwner(
           const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);
           releaseCustody = custody?.release;
           await custody?.onPlatformSendDispatch();
-          result = await operation.deliver(
-            effectiveValue,
-            toCoreManagedDeliveryInfo(info, effectivePayload),
-          );
+          result = await operation.deliver(effectiveValue, {
+            ...toCoreManagedDeliveryInfo(info, effectivePayload),
+            ...(turnSignal && !getGroupThreadDispatchContext() ? { abortSignal: turnSignal } : {}),
+          });
         }
       }
     } catch (error: unknown) {

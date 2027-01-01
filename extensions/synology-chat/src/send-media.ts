@@ -1,5 +1,6 @@
 import type { ChannelMessageSendMediaContext } from "openclaw/plugin-sdk/channel-outbound";
 import { sendHostedFileUrl } from "./client.js";
+import { SynologyAttachmentError } from "./hosted-media-route.js";
 import { prepareSynologyHostedMedia } from "./outbound-media.js";
 import type { ResolvedSynologyChatAccount } from "./types.js";
 
@@ -9,6 +10,7 @@ export async function sendSynologyAttachment(
     to: string;
     mediaUrl: string;
     caption?: string;
+    signal?: AbortSignal;
   } & Pick<
     ChannelMessageSendMediaContext,
     "mediaAccess" | "mediaLocalRoots" | "mediaReadFile" | "onPlatformSendDispatch"
@@ -21,13 +23,17 @@ export async function sendSynologyAttachment(
     mediaAccess: params.mediaAccess,
     mediaLocalRoots: params.mediaLocalRoots,
     mediaReadFile: params.mediaReadFile,
+    signal: params.signal,
   });
   const sendResult = await sendHostedFileUrl(
     account.incomingUrl,
     prepared.url,
     params.to,
     account.allowInsecureSsl,
-    params.onPlatformSendDispatch,
+    async () => {
+      await params.onPlatformSendDispatch?.();
+      params.signal?.throwIfAborted();
+    },
     params.caption,
   ).catch(async (error: unknown) => {
     await Promise.allSettled([prepared.cleanup()]);
@@ -35,16 +41,18 @@ export async function sendSynologyAttachment(
   });
   if (sendResult.status === "not-dispatched") {
     await prepared.cleanup();
-    throw new Error(
+    throw new SynologyAttachmentError(
       "Synology Chat attachment request did not start. Retry, and check incomingUrl if it fails again.",
     );
   }
   if (sendResult.status === "rejected") {
     await prepared.cleanup();
-    throw new Error("Synology Chat rejected the attachment request");
+    throw new SynologyAttachmentError("Synology Chat rejected the attachment request");
   }
   if (sendResult.status === "indeterminate") {
-    throw new Error("Synology Chat attachment request acceptance could not be confirmed");
+    throw new SynologyAttachmentError(
+      "Synology Chat attachment request acceptance could not be confirmed",
+    );
   }
   return sendResult;
 }
