@@ -700,7 +700,8 @@ export function applyDeclarativeJobSpec(
     toolsAllowExecTarget: opts.toolsAllowExecTarget,
   });
   const delivery = resolveInitialCronDelivery(input);
-  if (!replaysFailureDelivery(job, delivery)) {
+  const replay = replaysFailureDelivery(job, delivery);
+  if (!replay) {
     delete job.failureDeliveryIntent;
     if (delivery) {
       job.delivery = structuredClone(delivery);
@@ -708,8 +709,9 @@ export function applyDeclarativeJobSpec(
       delete job.delivery;
     }
   }
+  const reenable = opts.enabledExplicit && input.enabled && enablingResetsFailureState(job);
   if (opts.enabledExplicit) {
-    if (input.enabled && enablingResetsFailureState(job)) {
+    if (reenable) {
       resetJobFailureState(job);
     }
     job.enabled = input.enabled;
@@ -726,4 +728,5 @@ export function applyDeclarativeJobSpec(
     },
     opts.configuredChannels,
   );
+  return replay && !reenable ? job.delivery?.failureDestination?.channel : undefined;
 }

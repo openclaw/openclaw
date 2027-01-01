@@ -342,7 +342,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
                     );
                   }
                 },
-          validateJob: (job, configuredChannels, previousJob) => {
+          validateJob: (job, configuredChannels, previousJob, replayedFailureChannel) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
             }
@@ -353,6 +353,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
                   defaultAgentId,
                   configuredChannels,
                   jobCreate.failureAlert === undefined ? previousJob : undefined,
+                  replayedFailureChannel,
                 )
               : undefined;
           },

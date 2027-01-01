@@ -319,7 +319,7 @@ export function planCronJobMutation(
       if (previousJob) {
         snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
-        applyDeclarativeJobSpec(nextJob, mutation.input, {
+        plan.replayedFailureChannel = applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,
           scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           enabledExplicit: options.enabledExplicit === true,

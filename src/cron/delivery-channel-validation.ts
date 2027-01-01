@@ -119,6 +119,7 @@ function assertCompatibleAnnounceTarget(params: {
 
 type CronDeliveryValidation = {
   cfg: OpenClawConfig;
+  replayedFailureChannel?: string;
   configuredChannels?: readonly string[];
   delivery?: CronDelivery;
   failureAlert?: CronFailureAlert | false;
@@ -193,6 +194,12 @@ export async function assertValidCronAnnounceDelivery(
       to: failureDestination.to,
       field: "delivery.failureDestination.channel",
     });
+    if (
+      params.replayedFailureChannel &&
+      params.replayedFailureChannel === failureDestination.channel
+    ) {
+      return;
+    }
     let channel = resolveAnnounceValidationChannel(failureDestination);
     if (
       !channel &&
@@ -244,8 +251,9 @@ export async function assertValidCronFailureAlert(
   });
   const previous = params.retainedFrom;
   if (
-    previous?.failureAlert &&
-    resolveAnnounceValidationChannel(previous.failureAlert) &&
+    previous &&
+    ((previous.failureAlert && resolveAnnounceValidationChannel(previous.failureAlert)) ||
+      (params.replayedFailureChannel && params.replayedFailureChannel === failureAlert.channel)) &&
     isDeepStrictEqual(previous.failureAlert, params.failureAlert) &&
     isDeepStrictEqual(
       failureAlert,
@@ -274,9 +282,11 @@ export async function assertValidCronCreateDelivery(
   defaultAgentId?: string,
   configuredChannels?: readonly string[],
   previousJob?: CronStoredJob,
+  replayedFailureChannel?: string,
 ) {
   const validation = {
     cfg,
+    replayedFailureChannel,
     configuredChannels,
     delivery: job.delivery,
     failureAlert: job.failureAlert,

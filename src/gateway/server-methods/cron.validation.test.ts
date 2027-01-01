@@ -2295,6 +2295,123 @@ describe("cron method validation", () => {
     }
   });
 
+  it("retains an unavailable automatic failure chat across keyed prompt edits until the channel returns", async () => {
+    const telegram = { channel: "telegram", to: "-1001111111111", threadId: 33 };
+    const webhook = { mode: "webhook" as const, to: "https://example.test/failure" };
+    const config = {
+      ...telegramSlackConfig(),
+      cron: { delivery: telegram, failureAlert: webhook },
+    };
+    setRuntimeConfig(config);
+    const { cron, storePath, invoke, open, send } = await storedCronGateway(() =>
+      Object.keys(getRuntimeConfig().channels ?? {}),
+    );
+    const { enabled: _enabled, ...params } = agentTurnCronParams({
+      declarationKey: "retained-nested-chat",
+      agentId: "main",
+    });
+    const delivery = { mode: "announce", failureDestination: nestedAnnouncement };
+    const replay = { ...params, delivery };
+    const edited = { ...replay, payload: { ...params.payload, message: "Revised prompt" } };
+    const readSaved = async () =>
+      expectDefined((await loadCronStore(storePath)).jobs[0], "saved job");
+    const nestedError = {
+      code: "INVALID_REQUEST",
+      messageIncludes: "delivery.failureDestination.channel",
+    } as const;
+    let resumed: CronService | undefined;
+    try {
+      expectCronReply(
+        await invoke("cron.add", {
+          ...params,
+          delivery: { ...delivery, failureDestination: webhook },
+        }),
+        expect.objectContaining({ created: true }),
+      );
+      expectCronReply(await invoke("cron.add", replay), expect.objectContaining({ updated: true }));
+      const selected = await readSaved();
+      const pin = expectDefined(selected.delivery?.failureDestination, "saved Telegram topic");
+      expect(pin).toMatchObject({ mode: "announce", channel: "telegram", threadId: 33 });
+      expect(selected.failureDeliveryIntent).toBeDefined();
+      config.cron.delivery = { channel: "slack", to: "channel:C999", threadId: 88 };
+      Object.assign(config, slackConfig());
+      for (const [request, updated] of [
+        [replay, false],
+        [edited, true],
+        [edited, false],
+      ] as const) {
+        expectCronReply(
+          await invoke("cron.add", request),
+          expect.objectContaining({ created: false, updated }),
+        );
+      }
+      const retained = await readSaved();
+      expect(retained).toMatchObject({
+        id: selected.id,
+        createdAtMs: selected.createdAtMs,
+        enabled: true,
+        payload: edited.payload,
+        failureDeliveryIntent: selected.failureDeliveryIntent,
+      });
+      expect(retained.delivery).toStrictEqual(selected.delivery);
+      for (const failureDestination of [pin, { ...pin, to: "-1002222222222" }]) {
+        expectResponseError(
+          await invoke("cron.add", { ...edited, delivery: { ...delivery, failureDestination } }),
+          nestedError,
+        );
+      }
+      expectResponseError(
+        await invoke("cron.add", {
+          ...edited,
+          delivery: { ...delivery, ...telegram, failureDestination: pin },
+        }),
+        { code: "INVALID_REQUEST", messageIncludes: "delivery.channel" },
+      );
+      expectResponseError(
+        await invoke("cron.add", { ...edited, failureAlert: telegram }),
+        failureAlertChannelError,
+      );
+      expect(await readSaved()).toStrictEqual(retained);
+      const standalone = { channel: "slack", to: "channel:C123" };
+      const setAlert = (failureAlert: typeof standalone | null) =>
+        invoke("cron.update", { id: selected.id, patch: { failureAlert } });
+      expectCronReply(
+        await setAlert(standalone),
+        expect.objectContaining({ failureAlert: expect.objectContaining(standalone) }),
+      );
+      expectCronReply(
+        await invoke("cron.add", { ...edited, failureAlert: standalone }),
+        expect.objectContaining({ updated: false }),
+      );
+      expectResponseError(await setAlert(telegram), failureAlertChannelError);
+      Object.assign(config, telegramSlackConfig());
+      expectCronReply(await setAlert(null), expect.objectContaining({ id: selected.id }));
+      Object.assign(config, slackConfig());
+      expectCronReply(
+        await invoke("cron.add", { ...edited, enabled: false }),
+        expect.objectContaining({ updated: true }),
+      );
+      expectCronReply(
+        await invoke("cron.add", edited),
+        expect.objectContaining({ updated: false }),
+      );
+      expectResponseError(await invoke("cron.add", { ...edited, enabled: true }), nestedError);
+      expect((await readSaved()).enabled).toBe(false);
+      Object.assign(config, telegramSlackConfig());
+      expectCronReply(
+        await invoke("cron.add", { ...edited, enabled: true }),
+        expect.objectContaining({ updated: true }),
+      );
+      cron.stop();
+      resumed = open();
+      await resumed.start();
+      await resumed.run(selected.id, "force");
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(pin));
+    } finally {
+      (resumed ?? cron).stop();
+    }
+  });
+
   it("saves a keyed Slack prompt edit without revalidating a retained Telegram alert", async () => {
     setRuntimeConfig(telegramSlackConfig());
     const { cron, storePath, invoke } = await storedCronGateway(() =>
@@ -2593,7 +2710,9 @@ describe("cron method validation", () => {
         },
       };
       setRuntimeConfig(config);
-      const { cron, storePath, invoke } = await storedCronGateway();
+      const { cron, storePath, invoke } = await storedCronGateway(() =>
+        Object.keys(getRuntimeConfig().channels ?? {}),
+      );
       const { enabled: _enabled, ...params } = agentTurnCronParams({
         agentId: "main",
         declarationKey: "remember-chat",
@@ -2661,6 +2780,12 @@ describe("cron method validation", () => {
           resolveCronJobGrantDefinitionRevision(selected),
         );
         expect(resolveCronJobConfigRevision(pinned)).toBe(resolveCronJobConfigRevision(selected));
+        Object.assign(config, slackConfig());
+        expectResponseError(await declare(pin), {
+          code: "INVALID_REQUEST",
+          messageIncludes: "delivery.failureDestination.channel",
+        });
+        Object.assign(config, telegramSlackConfig());
         const forged = { failureDeliveryIntent: selected.failureDeliveryIntent };
         for (const patch of [forged, { delivery: { failureDestination: { ...pin, ...forged } } }]) {
           expectResponseError(await invoke("cron.update", { id: original.id, patch }), {

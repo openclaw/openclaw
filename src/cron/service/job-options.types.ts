@@ -37,6 +37,7 @@ export type CronAddOptions = {
     job: CronStoredJob,
     configuredChannels?: readonly string[],
     previousJob?: CronStoredJob,
+    replayedFailureChannel?: string,
   ) => void | Promise<void>;
   onPlanRejected?: () => void;
   systemOwned?: boolean;
