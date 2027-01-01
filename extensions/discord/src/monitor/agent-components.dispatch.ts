@@ -230,6 +230,7 @@ export async function dispatchDiscordComponentEvent(params: {
       ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
+      GroupPolicyChannel: channelCtx.isThread ? (channelCtx.parentName ?? "") : undefined,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
       OwnerAllowFrom: ownerAllowFrom,
       CommandSource: params.commandSource ?? "text",
@@ -308,6 +309,7 @@ export async function dispatchDiscordComponentEvent(params: {
             const replyToId = replyReference.use();
             const result = await deliverDiscordReply({
               cfg: ctx.cfg,
+              sessionKey,
               replies: [payload],
               target: deliverTarget,
               token,

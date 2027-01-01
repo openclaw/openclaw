@@ -1,14 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { drainStoreWriterQueuesForTest } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as admissionTurn from "../infra/sqlite-database-admission-turn.js";
 import { withOpenClawAgentDatabaseWrite as writeDatabase } from "../plugin-sdk/sqlite-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { useAgentDatabaseDirectories } from "./openclaw-agent-db-lifecycle.test-support.js";
 import {
   borrowOpenClawAgentDatabase as borrowDatabase,
   closeOpenClawAgentDatabasesForTest as closeDatabases,
@@ -21,23 +21,20 @@ import {
   runOpenClawAgentWriteAdmission as admitWrite,
 } from "./openclaw-agent-write-admission.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
 describe("agent database write admission", () => {
   let options: { agentId: string; path: string };
   const releases: Array<() => void> = [];
 
-  beforeEach(() => {
-    const root = fs.realpathSync(tempDirs.make("openclaw-agent-write-admission-"));
-    options = { agentId: "main", path: path.join(root, "openclaw-agent.sqlite") };
-  });
-
-  afterEach(async () => {
+  const tempDirs = useAgentDatabaseDirectories(async () => {
     for (const release of releases.splice(0)) {
       release();
     }
     await drainStoreWriterQueuesForTest(SQLITE_SESSION_WRITER_QUEUES, "test cleanup");
-    closeDatabases();
+  });
+
+  beforeEach(() => {
+    const root = fs.realpathSync(tempDirs.make("openclaw-agent-write-admission-"));
+    options = { agentId: "main", path: path.join(root, "openclaw-agent.sqlite") };
   });
 
   function reserveWorkerOperation(workerOptions = options) {

@@ -77,6 +77,79 @@ function swiftFunctionBody(source: string, name: string): string {
 }
 
 describe("iOS Fastlane release upload gates", () => {
+  it.each([
+    {
+      states: { "2026.7.31": "IN_BETA_TESTING", "2026.7.50": "WAITING_FOR_BETA_REVIEW" },
+      plan: { appStoreVersion: "2026.7.31", buildNumber: 2, decision: "resume-testflight" },
+      log: "Open TestFlight versions: 2026.7.50 WAITING_FOR_BETA_REVIEW, 2026.7.31 IN_BETA_TESTING",
+    },
+    {
+      states: {},
+      plan: { appStoreVersion: "2026.7.50", buildNumber: 2, decision: "retry-upload" },
+      log: "\n::warning::App Store Connect returned no TestFlight review states for 2026.7.50, 2026.7.31.",
+    },
+  ])("plans TestFlight from the review states $states", ({ states, plan, log }) => {
+    const source = String.raw`
+require "json"
+require "open3"
+require "tempfile"
+$LOADED_FEATURES << "fastlane_core/build_watcher.rb"
+module FastlaneCore
+  module UI
+    def self.message(text); warn text; end
+  end
+end
+module UI
+  def self.user_error!(message); raise message; end
+end
+def default_platform(*); end
+def desc(*); end
+def platform(*); yield; end
+def lane(*); end
+alias private_lane lane
+load ARGV.fetch(0)
+Detail = Struct.new(:external_build_state)
+Build = Struct.new(:app_version, :processing_state, :expired, :build_beta_detail)
+Upload = Struct.new(:cf_build_short_version_string, :cf_build_version, :state)
+Version = Struct.new(:id, :version_string)
+module Spaceship
+  module ConnectAPI
+    module Platform
+      IOS = "IOS"
+    end
+    class Build
+      def self.all(version:, **)
+        state = JSON.parse(ENV.fetch("BETA_STATES"))[version]
+        state ? [::Build.new(version, "VALID", false, Detail.new(state))] : []
+      end
+    end
+  end
+end
+App = Struct.new(:id) do
+  def get_app_store_versions(**); [Version.new("public", "2026.7.20")]; end
+end
+def app_store_connect_target_app; App.new("app"); end
+def app_store_version_state(_version); "READY_FOR_DISTRIBUTION"; end
+def selected_app_store_build(_version); Struct.new(:id, :version).new("public-build", "1"); end
+def app_store_build_uploads(**)
+  %w[2026.7.50 2026.7.31 2026.7.20].map { |version| Upload.new(version, "1", { "state" => "COMPLETE" }) }
+end
+def preflight_testflight!(**); :group; end
+def testflight_plan_facts(**); {}; end
+def read_ios_version_metadata(**); { version: "2026.7.5" }; end
+def release_source_clean?; true; end
+def release_git_sha; "source"; end
+puts JSON.generate(resolve_ios_release_plan!(destination: "testflight"))
+`;
+    const result = spawnSync("ruby", ["-e", source, fastfilePath], {
+      encoding: "utf8",
+      env: { ...process.env, BETA_STATES: JSON.stringify(states), GITHUB_ACTIONS: "true" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject(plan);
+    expect(result.stderr).toContain(log);
+  });
+
   it("recovers notes and build selection on the registered stage lane without uploading again", () => {
     const source = String.raw`
 require "json"
@@ -383,7 +456,7 @@ states = {
   "reviewing" => "IN_BETA_REVIEW", "approved" => "BETA_APPROVED", "available" => "IN_BETA_TESTING",
   "rejected" => "BETA_REJECTED", "compliance" => "MISSING_EXPORT_COMPLIANCE"
 }
-scenarios = states.keys + %w[source-mismatch group-change internal-group ambiguous-group missing-description missing-contact missing-demo pending-other processing expired submission-failure delayed-readback notes-readback notify-readback group-readback adopt adopt-retry adopt-wrong-id adopt-changed-notes adopt-other-locale]
+scenarios = states.keys + %w[source-mismatch group-change internal-group ambiguous-group missing-description missing-contact missing-demo pending-other uploaded-pending-other processing expired submission-failure delayed-readback notes-readback notify-readback group-readback adopt adopt-retry adopt-wrong-id adopt-changed-notes adopt-other-locale]
 rows = Tempfile.create(["openclaw-beta-plan", ".json"]) do |plan|
   Tempfile.create(["openclaw-beta-result", ".json"]) do |result|
     ENV["OPENCLAW_IOS_RELEASE_WRAPPER"] = "1"
@@ -407,7 +480,7 @@ rows = Tempfile.create(["openclaw-beta-plan", ".json"]) do |plan|
         build.localizations = [Localization.new("sv-SE", nil, nil, "Existing localized beta notes.")]
       end
       $builds = [build]
-      $builds << Build.new("other", "2", "2026.7.21", "VALID", false, Detail.new("IN_BETA_REVIEW", true), []) if scenario == "pending-other"
+      $builds << Build.new("other", "2", "2026.7.21", "VALID", false, Detail.new("IN_BETA_REVIEW", true), []) if scenario.end_with?("pending-other")
       $group = Group.new("external-group", "External Testing", scenario == "internal-group", [])
       groups = [$group]
       groups << Group.new("other", "external-group", false, []) if scenario == "ambiguous-group"
@@ -416,7 +489,7 @@ rows = Tempfile.create(["openclaw-beta-plan", ".json"]) do |plan|
       facts = fastfile.send(:testflight_plan_facts, app: $app, group: $group, short_version: "2026.7.21", versions: [StoreVersion.new("2026.7.21", scenario.start_with?("adopt") ? build : nil)])
       error = nil
       begin
-        run_stage.call(destination: "testflight", release_version: "2026.7.2", app_store_revision: "1", build_number: "3")
+        run_stage.call(destination: "testflight", release_version: "2026.7.2", app_store_revision: "1", build_number: "3", after_upload: scenario == "uploaded-pending-other")
       rescue => failure
         error = failure.message
       end
@@ -438,7 +511,7 @@ puts JSON.generate(rows)
       scenario: string;
       error: string | null;
       options: Record<string, unknown> | null;
-      result: { outcome: string; externalState: string } | null;
+      result: { buildNumber: string; outcome: string; externalState: string } | null;
       facts: { selectedForAppStore: boolean; hasBetaNotes: boolean } | null;
       readbacks: number;
       distributions: number;
@@ -476,6 +549,16 @@ puts JSON.generate(rows)
       "adopt-other-locale": "already has different TestFlight notes",
     };
     for (const row of rows) {
+      if (row.scenario === "uploaded-pending-other") {
+        expect(row.error).toBeNull();
+        expect(row.distributions).toBe(0);
+        expect(row.result).toMatchObject({
+          buildNumber: "3",
+          externalState: "READY_FOR_BETA_SUBMISSION",
+          outcome: "internal-only",
+        });
+        continue;
+      }
       if (row.scenario === "delayed-readback") {
         expect(row.error).toBeNull();
         expect(row.readbacks).toBe(4);
@@ -627,7 +710,10 @@ end
 def assert_ios_uploaded_release_source!(**); step("uploaded-source"); end
 def wait_for_ios_release_processing!(**); step("processing"); end
 def stage_ios_app_store_release!(**); step("stage"); true; end
-def stage_ios_testflight_release!(**); step("stage"); end
+def stage_ios_testflight_release!(after_upload:, **)
+  raise "wrong staging mode" unless after_upload == @events.include?("upload")
+  step("stage")
+end
 root = Dir.mktmpdir("ios-release-notes-")
 def repo_root; ENV.fetch("FIXTURE_ROOT"); end
 ENV["FIXTURE_ROOT"] = root

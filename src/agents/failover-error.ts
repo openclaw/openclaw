@@ -25,12 +25,16 @@ import {
   findErrorProperty,
   isFailoverError,
   isTimeoutError,
+  isTimeoutFailover,
   readDirectErrorCode,
   readDirectErrorMessage,
   type CliTimeoutContext,
 } from "./failover/error.js";
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
-import { resolveExecutionApprovalFailureMessage } from "./failover/message-patterns.js";
+import {
+  isPlainRequestAbort,
+  resolveExecutionApprovalFailureMessage,
+} from "./failover/message-patterns.js";
 import { resolveRetryAfterMs } from "./failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./failover/signal.js";
 import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
@@ -41,11 +45,16 @@ import {
 } from "./harness/errors.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
-import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePluginGenerationSupersededError,
+  type PreparedPluginGenerationFailure,
+} from "./prepared-model-runtime-admission-errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
   isAgentRunSupersededAbortReason,
+  readAgentRunAbortCause,
 } from "./run-termination.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "./sessions/transcript-turn-error.js";
 
@@ -69,6 +78,7 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "WorkerRunnerCapacityError",
   "WorkerWorkspaceReconciliationError",
   "ActiveTurnClaimError",
+  "SessionTranscriptProjectionUnavailableError",
   "CliHistoryOwnerChangedError",
   "SessionEntryChangedDuringReadError",
   "SessionTranscriptReadFenceError",
@@ -86,6 +96,14 @@ export function hasRecordedModelFallbackStop(error: unknown): boolean {
   return collectErrorGraphCandidates(error, resolveNestedErrors).some(isRecordedModelFallbackStop);
 }
 
+function isStoppedRequest(error: unknown): boolean {
+  if (readErrorName(error) !== "AbortError") {
+    return false;
+  }
+  const cause = readAgentRunAbortCause(error);
+  return cause === "user-stop" || cause === "stop" || cause === "rpc";
+}
+
 export function hasModelFallbackStop(error: unknown): boolean {
   return (
     isSessionPlacementSettlementClosedError(error) ||
@@ -93,6 +111,7 @@ export function hasModelFallbackStop(error: unknown): boolean {
     collectErrorGraphCandidates(error, resolveNestedErrors).some(
       (candidate) =>
         isRecordedModelFallbackStop(candidate) ||
+        isStoppedRequest(candidate) ||
         isSessionTranscriptTurnMismatchErrorMessage(readDirectErrorMessage(candidate)) ||
         (isFailoverError(candidate) && isCliTerminalStopCode(candidate.code)),
     )
@@ -171,7 +190,14 @@ export function findCliTimeoutError(
   );
 }
 
-export function resolveFailoverStatus(reason: FailoverReason, code?: string): number | undefined {
+export function resolveFailoverStatus(
+  reason: FailoverReason,
+  code?: string,
+  message?: string,
+): number | undefined {
+  if (reason === "timeout" && isPlainRequestAbort(message, code)) {
+    return undefined;
+  }
   return normalizeFailoverStatus(FAILOVER_STATUS.get(reason), code);
 }
 
@@ -324,10 +350,29 @@ function hasRuntimeCoordinationFailure(err: unknown): boolean {
   );
 }
 
-function hasPreparedModelRuntimeOwnerNotPublished(err: unknown): boolean {
-  return collectErrorGraphCandidates(err, resolveNestedErrors).some(
-    (candidate) => candidate instanceof PreparedModelRuntimeOwnerNotPublishedError,
-  );
+function resolvePreparedModelRuntimeFailure(
+  err: unknown,
+): ModelFallbackErrorResolution | undefined {
+  const candidates = collectErrorGraphCandidates(err, resolveNestedErrors);
+  if (
+    !candidates.some((candidate) => candidate instanceof PreparedModelRuntimeOwnerNotPublishedError)
+  ) {
+    return undefined;
+  }
+  const stop = { kind: "coordination", error: err } as const;
+  try {
+    const failure = candidates.find(
+      (candidate) => candidate instanceof PreparedModelRuntimePluginGenerationSupersededError,
+    )?.pluginGenerationFailure;
+    if (
+      failure === "owner_missing" ||
+      failure === "refresh_required" ||
+      failure === "generation_mismatch"
+    ) {
+      return { ...stop, pluginGenerationFailure: failure };
+    }
+  } catch {}
+  return stop;
 }
 
 function hasDirectProviderFailureIdentity(err: unknown): boolean {
@@ -483,7 +528,7 @@ function resolveFailoverClassificationFromErrorInternal(
     return classification;
   }
 
-  if (isTimeoutError(err)) {
+  if (isTimeoutFailover(err)) {
     return {
       kind: "reason",
       reason: "timeout",
@@ -500,7 +545,8 @@ export function resolveFailoverClassificationFromError(
     isAgentHarnessPreflightError(err) ||
     findLocalWorkerTaskFailure(err) ||
     collectErrorGraphCandidates(err, resolveNestedErrors).some(
-      (candidate) => candidate instanceof AgentHarnessModelRequestPolicyError,
+      (candidate) =>
+        candidate instanceof AgentHarnessModelRequestPolicyError || isStoppedRequest(candidate),
     )
   ) {
     return null;
@@ -609,7 +655,11 @@ type FailoverErrorContext = {
 type ModelFallbackErrorResolution =
   | { kind: "failover"; error: FailoverError }
   | { kind: "terminal"; error: unknown }
-  | { kind: "coordination"; error: unknown }
+  | {
+      kind: "coordination";
+      error: unknown;
+      pluginGenerationFailure?: PreparedPluginGenerationFailure;
+    }
   | { kind: "unknown"; error: unknown };
 
 export function coerceToFailoverError(
@@ -673,7 +723,15 @@ export function coerceToFailoverError(
   const signal = normalizeErrorSignal(err);
   const message = signal.message ?? String(err);
   const code = signal.code;
-  const status = signal.status ?? resolveFailoverStatus(reason, code);
+  const status =
+    signal.status ??
+    resolveFailoverStatus(
+      reason,
+      code,
+      context?.timeout || (isPlainRequestAbort(message, code) && isTimeoutError(err))
+        ? undefined
+        : message,
+    );
   const retryAfterMs =
     reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
 
@@ -715,8 +773,9 @@ export function resolveModelFallbackError(
   ) {
     return { kind: "coordination", error: err };
   }
-  if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
-    return { kind: "coordination", error: err };
+  const publicationFailure = resolvePreparedModelRuntimeFailure(err);
+  if (publicationFailure) {
+    return publicationFailure;
   }
   if (hasRuntimeCoordinationFailure(err) || findLocalWorkerTaskFailure(err)) {
     return { kind: "coordination", error: err };

@@ -109,7 +109,6 @@ enum CleanChatComposerMetrics {
 
     static let editorInlineInset: CGFloat = 14
     static let footerInlineInset: CGFloat = 8
-    static let footerBlockInset: CGFloat = 6
     static let rowGap: CGFloat = 4
     #if !os(iOS) && !os(macOS)
     static let regularModelMaxWidth: CGFloat = 148
@@ -322,9 +321,10 @@ struct CleanChatContextUsageLabel: View {
                 format: String(localized: "%@ percent of the context window used"),
                 percent.formatted())
         }
+        guard let used = self.usage.usedTokens else { return String(localized: "Unavailable") }
         return String(
             format: String(localized: "%@ tokens used"),
-            self.usage.usedTokens.formatted())
+            used.formatted())
     }
 }
 
@@ -393,7 +393,8 @@ public struct OpenClawChatContextUsageMenuItems: View {
     }
 
     var tokensLine: String {
-        let used = ChatContextUsageFormatter.tokens(self.usage.usedTokens)
+        guard let usedTokens = self.usage.usedTokens else { return String(localized: "Unavailable") }
+        let used = ChatContextUsageFormatter.tokens(usedTokens)
         guard let window = self.usage.contextWindowTokens else {
             return String(format: String(localized: "%@ tokens used"), used)
         }

@@ -18,6 +18,7 @@
   "providerNames": {
     "stencil": "omp pass"
   },
+  "providerUsageProfileTypes": { "stencil": ["api_key", "oauth"] },
   "contracts": {
     "usageProviders": [
       "stencil"

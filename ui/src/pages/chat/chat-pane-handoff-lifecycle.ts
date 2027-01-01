@@ -17,7 +17,9 @@ export type PaneSessionHandoff = {
   draft: string;
   mentions?: readonly HumanMention[];
   focus?: boolean;
+  keepComposer?: boolean;
   send?: boolean;
+  dictate?: boolean;
 };
 
 export type PendingPaneSessionHandoff = {

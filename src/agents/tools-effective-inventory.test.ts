@@ -216,6 +216,41 @@ it("does not report retained refused tools as effective access", async () => {
   expect(result.toolAccess?.tools.find((tool) => tool.id === "exec")?.status).toBe("unavailable");
 });
 
+it.each([
+  { signal: false, label: "No supported message action was found for this session" },
+  { signal: true, label: "Not included in the session preview" },
+  { signal: undefined, label: "Not included in the session preview" },
+])("explains a missing message tool when discovery reports $signal", async ({ signal, label }) => {
+  effectiveInventoryState.createToolsMock.mockImplementationOnce((options) => {
+    if (signal !== undefined) {
+      options?.onMessageToolAvailability?.(signal);
+    }
+    return [];
+  });
+  const { toolAccess } = await resolveEffectiveToolInventory({ cfg: {} });
+  expect(toolAccess?.tools.find((tool) => tool.id === "message")).toEqual({
+    id: "message",
+    status: "unavailable",
+    reasons: [{ kind: "runtime", label }],
+  });
+  expect(toolAccess?.tools.find((tool) => tool.id === "exec")?.reasons).toEqual([
+    { kind: "runtime", label: "Not included in the session preview" },
+  ]);
+});
+
+it("keeps a listed message tool available even when discovery found no actions", async () => {
+  effectiveInventoryState.createToolsMock.mockImplementationOnce((options) => {
+    options?.onMessageToolAvailability?.(false);
+    return [mockTool({ name: "message", label: "Message", description: "Send a message" })];
+  });
+  const { toolAccess } = await resolveEffectiveToolInventory({ cfg: {} });
+  expect(toolAccess?.tools.find((tool) => tool.id === "message")).toEqual({
+    id: "message",
+    status: "available",
+    reasons: [],
+  });
+});
+
 it("groups core, plugin, and channel tools from the effective runtime set", async () => {
   const result = await inventoryFor({
     tools: [

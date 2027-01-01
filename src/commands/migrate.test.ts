@@ -279,6 +279,15 @@ describe("migrateApplyCommand", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["", "   "])("rejects --from %j before planning an overwrite", async (source) => {
+    mockMigration(plan());
+    await expect(
+      migrateApplyCommand(runtime, { provider: "hermes", source, overwrite: true, yes: true }),
+    ).rejects.toThrow("--from must not be blank");
+    expect(mocks.provider.plan).not.toHaveBeenCalled();
+    expectNoApply();
+  });
+
   it("requires explicit force before skipping the pre-migration backup", async () => {
     await expect(
       migrateApplyCommand(runtime, { provider: "hermes", yes: true, noBackup: true }),

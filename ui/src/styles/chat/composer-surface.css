@@ -46,6 +46,10 @@
   );
 }
 
+.chat-activity-pills[data-navigates]:not([hidden]) + .chat-footer__context {
+  padding-block: 0 4px;
+}
+
 .chat-footer__context {
   display: flex;
   flex: 0 1 auto;
@@ -61,6 +65,7 @@
       > :not(
         .agent-chat__composer-notices,
         .chat-composer-lit-content,
+        .chat-queue-live,
         openclaw-plugin-contributions,
         openclaw-chat-outbox-recovery
       ),
@@ -71,13 +76,15 @@
       > .chat-composer-lit-content > openclaw-plugin-contributions > *,
       > .chat-composer-lit-content > openclaw-chat-outbox-recovery > *,
       > openclaw-plugin-contributions > *,
-      > openclaw-chat-outbox-recovery > *
+      > openclaw-chat-outbox-recovery > *,
+      > .chat-queue-live > *
     )
   ) {
-    display: none;
+    display: contents;
   }
 
-  & > * {
+  & > *,
+  & > .chat-queue-live > * {
     flex-shrink: 0;
   }
 }
@@ -86,6 +93,10 @@
 .chat-footer .chat-footer__context .chat-queue__scroll,
 .chat-footer .chat-footer__context .agent-chat__goal-detail-objective {
   overscroll-behavior: auto;
+}
+
+.chat-queue-live {
+  display: contents;
 }
 
 :root[data-theme-mode="light"]
@@ -1065,6 +1076,10 @@
 
     &:has(.chat-attachments-preview) {
       padding-block-start: var(--chat-attachment-hit-slop);
+
+      [data-dashboard-dock] & {
+        max-height: var(--chat-footer-max-height, 100dvh);
+      }
     }
 
     &:has(.agent-chat__attach-menu[open]) {

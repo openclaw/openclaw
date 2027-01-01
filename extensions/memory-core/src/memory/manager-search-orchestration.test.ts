@@ -4,13 +4,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
+import { cleanupSessionLifecycleArtifacts } from "openclaw/plugin-sdk/session-store-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { forgetMemoryEntries } from "../memory-forget.js";
 import { seedMemoryEntryOriginsForTest } from "../test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import {
+  countMemoryIndexFtsMatches,
   createManagerIndexFixture,
   holdMemoryTestOperation as hold,
 } from "./manager-index.test-support.js";
@@ -438,11 +441,11 @@ describe("memory index", () => {
   });
 
   it("keeps remember-only session transcripts out of ordinary manager searches", async () => {
-    const manager = await getFreshManager(keywordConfig({ rememberAcrossConversations: true }));
-    if (!manager.status().fts?.available) {
+    const cfg = keywordConfig({ rememberAcrossConversations: true });
+    const idle = await getFreshManager(cfg);
+    if (!idle.status().fts?.available) {
       return;
     }
-
     await seedMemoryIndexSessionTranscript({
       sessionId: "remember-only",
       messages: [
@@ -454,6 +457,18 @@ describe("memory index", () => {
       ],
     });
 
+    await idle.sync({ reason: "test", force: true });
+    expect(countMemoryIndexFtsMatches(idle.status().dbPath!, "NEBULA")).toBe(0);
+    const plugins = {
+      entries: { "active-memory": { enabled: true, config: { toolsAllow: ["read"] } } },
+    };
+    for (const deny of ["memory_search", "memory-core"]) {
+      const denied = await getFreshManager({ ...cfg, plugins, tools: { deny: [deny] } });
+      await denied.sync({ reason: "test", force: true });
+      expect(countMemoryIndexFtsMatches(denied.status().dbPath!, "NEBULA")).toBe(0);
+    }
+
+    const manager = await getFreshManager({ ...cfg, plugins });
     await manager.sync({ reason: "test", force: true });
 
     const query = "Recall-only canary NEBULA-47";
@@ -463,6 +478,53 @@ describe("memory index", () => {
       sources: ["sessions"],
     });
     expect(trustedResults[0]?.source).toBe("sessions");
+
+    const paused = await getFreshManager(cfg);
+    await paused.sync({ reason: "cli", force: true });
+    const saved = await paused.search(query, { minScore: 0, sources: ["sessions"] });
+    expect(saved[0]?.source).toBe("sessions");
+
+    const chatsOnly = await getFreshManager(
+      keywordConfig({ rememberAcrossConversations: true, sources: ["sessions"] }),
+    );
+    await expect(chatsOnly.search(query, { minScore: 0 })).resolves.toEqual([]);
+    expect(chatsOnly.status().custom?.indexIdentity).toMatchObject({ code: "sources" });
+  });
+
+  it("refreshes the calling agent once and prunes only deleted chats afterward", async () => {
+    const manager = await getFreshManager({
+      ...createCfg({ provider: "local", rememberAcrossConversations: true }),
+      plugins: {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: {
+              agentId: "work",
+              inboundPolicy: "allowlist",
+              realtime: { enabled: true, fastContext: { enabled: true } },
+            },
+          },
+        },
+      },
+    });
+    const seed = (sessionId: string) =>
+      seedMemoryIndexSessionTranscript({
+        sessionId,
+        messages: [{ role: "assistant", timestamp: Date.now(), content: `Trip to ${sessionId}.` }],
+      });
+    await seed("paris");
+    await seed("rome");
+    const matches = (city: string) => countMemoryIndexFtsMatches(manager.status().dbPath!, city);
+    await manager.sync({ reason: "voice-fast-context" });
+    expect(matches("paris")).toBe(1);
+    await cleanupSessionLifecycleArtifacts({
+      agentId: "main",
+      sessionKey: "agent:main:memory:paris",
+      storePath: path.join(resolveSessionTranscriptsDirForAgent("main"), "sessions.json"),
+    });
+    await seed("dublin");
+    await manager.sync({ reason: "reconcile" });
+    expect([matches("paris"), matches("rome"), matches("dublin")]).toEqual([0, 1, 0]);
   });
 
   it.each([false, true])(
