@@ -4,8 +4,10 @@ import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import {
   publishEncodedSessionTranscriptArchive,
+  publishRegisteredTranscriptArchive,
   resolveRegisteredSqliteTranscriptArchiveName,
   resolveSqliteTranscriptArchivePath,
   writeTranscriptArchive,
@@ -134,7 +136,37 @@ describe("encoded transcript archive publication", () => {
     },
   );
 
-  it("preserves a colliding temporary file that it did not create", () => {
+  it.each(["EACCES", "EPERM", "EXDEV"] as const)(
+    "publishes the staged archive when link is refused with %s",
+    async (code) => {
+      const input = archiveInput();
+      let staged: fs.BigIntStats | undefined;
+      vi.spyOn(fs, "linkSync").mockImplementation((source) => {
+        staged = fs.lstatSync(source, { bigint: true });
+        throw Object.assign(new Error(`${code}: link refused`), { code });
+      });
+
+      const archivePath = await publishRegisteredTranscriptArchive(input);
+
+      const published = fs.statSync(archivePath, { bigint: true });
+      expect([published.dev, published.ino]).toEqual([staged?.dev, staged?.ino]);
+      expect(fs.readFileSync(archivePath)).toEqual(input.bytes);
+      expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+    },
+  );
+
+  it("removes the staging file when link fails for another reason", async () => {
+    const input = archiveInput();
+    const failure = Object.assign(new Error("archive storage is full"), { code: "ENOSPC" });
+    vi.spyOn(fs, "linkSync").mockImplementation(() => {
+      throw failure;
+    });
+
+    await expect(publishRegisteredTranscriptArchive(input)).rejects.toBe(failure);
+    expect(fs.readdirSync(input.archiveDirectory)).toEqual([]);
+  });
+
+  it("preserves a colliding temporary file that it did not create", async () => {
     const input = archiveInput();
     const originalOpen = fs.openSync;
     const priorBytes = Buffer.from("another publisher's temporary bytes");
@@ -145,8 +177,162 @@ describe("encoded transcript archive publication", () => {
       return originalOpen(filePath, flags, mode);
     });
 
-    expect(() => publishEncodedSessionTranscriptArchive(input)).toThrow(/EEXIST/);
+    await expect(publishRegisteredTranscriptArchive(input)).rejects.toThrow(/EEXIST/);
     expect(fs.readFileSync(collisionPath)).toEqual(priorBytes);
     expect(fs.readdirSync(input.archiveDirectory)).toEqual([path.basename(collisionPath)]);
   });
+
+  function hideWindowsStageIds() {
+    const lstat = fs.lstatSync;
+    mockProcessPlatform("win32");
+    vi.spyOn(fs, "lstatSync").mockImplementationOnce((source) =>
+      Object.assign(lstat(source, { bigint: true }), { dev: 0n, ino: 0n }),
+    );
+  }
+
+  it.each(["registered", "cold"] as const)(
+    "cleans a real %s hard link when Windows path metadata is opaque",
+    async (kind) => {
+      const input = archiveInput();
+      const link = fs.linkSync;
+      vi.spyOn(fs, "linkSync").mockImplementationOnce((source, target) => {
+        link(source, target);
+        hideWindowsStageIds();
+      });
+
+      const published =
+        kind === "registered"
+          ? await publishRegisteredTranscriptArchive(input)
+          : publishEncodedSessionTranscriptArchive(input);
+
+      expect(fs.readFileSync(published)).toEqual(input.bytes);
+      expect(fs.statSync(published).nlink).toBe(1);
+      expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+    },
+  );
+
+  it("cleans a failed Windows stage despite an opaque path stat", async () => {
+    const input = archiveInput();
+    const failure = Object.assign(new Error("archive sync failed"), { code: "EIO" });
+    vi.spyOn(fs, "fsyncSync").mockImplementationOnce(() => {
+      hideWindowsStageIds();
+      throw failure;
+    });
+
+    await expect(publishRegisteredTranscriptArchive(input)).rejects.toBe(failure);
+    expect(fs.readdirSync(input.archiveDirectory)).toEqual([]);
+  });
+
+  it("preserves a replacement installed between the Windows path and descriptor observations", async () => {
+    const input = archiveInput();
+    const link = fs.linkSync;
+    const lstat = fs.lstatSync;
+    let occupied = "";
+    vi.spyOn(fs, "linkSync").mockImplementationOnce((source, target) => {
+      link(source, target);
+      occupied = source.toString();
+      mockProcessPlatform("win32");
+      vi.spyOn(fs, "lstatSync").mockImplementationOnce((name) => {
+        const current = lstat(name, { bigint: true });
+        fs.unlinkSync(occupied);
+        fs.writeFileSync(occupied, "new occupant", { flag: "wx" });
+        return Object.assign(current, { dev: 0n, ino: 0n });
+      });
+    });
+
+    const published = await publishRegisteredTranscriptArchive(input);
+    expect(fs.readFileSync(published)).toEqual(input.bytes);
+    expect(fs.readFileSync(occupied, "utf8")).toBe("new occupant");
+  });
+
+  it("does not unlink a replacement if inspecting the creator fails", async () => {
+    const input = archiveInput();
+    let occupied = "";
+    const failure = new Error("failed to inspect stage");
+    vi.spyOn(fs, "fstatSync").mockImplementationOnce(() => {
+      occupied = path.join(input.archiveDirectory, fs.readdirSync(input.archiveDirectory)[0]!);
+      fs.renameSync(occupied, occupied + ".original");
+      fs.writeFileSync(occupied, "new occupant", { flag: "wx" });
+      throw failure;
+    });
+
+    await expect(publishRegisteredTranscriptArchive(input)).rejects.toBe(failure);
+    expect(fs.readFileSync(occupied, "utf8")).toBe("new occupant");
+  });
+
+  it("surfaces persistent unknown Windows path IDs without deleting by name", async () => {
+    const input = archiveInput();
+    const lstat = fs.lstatSync;
+    let staged = "";
+    const link = fs.linkSync;
+    vi.spyOn(fs, "linkSync").mockImplementationOnce((source, target) => {
+      link(source, target);
+      staged = source.toString();
+      mockProcessPlatform("win32");
+      vi.spyOn(fs, "lstatSync").mockImplementation((name) =>
+        Object.assign(lstat(name, { bigint: true }), { dev: 0n, ino: 0n }),
+      );
+    });
+
+    await expect(publishRegisteredTranscriptArchive(input)).rejects.toThrow(
+      "Cannot verify SQLite archive staging file identity",
+    );
+    expect(fs.readFileSync(staged)).toEqual(input.bytes);
+  });
+
+  it.each(["different file", "opaque path", "unknown Windows identity"] as const)(
+    "keeps a replacement at the staging name (%s)",
+    async (replacement) => {
+      const input = archiveInput();
+      let occupied = "";
+      if (replacement === "unknown Windows identity") {
+        const fstat = fs.fstatSync;
+        vi.spyOn(fs, "fstatSync").mockImplementation((fd) =>
+          Object.assign(fstat(fd, { bigint: true }), { dev: 0n, ino: 0n }),
+        );
+      }
+      vi.spyOn(fs, "linkSync").mockImplementationOnce((source, target) => {
+        occupied = source.toString();
+        fs.renameSync(source, target);
+        fs.writeFileSync(occupied, "new occupant", { flag: "wx" });
+        if (replacement !== "different file") {
+          hideWindowsStageIds();
+        }
+      });
+      const result = publishRegisteredTranscriptArchive(input);
+      if (replacement === "unknown Windows identity") {
+        await expect(result).rejects.toThrow("Cannot verify SQLite archive staging file identity");
+      } else {
+        expect(fs.readFileSync(await result)).toEqual(input.bytes);
+      }
+      expect(fs.readFileSync(occupied, "utf8")).toBe("new occupant");
+    },
+  );
+
+  it.each(["matching", "different"] as const)(
+    "preserves a competing archive with %s bytes when a hard link is refused",
+    async (contents) => {
+      const input = archiveInput();
+      const archivePath = path.join(input.archiveDirectory, input.archiveName);
+      const priorBytes =
+        contents === "matching" ? input.bytes : Buffer.from("concurrent archive bytes");
+      let winner: fs.BigIntStats | undefined;
+      vi.spyOn(fs, "linkSync").mockImplementationOnce(() => {
+        fs.writeFileSync(archivePath, priorBytes, { flag: "wx" });
+        winner = fs.statSync(archivePath, { bigint: true });
+        throw Object.assign(new Error("link refused"), { code: "EACCES" });
+      });
+
+      const publication = publishRegisteredTranscriptArchive(input);
+      if (contents === "matching") {
+        await expect(publication).resolves.toBe(archivePath);
+      } else {
+        await expect(publication).rejects.toThrow(/verification failed/);
+      }
+      const published = fs.statSync(archivePath, { bigint: true });
+      expect([published.dev, published.ino]).toEqual([winner?.dev, winner?.ino]);
+      expect(fs.readFileSync(archivePath)).toEqual(priorBytes);
+      expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+    },
+  );
 });
