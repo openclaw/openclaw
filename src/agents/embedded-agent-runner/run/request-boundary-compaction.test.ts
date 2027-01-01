@@ -2393,6 +2393,7 @@ describe("warm text compaction at the request boundary", () => {
       let held = false;
       const checkpoint = vi.fn(async () => {
         expect(held).toBe(true);
+        expect(requests).toHaveLength(0);
         order.push("checkpoint");
         return "flushed";
       });

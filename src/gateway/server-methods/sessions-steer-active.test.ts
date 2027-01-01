@@ -133,7 +133,9 @@ it("delivers literal human input once and reconciles the durable receipt", async
     await options?.userTurnTranscriptRecorder?.persistApproved();
     options?.onQueueAccepted?.(true);
   });
+  const releaseReadiness = op.holdBackendReadiness();
   const first = await send(f);
+  releaseReadiness();
   expect(first.mock.calls[0]).toMatchObject({
     0: true,
     1: { status: "accepted", receiptPersisted: true },

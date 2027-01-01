@@ -111,8 +111,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     readOwner: () => owner,
   });
   let backendReady = createDeferredCore();
+  let backendReadinessHeld = false;
   const notifyBackendReady = () => {
-    if (state.phase === "running" && owner.attachment?.backend) {
+    if (!backendReadinessHeld && state.phase === "running" && owner.attachment?.backend) {
       backendReady.resolve();
     }
   };
@@ -213,6 +214,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         (transition.state.phase === "waiting_for_global_lane") ||
       state.result !== transition.state.result;
     if (
+      !backendReadinessHeld &&
       state.phase === "running" &&
       (transition.state.phase === "memory_flushing" ||
         transition.state.phase === "preflight_compacting") &&
@@ -522,6 +524,18 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     setPhase(phase) {
       apply({ type: "phase", phase });
     },
+    get backendReadinessHeld() {
+      return backendReadinessHeld;
+    },
+    holdBackendReadiness() {
+      backendReadinessHeld = true;
+      backendReady = createDeferredCore();
+      backendReadyByOperation.set(operation, backendReady);
+      return () => {
+        backendReadinessHeld = false;
+        notifyBackendReady();
+      };
+    },
     markWaitingForDeferredMaintenance() {
       apply({ type: "maintenance-wait" });
     },
@@ -652,6 +666,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       } else {
         owner.attachment = { operation, backend };
       }
+      backendReadinessHeld = false;
       notifyBackendReady();
       if (controller.signal.aborted) {
         handle.cancel("superseded");
@@ -663,9 +678,13 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         const continuing = !ended() && !state.abortFrozen && !state.cleared;
         if (
           continuing &&
-          (state.phase === "memory_flushing" || state.phase === "preflight_compacting")
+          (backendReadinessHeld ||
+            state.phase === "memory_flushing" ||
+            state.phase === "preflight_compacting")
         ) {
-          apply({ type: "phase", phase: "queued" });
+          if (!backendReadinessHeld) {
+            apply({ type: "phase", phase: "queued" });
+          }
         } else {
           backendReady.resolve();
           if (continuing) {

@@ -310,6 +310,7 @@ describe("reply operation backend readiness", () => {
     async (terminal) => {
       const { operation, backend } = createRunningOperation();
       if (terminal === "Stop during flush") {
+        operation.holdBackendReadiness();
         operation.setPhase("memory_flushing");
       } else {
         operation.detachBackend(backend);

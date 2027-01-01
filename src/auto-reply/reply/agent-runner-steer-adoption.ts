@@ -152,7 +152,9 @@ export async function runActiveReplySteer(
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
     : undefined;
-  let injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
+  let injectionTarget = activeReplyOperation?.backendReadinessHeld
+    ? undefined
+    : captureReplyMessageInjectionTarget(activeReplyOperation);
   const isCurrentOwner = () =>
     activeReplyOperation !== undefined &&
     activeReplyOperation.key === activeReplyKey &&

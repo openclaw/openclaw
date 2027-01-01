@@ -685,15 +685,10 @@ export async function runEmbeddedAttemptPromptPhase(
                   if (operation?.phase !== "running") {
                     return undefined;
                   }
-                  operation.setPhase("preflight_compacting");
+                  const releaseReadiness = operation.holdBackendReadiness();
                   return () => {
-                    if (
-                      operation.phase === "preflight_compacting" ||
-                      operation.phase === "memory_flushing"
-                    ) {
-                      operation.setPhase(
-                        requestBoundaryCompacted ? "preflight_compacting" : "running",
-                      );
+                    if (!requestBoundaryCompacted) {
+                      releaseReadiness();
                     }
                   };
                 },
