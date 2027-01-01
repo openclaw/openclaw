@@ -347,11 +347,15 @@ export function createModelProviderLogin(options: {
     }
   }
 
+  function pickerTarget(method: boolean) {
+    const target = method ? (methodChoices?.firstElementChild ?? apiKeyChoice) : searchInput;
+    return target instanceof HTMLElement && target.isConnected ? target : null;
+  }
+
   function focusPickerTarget() {
     if (focusPicker && currentPicker) {
-      const target =
-        focusPicker === "search" ? searchInput : (methodChoices?.firstElementChild ?? apiKeyChoice);
-      if (target instanceof HTMLElement) {
+      const target = pickerTarget(focusPicker === "method");
+      if (target) {
         focusPicker = null;
         target.focus({ preventScroll: true });
       }
@@ -406,6 +410,7 @@ export function createModelProviderLogin(options: {
 
     return {
       inventory: picker.inventory,
+      initialFocus: () => pickerTarget(Boolean(provider)),
       unavailable: authStatus?.unavailable,
       query: query(),
       provider,

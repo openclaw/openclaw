@@ -79,7 +79,11 @@ export function ModelDialogHost(props: {
       if (!props.catalogOpen) {
         next.onDialogRef?.(dialog);
       }
-      next.initialFocus?.()?.focus({ preventScroll: true });
+      onSettled(() => {
+        if (surface() === next) {
+          next.initialFocus?.()?.focus({ preventScroll: true });
+        }
+      });
       return () => {
         setSurface((current) => (current === next ? null : current));
         if (closing) {

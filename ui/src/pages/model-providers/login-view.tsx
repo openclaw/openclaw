@@ -124,11 +124,10 @@ function PickerDialog(props: {
   loading?: boolean;
   error?: string;
 }) {
-  let searchInput: HTMLInputElement | undefined;
   const current = createMemo(() => props.current);
   return (
     <ModelDialog
-      initialFocus={() => (searchInput?.isConnected ? searchInput : null)}
+      initialFocus={() => current().initialFocus()}
       onDialogRef={props.controller.setDialog}
       label={current().provider?.label ?? t("modelProviders.login.title")}
       onCancel={() => current().onClose()}
@@ -194,12 +193,7 @@ function PickerDialog(props: {
                       autocomplete="off"
                       aria-label={t("modelProviders.search")}
                       placeholder={t("modelProviders.search")}
-                      ref={[
-                        (element) => {
-                          searchInput = element;
-                        },
-                        props.controller.setSearchInput.bind(props.controller),
-                      ]}
+                      ref={props.controller.setSearchInput.bind(props.controller)}
                       value={current().query}
                       onInput={(event) => current().onQuery(event.currentTarget.value)}
                     />
