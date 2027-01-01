@@ -172,4 +172,29 @@ describe("backup managed workspaces", () => {
       }
     }),
   );
+
+  it.each([false, true])(
+    "omits sandbox worktree copies without a registry row (includeWorkspace=%s)",
+    backupCase({ prefix: "backup-worktree-projections-" })(async (state, includeWorkspace) => {
+      const projections = state.statePath("worktree-projections");
+      const copies = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+      ].map((id) => path.join(projections, id, "workspace", "source.txt"));
+      for (const copy of copies) {
+        await fs.mkdir(path.dirname(copy), { recursive: true });
+        await fs.writeFile(copy, "sandbox copy\n");
+      }
+      const notes = path.join(projections, "notes.txt");
+      await fs.writeFile(notes, "keep notes\n");
+      const archive = await createVerifiedBackup(state, { includeWorkspace });
+      const entries = await listArchiveEntries(archive.archivePath);
+      for (const copy of copies) {
+        expect(entries.includes(buildBackupArchivePath(archive.archiveRoot, copy))).toBe(
+          includeWorkspace,
+        );
+      }
+      expect(entries.includes(buildBackupArchivePath(archive.archiveRoot, notes))).toBe(true);
+    }),
+  );
 });

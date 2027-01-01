@@ -574,6 +574,21 @@ async function listDoctorMigrationBackups(databasePaths: readonly string[]): Pro
   return [...new Set(listed.flat())].toSorted();
 }
 
+async function listWorktreeProjectionWorkspaceDirs(stateDir: string): Promise<string[]> {
+  const projectionRoot = path.join(stateDir, "worktree-projections");
+  const entries = await fs
+    .readdir(projectionRoot, { withFileTypes: true })
+    .catch((error: unknown) => {
+      if (isNotFoundPathError(error)) {
+        return [];
+      }
+      throw error;
+    });
+  return entries
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    .map((entry) => path.join(projectionRoot, entry.name, "workspace"));
+}
+
 export async function resolveBackupPlanFromDisk(
   params: {
     includeWorkspace?: boolean;
@@ -669,6 +684,7 @@ async function resolveBackupPlanFromState(params: {
     : resolveActivatedPluginBackupInventory(discoveryInput);
   if (!includeWorkspace && discoverySnapshot.valid) {
     discoveredWorkspaceDirs.push(...(await readExistingWorktreePaths(process.env)));
+    discoveredWorkspaceDirs.push(...(await listWorktreeProjectionWorkspaceDirs(stateDir)));
     const sharedWorkspaceBase = discoverySnapshot.config.agents?.defaults?.workspace?.trim();
     if (sharedWorkspaceBase) {
       discoveredWorkspaceDirs.push(resolveUserPath(sharedWorkspaceBase));
