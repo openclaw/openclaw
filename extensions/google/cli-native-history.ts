@@ -271,6 +271,9 @@ async function visitConversation(
       ends.set(id, Math.max(ends.get(id) ?? -1, index));
     }
   }
+  if (!selected.size) {
+    return false;
+  }
   let checkpoint: (RecordRange & { record: unknown }) | undefined;
   for (const [index, source] of conversation.messages.entries()) {
     const id = turns[index]!;

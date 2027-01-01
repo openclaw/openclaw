@@ -145,9 +145,9 @@ export async function runCliRecovery<TAttempt>(params: {
         abortSignal: signal,
         escapeFileReferences:
           Boolean(context.freshForkRetry) && context.preparedBackend.backend.imageArg === "@",
-        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
-          context.contextWindowInfo?.tokens ?? 0,
-        ),
+        maxHistoryChars:
+          context.freshForkRetry?.maxHistoryChars ??
+          resolveAutoCliSessionReseedHistoryChars(context.contextWindowInfo?.tokens ?? 0),
       });
       if (!historyInput) {
         throw err;

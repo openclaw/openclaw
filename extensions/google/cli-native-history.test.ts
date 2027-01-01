@@ -116,7 +116,7 @@ it("recovers selected completed turns across growth, rewinds and replacement che
     await append({ $set: { messages: [user, tool("CHECKPOINT"), reply] } });
     expect((await read()).texts).toEqual(['{"output":"CHECKPOINT"}']);
     await append({ $rewindTo: "missing" });
-    expect(await read()).toEqual({ complete: true, texts: [], replies: [] });
+    expect(await read()).toEqual({ complete: false, texts: [], replies: [] });
     await append({ $set: { messages: [user, tool("RESTORED"), reply] } });
     await append({ $set: { messages: [] } });
     expect((await read()).texts).toEqual([]);
@@ -178,7 +178,26 @@ it("applies native amendments without dropping or duplicating response batches",
 
 it("checks full recording identities and stops discovery after the selected session", async () =>
   withRecording(async ({ chats, file, write, read }) => {
-    await write([{ id: "reply", type: "gemini", content: "Recorded.", timestamp: timestamp(12) }]);
+    await write([
+      {
+        id: "reply",
+        type: "gemini",
+        content: "Recorded.",
+        timestamp: timestamp(12),
+        toolCalls: [
+          {
+            id: "read",
+            name: "read_file",
+            result: [{ functionResponse: { response: "RECORDED" } }],
+          },
+        ],
+      },
+    ]);
+    const empty = "session-empty-12345678.jsonl";
+    await fs.writeFile(
+      path.join(chats, empty),
+      JSON.stringify({ sessionId: nativeId, projectHash: "native-project" }) + "\n",
+    );
     const collision = "session-collision-12345678.jsonl";
     const legacy = "session-stale-12345678.json";
     await fs.writeFile(
@@ -203,6 +222,7 @@ it("checks full recording identities and stops discovery after the selected sess
             try {
               yield entries.get(legacy)!;
               yield entries.get(collision)!;
+              yield entries.get(empty)!;
               for (let index = 0; index < 10_001; index += 1) {
                 yield entries.get("unrelated")!;
               }
@@ -216,7 +236,7 @@ it("checks full recording identities and stops discovery after the selected sess
       }
       return directory;
     });
-    expect(await read()).toEqual({ complete: true, texts: [], replies: [7] });
+    expect(await read()).toEqual({ complete: true, texts: ["RECORDED"], replies: [7] });
     expect(await read(selected, "12345678-absent")).toEqual({
       complete: false,
       texts: [],
