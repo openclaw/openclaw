@@ -187,7 +187,7 @@ type Pending = WatchTime & {
   kind?: "send" | "read" | null;
   send?: { sessionKey: unknown; agentId: unknown; runId: unknown };
   replyStarted?: boolean;
-  timedSubscription?: boolean;
+  subscriptionGuard?: number | "first-reply";
   window?: Deadline;
   historyMs?: number;
   waitMs?: number;
@@ -897,14 +897,18 @@ export class GatewayBrowserClient {
         this.#armFirstReplyTimer();
       }
     }
+    const receiving = this.#replyParts?.receivingId();
+    const guard = receiving && this.#awaitingReply.get(receiving)?.subscriptionGuard;
+    if (typeof guard === "number" && elapsedMs(this.#lastPart, now) >= guard) {
+      return this.forceReconnect("gateway first reply timeout");
+    }
     if (!this.#firstReplyTimer) {
       for (const [id, sent] of this.#awaitingReply) {
         if (
           (!sent.replyStarted || sent.done) &&
-          (id !== this.#replyParts?.receivingId() ||
-            (!sent.window &&
-              !sent.timedSubscription &&
-              elapsedMs(this.#lastPart, now) >= FIRST_REPLY_TIMEOUT_MS)) &&
+          (id !== receiving ||
+            (guard === "first-reply" &&
+              elapsedMs(this.#lastPart, now) >= UNANSWERED_REQUEST_SILENCE_MS)) &&
           elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
         ) {
           return this.forceReconnect("gateway first reply timeout");
@@ -1366,7 +1370,11 @@ export class GatewayBrowserClient {
         }
         this.#silentSendAt ??= now;
         if (subscribe) {
-          now.timedSubscription = Number.isFinite(requestOptions.timeoutMs);
+          if (!arm && !Number.isFinite(requestOptions.timeoutMs)) {
+            now.subscriptionGuard =
+              (isRecord(query) ? chatTimeout(this.#opts.chatTimeouts?.historyMs) : undefined) ??
+              "first-reply";
+          }
           this.#replyParts?.track(requestId);
         } else if (method === "health.ping") {
           this.#trackPing(requestId);

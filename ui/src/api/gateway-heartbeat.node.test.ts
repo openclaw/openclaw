@@ -936,12 +936,13 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["stall", 4, 6000, 26000],
     ["prior ping", 1, 6000, 47000],
     ["cancel", 4, 6000, 57000],
-    ["direct", 11, 6000, 0],
+    ["direct history", 11, 6000, 0],
     ["direct with ticks", 11, 6000, 0],
-    ["direct with fast ticks", 11, 6000, 0],
-    ["direct stalled with fast ticks", 9, 6000, 114000],
+    ["direct history with fast ticks", 11, 6000, 0],
+    ["direct stalled with fast ticks", 9, 6000, 60000],
+    ["direct recent with fast ticks", 10, 5900, 64000],
     ["unconfirmed", 3, 6000, 20000],
-    ["absolute", 9, 6000, 74000],
+    ["absolute", 9, 6000, 60000],
     ["expiry with ticks", 19, 3000, 60000],
     ["late parts after cancel", 2, 500, 60000],
     ["late parts after timeout", 2, 500, 60000],
@@ -951,7 +952,12 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["late reply after timeout", 2, 500, 60500],
   ] as const)("bounds subscription progress: %s", async (scenario, count, interval, deadline) => {
     const onRequestTiming = vi.fn();
-    const client = createClient({ clientName: "openclaw-control-ui", onRequestTiming });
+    const history = scenario.startsWith("direct history");
+    const client = createClient({
+      ...webchat,
+      onRequestTiming,
+      chatTimeouts: history ? { idleMs: 33_000, historyMs: 12_000 } : undefined,
+    });
     const delay = scenario === "stall" || scenario === "absolute" ? 2_400 : 0;
     const ping = scenario === "prior ping" ? 8_000 : 0;
     const fastTicks = scenario.endsWith("fast ticks");
@@ -967,7 +973,8 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     const timeoutMs = scenario === "expiry with ticks" ? 30_000 : late ? 1000 : fallback;
     const retainSentResultOnAbort = scenario === "retained cancel";
     const options = { signal: abort.signal, timeoutMs, retainSentResultOnAbort };
-    const request = client.request("sessions.messages.subscribe", { key: "main" }, options);
+    const params = { key: "main", ...(history ? openingHistory : {}) };
+    const request = client.request(subscribeMethod, params, options);
     const pending = request.then(received, () => {});
     const { id } = JSON.parse(ws.sent.at(-1)!);
     const payload = "x".repeat(scenario.startsWith("late final") ? 9000 : 87_300);
@@ -1007,8 +1014,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       }
       expect(ws.lastClose).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
-      const missed = deadline >= 60000 && scenario !== "absolute";
-      const reason = missed ? "gateway first reply" : "inbound silence probe";
+      const reason = deadline >= 60000 ? "gateway first reply" : "inbound silence probe";
       expect(ws.lastClose).toEqual({ code: 4000, reason: `${reason} timeout` });
       await vi.advanceTimersByTimeAsync(1);
       expect(wsInstances).toHaveLength(2);
@@ -1021,6 +1027,46 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(onRequestTiming.mock.calls.filter(([timing]) => timing.id === id)).toHaveLength(1);
     expect(JSON.parse(ws.sent[0]!).params.caps).toContain(cap);
   });
+
+  it.each([
+    ["short history", 12_000, null, 18_000],
+    ["long history", 90_000, undefined, 96_000],
+    ["bare", 12_000, null, 60_000],
+    ["unconfigured history", undefined, null, 60_000],
+    ["invalid history budget", -1, null, 60_000],
+    ["explicit timeout", 12_000, 80_000, 80_000],
+  ] as const)(
+    "bounds a stalled direct subscription: %s",
+    async (name, historyMs, timeoutMs, deadline) => {
+      const client = createClient({
+        ...webchat,
+        chatTimeouts: historyMs === undefined ? undefined : { idleMs: 4_000, historyMs },
+      });
+      const ws = await connect(client, 1_000, [cap]);
+      const params = { key: "main", ...(name === "bare" ? {} : openingHistory) };
+      const result = client.request(subscribeMethod, params, { timeoutMs }).catch(asError);
+      const settled = vi.fn();
+      void result.then(settled);
+      const { id } = JSON.parse(ws.sent.at(-1)!);
+      const text = JSON.stringify(gatewaySuccessFrame(id, "x".repeat(18_000)));
+      for (const offset of [0, 8192, 8192]) {
+        await advanceWithTicks(ws, 3_000, 1_000);
+        ws.emitMessage([cap, id, offset, text.length, text.slice(offset, offset + 8192)]);
+      }
+      await advanceWithTicks(ws, deadline - 9_001, 1_000);
+      expect(settled).not.toHaveBeenCalled();
+      if (timeoutMs) {
+        expect(ws.lastClose).toBeNull();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await result).toMatchObject({ ...sentTimeout, timeoutMs });
+      } else {
+        await expectReplacement(ws, "gateway first reply timeout");
+        expect(await result).toMatchObject({
+          message: "gateway closed (4000): gateway first reply timeout",
+        });
+      }
+    },
+  );
 
   it("pings immediately, confirms silence, and keeps pinging without an advertisement after reconnect", async () => {
     const client = createClient();
