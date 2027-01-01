@@ -7,6 +7,7 @@ import { isRecord } from "../packages/normalization-core/src/record-coerce.js";
 import { sliceUtf16Safe } from "../packages/normalization-core/src/utf16-slice.ts";
 import { decodeXml } from "../src/shared/xml.ts";
 import {
+  collectToolActivitySources,
   collectToolDisplaySources,
   findClosingDelimiter,
   lineNumber,
@@ -91,6 +92,8 @@ const OUTPUT_PATH = path.join(ROOT, "apps", ".i18n", "native-source.json");
 const TRANSLATIONS_DIR = path.join(ROOT, "apps", ".i18n", "native");
 const TOOL_DISPLAY_SOURCE =
   "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json";
+const TOOL_OPERATIONS_SOURCE =
+  "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json";
 const SOURCE_ROOTS: Record<NativeI18nSurface, string[]> = {
   android: [
     path.join(ROOT, "apps", "android", "app", "src", "main"),
@@ -1029,6 +1032,7 @@ export async function collectNativeI18nEntries(): Promise<NativeI18nEntry[]> {
         files.map((filePath) => ({ filePath, surface })),
       ),
       { filePath: path.join(ROOT, TOOL_DISPLAY_SOURCE), surface: "android" as const },
+      { filePath: path.join(ROOT, TOOL_OPERATIONS_SOURCE), surface: "android" as const },
     ],
     async ({ filePath, surface }) => ({
       repoPath: path.relative(ROOT, filePath).split(path.sep).join("/"),
@@ -1068,8 +1072,12 @@ export function collectNativeI18nEntriesFromSources(
     }
   }
   const entries = sources.flatMap(({ repoPath, source, surface }) =>
-    repoPath === TOOL_DISPLAY_SOURCE
-      ? [...collectToolDisplaySources(JSON.parse(source))].map((text) => ({
+    repoPath === TOOL_DISPLAY_SOURCE || repoPath === TOOL_OPERATIONS_SOURCE
+      ? [
+          ...(repoPath === TOOL_DISPLAY_SOURCE
+            ? collectToolDisplaySources
+            : collectToolActivitySources)(JSON.parse(source)),
+        ].map((text) => ({
           source: text,
           surface,
           path: repoPath,

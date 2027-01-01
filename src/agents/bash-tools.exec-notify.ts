@@ -10,6 +10,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetTurnSender,
   renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
@@ -28,6 +29,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { runWithChildDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
@@ -63,11 +65,12 @@ import {
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
 } from "../sessions/user-turn-transcript-processing.js";
-import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import { enqueueOwedTurn, openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -380,7 +383,7 @@ function prepareExecExitWake(
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s";
   const header = session.mcpTask
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
-    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
+    : `Exec ${status} (${session.id}, ${renderExecExitLabel(session)}, ${duration})`;
   const imageLines = new Set(session.mcpTaskImages?.split("\n"));
   const textLines = session.mcpTaskImages
     ? session.aggregated.split("\n").filter((line) => !imageLines.has(line))
@@ -416,12 +419,15 @@ function prepareExecExitWake(
 }
 
 /** Who asked for a command: from its completion target, or from the tool call when it has none. */
-export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  return captureOrdinaryOperatorRecoverySource(
-    target
-      ? readSessionEventTargetOperatorAuthority(target)
-      : getGatewayToolCallerIdentity()?.operatorAuthority,
-  );
+export function captureExecSource(target: SessionEventTarget | undefined) {
+  return {
+    operatorSource: captureOrdinaryOperatorRecoverySource(
+      target
+        ? readSessionEventTargetOperatorAuthority(target)
+        : getGatewayToolCallerIdentity()?.operatorAuthority,
+    ),
+    sourcePolicy: target && captureSourcePolicy(target, readSessionEventTargetTurnSender(target)),
+  };
 }
 
 type Requester = ReturnType<typeof readSessionEventTargetOperatorAuthority>;
@@ -437,7 +443,7 @@ function holdRequester(requester: Requester) {
 
 export async function captureOwedRequesterTarget(
   to: ChatRef,
-  source: unknown,
+  saved: { operatorSource?: unknown; sourcePolicy?: unknown } | undefined,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
   requester?: Requester,
@@ -456,7 +462,7 @@ export async function captureOwedRequesterTarget(
   const checked = await restore({
     agentId: to.agentId,
     context,
-    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : source,
+    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : saved?.operatorSource,
     liveAuthority: releaseHeld || !requester?.retain ? requester : undefined,
     held: releaseHeld !== undefined,
     assertCurrent,
@@ -487,6 +493,7 @@ export async function captureOwedRequesterTarget(
     const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: authorized.authority,
       assertCurrent: authorized.assertCurrent,
+      restored: { policy: saved?.sourcePolicy },
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext);
     return { target, release: authorized.release };
@@ -505,7 +512,7 @@ const CRON_RETRY_MS = 1_000;
  * command itself never waits: the receipt is returned after the first attempt. Every attempt checks
  * permission. Either result tries again while that check isn't possible.
  */
-async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
+async function deliverOnce({ owed, admit, options, diagnosticTrace }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
   const endUnread = (cause: SessionPendingInputEndCause) =>
     withhold(owed, cause).catch((error: unknown) =>
@@ -522,25 +529,13 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
   let admissions = openAdmissions();
   /** Returns nothing while permission can't be checked or the chat's queue is full. */
-  const enqueue = async () => {
+  const attempt = async () => {
     admissions.release();
     admissions = openAdmissions();
     try {
       const target = await admissions.admit(admit);
       stopped?.throwIfAborted();
-      return enqueueSessionEvent(owed.text, {
-        ...options,
-        agentId: owed.to.agentId,
-        sessionKey: owed.to.sessionKey,
-        source: "exec",
-        sourceRunId: owed.originFacts?.sourceRunId,
-        mcpTask: owed.originFacts?.mcpTask,
-        execDelivery: owed.originFacts?.execDelivery,
-        execResultStored: stored,
-        contextKey: owed.id,
-        sourceTurnId: owed.id,
-        expectedTarget: target,
-      });
+      return enqueueOwedTurn({ owed, options }, target, stored);
     } catch (error) {
       const queueFull = stored && error instanceof SystemEventQueueFullError;
       if (!queueFull && !isOperatorAuthorityUnavailable(error)) {
@@ -549,6 +544,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       return undefined;
     }
   };
+  const enqueue = () => runWithChildDiagnosticTraceContext(diagnosticTrace, attempt);
   let receipt: Awaited<ReturnType<typeof enqueue>>;
   try {
     receipt = await enqueue();
@@ -631,9 +627,10 @@ async function notifyOnExit(
       return;
     }
     try {
+      const captured = captureExecSource(target);
       const operatorSource =
         session.operatorSource ??
-        captureExecRequesterSource(target) ??
+        captured.operatorSource ??
         ({
           kind: "unavailable",
           reason: "no-source",
@@ -646,8 +643,10 @@ async function notifyOnExit(
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
+        restartTraceparent: session.restartTraceparent,
         originFacts: {
           operatorSource,
+          sourcePolicy: session.sourcePolicy ?? captured.sourcePolicy,
           sourceRunId: session.startedByRunId,
           execDelivery,
           mcpTask: session.mcpTask,
@@ -690,13 +689,14 @@ async function notifyOnExit(
           ) =>
             captureOwedRequesterTarget(
               owed.to,
-              source,
+              { operatorSource: source, sourcePolicy: session.sourcePolicy },
               gateway ?? findGateway(),
               assertCurrent,
               requester,
             );
           const wake: OwedWake = {
             owed,
+            diagnosticTrace: session.diagnosticTrace,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource

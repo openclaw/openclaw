@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-refresh.types.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
@@ -129,6 +130,7 @@ export const usageCostHandler = withUsageRequestBudget(
       }
       effectiveAgentId = requestedAgent.agentId;
     }
+    const pending: UsageCostRefreshRequest[] = [];
     const summaryParams: Parameters<typeof loadCostUsageSummaryCached>[0] = {
       startMs,
       endMs,
@@ -136,6 +138,7 @@ export const usageCostHandler = withUsageRequestBudget(
       config,
       agentId: effectiveAgentId,
       agentScope,
+      onPendingRefresh: context.requestUsageBackfill ? (target) => pending.push(target) : undefined,
     };
     let readInterim: (() => CostUsageSummary | undefined) | undefined;
     const summary: CostUsageSummary | undefined = await budget.read(
@@ -159,7 +162,17 @@ export const usageCostHandler = withUsageRequestBudget(
       );
       return;
     }
-    respond(true, summary, undefined);
+    if (!pending.length) {
+      respond(true, summary, undefined);
+      return;
+    }
+    respond(true, summary, undefined, undefined, () => (error) => {
+      if (!error) {
+        for (const target of pending) {
+          context.requestUsageBackfill?.(target);
+        }
+      }
+    });
   },
   { cancelOnReply: true },
 );

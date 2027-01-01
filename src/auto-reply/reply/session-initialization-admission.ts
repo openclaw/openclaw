@@ -1,19 +1,16 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { assertAgentInitializationComplete } from "../../config/sessions/agent-initialization.js";
-import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadReplySessionInitializationSnapshot } from "../../config/sessions/session-accessor.reset.js";
 import type { SessionAdmissionTransition } from "../../config/sessions/session-admission-transition.types.js";
-import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-binding-metadata.js";
-import { isAcpSessionKey, normalizeMainKey } from "../../routing/session-key.js";
+import { isAcpSessionKey } from "../../routing/session-key.js";
 import { resolveAgentHarnessSessionContextError } from "../../sessions/agent-harness-session-key.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
@@ -23,6 +20,7 @@ import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import { selectReplySession } from "./reply-session-selection.js";
 import { resolveSessionConversationBinding } from "./session-conversation-binding.js";
 import type { resolveSessionConversationBindingContext } from "./session-conversation-binding.js";
 import { resolveSessionInputDeliveryKey } from "./session-delivery.js";
@@ -136,11 +134,7 @@ export async function resolveInitSessionStateAttemptContext(
     targetSessionKey && targetSessionKey !== ctx.SessionKey
       ? { ...ctx, SessionKey: targetSessionKey }
       : ctx;
-  const agentId = resolveSessionAgentId({
-    sessionKey: sessionCtxForState.SessionKey,
-    config: cfg,
-    fallbackAgentId: sessionCtxForState.AgentId,
-  });
+  const { agentId, sessionKey } = selectReplySession(cfg, sessionCtxForState);
   return {
     agentId,
     inputDeliveryKey: resolveSessionInputDeliveryKey(ctx),
@@ -148,16 +142,7 @@ export async function resolveInitSessionStateAttemptContext(
     conversationBindingContext,
     isSystemEvent,
     retargetedSession: sessionCtxForState !== ctx,
-    sessionKey: canonicalizeMainSessionAlias({
-      cfg,
-      agentId,
-      sessionKey: resolveSessionKey(
-        cfg.session?.scope ?? "per-sender",
-        sessionCtxForState,
-        normalizeMainKey(cfg.session?.mainKey),
-        agentId,
-      ),
-    }),
+    sessionKey,
     sessionCtxForState,
     storePath: resolveSessionStorePathForScope({
       agentId,

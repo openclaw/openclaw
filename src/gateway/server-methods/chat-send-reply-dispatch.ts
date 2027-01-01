@@ -488,6 +488,7 @@ export function createChatSendReplyDispatch(params: {
           mediaBySource,
           idempotencyKey: ownedTranscriptIdempotencyKey,
           managedMediaUrls: sourceMediaUrls,
+          ttsSupplement: ttsSupplementMarker !== undefined,
           scope: transcriptScope,
         });
         if (!rewritten) {

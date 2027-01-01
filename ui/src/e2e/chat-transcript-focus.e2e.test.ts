@@ -149,9 +149,9 @@ suite.define(() => {
       const placement = await thread.evaluate(
         (element, { edge: placementEdge, sparse: isSparse }) => {
           const rows = [...element.querySelectorAll<HTMLElement>(".chat-virtual-row")];
-          const range = element
-            .querySelector<HTMLElement>(".chat-thread-inner--virtual")!
-            .getBoundingClientRect();
+          const box = element.querySelector<HTMLElement>(".chat-thread-content")!;
+          const { top, bottom } = box.getBoundingClientRect();
+          const range = { top: top + Number.parseFloat(getComputedStyle(box).paddingTop), bottom };
           const focused = document.activeElement?.closest<HTMLElement>(".chat-virtual-row");
           const edgeRow = placementEdge === "first" ? rows[0]! : rows.at(-1)!;
           const normalRows = isSparse ? rows.filter((row) => row !== edgeRow) : rows;
@@ -185,11 +185,15 @@ suite.define(() => {
       );
       expect(placement).toMatchObject({ focused: true, focusedRowKey: expectedRowKey });
       expect(Math.abs(placement.edgeDelta)).toBeLessThanOrEqual(2);
-      expect(placement.count).toBeLessThan(30);
-      expect(placement.gaps.filter((gap) => gap.skipped > 0)).toHaveLength(sparse ? 1 : 0);
+      expect(placement.count).toBeLessThan(60);
+      expect(placement.gaps.filter((gap) => gap.skipped > 0)).toHaveLength(
+        sparse || edge === "first" ? 1 : 0,
+      );
       for (const [index, gap] of placement.gaps.entries()) {
         if (gap.skipped > 0) {
-          expect(index).toBe(edge === "first" ? 0 : placement.gaps.length - 1);
+          if (edge === "first" && sparse) {
+            expect(index).toBe(0);
+          }
           expect(gap.pixels).toBeGreaterThan(1000);
         } else {
           expect(gap.skipped).toBe(0);

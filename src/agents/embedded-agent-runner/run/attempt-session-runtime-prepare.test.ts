@@ -1506,6 +1506,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       prePromptMessageCount: 2,
       promptCache: undefined,
       systemPromptText: "runtime prompt",
+      toolPolicy: expect.any(String),
     });
     expect(mocks.prepareSessionBoundary).toHaveBeenCalledWith(
       expect.objectContaining({

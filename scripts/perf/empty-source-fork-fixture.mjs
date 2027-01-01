@@ -1,10 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, mkdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
+import { resolveFixturePath } from "./fixture-path.mts";
 
 const usage = `Usage: node scripts/perf/empty-source-fork-fixture.mjs <new-root> [--history <bare-repo>]
 
@@ -77,30 +78,6 @@ function commit(repo, tree, parent, message) {
     return id;
   }
   return git(repo, [...args, "-w"], raw);
-}
-
-function resolveFixturePath(input, links = new Set()) {
-  const dirname = path.dirname(input);
-  try {
-    return realpathSync.native(input);
-  } catch (error) {
-    if (dirname === input || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) {
-      throw error;
-    }
-  }
-  const parent = resolveFixturePath(dirname, links);
-  const resolved = path.join(parent, path.basename(input));
-  if (!lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    return resolved;
-  }
-  if (links.has(resolved)) {
-    throw new Error(`Circular fixture path: ${resolved}`);
-  }
-  const target = readlinkSync(resolved);
-  return resolveFixturePath(
-    path.isAbsolute(target) ? target : `${parent}${path.sep}${target}`,
-    new Set(links).add(resolved),
-  );
 }
 
 const root = resolveFixturePath(positionals[0] || ".");

@@ -171,13 +171,23 @@ it("prepares recents only for their owner and scope, parks display facts, and re
   expect(second.listeners.size).toBe(0);
 });
 
-it("lists recent sessions instead of suggestions when any exist", () => {
+it("opens recent web and channel sessions in activity order instead of showing suggestions", () => {
   const opened: string[] = [];
   const owner = roster([
-    row("current", "Current chat", 50),
+    row("current", "Current chat", 100),
+    row("elsewhere", "Other agent", 100, "other"),
+    { ...row("archived", "Archived chat", 100), archived: true },
     { ...row("older", "Older chat", 10), pinned: true, pinnedAt: 5 },
     { key: "agent:main:discord:group:g-1456", kind: "group", channel: "discord", updatedAt: 90 },
+    { key: "agent:main:telegram:direct:42", kind: "direct", label: "Travel plans", updatedAt: 30 },
+    {
+      key: "agent:main:discord:channel:123:thread:456",
+      kind: "group",
+      label: "Release thread",
+      updatedAt: 60,
+    },
     row("newer", "Newer chat", 40),
+    row("oldest", "Oldest chat", 1),
   ]);
   const view = mountSolid(() => (
     <DraftWelcome
@@ -194,12 +204,23 @@ it("lists recent sessions instead of suggestions when any exist", () => {
   ));
   expect(view.container.textContent).toContain("Recent sessions");
   expect(view.container.querySelector(".agent-chat__suggestion")).toBeNull();
-  const rows = [...view.container.querySelectorAll<HTMLButtonElement>(".agent-chat__recent")];
-  expect(
-    rows.map((entry) => entry.querySelector(".agent-chat__recent-name")?.textContent?.trim()),
-  ).toEqual(["Newer chat", "Older chat"]);
-  rows[0]!.click();
-  expect(opened).toEqual(["agent:main:dashboard:newer"]);
+  expect(recentNames(view.container)).toEqual([
+    "Discord Group",
+    "Release thread",
+    "Newer chat",
+    "Travel plans",
+    "Older chat",
+  ]);
+  for (const button of view.container.querySelectorAll<HTMLButtonElement>(".agent-chat__recent")) {
+    button.click();
+  }
+  expect(opened).toEqual([
+    "agent:main:discord:group:g-1456",
+    "agent:main:discord:channel:123:thread:456",
+    "agent:main:dashboard:newer",
+    "agent:main:telegram:direct:42",
+    "agent:main:dashboard:older",
+  ]);
 });
 
 it("inserts the displayed tour suggestion into the draft", () => {

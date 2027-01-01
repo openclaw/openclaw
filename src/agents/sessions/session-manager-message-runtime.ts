@@ -49,6 +49,7 @@ type TranscriptAppendMessage = Message | CustomMessage | BashExecutionMessage;
 type TranscriptAppendInput<TMessage> = {
   target: SessionTranscriptTargetBinding & SessionTranscriptWriteScope;
   candidate?: SessionStoreReadCandidate;
+  admissionScope?: { chatKeys: readonly string[] };
   message: TMessage;
   config?: OpenClawConfig;
   cwd: string;
@@ -204,7 +205,7 @@ async function appendUnboundSdkTranscriptMessage(
   const { assertGenerationCurrent, ...resolved } = await prepareSqliteTranscriptReadScope(
     input.target,
   );
-  const options = toDatabaseOptions(resolved);
+  const options = { ...toDatabaseOptions(resolved), admissionScope: input.admissionScope };
   const databasePath = resolveOpenClawAgentSqlitePath(options);
   const assertCurrent = () => {
     input.assertCurrent();

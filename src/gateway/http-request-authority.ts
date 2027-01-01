@@ -16,6 +16,7 @@ import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.j
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { sendUnauthorized } from "./http-common.js";
+import type { HttpDeviceLoginResolver } from "./http-device-login.js";
 import { sendGatewayHttpAuthFailure } from "./http-operator-access.js";
 import {
   getRemoteControlUiIngressContext,
@@ -134,4 +135,5 @@ export type GatewayHttpRequestAuthOptions = {
   trustedProxies?: string[];
   allowRealIpFallback?: boolean;
   rateLimiter?: AuthRateLimiter;
+  resolveDeviceLogin?: HttpDeviceLoginResolver;
 };

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ApplicationGatewayDeferredIntent } from "../../app/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import { patchReceipt, sessionRow, sessionRpcHarness } from "./session-rpc.test-support.ts";
@@ -21,11 +22,13 @@ function setup(readList?: (params: unknown) => Promise<ReturnType<typeof session
   const replies = [createDeferred<unknown>(), createDeferred<unknown>()];
   const list = createDeferred<ReturnType<typeof sessionsResult>>();
   const listStarted = createDeferred();
+  const describeSession = vi.fn(async (): Promise<unknown> => ({ session: null }));
   let reads = 0;
   let writes = 0;
   const harness = sessionRpcHarness(
     {
       "sessions.subscribe": () => ({ subscribed: true }),
+      "sessions.describe": () => describeSession(),
       "sessions.patch": () => replies[writes++]!.promise,
       "sessions.list": (params) => {
         if (readList) {
@@ -46,6 +49,7 @@ function setup(readList?: (params: unknown) => Promise<ReturnType<typeof session
   return {
     ...harness,
     replies,
+    describe: describeSession,
     list,
     listStarted,
     confirm,
@@ -135,16 +139,128 @@ describe("session category mutations", () => {
       }
     },
   );
-  it("does not roll back an uncertain transport failure and never retries the write", async () => {
-    const pending = h.sessions.patch(initial.key, { category: "Beta" }, options);
-    h.replies[0]!.reject(new Error("connection lost"));
-    await expect(pending).rejects.toThrow("Couldn’t confirm the session move");
-    expect(h.category()).toBe("Beta");
-    await h.listStarted.promise;
-    h.list.resolve(result({ category: "Beta", updatedAt: 2 }));
-    await h.list.promise;
-    await flushRead();
+  it.each(["Alpha", "Beta"])(
+    "finishes a move whose answer was lost while the chat is saved in %s",
+    async (saved) => {
+      h.describe.mockResolvedValue({ session: { ...initial, category: saved } });
+      const pending = h.move("Beta");
+      h.replies[0]!.reject(new Error("answer lost"));
+      h.confirm(1, "Beta");
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(h.category()).toBe("Beta");
+      expect(h.sessions.state.error).toBeNull();
+      expect(h.request).toHaveBeenLastCalledWith(
+        "sessions.patch",
+        expect.objectContaining({ category: "Beta", expectedCategory: saved }),
+      );
+    },
+  );
+
+  it("does not overwrite a move someone else made while the answer was lost", async () => {
+    h.describe.mockResolvedValue({ session: { ...initial, category: "Gamma" } });
+    const pending = h.move("Beta");
+    h.replies[0]!.reject(new Error("answer lost"));
+    await expect(pending).rejects.toThrow("Couldn’t move the session. Try again. answer lost");
     expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(1);
+  });
+
+  it("does not repeat a lost move after the person chose another group", async () => {
+    const first = h.move("Beta");
+    const second = h.move("Gamma");
+    h.replies[0]!.reject(new Error("answer lost"));
+    await expect(first).resolves.toBeNull();
+    expect(h.sessions.state.error).toBeNull();
+    h.confirm(1, "Gamma");
+    await second;
+    expect(h.category()).toBe("Gamma");
+    expect(h.describe).not.toHaveBeenCalled();
+  });
+
+  describe("after the connection drops", () => {
+    const drop = async () => {
+      const queue: ApplicationGatewayDeferredIntent[] = [];
+      Object.assign(h.gateway, {
+        defer: (intent: ApplicationGatewayDeferredIntent) => queue.push(intent) > 0,
+      });
+      const onConfirmed = vi.fn();
+      const pending = h.sessions.patch(
+        initial.key,
+        { category: "Beta" },
+        { ...options, deferListRefresh: true, onConfirmed },
+      );
+      h.publish(false);
+      h.replies[0]!.reject(new Error("connection lost"));
+      await expect(pending).resolves.toBeNull();
+      h.publish(true);
+      expect(queue).toHaveLength(1);
+      return { queue, onConfirmed };
+    };
+
+    it.each(["Alpha", "Beta"])(
+      "finishes the move and its follow-up when the chat is saved in %s",
+      async (saved) => {
+        const { queue, onConfirmed } = await drop();
+        h.describe.mockResolvedValue({ session: { ...initial, category: saved } });
+        h.confirm(1, "Beta");
+        await queue[0]!.run(h.client);
+        expect(onConfirmed).toHaveBeenCalledOnce();
+        expect(h.request).toHaveBeenCalledWith(
+          "sessions.patch",
+          expect.objectContaining({ category: "Beta", expectedCategory: saved }),
+        );
+      },
+    );
+
+    it("lets a newer move win over the check, even if the connection drops again", async () => {
+      const { queue } = await drop();
+      const read = createDeferred<unknown>();
+      h.describe.mockReturnValue(read.promise);
+      const finishing = queue[0]!.run(h.client);
+      const newer = h.move("Gamma");
+      h.confirm(1, "Gamma");
+      await newer;
+      h.publish(false);
+      read.reject(new Error("connection lost"));
+      await finishing;
+      expect(queue).toHaveLength(1);
+      expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+        2,
+      );
+    });
+  });
+
+  it("does not take over a hidden parent that changed after the first request", async () => {
+    const hidden = { ...initial, sidebarParentHidden: true };
+    h.sessions.dispose();
+    h = setup(async () => sessionsResult([hidden], 1));
+    await h.sessions.refresh({ agentId: "main", force: true });
+    h.describe.mockResolvedValue({ session: { ...hidden, updatedAt: 9 } });
+    h.replies[0]!.reject(new Error("answer lost"));
+    h.confirm(1, "Alpha");
+    await h.sessions
+      .patch(initial.key, { sidebarRoot: true }, { ...options, deferListRefresh: true })
+      .catch(() => undefined);
+    const patches = h.request.mock.calls.filter(([method]) => method === "sessions.patch");
+    expect(patches.map(([, params]) => params)).not.toContainEqual(
+      expect.objectContaining({ expectedSidebarParentKey: { hiddenAt: 9 } }),
+    );
+  });
+
+  it("keeps the place a drag started from when it is sent again", async () => {
+    h.describe.mockResolvedValue({ session: initial });
+    h.replies[0]!.reject(new Error("answer lost"));
+    h.confirm(1, "Beta");
+    await h.sessions.patch(
+      initial.key,
+      { category: "Beta", expectedCategory: "Before the drag" },
+      { ...options, deferListRefresh: true },
+    );
+    const patches = h.request.mock.calls.filter(([method]) => method === "sessions.patch");
+    expect(patches).toHaveLength(2);
+    expect(patches[1]?.[1]).toMatchObject({
+      category: "Beta",
+      expectedCategory: "Before the drag",
+    });
   });
 
   it.each(["session", "connection"])(

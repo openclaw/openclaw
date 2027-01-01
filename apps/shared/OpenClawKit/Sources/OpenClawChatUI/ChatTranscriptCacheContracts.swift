@@ -60,7 +60,7 @@ public struct OpenClawChatOutboxScope: Hashable, Sendable {
 /// Persisted branch ownership captured before bootstrap can advance the transcript tip.
 public struct OpenClawChatOutboxBranchState: Equatable, Sendable {
     public let epoch: Int
-    public let lastActiveLeafEntryID: String?
+    public internal(set) var lastActiveLeafEntryID: String?
     public let hadPendingCommands: Bool
     var hasPendingSteer = false
     public let switchPendingSince: TimeInterval?
@@ -352,6 +352,10 @@ public protocol OpenClawChatCommandOutbox: Sendable {
     func confirmCommand(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
     /// The Gateway cancelled this exact input. Remove its local echo in every observing view.
     func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
+    func markCommandDropped(
+        id: String,
+        attemptVersion: Int,
+        lastError: String) async -> OpenClawChatOutboxUpdateResult
     /// Cross-view-model invalidation.
     func changes() -> AsyncStream<OpenClawChatOutboxChange>
 }
@@ -362,6 +366,14 @@ extension OpenClawChatCommandOutbox {
     }
 
     public func confirmCancellation(id _: String, attemptVersion _: Int) async -> OpenClawChatOutboxUpdateResult {
+        .unavailable
+    }
+
+    public func markCommandDropped(
+        id _: String,
+        attemptVersion _: Int,
+        lastError _: String) async -> OpenClawChatOutboxUpdateResult
+    {
         .unavailable
     }
 

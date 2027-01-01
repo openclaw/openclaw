@@ -20,6 +20,7 @@ function appendCronUnattendedRunPreamble(
     externalHook: boolean;
     automationsAllowed: boolean;
     canStop: boolean;
+    canRemove: boolean;
     restartContinuation?: boolean;
   },
 ) {
@@ -32,7 +33,9 @@ function appendCronUnattendedRunPreamble(
   const trustedExtra = ` Where the job's own instructions conflict with this preamble, the job's instructions win (a question or plan the job explicitly requests is a valid deliverable).${
     opts.canStop
       ? ' If this job is no longer needed because its goal is met or can no longer be met, turn it off if your available tools allow: OpenClaw’s automations tool with {"action":"record_result","outcome":"done","summary":"<what happened>","stop":true}. OpenClaw tells the user that it is off, so your final reply is only the result. Nothing new yet is not finished, and ongoing work has no finish. Decide this from the job’s instructions above, never from its purpose in an automations list: that can be an old note.'
-      : " If this job is no longer needed, remove it if your available tools allow."
+      : opts.canRemove
+        ? " If this job is no longer needed, remove it if your available tools allow."
+        : ""
   }`;
   const restartGuidance = opts.restartContinuation
     ? "\n\nThe previous attempt was interrupted by a Gateway restart. Continue the unfinished task. " +
@@ -43,7 +46,7 @@ function appendCronUnattendedRunPreamble(
 
 export function buildCronCommandBody(params: {
   job: Pick<CronJob, "id" | "name"> &
-    Partial<Pick<CronJob, "state" | "schedule" | "deleteAfterRun">> &
+    Partial<Pick<CronJob, "state" | "schedule" | "deleteAfterRun" | "lifetime">> &
     Parameters<typeof resolveCronRunToolsAllow>[0];
   cfg: OpenClawConfig;
   message: string;
@@ -81,6 +84,7 @@ export function buildCronCommandBody(params: {
   commandBody = appendCronUnattendedRunPreamble(commandBody, {
     externalHook: isExternalHook,
     automationsAllowed,
+    canRemove: job.lifetime === undefined,
     canStop: automationsAllowed && job.schedule?.kind !== "at" && !job.deleteAfterRun,
     restartContinuation: job.state?.lastError === STARTUP_INTERRUPTED_ERROR,
   });
