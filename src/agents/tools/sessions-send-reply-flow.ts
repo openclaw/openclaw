@@ -29,7 +29,11 @@ import {
   runWithGatewayToolContinuationContext,
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
-import { resolveSessionsSendReply, sendReplyResult } from "./sessions-send-helpers.js";
+import {
+  buildSessionsSendReplyFields,
+  resolveSessionsSendReply,
+  sendReplyResult,
+} from "./sessions-send-helpers.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import type { SessionsSendStart } from "./sessions-send-tool.delivery.js";
 import { jsonResult } from "./tool-results.js";
@@ -497,8 +501,7 @@ export async function finishSessionsSendReply(params: {
     return finishInline(
       jsonResult({
         ...(reply.replyText
-          ? sendReplyResult({ runId, sessionKey: replyContext.displayKey }, { ...result, ...reply })
-              .details
+          ? buildSessionsSendReplyFields(reply.replyText, reply.replyTruncated)
           : {}),
         runId,
         status: result.status,

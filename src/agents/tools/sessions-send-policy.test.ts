@@ -360,6 +360,8 @@ describe("sessions_send directed policy at the tool boundary", () => {
       "ok",
     ],
     ["literal ellipsis", "Still thinking…", "Still thinking…", "ok"],
+    ["normal heartbeat", "HEARTBEAT_OK", "HEARTBEAT_OK", "ok"],
+    ["cutoff heartbeat", "HEARTBEAT_OK", "HEARTBEAT_OK", "error"],
     ["tool-budget overflow", `${"a".repeat(20_000)}TAIL`, `${"a".repeat(4_095)}…`, "ok"],
     ["unavailable full reply", undefined, `${"a".repeat(4_095)}…`, "ok"],
     ["cutoff partial reply", `${"a".repeat(5_000)}TAIL`, `${"a".repeat(4_095)}…`, "error"],
@@ -384,7 +386,15 @@ describe("sessions_send directed policy at the tool boundary", () => {
       const result = await send(configFor({ send: ["worker"] }), { agentId: "worker" });
       expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
       if (status === "error") {
-        expect(result.details).toMatchObject({ error: "output limit", sentBeforeError: true });
+        expect(result.details).toMatchObject({
+          status,
+          error: "output limit",
+          sentBeforeError: true,
+        });
+        if (preview === "HEARTBEAT_OK") {
+          expect(result.details).not.toHaveProperty("reply");
+          return;
+        }
       }
       if (full === undefined) {
         expect(result.details).toMatchObject({

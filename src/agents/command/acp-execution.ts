@@ -1,4 +1,5 @@
 import type { AcpElicitationHandler } from "@openclaw/acp-core/runtime/types";
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import {
@@ -415,11 +416,19 @@ export async function runAcpAgentCommand(params: {
     throw acpError;
   }
 
-  const endFields = attemptExecutionRuntime.resolveAcpLifecycleEndFields(
+  const lifecycleEndFields = attemptExecutionRuntime.resolveAcpLifecycleEndFields(
     params.opts.abortSignal,
     stopReason,
     resultStatus,
   );
+  const endFields =
+    lifecycleEndFields.aborted || normalizeOptionalLowercaseString(stopReason) !== "max_tokens"
+      ? lifecycleEndFields
+      : ({
+          stopReason: "max_tokens",
+          status: "failed",
+          error: "The agent reached its output limit, so the answer was cut off.",
+        } as const);
   const finalTextRaw = visibleTextAccumulator.finalizeRaw();
   const finalText = visibleTextAccumulator.finalize();
   const terminalReply = visibleTextAccumulator.finalizeReplySnapshot();

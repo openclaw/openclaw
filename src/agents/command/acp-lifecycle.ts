@@ -165,13 +165,6 @@ export function resolveAcpLifecycleEndFields(
   if (terminalReason === "cancelled") {
     return { aborted: true, stopReason: "stop", status: "cancelled" } as const;
   }
-  if (normalizeOptionalLowercaseString(stopReason) === "max_tokens") {
-    return {
-      stopReason: "max_tokens",
-      status: "failed",
-      error: "The agent reached its output limit, so the answer was cut off.",
-    } as const;
-  }
   return {};
 }
 
@@ -381,7 +374,7 @@ function emitAcpTerminalLifecycle(
 export function emitAcpLifecycleEnd(
   params: AcpLifecycleContext & {
     toolTracker: AcpToolLifecycleTracker;
-    endFields: ReturnType<typeof resolveAcpLifecycleEndFields>;
+    endFields: Record<string, unknown> & { aborted?: true; stopReason?: string };
     terminalReply?: AgentRunTerminalReplySnapshot;
   },
 ) {

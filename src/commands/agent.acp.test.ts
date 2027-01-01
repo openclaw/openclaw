@@ -274,6 +274,9 @@ it.each([
         await params.onEvent?.({ type: "done", status, stopReason });
       });
       mockAcpManager({ runTurn });
+      if (stopReason === "max_tokens") {
+        attemptExecutionMocks.emitAcpLifecycleEnd.mockImplementationOnce(emitAcpLifecycleEnd);
+      }
       if (abort === "transcript") {
         attemptExecutionMocks.emitAcpLifecycleEnd.mockImplementationOnce(emitAcpLifecycleEnd);
         attemptExecutionMocks.persistAcpTurnTranscript.mockImplementationOnce(
@@ -334,6 +337,11 @@ it.each([
       expect(readAgentRunTerminalOutcome(result)).toBe(outcome);
       if (stopReason === "max_tokens") {
         expect(readAgentRunTerminalError(result)).toMatch(/output limit.*cut off/);
+        expect(attemptExecutionMocks.emitAcpLifecycleEnd.mock.results.at(-1)?.value).toMatchObject({
+          status: "error",
+          stopReason: "max_tokens",
+          error: expect.stringMatching(/output limit.*cut off/),
+        });
       }
       if (abort === "transcript") {
         if (!transcriptTarget) {

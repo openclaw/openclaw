@@ -100,9 +100,6 @@ export async function runSessionsSendA2AFlow(params: {
         callGateway: gatewayCall,
       }));
     }
-    if (reply?.trim() === HEARTBEAT_TOKEN) {
-      reply = undefined;
-    }
     if (failure) {
       reply = formatSessionsSendDeliveryFailureNotice({
         displayKey: params.displayKey,
@@ -111,7 +108,7 @@ export async function runSessionsSendA2AFlow(params: {
         stopReason: wait.stopReason,
         replyText: reply,
       });
-    } else if (!reply?.trim()) {
+    } else if (!reply?.trim() || reply.trim() === HEARTBEAT_TOKEN) {
       return;
     }
 

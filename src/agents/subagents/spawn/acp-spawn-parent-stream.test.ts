@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
-import {
-  createAcpToolLifecycleTracker,
-  emitAcpLifecycleEnd,
-  resolveAcpLifecycleEndFields,
-} from "../../command/acp-lifecycle.js";
 import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const { enqueueSessionEventMock } = vi.hoisted(() => ({
@@ -174,23 +169,6 @@ describe("startAcpSpawnParentStreamRelay", () => {
     relay.assistant("late output");
     vi.advanceTimersByTime(2_500);
     expect(enqueueSessionEventMock).toHaveBeenCalledTimes(3);
-  });
-
-  it.each([
-    ["max_tokens", "failed", "error", ["run failed", "output limit", "cut off"], ["run completed"]],
-    ["end_turn", "completed", "ok", ["run completed"], ["run failed", "cut off"]],
-  ] as const)("relays the actual ACP %s outcome", (stopReason, reason, status, present, absent) => {
-    const relay = createRelay();
-    relay.assistant("answer fragment");
-
-    const outcome = emitAcpLifecycleEnd({
-      runId: "run",
-      toolTracker: createAcpToolLifecycleTracker(),
-      endFields: resolveAcpLifecycleEndFields(undefined, stopReason, "completed"),
-    });
-
-    expect(outcome).toMatchObject({ reason, status });
-    expectFragments(["codex: answer fragment", ...present], [...absent]);
   });
 
   it("remaps cron-run parent session keys while relaying stream events", () => {

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import {
   getChannelPlugin,
   normalizeChannelId as normalizeAnyChannelId,
@@ -34,6 +35,14 @@ export function sendFailure(
   });
 }
 
+export function buildSessionsSendReplyFields(reply: string, replyTruncated?: true) {
+  return {
+    delivery: { status: "skipped" as const },
+    ...(replyTruncated ? { replyTruncated, note: SESSIONS_SEND_TRUNCATION_NOTE } : {}),
+    reply,
+  };
+}
+
 export function sendReplyResult(
   receipt: { runId: string; sessionKey: string },
   result: { replyText?: string; replyTruncated?: true; sourceReplyDelivered?: boolean },
@@ -51,14 +60,7 @@ export function sendReplyResult(
   return jsonResult({
     ...receipt,
     status: "ok" as const,
-    delivery: { status: "skipped" as const },
-    ...(replyTruncated
-      ? {
-          replyTruncated,
-          note: SESSIONS_SEND_TRUNCATION_NOTE,
-        }
-      : {}),
-    reply,
+    ...buildSessionsSendReplyFields(reply, replyTruncated),
   });
 }
 
@@ -77,6 +79,9 @@ export async function resolveSessionsSendReply(
   const replyText =
     result.replyText ??
     (result.terminalReply?.disposition === "visible" ? result.terminalReply.text : undefined);
+  if (result.status === "error" && replyText?.trim() === HEARTBEAT_TOKEN) {
+    return {};
+  }
   if (
     !replyText?.endsWith("…") ||
     (result.terminalReply?.disposition === "visible" && result.terminalReply.text !== replyText)
