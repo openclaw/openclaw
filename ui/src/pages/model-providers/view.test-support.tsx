@@ -33,6 +33,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
   return {
     connected: true,
     loading: false,
+    missingReadAccess: false,
     refreshing: false,
     error: null,
     providerUsageFailed: false,
