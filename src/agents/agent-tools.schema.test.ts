@@ -84,6 +84,21 @@ async function runToolCall(
 }
 
 describe("direct process tool schema", () => {
+  it.each([
+    [{ command: "log", sessionId: "example-id" }, 'Use action: "log" instead of command'],
+    [{ command: "echo example-id" }, "To start a shell command, use exec if available"],
+    [
+      { action: "poll", session: "example-id", timeout: 300000 },
+      "Use sessionId instead of session",
+    ],
+  ] as const)("corrects misnamed process fields for %o without acting", async (args, hint) => {
+    const tool = createProcessTool();
+    const { messages } = await runToolCall(tool, args, "call-misnamed-process-field");
+    const result = messages.find((message) => message.role === "toolResult");
+    expect(result?.content).toMatchObject([{ type: "text", text: expect.stringContaining(hint) }]);
+    expect(JSON.stringify(result?.content)).not.toContain("example-id");
+  });
+
   it("rejects unknown process actions without starting execution", async () => {
     const processTool = createProcessTool();
     const execute = vi.spyOn(processTool, "execute");

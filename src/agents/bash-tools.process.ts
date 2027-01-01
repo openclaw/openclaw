@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static } from "typebox";
+import { ToolArgumentValidationError } from "../../packages/agent-core/src/errors.js";
 import {
   acknowledgeInternalToolResult,
   attachInternalToolResultAcknowledgement,
@@ -419,6 +420,18 @@ export function createProcessTool(
     interruptible: isProcessObservationAction,
     repeatable: PROCESS_OBSERVATION_REPEATABLE,
     outputSchema: ProcessToolOutputSchema,
+    prepareArguments(args) {
+      if (isRecord(args) && args.action === undefined && typeof args.command === "string") {
+        const action = PROCESS_TOOL_ACTIONS.find((name) => name === args.command);
+        throw new ToolArgumentValidationError(
+          action
+            ? `Use action: "${action}" instead of command for process.`
+            : "process controls existing sessions. To start a shell command, use exec if available.",
+        );
+      }
+      // SAFETY: The tool runtime validates these unchanged arguments against processSchema after preparation.
+      return args as Static<typeof processSchema>;
+    },
     execute: async (toolCallId, args, signal, _onUpdate): Promise<AgentToolResult<unknown>> => {
       const assertCallerCurrent = () => {
         signal?.throwIfAborted();
@@ -504,7 +517,11 @@ export function createProcessTool(
       }
 
       if (!params.sessionId) {
-        return failText("sessionId is required for this action.");
+        return failText(
+          Object.hasOwn(params, "session")
+            ? "Use sessionId instead of session. Pass the full ID returned by exec or process list."
+            : "sessionId is required for this action.",
+        );
       }
 
       const sessionId = params.sessionId;
