@@ -28,6 +28,7 @@ import {
   QUESTIONS_SCOPE,
   READ_SCOPE,
   SESSION_WRITE_SCOPE,
+  TALK_CONTEXT_SCOPE,
   TALK_SCOPE,
   TALK_SECRETS_SCOPE,
   WRITE_SCOPE,
@@ -161,6 +162,9 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
   }
   if (method === "talk.config") {
     return record?.includeSecrets === true ? [READ_SCOPE, TALK_SECRETS_SCOPE] : [READ_SCOPE];
+  }
+  if (method === "talk.session.create") {
+    return record?.sessionContext === undefined ? [TALK_SCOPE] : [TALK_SCOPE, TALK_CONTEXT_SCOPE];
   }
   if (method === "environments.list") {
     const runtimeId = record && "runtimeId" in record ? record.runtimeId : undefined;

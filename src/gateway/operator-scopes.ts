@@ -13,6 +13,7 @@ export const QUESTIONS_SCOPE = "operator.questions" as const;
 export const PAIRING_SCOPE = "operator.pairing" as const;
 export const TALK_SCOPE = "operator.talk" as const;
 export const TALK_SECRETS_SCOPE = "operator.talk.secrets" as const;
+export const TALK_CONTEXT_SCOPE = "operator.talk.context" as const;
 
 const KNOWN_OPERATOR_SCOPE_VALUES = [
   ADMIN_SCOPE,
@@ -28,6 +29,7 @@ const KNOWN_OPERATOR_SCOPE_VALUES = [
   PAIRING_SCOPE,
   TALK_SCOPE,
   TALK_SECRETS_SCOPE,
+  TALK_CONTEXT_SCOPE,
 ] as const;
 
 export type OperatorScope = (typeof KNOWN_OPERATOR_SCOPE_VALUES)[number];

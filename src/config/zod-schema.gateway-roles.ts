@@ -12,6 +12,7 @@ import {
   PUBLICATION_READ_SCOPE,
   PUBLICATION_STEER_SCOPE,
   SESSION_WRITE_SCOPE,
+  TALK_CONTEXT_SCOPE,
   TALK_SCOPE,
   TALK_SECRETS_SCOPE,
   WRITE_SCOPE,
@@ -31,6 +32,7 @@ export const OperatorScopeSchema = z.enum([
   PAIRING_SCOPE,
   TALK_SCOPE,
   TALK_SECRETS_SCOPE,
+  TALK_CONTEXT_SCOPE,
 ]);
 
 export const GatewayOperatorRoleDefinitionSchema = z.strictObject({

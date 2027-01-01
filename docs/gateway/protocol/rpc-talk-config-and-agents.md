@@ -55,6 +55,13 @@ For the other sources, `mediaProviders` lists the audio providers used for voice
 For `stt-tts/managed-room`, callers without `operator.admin` that send `sessionKey` must also
 send `spawnedBy`. `brain: "direct-tools"` always requires `operator.admin`.
 
+For `realtime/gateway-relay`, `talk.session.create` accepts an optional `sessionContext`: up to
+4,000 UTF-8 bytes of plain text that the realtime model gets as background for that call only.
+It also requires `operator.talk.context`; without it the request fails with `FORBIDDEN` and
+`missing scope: operator.talk.context`. Other session types, models that take no instructions,
+and older Gateways reject the field. See
+[Session context](/nodes/talk/realtime-sessions#session-context).
+
 `talk.session.close` options:
 
 - **Realtime relays:** `disposition: "detach"` (default) ends the call but lets accepted agent work finish; its answer stays in the conversation. `"abort"` cancels that work. Send `disposition` only when `hello-ok.features.capabilities` lists `talk-session-close-disposition`. Older Gateways reject it and always abort.
