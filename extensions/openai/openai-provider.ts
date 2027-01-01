@@ -302,6 +302,13 @@ export function buildOpenAIProvider(): ProviderPlugin {
           ? { ...ctx.model, api: "openai-responses" }
           : ctx.model;
       }
+      if (
+        normalized?.api === "openai-responses" &&
+        isOpenAIApiBaseUrl(normalized.baseUrl) &&
+        !normalized.textTokenProfile
+      ) {
+        normalized = { ...normalized, textTokenProfile: "openai" };
+      }
       const model = normalized ?? ctx.model;
       if (
         model.id === OPENAI_GPT_6_ASTRA_MODEL_ID &&
