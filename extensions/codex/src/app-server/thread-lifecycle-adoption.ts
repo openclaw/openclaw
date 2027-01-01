@@ -330,7 +330,7 @@ function observeCodexThreadConfiguration(
   const nativeOAuthUnload =
     params.mcpOAuthProjection?.hasRoutes === true &&
     !managedThreadUnloading &&
-    params.appServer.start.homeScope === "user";
+    params.appServer.connectionClass === "local-loopback";
   let unloaded = thread.status.type === "notLoaded";
   let closed = false;
   let expired = false;
