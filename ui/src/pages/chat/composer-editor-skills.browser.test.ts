@@ -92,6 +92,19 @@ it("waits for a space after a typed URL and lets the author edit it in place", a
   expect(f.input.value).toBe(`${raw.slice(0, -1)}  `);
 });
 
+it("keeps a typed URL editable after Backspace until the first space", async () => {
+  const f = fixture("");
+  focusComposerInput(f.input);
+  await userEvent.keyboard("https://example.org/ab{Backspace}");
+  await new Promise(requestAnimationFrame);
+  expect(f.input.value).toBe("https://example.org/a");
+  expect(readComposerEditor(f.input)).toBeUndefined();
+  await userEvent.keyboard("c ");
+  await expect
+    .poll(() => f.surface.querySelector(".chat-composer-web-link")?.textContent)
+    .toBe("example.org/ac");
+});
+
 it("reveals the URL under the cursor without expanding an earlier chip", async () => {
   const f = fixture("https://example.org ");
   const chips = () => f.surface.querySelectorAll(".chat-composer-web-link");
@@ -191,6 +204,10 @@ it("keeps plain typing native, then activates on a completed or pasted known ski
   await userEvent.keyboard(" ");
   await expect.poll(f.chip).not.toBeNull();
   expect(f.input.value).toBe("Use $clawhub ");
+  const shortened = fixture("");
+  focusComposerInput(shortened.input);
+  await userEvent.keyboard("$clawhubx{Backspace}");
+  await expect.poll(shortened.chip).not.toBeNull();
   const pasted = fixture("");
   focusComposerInput(pasted.input);
   pasted.input.value = "$clawhub";

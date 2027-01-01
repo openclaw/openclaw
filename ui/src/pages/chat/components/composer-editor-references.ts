@@ -9,6 +9,8 @@ import { composerSessionExtension, sessionLinkDecorations } from "./composer-edi
 import { composerSkillExtension, readComposerSkillChips } from "./composer-editor-skills.ts";
 import { composerWebLinkExtension, webLinkDecorations } from "./composer-editor-web-links.ts";
 
+export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
+
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
@@ -16,15 +18,15 @@ export function mountReferenceComposerEditor(
   nativeHistory?: ComposerMentionSnapshot,
   avatarUrls?: ReadonlyMap<string, string>,
   reason?: "transfer" | "completion",
-  editingValue?: string,
+  editing?: NativeComposerEdit,
   previousInput?: ComposerMentionSnapshot,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
-  const editingAt = editingValue === input.value ? input.selectionStart : undefined;
+  const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
   if (
     !reason &&
     !people.length &&
-    !readComposerSkillChips(input.value, editingAt).length &&
+    !readComposerSkillChips(input.value, editing?.kind === "type" ? editingAt : undefined).length &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size &&
     !webLinkDecorations(input.value, editingAt)?.ranges.size
   ) {

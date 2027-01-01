@@ -1,3 +1,4 @@
+import type { NativeComposerEdit } from "../../pages/chat/components/composer-editor-references.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
 import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "../chat/human-mentions.ts";
 import { registerComposerActivation } from "../composer-input.ts";
@@ -17,7 +18,7 @@ export function createReferenceComposerBinding(
   return elementRef<HTMLTextAreaElement>((node) => {
     const native = new AbortController();
     let composing = false;
-    let editingValue: string | undefined;
+    let editing: NativeComposerEdit | undefined;
     let entryHistory:
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
@@ -46,12 +47,12 @@ export function createReferenceComposerBinding(
           entryHistory,
           avatarUrls,
           reason,
-          editingValue,
+          editing,
           previousInput,
         );
         if (editor) {
           entryHistory = previousInput = undefined;
-          editingValue = undefined;
+          editing = undefined;
           native.abort();
           skillsLoader.dispose();
           skillProbe?.dispose();
@@ -91,7 +92,12 @@ export function createReferenceComposerBinding(
       (event) => {
         if (!composing) {
           skillProbe?.input(event);
-          editingValue = event.inputType === "insertText" ? node.value : undefined;
+          editing =
+            event.inputType === "insertText"
+              ? { kind: "type", value: node.value }
+              : event.inputType?.startsWith("delete")
+                ? { kind: "delete", value: node.value }
+                : undefined;
           previousInput = entryHistory;
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -111,7 +117,7 @@ export function createReferenceComposerBinding(
           node.value.includes("/chat?session=") ||
           /https?:\/\//iu.test(node.value) ||
           (skillProbe && slashSkill) ||
-          skillProbe?.hasReferences(editingValue)
+          skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined)
         ) {
           void activate();
         } else if (!skillProbe && (node.value.includes("$") || slashSkill)) {
