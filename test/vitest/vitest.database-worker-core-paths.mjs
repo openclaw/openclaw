@@ -925,6 +925,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/skills/library/selection-authority.test.ts",
   "src/skills/library/service-roles.test.ts",
   "src/skills/loading/workspace-skill-library-read.test.ts",
+  "src/skills/loading/workspace-skill-sync.runtime-admission.test.ts",
   "src/agents/embedded-agent-runner/skill-runtime.library-read.test.ts",
   "src/state/agent-deletion-cleanup.test.ts",
   "src/state/openclaw-database-preflight.startup-index.test.ts",

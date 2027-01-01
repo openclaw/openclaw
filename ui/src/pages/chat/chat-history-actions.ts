@@ -47,11 +47,11 @@ export async function withdrawQueuedChatInput(
   state: ChatHistoryHost,
   view: ChatPendingInputView,
   input: ChatPendingInputView["queuedInputs"][number],
-  settled: (withdrawn: boolean, current: boolean) => Promise<unknown> | undefined,
-): Promise<void> {
+  settled?: (withdrawn: boolean, current: boolean) => Promise<unknown> | undefined,
+): Promise<boolean> {
   const { client } = state;
   if (!client || !state.connected || !input.runId || view.cancelling?.has(input.id)) {
-    return;
+    return false;
   }
   const cancelling = (view.cancelling ??= new Set());
   cancelling.add(input.id);
@@ -66,10 +66,11 @@ export async function withdrawQueuedChatInput(
     });
     const current = getChatPendingInputs(state) === view && connectionIsCurrent();
     if (result.ok) {
-      await settled(result.stopped, current);
+      await settled?.(result.stopped, current);
     } else if (current) {
       state.chatError = formatUiError(result.error);
     }
+    return result.ok && result.stopped;
   } finally {
     cancelling.delete(input.id);
     if (getChatPendingInputs(state) === view) {
