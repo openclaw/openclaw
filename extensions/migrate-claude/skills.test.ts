@@ -65,21 +65,23 @@ async function planImport(options: { skills?: string[]; commands: string[]; root
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, `Run ${name}\n`);
   }
-  const items = await buildSkillItems({
+  const params = {
     source: {
       root,
-      confidence: "high",
+      confidence: "high" as const,
       autoMemorySources: [],
       archivePaths: [],
       userSkillsDir,
       userCommandsDir,
     },
     targets: { workspaceDir, stateDir: root, agentDir: root },
+    warnings: [],
+  };
+  const items = await buildSkillItems(params);
+  const plan = items.map(({ source, target, status }) => {
+    const relative = path.relative(root, source ?? "").replaceAll(path.sep, "/");
+    return `${relative} -> ${path.basename(target ?? "")} ${status}`;
   });
-  const plan = items.map(
-    ({ source, target, status }) =>
-      `${path.relative(root, source ?? "")} -> ${path.basename(target ?? "")} ${status}`,
-  );
   return { root, items, plan: plan.toSorted() };
 }
 
@@ -129,3 +131,29 @@ it("keeps the non-English name of a command when the other command is gone", asy
   const again = await planImport({ commands: [], root: first.root });
   expect(again.plan).toEqual(["commands/翻译.md -> claude-command-翻译 conflict"]);
 });
+
+it.each([
+  { name: "claude-command", commands: ["翻译"] },
+  { name: "claude-command-翻译", commands: ["翻译", "总结"] },
+])(
+  "conflicts when the marker is removed from $name and collisions change",
+  async ({ name, commands }) => {
+    const first = await planImport({ commands });
+    for (const item of first.items) {
+      expect((await applyGeneratedSkillItem(item, first.root)).status).toBe("migrated");
+    }
+    await fs.writeFile(
+      path.join(first.root, "workspace", "skills", name, "SKILL.md"),
+      "Local edit\n",
+    );
+    if (commands.length === 2) {
+      await fs.rm(path.join(first.root, "commands", "总结.md"));
+    }
+    const again = await planImport({
+      root: first.root,
+      commands: commands.length === 1 ? ["总结"] : [],
+    });
+    expect(again.plan).toContain(`commands/翻译.md -> ${name} conflict`);
+    expect(again.items.every((item) => item.status === "conflict")).toBe(true);
+  },
+);

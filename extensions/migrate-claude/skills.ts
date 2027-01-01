@@ -42,11 +42,24 @@ function importMarker(sourceLabel: string): string {
   return `<!-- Imported from Claude: ${sourceLabel} -->`;
 }
 
-async function isImportedCommand(skill: PlannedSkill, target: string): Promise<boolean> {
+async function commandIdentity(
+  skill: PlannedSkill,
+  target: string,
+): Promise<"absent" | "match" | "other" | "ambiguous"> {
   const file = await readRegularFile({ filePath: path.join(target, "SKILL.md") }).catch(
     () => undefined,
   );
-  return file?.buffer.includes(importMarker(skill.sourceLabel)) ?? false;
+  if (!file) {
+    return (await exists(target)) ? "ambiguous" : "absent";
+  }
+  if (file.buffer.includes(importMarker(skill.sourceLabel))) {
+    return "match";
+  }
+  return /^<!-- Imported from Claude: (?:user|project) Claude command .+\.md -->$/mu.test(
+    file.buffer.toString("utf8"),
+  )
+    ? "other"
+    : "ambiguous";
 }
 
 function countNames(skills: readonly PlannedSkill[]): Map<string, number> {
@@ -140,13 +153,16 @@ export async function buildSkillItems(params: {
     if (!skill.unicodeName || skill.unicodeName === skill.name) {
       continue;
     }
-    if (await isImportedCommand(skill, skill.target)) {
+    const released = await commandIdentity(skill, skill.target);
+    if (released === "match") {
       continue;
     }
     const unicodeTarget = path.join(params.targets.workspaceDir, "skills", skill.unicodeName);
+    const unicode = await commandIdentity(skill, unicodeTarget);
     if (
-      (releasedCounts.get(skill.name) ?? 0) > 1 ||
-      (await isImportedCommand(skill, unicodeTarget))
+      unicode === "match" ||
+      (released !== "ambiguous" &&
+        (unicode === "ambiguous" || (releasedCounts.get(skill.name) ?? 0) > 1))
     ) {
       skill.name = skill.unicodeName;
       skill.target = unicodeTarget;
