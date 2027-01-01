@@ -651,7 +651,9 @@ describe("maturity docs renderer CLI", () => {
     scores.rollups.surface_average.coverage = { ...coverage };
     scores.rollups.category_average.coverage = { ...coverage };
     for (const surface of scores.surfaces) {
-      surface.scores.coverage = { ...coverage };
+      if (surface.scores) {
+        surface.scores.coverage = { ...coverage };
+      }
       for (const category of surface.categories) {
         category.coverage = { ...coverage };
       }
@@ -732,7 +734,7 @@ describe("maturity docs renderer CLI", () => {
     expect(scorecard).toContain("| Historical (identity mismatch) |");
     expect(scorecard).toContain("Readiness by area");
     expect(scorecard).toContain(
-      "| Surface | Areas | Ready | Partially reviewed | Needs review | Capability gaps |",
+      "| Surface | Areas | Ready | Partially reviewed | Needs review | Capability gaps | Confidence |",
     );
     expect(scorecard).toContain("## QA scorecard gaps");
     expect(scorecard).toContain("Profile: release. Taxonomy: current.");
@@ -837,6 +839,111 @@ describe("maturity docs renderer CLI", () => {
     expect(scorecard).toContain(
       "https://github.com/openclaw/openclaw/blob/main/qa/maturity-scores.yaml",
     );
+  });
+
+  it("separates review dates, matched baselines, unscored previews and check outcomes", () => {
+    const dir = tempDirs.make("openclaw-maturity-scope-");
+    const taxonomyPath = path.join(dir, "taxonomy.yaml");
+    const scoresPath = path.join(dir, "scores.yaml");
+    const evidenceDir = path.join(dir, "evidence");
+    const category = { id: "setup", name: "Setup", category_note: "Fixture" };
+    const taxonomy = taxonomyFixture(category);
+    writeYaml(taxonomyPath, {
+      ...taxonomy,
+      surfaces: [
+        ...taxonomy.surfaces,
+        {
+          ...fixtureSurface,
+          id: "preview",
+          name: "Preview",
+          ranking: "preview",
+          categories: [
+            { ...category, features: [{ name: "New", coverageIds: ["preview.feature"] }] },
+          ],
+        },
+      ],
+    });
+    const pair = {
+      quality: { score: 70, label: "Beta" },
+      completeness: { score: 80, label: "Stable" },
+    };
+    const lts = { supported_categories: 0, total_categories: 1, status: "none" };
+    const area = { name: category.name, lts: { supported: false, human_override: false } };
+    writeYaml(scoresPath, {
+      version: 1,
+      process_version: 1,
+      counts: { active_surfaces: 2, category_scores: 2 },
+      rollups: { surface_average: pair, category_average: pair },
+      last_evidence_refresh: { date: "2026-12-31", source_ref: "ref", run_id: "123" },
+      baseline: {
+        source_ref: "old",
+        surfaces: [
+          { id: "tools", quality: 60, completeness: 70, coverage_ids: ["tools.evidence"] },
+          { id: "preview", quality: 40, completeness: 50, coverage_ids: ["preview.feature"] },
+        ],
+      },
+      surfaces: [
+        {
+          id: "tools",
+          name: fixtureSurface.name,
+          level: fixtureSurface.level,
+          scores: pair,
+          lts,
+          categories: [
+            {
+              ...area,
+              ...pair,
+              review: {
+                date: "2026-09-01",
+                kind: "agent",
+                reviewer: "fixture",
+                rationale: "Sample",
+                evidence_refs: ["test"],
+              },
+            },
+          ],
+        },
+        {
+          id: "preview",
+          name: "Preview",
+          level: fixtureSurface.level,
+          scores: null,
+          lts,
+          categories: [{ ...area, quality: null, completeness: null }],
+        },
+      ],
+    });
+    writeQaEvidence({
+      dir: evidenceDir,
+      taxonomyPath,
+      entries: [
+        { id: "blocked", status: "blocked" },
+        { id: "failed", status: "fail" },
+      ],
+      scorecard: allProfileScorecardFixture(2, taxonomyPath),
+    });
+    const result = renderEvidence(
+      dir,
+      evidenceDir,
+      "--scores",
+      scoresPath,
+      "--taxonomy",
+      taxonomyPath,
+      "--allow-failures",
+      "--strict-inputs",
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const md = readRenderedDoc(path.join(dir, "maturity/scorecard.md"));
+    expect(md).toContain("Human review: 0 categories recorded");
+    expect(md).toContain("Agent review: 1 category (latest 2026-09-01)");
+    expect(md).toContain("QA snapshot used for scoring: 2026-12-31");
+    expect(md).toContain("Current coverage uses the 2026-06-23T00:00:00.000Z check set");
+    expect(md).toContain("| Previous, full | 2 | 50% | 60% |");
+    expect(md).toContain("| Previous, like for like | 1 | 60% | 70% |");
+    expect(md).toContain("| Current, like for like | 1 | 70% | 80% |");
+    expect(md).toContain("| Fixture tools | 1 | 0 | 0 | 1 | 1 | Failed checks; Blocked |");
+    expect(md).toContain("| Preview | 1 | 0 | 0 | 1 | 1 | Not evaluated |");
+    expect(md).toContain("## Outside the ranking");
   });
 
   it("renders mismatched decision history without changing strict validation or current judgments", () => {
