@@ -930,7 +930,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   const invoked = unwrapped.argv[0] ?? "";
   let executable = normalizeExecutableToken(invoked);
   if (
-    params.shellCommand === null &&
+    (params.shellCommand === null || params.execution?.rawExecutable === invoked) &&
     unwrapped.argv.length > 1 &&
     !POSIX_SHELL_WRAPPERS.has(executable)
   ) {

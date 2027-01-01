@@ -434,7 +434,8 @@ export async function prepareLoginOperation(params: {
             argv,
             env,
             cwd: params.cwd,
-            shellCommand: extractShellCommandFromArgv(argv),
+            shellCommand: inline,
+            execution: selected?.envCommand ?? selected?.execution,
           });
           if (!file.ok) {
             return file;

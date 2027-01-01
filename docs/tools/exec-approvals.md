@@ -182,22 +182,23 @@ Disabling permanent approvals doesn't revoke grants.
 ### `askFallback`
 
 <ParamField path="askFallback" type='"deny" | "allowlist" | "full"'>
-  What to do when a prompt is needed but nobody can answer or it times out. Defaults to `deny`.
-  `allowlist` allows only allowlist matches. `full` allows the command, unless the allowlist or strict
-  inline eval still requires approval.
+  Unanswered or timed-out prompts default to `deny`. `allowlist` requires a match.
+  `full` permits execution unless the allowlist or strict inline eval requires approval.
 </ParamField>
 
 ### `tools.exec.strictInlineEval`
 
 <ParamField path="strictInlineEval" type="boolean" default="false">
-  `true` requires approval for code passed on the command line, even under `full`/`off` or for an
-  allowlisted interpreter.
+  Require approval for inline code, even with `full`/`off` or allowlisted interpreters.
 </ParamField>
 
-This covers `python -c`, `node -e`/`--eval`/`-p`, `ruby -e`, `perl -e`/`-E`, `php -r`, `lua -e`, `osascript -e`, and
-inline forms of `awk`, `sed`, `make`, `find -exec`, and `xargs`. With `mode: "auto"`, the reviewer can decide.
+This covers `python -c`, `node -e`/`--eval`/`-p`, `ruby -e`, `perl -e`/`-E`, `php -r`, `lua -e`, `julia -qe`/`-qE`, `osascript -e`, and
+inline forms of `awk`, `sed`, `make`, `find -exec`, and `xargs`. In `auto` mode, reviewers can decide.
 `allow-always` never saves these commands. Full-permission sessions skip this check; see
 [Inline eval](/tools/exec#inline-eval-strictinlineeval).
+
+Update paired devices first to avoid interrupting unattended logins. Enable
+`strictInlineEval` on each device until you update the Gateway too.
 
 ### `tools.exec.commandHighlighting`
 

@@ -17,6 +17,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,
   hardenApprovedExecutionPaths,
+  revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
 import {
   canMutateNativeBinaryFixturePath,
@@ -746,6 +747,12 @@ describe("hardenApprovedExecutionPaths", () => {
       requireSuccess(direct);
       expect(direct.plan.argv).toEqual(command);
       expect(direct.plan.loginOperation).toBeDefined();
+      expect(await revalidateApprovedExecutionPaths(direct.plan)).toBeUndefined();
+      const hidden = await buildSystemRunApprovalPlan({
+        command: [...prefix, shell, "-lc", "! /bin/sh ./run.sh"],
+        cwd: tmp,
+      });
+      expect(hidden.ok).toBe(false);
       const plain = await buildSystemRunApprovalPlan({
         command: [...prefix, shell, "-c", "true"],
         cwd: tmp,
