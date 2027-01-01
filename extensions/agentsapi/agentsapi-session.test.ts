@@ -565,6 +565,72 @@ describe("Agents API native session receipts", () => {
     },
   );
 
+  it.each(["tagged progress", "action request"])(
+    "observes %s while a submission receipt is pending without publishing it",
+    async (mode) => {
+      const previous = createTurn({ id: "previous" });
+      const current = createTurn({ status: "in_progress", completed_at: null });
+      savedTurns = mode === "tagged progress" ? [previous, current] : [previous];
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      const checking = deferred<AbortSignal>();
+      post = (type) => {
+        if (type === "agent.session.input.message") {
+          posted.resolve();
+          return receipt.promise;
+        }
+        return Response.json({});
+      };
+      const onFirstEvent = vi.fn();
+      const onEvent = vi.fn();
+      const { session, result } = startSession(createSession({ onFirstEvent }, onEvent));
+      try {
+        await posted.promise;
+        savedTurns = [previous, current];
+        let lookup: AbortSignal | undefined;
+        if (mode === "tagged progress") {
+          read = (url, signal) => {
+            if (new URL(url).pathname.endsWith("/items") && signal) {
+              checking.resolve(signal);
+              return new Promise<never>((_, reject) => {
+                signal.addEventListener("abort", () => reject(new Error("Lookup cancelled")), {
+                  once: true,
+                });
+              });
+            }
+            return savedStateResponse(url);
+          };
+          void stream.send({ type: "agent.session.in_progress" });
+          lookup = await checking.promise;
+          void stream.send({
+            type: "agent.session.turn.item.added",
+            item: createInput("current-input", current.id),
+          });
+        } else {
+          void stream.send({ type: "agent.session.requires_action" });
+        }
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(onEvent).not.toHaveBeenCalled();
+        if (lookup) {
+          expect(lookup.aborted).toBe(true);
+        }
+        read = savedStateResponse;
+        completeSavedState();
+        savedTurns.unshift(previous);
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: current.id } });
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        read = savedStateResponse;
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
   it("preserves a pending message acknowledgement before cancellation and waits for native idle", async () => {
     const messageRequested = deferred<void>();
     const messageAcknowledgement = deferred<Response>();

@@ -389,49 +389,74 @@ export function createAgentsApiSession(options: {
           () => ({ kind: "acknowledged" as const }),
           (error: unknown) => ({ kind: "failed" as const, error }),
         );
-        while (true) {
-          signal.throwIfAborted();
-          let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof acknowledged>;
-          try {
-            chunk = await Promise.race([acknowledged, nextEvent]);
-          } catch (error) {
-            chunk = disconnectedEvent(error);
-          }
-          if ("kind" in chunk) {
-            if (chunk.kind === "failed") {
-              throw chunk.error;
+        let probe: { controller: AbortController; result: Promise<boolean> } | undefined;
+        try {
+          while (true) {
+            signal.throwIfAborted();
+            let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof acknowledged> | boolean;
+            try {
+              chunk = await Promise.race(
+                probe ? [acknowledged, probe.result, nextEvent] : [acknowledged, nextEvent],
+              );
+            } catch (error) {
+              chunk = disconnectedEvent(error);
             }
-            return;
-          }
-          if (chunk.done) {
-            await reconnectEvents();
-            continue;
-          }
-          const event = chunk.value;
-          const pending = submitted && onFirstEvent && event.type !== "agent.session.idle";
-          const admission =
-            pending && (event.turn || event.turn_id || event.item || event.item_id)
-              ? admitEvent(event, true)
-              : undefined;
-          bufferedEvents.push({ event, admission });
-          if (admission || (pending && event.type === "agent.session.in_progress")) {
-            const probe = new AbortController();
-            const progress =
-              admission ?? hasNewSessionInput(AbortSignal.any([signal, probe.signal]));
-            const beforeReceipt = await Promise.race([
-              admittedSubmission.then(
-                () => false,
-                () => false,
-              ),
-              progress.then(Boolean, () => false),
-            ]);
-            probe.abort();
-            if (beforeReceipt) {
-              markFirstEvent();
+            if (typeof chunk === "boolean") {
+              probe = undefined;
+              if (chunk) {
+                markFirstEvent();
+              }
+              continue;
             }
+            if ("kind" in chunk) {
+              if (chunk.kind === "failed") {
+                throw chunk.error;
+              }
+              return;
+            }
+            if (chunk.done) {
+              await reconnectEvents();
+              continue;
+            }
+            const event = chunk.value;
+            const pending = submitted && onFirstEvent && event.type !== "agent.session.idle";
+            const admission =
+              pending && (event.turn || event.turn_id || event.item || event.item_id)
+                ? admitEvent(event, true)
+                : undefined;
+            bufferedEvents.push({ event, admission });
+            if (admission) {
+              const beforeReceipt = await Promise.race([
+                admittedSubmission.then(
+                  () => false,
+                  () => false,
+                ),
+                admission.then(Boolean, () => false),
+              ]);
+              if (beforeReceipt) {
+                probe?.controller.abort();
+                probe = undefined;
+                markFirstEvent();
+              }
+            } else if (
+              pending &&
+              !probe &&
+              (event.type === "agent.session.in_progress" ||
+                event.type === "agent.session.requires_action")
+            ) {
+              const controller = new AbortController();
+              probe = {
+                controller,
+                result: hasNewSessionInput(AbortSignal.any([signal, controller.signal])).catch(
+                  () => false,
+                ),
+              };
+            }
+            nextEvent = events.next();
+            void nextEvent.catch(() => {});
           }
-          nextEvent = events.next();
-          void nextEvent.catch(() => {});
+        } finally {
+          probe?.controller.abort();
         }
       };
       const settleFromSavedState = async (recover = false): Promise<void> => {
