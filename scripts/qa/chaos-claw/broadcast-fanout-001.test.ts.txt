@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { it } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { jsonResult } from "../../agents/tools/common.js";
+import { createMessageTool } from "../../agents/tools/message-tool-execution.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+
+const TITLE="retains the accepted recipient receipt and leaves untouched broadcast targets unattempted after caller abort";
+const channel="folio-callback", targets=["amber","birch","coral"] as const;
+const interrupted="The amber card is ready.", control="The control card is ready.";
+type Data=Record<string,unknown>;
+type Entry={to:string;body:string;messageId:string;at:number};
+type Call={to:string;body:string;at:number};
+const obj=(x:unknown):Data=>{assert.ok(x && typeof x==="object" && !Array.isArray(x));return x as Data};
+const str=(x:unknown):string=>{assert.ok(typeof x==="string" && x.length>0);return x};
+const tag=(x:unknown)=>createHash("sha256").update(str(x),"utf8").digest("hex");
+const counts=<T extends {to:string}>(rows:T[])=>targets.map(to=>rows.filter(x=>x.to===to).length);
+const view=(rows:Entry[])=>rows.map(x=>({target:x.to,body:tag(x.body),receipt:tag(x.messageId),at:x.at}));
+it(TITLE,{timeout:65000,retry:0},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  let stage="setup",aborted=false,callCount=0,acceptCount=0,broken=false;
+  const bound=<T,>(p:PromiseLike<T>)=>withinTest(p,AbortSignal.any([signal,AbortSignal.timeout(14000)]));
+  try{
+    const evidence=await withOpenClawTestState({label:"folio-broadcast"},async state=>{
+      let clock=0,active=0,closed=false;
+      const tick=()=>++clock;
+      const calls:Call[]=[],receivers=new Map<string,(body:string)=>Promise<Entry>>();
+      const inbox=(to:string)=>join(state.root,"inbox-"+to+".jsonl");
+      for(const to of targets){
+        await writeFile(inbox(to),"",{flag:"wx"});
+        // The receiver, not the dispatcher or the expected result, owns both address and ID.
+        receivers.set(to,async(body)=>{
+          const row={to,body,messageId:randomUUID(),at:tick()};
+          await appendFile(inbox(to),JSON.stringify(row)+"\n","utf8");
+          acceptCount++;return {...row};
+        });
+      }
+      const readInboxes=async()=>{
+        const all:Entry[]=[];
+        for(const to of targets){
+          const raw=await readFile(inbox(to),"utf8");assert.ok(raw.length<8192);
+          const lines=raw.split("\n");assert.equal(lines.pop(),"");
+          for(const line of lines){
+            const rec=obj(JSON.parse(line));assert.equal(rec.to,to);assert.equal(typeof rec.body,"string");
+            assert.match(str(rec.messageId),/^[0-9a-f-]{36}$/);assert.ok(Number.isSafeInteger(rec.at));
+            all.push({to,body:str(rec.body),messageId:str(rec.messageId),at:Number(rec.at)});
+          }
+        }
+        return all.sort((a,b)=>a.at-b.at);
+      };
+      const accepted=createDeferred(),giveAck=createDeferred();
+      const caller=new AbortController(),cleanCaller=new AbortController();
+      let abortedAt=0,ackAt=0,deliveredAck="";
+      caller.signal.addEventListener("abort",()=>{abortedAt=tick();aborted=true},{once:true});
+      const plugin:ChannelPlugin={
+        ...createChannelTestPluginBase({id:channel}),
+        messaging:{targetResolver:{looksLikeId:s=>targets.some(id=>id===s)}},
+        outbound:{deliveryMode:"direct",sendText:async()=>{broken=true;throw Error("Unexpected fallback");}},
+        actions:{
+          describeMessageTool:()=>({actions:["send"]}),supportsAction:({action})=>action==="send",
+          handleAction:async(ctx)=>{
+            active++;callCount++;
+            try{
+              const to=str(ctx.params.to),body=str(ctx.params.message);calls.push({to,body,at:tick()});
+              assert.ok(!closed && calls.length<=6 && ctx.action==="send" && ctx.channel===channel && ctx.dryRun!==true);
+              assert.ok(body===interrupted || body===control);
+              const receive=receivers.get(to);assert.ok(receive);
+              ctx.assertDirectAdapterHandoff?.();await ctx.onPlatformSendDispatch?.();
+              const actual=await receive(body);
+              if(body===interrupted && to===targets[0]){
+                // Only the ACK handback is parked. The receiver has already recorded acceptance.
+                accepted.resolve();await bound(giveAck.promise);
+                assert.ok(ctx.abortSignal?.aborted && caller.signal.aborted);
+                ackAt=tick();deliveredAck=actual.messageId;
+              }
+              const physical={channel,chatId:actual.to,messageId:actual.messageId};
+              const receipt=createMessageReceiptFromOutboundResults({results:[physical],kind:"text"});
+              return jsonResult({ok:true,...physical,receipt});
+            }catch(e){broken=true;throw e}finally{active--}
+          }
+        }
+      };
+      const cfg:OpenClawConfig={};
+      setRuntimeConfigSnapshot(cfg);setActivePluginRegistry(createTestRegistry([{pluginId:channel,plugin,source:"test"}]));
+      let running:Promise<unknown>|undefined;
+      try{
+        const tool=createMessageTool({config:cfg});
+        async function invoke(body:string,c:AbortController){
+          return await tool.execute(randomUUID(),{action:"broadcast",channel,targets:[...targets],message:body},c.signal);
+        }
+        function inspect(ret:Awaited<ReturnType<typeof invoke>>,entries:Entry[],n:number){
+          const details=obj(ret.details);assert.ok(Array.isArray(details.results));assert.equal(details.results.length,3);
+          assert.equal(ret.content.length,1);const block=ret.content[0];assert.ok(block?.type==="text");
+          const shown=obj(JSON.parse(block.text));assert.deepEqual(shown.results,JSON.parse(JSON.stringify(details.results)));
+          const aggregate=obj(details.messageDelivery);assert.equal(aggregate.status,"settled");assert.equal(aggregate.partialDelivery,n<3);
+          assert.equal(aggregate.primaryPlatformMessageId,entries[0]!.messageId);
+          const rows=details.results.map((r0,i)=>{
+            const r=obj(r0);assert.equal(r.channel,channel);assert.equal(r.to,targets[i]);assert.equal(r.ok,i<n);
+            if(i>=n){
+              assert.equal(r.attempted,false);assert.equal(r.error,"Broadcast canceled before this target was attempted.");
+              for(const key of ["payload","result","sentBeforeError","messageId","receipt"])assert.equal(r[key],undefined);
+              return {target:r.to,ok:false,attempted:r.attempted,receipt:null};
+            }
+            assert.equal(r.attempted,undefined);assert.equal(r.sentBeforeError,undefined);assert.equal(r.error,undefined);
+            // Native 'send' publishes the provider payload, not a core sendResult.
+            assert.equal(r.result,undefined);const p=obj(r.payload),phys=entries[i]!;assert.equal(p.ok,true);
+            assert.equal(p.channel,channel);assert.equal(p.chatId,phys.to);assert.equal(p.messageId,phys.messageId);
+            assert.equal(phys.to,r.to);const receipt=obj(p.receipt);
+            assert.equal(receipt.primaryPlatformMessageId,phys.messageId);assert.deepEqual(receipt.platformMessageIds,[phys.messageId]);
+            assert.ok(Array.isArray(receipt.parts) && receipt.parts.length===1);const part=obj(receipt.parts[0]),raw=obj(part.raw);
+            assert.equal(part.kind,"text");assert.equal(part.platformMessageId,phys.messageId);
+            assert.deepEqual(raw,{channel,chatId:phys.to,messageId:phys.messageId});
+            assert.deepEqual(receipt.sourceResults,[{channel,messageId:phys.messageId}]);
+            return {target:r.to,ok:true,to:p.chatId,payloadId:tag(p.messageId),receipt:tag(receipt.primaryPlatformMessageId),part:tag(part.platformMessageId)};
+          });
+          return {rows,status:aggregate.status,partial:aggregate.partialDelivery,primary:tag(aggregate.primaryPlatformMessageId)};
+        }
+        assert.deepEqual(await readInboxes(),[]);
+        stage="first-accept";const pending=invoke(interrupted,caller);running=pending;
+        await bound(Promise.race([accepted.promise,pending.then(()=>{throw Error("Early tool return")})]));
+        const pre=await readInboxes();assert.equal(pre.length,1);assert.equal(pre[0]!.to,targets[0]);assert.equal(pre[0]!.body,interrupted);
+        assert.deepEqual(calls.map(x=>[x.to,x.body]),[[targets[0],interrupted]]);assert.equal(active,1);assert.ok(!caller.signal.aborted && !broken);
+        stage="cancel";const readAt=tick();caller.abort();assert.equal(aborted,true);giveAck.resolve();
+        const res=await bound(pending);const returnAt=tick();running=undefined;
+        assert.equal(active,0);assert.equal(deliveredAck,pre[0]!.messageId);assert.deepEqual(await readInboxes(),pre);
+        assert.deepEqual(counts(calls),[1,0,0]);assert.ok(!broken);
+        const partial=inspect(res,pre,1);const partialCounts=counts(calls);
+        stage="control";const controlAt=tick();const clean=invoke(control,cleanCaller);running=clean;
+        const ok=await bound(clean);const controlReturn=tick();running=undefined;assert.ok(!cleanCaller.signal.aborted && !broken);
+        assert.equal(active,0);const disk=await readInboxes();
+        assert.deepEqual(disk.map(x=>[x.to,x.body]),[[targets[0],interrupted],...targets.map(to=>[to,control])]);
+        assert.deepEqual(disk[0],pre[0]);assert.equal(new Set(disk.map(x=>x.messageId)).size,4);
+        assert.deepEqual(calls.map(x=>[x.to,x.body]),disk.map(x=>[x.to,x.body]));assert.equal(callCount,4);assert.equal(acceptCount,4);
+        const complete=inspect(ok,disk.slice(1),3);
+        stage="drain";const checkedAt=tick();
+        // Both public calls and every adapter callback have joined; poll no timers and retry no send.
+        resetPluginRuntimeStateForTest();closed=true;
+        const last=await readInboxes();assert.deepEqual(last,disk);assert.equal(active,0);assert.equal(callCount,4);assert.ok(!broken);
+        return {partial,complete,beforeAbort:view(pre),final:view(last),calls:calls.map(c=>({target:c.to,body:tag(c.body),at:c.at})),
+          skippedCalls:partialCounts,ack:tag(deliveredAck),order:{readAt,abortedAt,ackAt,returnAt,controlAt,controlReturn,checkedAt},drained:active===0};
+      }finally{
+        giveAck.resolve();try{
+          if(running){if(!caller.signal.aborted)caller.abort();if(!cleanCaller.signal.aborted)cleanCaller.abort();
+            await withinTest(Promise.allSettled([running]),AbortSignal.timeout(12000));}
+        }finally{closed=true;resetPluginRuntimeStateForTest();clearRuntimeConfigSnapshot()}
+      }
+    });
+    const data=JSON.stringify({...bind,...evidence});assert.ok(Buffer.byteLength(data)<=6000);
+    await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,aborted,broken,calls:Math.min(callCount,8),accepts:Math.min(acceptCount,8)}),{flag:"wx"});
+  }
+});
