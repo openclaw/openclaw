@@ -309,9 +309,13 @@ export function memoizedSidebarSections(
     : [];
   const catalogRows = host.catalogSessionRows();
   const grouping = host.effectiveSessionsGrouping();
+  const catalogStatus = host.sessionData.sessionCatalogRefreshStatus;
   const reserveOtherHeader =
     grouping !== "none" &&
-    canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read");
+    (catalogs.length > 0 ||
+      (!catalogStatus.hasLoaded &&
+        !catalogStatus.error &&
+        canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read")));
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =

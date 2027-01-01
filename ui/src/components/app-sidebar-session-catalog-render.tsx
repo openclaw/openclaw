@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, Show } from "solid-js";
 import type {
-  SessionCatalog,
   SessionCatalogHost,
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
@@ -26,6 +25,7 @@ import {
   type CatalogSessionMenuRequest,
   type CatalogRowControls,
   catalogSessionActivity,
+  isCatalogSessionRunning,
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import type { SessionCatalogGroupsParams } from "./app-sidebar-session-render-types.ts";
@@ -46,10 +46,17 @@ export {
 } from "./app-sidebar-session-catalog-row.ts";
 
 export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
-  return renderCatalogGroup(
-    () => params.catalog,
-    () => params.snapshot.projectedRows,
-    params,
+  const catalog = () => params.catalog;
+  const liveRows = () => params.snapshot.projectedRows;
+  return (
+    <Show
+      when={params.host.sessionsRunningOnly}
+      fallback={renderCatalogGroup(catalog, liveRows, params)}
+    >
+      <div class="sidebar-recent-sessions__list" role="list" aria-label={catalog().label}>
+        {renderCatalogHosts(params, true)}
+      </div>
+    </Show>
   );
 }
 export type SessionCatalogGroupsRenderer = typeof renderSessionCatalogGroups;
@@ -69,12 +76,22 @@ function catalogSection(params: SessionCatalogGroupsParams, hostId: string, grou
 function windowExpanded(params: SessionCatalogGroupsParams, id: string) {
   return (params.host.sessionData.visibleSessionLimits.get(id) ?? 0) > CATALOG_SESSION_GROUP_LIMIT;
 }
+function renderCatalogHosts(params: SessionCatalogGroupsParams, flat = false) {
+  const Host = (props: { source: SessionCatalogHost }) =>
+    renderCatalogHostGroup(params, () => props.source, flat);
+  return (
+    <For each={params.catalog.visibleHosts} keyed={(host) => host.hostId}>
+      {(host) => <Host source={host()} />}
+    </For>
+  );
+}
 function renderCatalogHostGroup(
-  readCatalog: () => SessionCatalog,
-  readHost: () => SessionCatalogHost,
-  readLiveRowsByKey: () => ReadonlyMap<string, SidebarRecentSession>,
   params: SessionCatalogGroupsParams,
+  readHost: () => SessionCatalogHost,
+  flat: boolean,
 ) {
+  const readCatalog = () => params.catalog;
+  const readLiveRowsByKey = () => params.snapshot.projectedRows;
   const identity = createMemo(() => ({ catalogId: readCatalog().id, hostId: readHost().hostId }));
   const errorHelp = createMemo(() => {
     const readHostValue = readHost();
@@ -142,20 +159,18 @@ function renderCatalogHostGroup(
       params.host.sidebarMenus.catalogMenuView.isOpenFor(catalogKey()),
     );
     const adoptedRow = createMemo(() => params.snapshot.projectedRows.get(key()));
-    const rowRef = createCatalogSessionRowRef(params.host, () => ({
-      key: key(),
-      identityKey: identityKey(),
-      catalogKey: catalogKey(),
-      nativeSessionKey: adoptedRow()?.key,
-    }));
+    const rowRef = createCatalogSessionRowRef(
+      () => params.host,
+      () => ({
+        key: key(),
+        identityKey: identityKey(),
+        catalogKey: catalogKey(),
+        nativeSessionKey: adoptedRow()?.key,
+      }),
+    );
     const color = createMemo(() => normalizeSessionColorValue(readSession().color ?? ""));
     const active = createMemo(() => key() === params.snapshot.routeSessionKey);
-    const running = () => {
-      const row = adoptedRow();
-      return row
-        ? row.isRunVisuallyActive === true
-        : readSession().status === "active" || readSession().status === "running";
-    };
+    const running = () => isCatalogSessionRunning(readSession(), adoptedRow());
     const canOpenTerminal = () =>
       readSession().canOpenTerminal === true && params.snapshot.terminalAvailable;
     const openMenu = (x: number, y: number, trigger?: HTMLElement) =>
@@ -275,10 +290,10 @@ function renderCatalogHostGroup(
 
   function CatalogRows(rowProps: {
     sessions: readonly SessionCatalogSession[];
-    sectionId: string;
+    sectionId?: string;
     projectChild?: boolean;
   }) {
-    const expanded = () => windowExpanded(params, rowProps.sectionId);
+    const expanded = () => !rowProps.sectionId || windowExpanded(params, rowProps.sectionId);
     return (
       <For
         each={
@@ -296,6 +311,9 @@ function renderCatalogHostGroup(
         {(session) => renderCatalogSessionRow(session, rowProps.projectChild === true)}
       </For>
     );
+  }
+  if (flat) {
+    return <CatalogRows sessions={readHost().sessions} />;
   }
   function CatalogPagination(pageProps: {
     sessions: readonly SessionCatalogSession[];
@@ -607,11 +625,7 @@ function renderCatalogGroup(
       />
       {collapsed() ? undefined : (
         <>
-          <div class="sidebar-recent-sessions__list">
-            <For each={readCatalog().visibleHosts} keyed={(host) => host.hostId}>
-              {(host) => renderCatalogHostGroup(readCatalog, host, readLiveRowsByKey, params)}
-            </For>
-          </div>
+          <div class="sidebar-recent-sessions__list">{renderCatalogHosts(params)}</div>
           {hasMore() || retryFresh() ? (
             <button
               type="button"

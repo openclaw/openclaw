@@ -430,6 +430,49 @@ describe("sidebar session feedback", () => {
     await expectHint(sidebar);
   });
 
+  it("keeps the scoped running CLI chat and its navigation when the catalog is collapsed", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const page = matchingCatalog();
+    const entries = page.catalogs[0]!.hosts[0]!.sessions;
+    const chat = entries[0]!;
+    entries.push(
+      { ...chat, threadId: "idle", name: "Idle chat" },
+      {
+        ...chat,
+        threadId: "other",
+        name: "Other owner",
+        status: "running",
+        createdActor: undefined,
+      },
+    );
+    chat.status = "running";
+    reply(async () => page);
+    enableCatalog();
+    const link = () => sidebar.querySelector<HTMLAnchorElement>("[data-catalog-session-key] a");
+    await vi.waitFor(() => expect(link()?.textContent).toContain("Catalog conversation"));
+    const href = link()!.href;
+    sidebar
+      .querySelector<HTMLButtonElement>(
+        '[data-session-section="catalog:codex"] .sidebar-session-group-toggle',
+      )!
+      .click();
+    await settleLitElement(sidebar);
+    expect(link()).toBeNull();
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
+    expect(link()?.href).toBe(href);
+    expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(1);
+    expect(sidebar.textContent).not.toContain("Idle chat");
+    expect(sidebar.textContent).not.toContain("Other owner");
+    reply(async () => matchingCatalog());
+    await sidebar.sessionData.refreshSessionCatalogs();
+    await expectHint(sidebar, true);
+    expect(link()).toBeNull();
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(link()).toBeNull();
+  });
+
   it("settles hidden discovery after a catalog-pending page completes empty", async () => {
     const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
     const pendingPage = catalogPage([]);

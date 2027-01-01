@@ -13,6 +13,15 @@ import type {
 } from "../lib/sessions/catalog-key.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
+export function isCatalogSessionRunning(
+  session: SessionCatalogSession,
+  row?: Pick<SidebarRecentSession, "isRunVisuallyActive">,
+) {
+  return row
+    ? row.isRunVisuallyActive === true
+    : session.status === "active" || session.status === "running";
+}
+
 export function catalogSessionActivity(
   sessions: readonly SessionCatalogSession[],
   liveRowsByKey: ReadonlyMap<string, Pick<SidebarRecentSession, "unread" | "isRunVisuallyActive">>,
@@ -21,9 +30,7 @@ export function catalogSessionActivity(
   let unread = false;
   for (const session of sessions) {
     const row = session.sessionKey ? liveRowsByKey.get(session.sessionKey) : undefined;
-    running ||= row
-      ? row.isRunVisuallyActive === true
-      : session.status === "active" || session.status === "running";
+    running ||= isCatalogSessionRunning(session, row);
     unread ||= row?.unread === true;
   }
   return { running, unread };
@@ -60,6 +67,23 @@ export function catalogErrorMessages(catalog: SessionCatalog): string[] {
 }
 
 export type SidebarSessionCatalog = SessionCatalog & { visibleHosts: SessionCatalogHost[] };
+
+export function runningSidebarCatalogs(
+  catalogs: readonly SidebarSessionCatalog[],
+  projectedRows: ReadonlyMap<string, SidebarRecentSession>,
+) {
+  return catalogs.flatMap((catalog) => {
+    const visibleHosts = catalog.visibleHosts.flatMap((host) => {
+      const sessions = host.sessions.filter(
+        (session) =>
+          (!session.sessionKey || !projectedRows.has(session.sessionKey)) &&
+          isCatalogSessionRunning(session),
+      );
+      return sessions.length ? [{ ...host, sessions }] : [];
+    });
+    return visibleHosts.length ? [{ ...catalog, visibleHosts }] : [];
+  });
+}
 
 type SessionVisibilityRow = Pick<GatewaySessionRow, "key" | "archived" | "snoozedUntil">;
 

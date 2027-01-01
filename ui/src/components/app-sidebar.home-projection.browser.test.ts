@@ -26,6 +26,33 @@ import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 setupSidebarTest();
 
+it("keeps the Home ring for a running persistent child without listing Home as a worker", async () => {
+  const key = "agent:main:main";
+  const child = "agent:main:notes";
+  const { sidebar } = await mountRoster(undefined, [
+    { key, kind: "direct", agentId: "main", childSessions: [child] },
+    {
+      key: child,
+      kind: "direct",
+      agentId: "main",
+      parentSessionKey: key,
+      spawnedBy: key,
+      status: "running",
+      hasActiveRun: true,
+    },
+  ]);
+  patchSettings({ sidebarAgentsMode: "roster" });
+  await settleRoster(sidebar);
+  expect(sidebar.querySelector(".sidebar-footer-bar__home .session-glyph__ring")).not.toBeNull();
+  sidebar.toggleRunningSessions();
+  await settleRoster(sidebar);
+  expect(sidebar.querySelector(`[data-session-key="${child}"]`)).not.toBeNull();
+  expect(sidebar.querySelector(`[data-session-key="${key}"]`)).toBeNull();
+  sidebar.toggleRunningSessions();
+  await settleRoster(sidebar);
+  expect(sidebar.querySelector(".sidebar-footer-bar__home .session-glyph__ring")).not.toBeNull();
+});
+
 it("only shows a child disclosure on pins that can expand a sidebar branch", async () => {
   const main = "agent:main:main";
   const homeChild = "agent:main:home-child";

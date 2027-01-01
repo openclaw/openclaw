@@ -55,7 +55,7 @@ const CATALOG_CONTROLS = [
 ] as const;
 
 export function createCatalogSessionRowRef(
-  host: Pick<SessionListHost, "sessionProjection" | "sidebarMenus">,
+  readHost: () => Pick<SessionListHost, "sessionProjection" | "sidebarMenus">,
   readRow: () => {
     key: string;
     identityKey: string;
@@ -65,6 +65,7 @@ export function createCatalogSessionRowRef(
 ): NonNullable<CatalogBackingSessionDisplay["rowRef"]> {
   let restoreReleasedMenuFocus = false;
   return (element, controls, previousFocus) => {
+    const host = readHost();
     const row = readRow();
     const mountedSessionKey = row.nativeSessionKey;
     const stop = host.sessionProjection.mountCatalogRow(row.key);

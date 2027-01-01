@@ -1070,8 +1070,47 @@ describe("sidebar projection memo", () => {
       await settleLitElement(sidebar);
       expect(sidebar.querySelector('[data-session-section^="catalog:"]')).not.toBeNull();
       expectActions();
+      sidebar
+        .querySelector<HTMLButtonElement>(
+          '[data-session-section="ungrouped"] .sidebar-session-group-toggle',
+        )!
+        .click();
+      await settleLitElement(sidebar);
+      const notes = () => sidebar.querySelector(`[data-session-key="${key("notes")}"]`);
+      expect(notes()).toBeNull();
+      sidebar.sessionData.sessionCatalogRefreshStatus = {
+        ...sidebar.sessionData.sessionCatalogRefreshStatus,
+        hasLoaded: true,
+      };
+      sidebar.sessionData.sessionCatalogs = [];
+      sidebar.invalidate();
+      await settleLitElement(sidebar);
+      expect(notes()).not.toBeNull();
+      expect(
+        sidebar.querySelector('[data-session-section="ungrouped"] .sidebar-session-group-toggle'),
+      ).toBeNull();
     },
   );
+
+  it("uses the live native run once for a CLI chat with a backing session", async () => {
+    const chat = session("imported", { hasActiveRun: true, status: "running" });
+    const { sidebar, publish } = await mount([chat]);
+    const { catalogs } = catalogPage([
+      { threadId: "cli", name: "Imported CLI chat", sessionKey: chat.key },
+    ]);
+    catalogs[0]!.hosts[0]!.sessions[0]!.status = "active";
+    sidebar.sessionData.sessionCatalogs = catalogs;
+    sidebar.invalidate();
+    const selector = `[data-session-key="${chat.key}"]`;
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector(selector)?.hasAttribute("data-catalog-session-key")).toBe(true),
+    );
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelectorAll(selector)).toHaveLength(1);
+    publish([{ ...chat, status: "done", hasActiveRun: false }]);
+    await vi.waitFor(() => expect(sidebar.querySelector(selector)).toBeNull());
+  });
 
   it("refreshes collapsed Other when a background wait starts and ends", async () => {
     const chat = session("background", { hasActiveRun: false });

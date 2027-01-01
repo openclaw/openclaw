@@ -12,6 +12,7 @@ import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
+import { runningSidebarCatalogs } from "./app-sidebar-session-catalogs.ts";
 import {
   renderSessionFilterEmpty,
   renderSessionListError,
@@ -199,11 +200,21 @@ export function renderSessionList(params: {
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
   const host = createMemo(() => params.host);
+  const runningCatalogs = createMemo(() =>
+    host().sessionsRunningOnly
+      ? runningSidebarCatalogs(params.catalogs.catalogs, params.catalogs.projectedRows)
+      : [],
+  );
   let list: HTMLDivElement;
   return renderSessionListFrame(
     host,
     <div ref={(element) => (list = element)} class="sidebar-recent-sessions" tabindex={-1}>
       {renderSessionListBody(params)}
+      <For each={runningCatalogs()} keyed={(catalog) => catalog.id}>
+        {(catalog) => (
+          <params.catalogRenderer host={host()} snapshot={params.catalogs} catalog={catalog()} />
+        )}
+      </For>
       <RosterLoadMore
         host={host()}
         hasMore={params.nativeSessionsHaveMore}
@@ -215,6 +226,7 @@ export function renderSessionList(params: {
         parents={params.runningChildParents}
         empty={
           (params.empty || host().sessionsRunningOnly) &&
+          runningCatalogs().length === 0 &&
           params.sections.every((section) => section.totalRowCount === 0)
         }
         settled={
