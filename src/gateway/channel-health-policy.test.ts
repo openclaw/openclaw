@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import {
   evaluateChannelHealth,
   isChannelAccountStopped,
   resolveChannelHealthState,
@@ -163,6 +167,45 @@ it.each([
       { now: 500_000, channelId: "telegram" },
     ),
   ).toEqual({ healthy: false, reason: "disconnected" });
+});
+
+it.each([
+  [undefined, 120_000],
+  [0, 120_000],
+  [-1, 120_000],
+  [5_000, 5_000],
+  [240_000, 240_000],
+] as const)("uses reconnect grace %s for disconnection and poll admission", (configured, grace) => {
+  const at = 600_000;
+  const snapshot = { ...reconnect({ at }, at - 1_000), lastConnectedAt: at - 100, mode: "polling" };
+  setRuntimeConfigSnapshot({
+    timeouts:
+      configured === undefined
+        ? {}
+        : { "gateway.channel-health.channel-reconnect-grace": configured },
+  });
+  try {
+    const check = (now: number, startedAt?: number) =>
+      evaluateHealth(
+        {
+          ...snapshot,
+          ...(startedAt !== undefined
+            ? { activeTransportRequest: { startedAt, deadlineAt: startedAt + 600_000 } }
+            : {}),
+        },
+        { now, channelId: "telegram" },
+      );
+    const end = at + grace;
+    const degraded = { healthy: true, reason: "reconnect-grace" };
+    const disconnected = { healthy: false, reason: "disconnected" };
+    expect(check(end - 1)).toEqual(degraded);
+    expect(check(end)).toEqual(disconnected);
+    expect(check(end + 599_998, end - 1)).toEqual(degraded);
+    expect(check(end + 599_999, end - 1)).toEqual(disconnected);
+    expect(check(end + 1, end)).toEqual(disconnected);
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
 });
 
 it("preserves authored terminal detail above the shared blocked projection", () => {

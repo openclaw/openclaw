@@ -1,4 +1,9 @@
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { buildComputedAccountStatusSnapshot } from "openclaw/plugin-sdk/status-helpers";
 import { describe, expect, it, vi } from "vitest";
 import type { TelegramChatDetails, TelegramGetChat } from "./bot/types.js";
 import { collectTelegramStatusIssues } from "./status-issues.js";
@@ -145,10 +150,10 @@ describe("collectTelegramStatusIssues", () => {
     [120_000, 600_000, true],
     [-1, 600_000, true],
     [30_000, 270_000, true],
-    [30_000, 45_000, true],
+    [30_000, 45_000, true, true],
   ] as const)(
     "checks recovery poll status at %i ms with a %i ms allowance",
-    (offset, timeout, warn) => {
+    (offset, timeout, warn, inGraceAtExpiry?: boolean) => {
       const at = 200_000;
       using now = vi.spyOn(Date, "now").mockReturnValue(at + 300_000);
       const startedAt = at + offset;
@@ -164,9 +169,72 @@ describe("collectTelegramStatusIssues", () => {
       } as const;
       expect(collectIssues(polling)).toHaveLength(warn ? 1 : 0);
       now.mockReturnValue(startedAt + timeout);
+      if (inGraceAtExpiry) {
+        expect(collectIssues(polling)).toEqual([]);
+        now.mockReturnValue(at + 120_000);
+        expect(collectIssues(polling)).toHaveLength(1);
+        setRuntimeConfigSnapshot({
+          timeouts: { "gateway.channel-health.channel-reconnect-grace": 60_000 },
+        });
+        now.mockReturnValue(startedAt + timeout);
+        try {
+          expect(collectIssues(polling)).toHaveLength(1);
+        } finally {
+          clearRuntimeConfigSnapshot();
+        }
+        return;
+      }
       expect(collectIssues(polling)).toHaveLength(1);
     },
   );
+
+  it.each([
+    [undefined, 120_000],
+    [0, 120_000],
+    [-1, 120_000],
+    [5_000, 5_000],
+    [240_000, 240_000],
+  ] as const)("uses reconnect grace %s on projected polling status", (configured, grace) => {
+    const at = 600_000;
+    using clock = vi.spyOn(Date, "now");
+    setRuntimeConfigSnapshot({
+      timeouts:
+        configured === undefined
+          ? {}
+          : { "gateway.channel-health.channel-reconnect-grace": configured },
+    });
+    try {
+      const issues = (now: number, startedAt?: number) => {
+        clock.mockReturnValue(now);
+        const account: ChannelAccountSnapshot = {
+          accountId: "main",
+          running: true,
+          connected: false,
+          lifecycle: "recovering",
+          lastStartAt: at - 1_000,
+          lastConnectedAt: at - 100,
+          lastDisconnect: { at },
+          ...(startedAt !== undefined
+            ? { activeTransportRequest: { startedAt, deadlineAt: startedAt + 600_000 } }
+            : {}),
+        };
+        return collectTelegramStatusIssues([
+          buildComputedAccountStatusSnapshot(
+            { accountId: "main", enabled: true, configured: true, runtime: account },
+            { mode: "polling" },
+          ),
+        ]);
+      };
+      const end = at + grace;
+      expect(issues(end - 1)).toEqual([]);
+      expect(issues(end)).toHaveLength(1);
+      expect(issues(end + 599_998, end - 1)).toEqual([]);
+      expect(issues(end + 599_999, end - 1)).toHaveLength(1);
+      expect(issues(end + 1, end)).toHaveLength(1);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
 
   it("warns about a stale poll when its own request expires or belongs to a prior start", () => {
     const startedAt = 1_000;

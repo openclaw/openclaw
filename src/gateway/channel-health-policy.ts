@@ -3,10 +3,7 @@ import {
   resolveNonNegativeIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import type { ChannelAccountSnapshot, ChannelId } from "../channels/plugins/types.public.js";
-import {
-  hasActiveTransportRequest,
-  resolveChannelReconnectWindow,
-} from "../channels/status/transport-request.js";
+import { resolveChannelTransportAllowance } from "../channels/status/transport-request.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
@@ -158,23 +155,11 @@ export function evaluateChannelHealth(
       return { healthy: true, reason: "startup-connect-grace" as const };
     }
   }
-  if (hasActiveTransportRequest(snapshot, policy)) {
-    if (snapshot.connected) {
-      return { healthy: true, reason: "healthy" as const };
-    }
-    return {
-      healthy: true,
-      reason:
-        snapshot.lifecycle === "recovering"
-          ? ("reconnect-grace" as const)
-          : ("startup-connect-grace" as const),
-    };
+  const allowance = resolveChannelTransportAllowance(snapshot, policy);
+  if (allowance) {
+    return { healthy: true, reason: allowance };
   }
   if (snapshot.connected === false) {
-    const reconnect = resolveChannelReconnectWindow(snapshot);
-    if (reconnect && policy.now < reconnect.deadlineAt) {
-      return { healthy: true, reason: "reconnect-grace" as const };
-    }
     return { healthy: false, reason: "disconnected" as const };
   }
   const shouldCheckStaleSocket = snapshot.connected === true && lastTransportActivityAt != null;

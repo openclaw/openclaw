@@ -93,10 +93,12 @@ Details are shown only to local or authenticated callers. `coreReady` is the res
 | `failing: ["state-database"]`                | See [Shared-state integrity failure](#shared-state-integrity-failure).                                                                 |
 | `failing: ["plugin-reload"]`                 | See [Plugin replacement recovery](#plugin-replacement-recovery).                                                                       |
 | `failing: ["whatsapp"]` (or another channel) | An enabled account is disconnected, blocked, or cannot receive messages. Check `openclaw channels status --probe`.                     |
-| `degraded: ["discord"]` (or another channel) | The channel is reconnecting. Status stays `200` for two minutes, then readiness fails.                                                 |
+| `degraded: ["discord"]` (or another channel) | The channel is reconnecting. Readiness stays `200` during reconnect grace unless another check fails.                                  |
 | `agentDeletions` (code `agent-deletion`)     | An agent is being deleted. This does not fail readiness.                                                                               |
 
 Accounts that are disabled or not set up do not fail readiness.
+
+Reconnect grace starts at the first disconnect. Set `timeouts["gateway.channel-health.channel-reconnect-grace"]` in milliseconds (default `120000`). Failed retries do not reset it. A Telegram poll started before grace expires can finish within its own deadline. If the channel is still disconnected when both deadlines have passed, readiness fails. This setting does not change startup grace, the polling deadline, or the stale-transport threshold.
 
 While agents start, `sessions.list`, `sessions.resolve`, `sessions.describe`, and `models.list` can wait up to 20 seconds, then return `UNAVAILABLE` with `retryable: true` and `retryAfterMs: 250`.
 
