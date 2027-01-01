@@ -263,18 +263,23 @@ describe("Gateway request start fairness", () => {
     const waiting = [
       start("sessions.subscribe", "a", { limit: 100 }),
       start("sessions.subscribe", "b", { limit: 100 }),
+      start("sessions.subscribe", "c", { limit: 100 }),
       start("gateway.suspend.resume", "b"),
       start("update.status", "operator"),
       requestStart(4096, { method: "sessions.abort" }, "a").then(() => starts.push("a:stop")),
+      requestStart(4096, withdrawalRequest, "a").then(() => starts.push("a:withdraw")),
+      requestStart(4096, withdrawalRequest, "b").then(() => starts.push("b:withdraw")),
+      requestStart(4097, withdrawalRequest, "c").then(() => starts.push("c:oversized")),
       requestStart(4097, { method: "sessions.abort" }, "a").then(() => starts.push("a:oversized")),
       start("chat.send", "a"),
     ];
     await nextTurn();
-    expect(starts).toEqual(["operator:update.status", "a:stop"]);
+    expect(starts).toEqual(["operator:update.status", "a:stop", "a:withdraw"]);
     held[0]!.resolve();
     await Promise.all(waiting);
     expect(starts.filter((event) => event.startsWith("a:"))).toEqual([
       "a:stop",
+      "a:withdraw",
       "a:sessions.subscribe",
       "a:oversized",
       "a:chat.send",
@@ -282,6 +287,11 @@ describe("Gateway request start fairness", () => {
     expect(starts.filter((event) => event.startsWith("b:"))).toEqual([
       "b:sessions.subscribe",
       "b:gateway.suspend.resume",
+      "b:withdraw",
+    ]);
+    expect(starts.filter((event) => event.startsWith("c:"))).toEqual([
+      "c:sessions.subscribe",
+      "c:oversized",
     ]);
   });
 

@@ -928,6 +928,12 @@ export function scheduleGatewayRequestStart(
       return null;
     }
     const { preparation, interrupt, priority, independentRead } = policy;
+    const nativeChatStop =
+      !browserStart &&
+      frameBytes <= MAX_CONTROL_FRAME_BYTES &&
+      request.method === "chat.abort" &&
+      validateChatAbortParams(request.params) &&
+      hasNonEmptyString(request.params.runId);
     const budget = budgets[kind];
     const connection = budget.connections.get(connId);
     const { promise, resolve: grant, reject } = createDeferredCore();
@@ -953,7 +959,7 @@ export function scheduleGatewayRequestStart(
       preparation,
       independentRead,
       priority,
-      interrupt,
+      interrupt: interrupt || nativeChatStop,
       browserStart,
       settled,
       signal,

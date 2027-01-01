@@ -913,21 +913,13 @@ it.each([
         once: true,
       });
       const parked = dispatch("parked", "sessions.subscribe", { limit: 1 });
-      let stop = dispatch("stop", method, stopParams);
+      const stop = dispatch("stop", method, stopParams);
       expect(await dispatch("marker", "health")).toMatchObject({ ok: true });
       const deadline = performance.now() + 30_001;
       using clock = vi.spyOn(performance, "now").mockReturnValue(deadline);
       void clock;
       await dispatch("wake", "health");
       expect(await parked).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
-      if (kind === "native withdrawal") {
-        expect(await stop).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
-        expect(aborted(fixture.queued)).toBe(false);
-        held.release();
-        await Promise.all(calls);
-        clock.mockRestore();
-        stop = dispatch("retry", method, stopParams);
-      }
       if (store) {
         expect(
           await Promise.race([
