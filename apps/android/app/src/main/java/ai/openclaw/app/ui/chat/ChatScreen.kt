@@ -789,7 +789,13 @@ internal fun ChatScreen(
         dismissDetails()
         onOpenSidebar()
       },
-      onOpenChatInfo = onOpenChatInfo,
+      onOpenChatInfo =
+        onOpenChatInfo?.let { open ->
+          {
+            dismissDetails()
+            open()
+          }
+        },
       jumpMenuAction = jumpMenuAction,
       audience = audience,
       menuItems =
@@ -1555,7 +1561,7 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
 }
 
 @Composable
-private fun rememberChatPicker(
+internal fun rememberChatPicker(
   viewModel: MainViewModel,
   targetAllowed: (ChatComposerOwner) -> Boolean = { true },
 ): ChatModelPickerSessionOwner {

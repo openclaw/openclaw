@@ -71,7 +71,7 @@ internal fun EndPullShortcutSettingsScreen(
   val selected by viewModel.chatEndPullDestination.collectAsState()
   SettingsPage(title = SettingsRoute.EndPullShortcut.title.resolveNativeTextResource(), onBack = onBack) {
     SettingsGroup(nativeString("Open after the last message"), exclusive = true) {
-      (ChatEndPullDestination.entries - ChatEndPullDestination.ChatInfo).forEach { destination ->
+      ChatEndPullDestination.entries.forEach { destination ->
         SettingsRadioRow(
           title = endPullLabel(destination),
           icon =
@@ -105,7 +105,7 @@ internal fun chatEndPullTarget(
   val hasMessages by remember(viewModel) { viewModel.chatMessages.map { it.isNotEmpty() }.distinctUntilChanged() }.collectAsState(initial = false)
   val connected by viewModel.isConnected.collectAsState()
   val homeKey = viewModel.homeSessionKey()
-  val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages && connected, hasInfo = false)
+  val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages && connected, hasInfo = hasMessages)
   val openSessions by rememberUpdatedState(onOpenSessions)
   val openChatInfo by rememberUpdatedState(onOpenChatInfo)
   return remember(viewModel, destination, homeKey) {
