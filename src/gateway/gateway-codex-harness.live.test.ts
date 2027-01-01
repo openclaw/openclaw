@@ -1705,6 +1705,7 @@ async function verifyCodexSubagentProbe(params: {
     const probes = probeReplies.map((expectedReply, index) => ({ expectedReply, index }));
     const spawnResults = await Promise.all(
       probes.map(async (probe) => {
+        const label = `bridge-${randomUUID().slice(0, 8)}`;
         const invoked = await params.client.request<ToolsInvokeResult>(
           "tools.invoke",
           {
@@ -1712,6 +1713,7 @@ async function verifyCodexSubagentProbe(params: {
             sessionKey: params.sessionKey,
             args: {
               task: `Reply exactly ${probe.expectedReply} and nothing else.`,
+              label,
               agentId: "dev",
               thinking: CODEX_HARNESS_THINKING,
               mode: "run",
@@ -1729,7 +1731,7 @@ async function verifyCodexSubagentProbe(params: {
         if (!result) {
           throw new Error(`sessions_spawn returned no result: ${JSON.stringify(invoked)}`);
         }
-        return { expectedReply: probe.expectedReply, index: probe.index, result };
+        return { expectedReply: probe.expectedReply, index: probe.index, label, result };
       }),
     );
     for (const probe of spawnResults) {
@@ -1748,6 +1750,12 @@ async function verifyCodexSubagentProbe(params: {
           `subagent spawn did not return child/run identities: ${JSON.stringify(probe.result)}`,
         );
       }
+      expect(probe.result.label).toBe(probe.label);
+      const resolved = await params.client.request("sessions.resolve", {
+        label: probe.label,
+        spawnedBy: params.sessionKey,
+      });
+      expect(resolved).toMatchObject({ ok: true, key: probe.result.childSessionKey });
     }
     expect(new Set(spawnResults.map((probe) => probe.result.childSessionKey)).size).toBe(
       spawnResults.length,

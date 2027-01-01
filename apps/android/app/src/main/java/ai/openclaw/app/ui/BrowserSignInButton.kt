@@ -3,13 +3,16 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.BrowserSignInActivity
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
+import ai.openclaw.app.R
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
+import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Intent
 import androidx.activity.compose.LocalActivity
@@ -24,6 +27,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -90,16 +95,24 @@ internal fun confirmBrowserExit(
   return { asking = true }
 }
 
+/** Starting, replacing or ending one browser login, with the confirmation each of them needs. */
+internal class BrowserSignIn(
+  val signOutPending: Boolean,
+  val changing: Boolean,
+  val error: String?,
+  val start: () -> Unit,
+  val askToSignOut: () -> Unit,
+  val finishSigningOut: () -> Unit,
+)
+
 @Composable
-internal fun BrowserSignInButton(
+internal fun rememberBrowserSignIn(
   viewModel: MainViewModel,
   endpoint: GatewayEndpoint,
-  enabled: Boolean = true,
-  signedIn: Boolean = false,
   onConnect: (LaunchBrowserSignIn) -> Unit,
-) {
-  val target = rememberProxyDestination(endpoint) ?: return
-  val activity = LocalActivity.current ?: return
+): BrowserSignIn? {
+  val target = rememberProxyDestination(endpoint) ?: return null
+  val activity = LocalActivity.current ?: return null
   val app = activity.application as NodeApp
   val sessions = app.browserSessions
   val pendingSignOuts by sessions.pendingSignOuts.collectAsState()
@@ -138,36 +151,71 @@ internal fun BrowserSignInButton(
       if (action == BrowserConfirmation.SignOut) signOut() else launch()
     }
   }
+  return BrowserSignIn(
+    signOutPending = origin in pendingSignOuts && !changing,
+    changing = changing,
+    error = error,
+    start = {
+      when {
+        sessions.hasSession(target) -> confirmation = BrowserConfirmation.Replace
+        sessions.ownsAccountData(origin) || viewModel.pairedGateways.value.any { it.stableId == endpoint.stableId } -> confirmation = BrowserConfirmation.Enroll
+        else -> launch()
+      }
+    },
+    askToSignOut = { confirmation = BrowserConfirmation.SignOut },
+    finishSigningOut = { signOut(retry = true) },
+  )
+}
+
+@Composable
+internal fun BrowserSignInButton(
+  viewModel: MainViewModel,
+  endpoint: GatewayEndpoint,
+  signedIn: Boolean = false,
+  onConnect: (LaunchBrowserSignIn) -> Unit,
+) {
+  val login = rememberBrowserSignIn(viewModel, endpoint, onConnect) ?: return
   Column {
-    error?.let { Text(it, color = ClawTheme.colors.warning) }
-    if (origin in pendingSignOuts && !changing) {
-      ClawSecondaryButton(
-        text = nativeString("Finish signing out"),
-        enabled = enabled,
-        onClick = { signOut(retry = true) },
-        modifier = Modifier.fillMaxWidth(),
-      )
+    login.error?.let { Text(it, color = ClawTheme.colors.warning) }
+    if (login.signOutPending) {
+      ClawSecondaryButton(text = nativeString("Finish signing out"), onClick = login.finishSigningOut, modifier = Modifier.fillMaxWidth())
       return@Column
     }
-    ClawSecondaryButton(
-      enabled = enabled && !changing,
-      text = nativeString("Sign in with browser"),
-      onClick = {
-        when {
-          sessions.hasSession(target) -> confirmation = BrowserConfirmation.Replace
-          sessions.ownsAccountData(origin) || viewModel.pairedGateways.value.any { it.stableId == endpoint.stableId } -> confirmation = BrowserConfirmation.Enroll
-          else -> launch()
-        }
-      },
-      modifier = Modifier.fillMaxWidth(),
-    )
+    ClawSecondaryButton(text = nativeString("Sign in with browser"), onClick = login.start, enabled = !login.changing, modifier = Modifier.fillMaxWidth())
     if (signedIn) {
-      ClawSecondaryButton(
-        text = nativeString("Sign out of saved browser session"),
-        enabled = !changing,
-        onClick = { confirmation = BrowserConfirmation.SignOut },
-        modifier = Modifier.fillMaxWidth(),
-      )
+      ClawSecondaryButton(text = nativeString("Sign out of saved browser session"), onClick = login.askToSignOut, enabled = !login.changing, modifier = Modifier.fillMaxWidth())
     }
+  }
+}
+
+/** Shows which proxy the browser will sign in to before leaving the app. */
+@Composable
+internal fun BrowserSignInReview(
+  viewModel: MainViewModel,
+  endpoint: GatewayEndpoint,
+  gatewayName: String,
+  onBack: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  onConnect: (LaunchBrowserSignIn) -> Unit,
+) {
+  val login = rememberBrowserSignIn(viewModel, endpoint, onConnect)
+  ConnectPage(
+    title = nativeString("Browser sign-in"),
+    onBack = onBack,
+    modifier = modifier,
+    secondary = { ClawTextButton(text = nativeString("Cancel"), onClick = onBack, modifier = it) },
+    primary = {
+      if (login?.signOutPending == true) {
+        ClawPrimaryButton(text = nativeString("Finish signing out"), onClick = login.finishSigningOut, modifier = it, enabled = enabled)
+      } else {
+        ClawPrimaryButton(text = nativeString("Open browser"), onClick = { login?.start?.invoke() }, modifier = it, enabled = enabled && login != null && !login.changing)
+      }
+    },
+  ) {
+    ConnectLabel(nativeString("Proxy address"))
+    ConnectPanel(ImageVector.vectorResource(R.drawable.ic_symbol_lock), gatewayDisplayAddress(endpoint))
+    ConnectNote(nativeString("Continue in the browser to sign in to this proxy for \$gatewayName.", gatewayName))
+    login?.error?.let { ConnectError(it) }
   }
 }

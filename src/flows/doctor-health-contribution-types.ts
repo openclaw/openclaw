@@ -47,6 +47,7 @@ type DoctorConfigResult = {
   openAICodexAuthProfileIdMap?: ReadonlyMap<string, string>;
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
   providerRenames?: readonly ProviderRename[];
+  previousQQBotDefaultAccountId?: string;
   runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   invalidatePluginMetadataSnapshot?: () => void;
   stateMigrationStepReceipts?: LegacyStateMigrationStepReceipt[];

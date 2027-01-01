@@ -14,4 +14,4 @@ export type ChatSplitLayout = {
   activePaneId: string;
 };
 
-export type SplitPaneSource = { paneId: string; columnId: string };
+export type SplitPaneSource = { paneId: string; columnId: string; replacedSessionKey?: string };
