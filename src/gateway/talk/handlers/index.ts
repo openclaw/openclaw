@@ -40,6 +40,13 @@ import {
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "../../../tts/provider-registry.js";
 import { withSpeakerSelectionFallbackCompat } from "../../../tts/speaker.js";
 import { CODE_HEAVY_SPOKEN_FALLBACK, isCodeHeavySpeechText } from "../../../tts/speech-text.js";
+import {
+  buildTalkTtsConfig,
+  resolveTalkSpeechProviderConfig,
+  resolveTalkVoiceId,
+  withTalkBaseTtsSpeakerSelectionCompat,
+  type TalkSpeakReason,
+} from "../../../tts/talk-config.js";
 import { synthesizeTalkSpeech } from "../../../tts/tts-synthesis.js";
 import type { TtsDirectiveOverrides } from "../../../tts/tts.js";
 import { ADMIN_SCOPE, READ_SCOPE, TALK_SECRETS_SCOPE } from "../../operator-scopes.js";
@@ -52,13 +59,6 @@ import { buildTalkRealtimeConfig } from "../session-config.js";
 import { talkCatalogHandler } from "./catalog.js";
 import { talkClientHandlers } from "./client.js";
 import { talkSessionHandlers } from "./session.js";
-import {
-  buildTalkTtsConfig,
-  resolveTalkSpeechProviderConfig,
-  resolveTalkVoiceId,
-  withTalkBaseTtsSpeakerSelectionCompat,
-  type TalkSpeakReason,
-} from "./speech-config.js";
 import { talkVoiceHandlers } from "./voice.js";
 
 function canReadTalkSecrets(client: { connect?: { scopes?: string[] } } | null): boolean {

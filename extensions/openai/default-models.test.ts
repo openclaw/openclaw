@@ -40,6 +40,18 @@ describe("openai default models", () => {
   it("sets the default model when it is unset", () => {
     const next = applyOpenAIConfig({});
     expect(next.agents?.defaults?.model).toEqual({ primary: OPENAI_DEFAULT_MODEL });
+    expect(next.tts?.providers?.openai?.model).toBe("gpt-realtime-2.1-mini");
+    expect(next.tts?.auto).toBeUndefined();
+    expect(next.tts?.provider).toBeUndefined();
+    const tts = { providers: { openai: { model: "tts-1" } } };
+    expect(applyOpenAIConfig({ tts }).tts).toEqual(tts);
+    expect(applyOpenAIConfig({ meta: { lastTouchedVersion: "2026.8.35" } }).tts).toBeUndefined();
+  });
+
+  it("leaves a custom speech endpoint alone in both environment formats", () => {
+    const vars = { OPENAI_TTS_BASE_URL: "https://speech.example.org/v1" };
+    expect(applyOpenAIConfig({ env: vars }).tts).toBeUndefined();
+    expect(applyOpenAIConfig({ env: { vars } }).tts).toBeUndefined();
   });
 
   it("preserves an explicit primary and its fallbacks", () => {

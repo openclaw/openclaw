@@ -747,6 +747,47 @@ describe("TTS runtime native voice-note routing", () => {
     expect(providerConfig.apiKey).toBe("test-key");
   });
 
+  it("keeps provider-owned catalog authorization when only a Talk secret is unavailable", async () => {
+    const { setActiveDegradedSecretOwners } = await import("../secrets/runtime-degraded-state.js");
+    const { buildTalkTtsConfig } = await import("./talk-config.js");
+    const cfg = createTtsConfig("talk-local-inventory", {
+      providers: { mock: { modelId: "basic" } },
+    });
+    cfg.talk = { provider: "mock", providers: { mock: {} } };
+    const listVoices = vi.fn(async (_req: SpeechListVoicesRequest) => [{ id: "alloy" }]);
+    const request = { cfg, provider: "mock", talk: true, apiKey: "test-only" };
+    setActiveDegradedSecretOwners([
+      {
+        ownerKind: "capability",
+        ownerId: "talk:speech",
+        state: "unavailable",
+        paths: ["talk.providers.mock.apiKey"],
+        refKeys: ["env:default:MISSING_TALK_KEY"],
+        reason: "secret reference was not found",
+      },
+    ]);
+    try {
+      installSpeechProviders([
+        createMockSpeechProvider("mock", { listVoices, localVoiceCatalog: true }),
+      ]);
+      await expect(listSpeechVoices(request)).resolves.toEqual([{ id: "alloy" }]);
+      expect(listVoices).toHaveBeenCalledWith({
+        providerConfig: { modelId: "basic" },
+        timeoutMs: expect.any(Number),
+      });
+      expect(() => buildTalkTtsConfig(cfg)).toThrow(
+        expect.objectContaining({ code: "SECRET_SURFACE_UNAVAILABLE", ownerId: "talk:speech" }),
+      );
+      installSpeechProviders([createMockSpeechProvider("mock", { listVoices })]);
+      await expect(listSpeechVoices(request)).resolves.toEqual([{ id: "alloy" }]);
+      expect(listVoices).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfg, apiKey: "test-only" }),
+      );
+    } finally {
+      setActiveDegradedSecretOwners([]);
+    }
+  });
+
   it("resolves voice listing aliases with the configured timeout", async () => {
     const listVoicesMock = vi.fn(async (_request: SpeechListVoicesRequest) => []);
     installSpeechProviders([

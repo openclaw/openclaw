@@ -72,6 +72,7 @@ import {
   canonicalizeSpeechProviderId,
   listSpeechProviders,
 } from "../../../tts/provider-registry.js";
+import { buildTalkTtsConfig } from "../../../tts/talk-config.js";
 import { isTtsProviderConfiguredAsync, resolveTtsConfig } from "../../../tts/tts.js";
 import { READ_SCOPE } from "../../operator-scopes.js";
 import { isStartableMainSession } from "../../server-methods/session-scoped-read.js";
@@ -87,7 +88,6 @@ import {
   resolveCatalogProviderSelection,
   settleTalkCatalogTasks,
 } from "./provider-catalog.js";
-import { buildTalkTtsConfig } from "./speech-config.js";
 
 type TalkCatalogSnapshot = Awaited<ReturnType<typeof buildTalkCatalog>>;
 type TalkCatalogEntry = {

@@ -142,11 +142,11 @@ Invalid refs or values stop startup or reject the config change.
 
   <Accordion title="OpenAI">
     <ParamField path="apiKey" type="string">Falls back to `OPENAI_API_KEY`.</ParamField>
-    <ParamField path="model" type="string">OpenAI TTS model id. Default `gpt-4o-mini-tts`.</ParamField>
-    <ParamField path="speakerVoice" type="string">Voice name (e.g. `alloy`, `cedar`). Default `coral`. Legacy alias: `voice`.</ParamField>
+    <ParamField path="model" type="string">Defaults to `gpt-4o-mini-tts`. With the default OpenAI endpoint, `gpt-realtime-2.1-mini` uses the Realtime WebSocket API. Custom endpoints continue to use `/audio/speech`.</ParamField>
+    <ParamField path="speakerVoice" type="string">Voice name (e.g. `alloy`, `cedar`). Default `coral`. Realtime Mini supports `alloy`, `ash`, `ballad`, `cedar`, `coral`, `echo`, `marin`, `sage`, `shimmer`, and `verse`. The legacy alias is `voice`.</ParamField>
     <ParamField path="instructions" type="string">Explicit OpenAI `instructions` field. When set, persona prompt fields are **not** auto-mapped.</ParamField>
     <ParamField path="responseFormat" type='"mp3" | "opus" | "wav"'>Explicit response format for audio files and voice notes. The defaults are Opus for voice notes and MP3 for audio files. Use `wav` for compatible local endpoints that do not encode compressed audio.</ParamField>
-    <ParamField path="extraBody / extra_body" type="Record<string, unknown>">Extra JSON fields merged into `/audio/speech` requests after the generated fields. Use this for OpenAI-compatible endpoints such as Kokoro that require keys like `lang`. Phone calls always use `response_format: "pcm"`.</ParamField>
+    <ParamField path="extraBody / extra_body" type="Record<string, unknown>">Extra JSON fields merged into `/audio/speech` requests after the generated fields. Use this for OpenAI-compatible endpoints such as Kokoro that require keys like `lang`. Remove this field for Realtime Mini on the default endpoint. Phone calls use 24 kHz PCM.</ParamField>
     <ParamField path="baseUrl" type="string">
       Override the OpenAI TTS endpoint. Resolution order: config → `OPENAI_TTS_BASE_URL` → `https://api.openai.com/v1`. Non-default values are treated as OpenAI-compatible TTS endpoints, so custom model and voice names are accepted, and `speed` loses its `0.25..4.0` range check.
     </ParamField>

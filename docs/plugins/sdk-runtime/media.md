@@ -42,7 +42,15 @@ unavailable.
     });
     ```
 
-    Uses core `tts` configuration and provider selection. Returns a PCM audio buffer and sample rate. `textToSpeechStream` is also available for streaming synthesis.
+    `textToSpeechTelephony` uses core `tts` settings and returns a PCM buffer and sample rate. `listVoices` lists ordinary TTS voices by default. Pass `talk: true` with `cfg` and the active Talk provider to list voices for Talk playback.
+
+    A provider can declare `localVoiceCatalog: true` when its Talk voice list is available offline. OpenClaw applies the active persona to the Talk settings and passes only the model, model ID, base URL and timeout to `listVoices`. The provider must use no credentials or network requests for this lookup. Other providers keep their existing voice lookup and authentication behavior. Talk playback still checks its credentials.
+
+    Use `textToSpeechStream` for streaming synthesis. Pass an `AbortSignal` as `signal` to cancel a pending request. After a successful handoff, await `release()` when playback ends or stops.
+
+    By default, a stream caller still receives a stream when a provider sets `preferBuffered` in `prepareSynthesis`. A caller that can play files may opt in with `allowBufferedFallback: true`. The runtime then skips that provider before synthesis and tries the remaining streaming candidates in configured order. With `disableFallback: true`, it checks only the primary provider. A skipped attempt reports `unsupported_for_streaming`.
+
+    The caller owns file playback. If no stream is returned, the caller can request a file with `textToSpeech` using its chosen provider order. The stream API never starts a file request on its own. Discord Voice checks the primary stream first, then requests a file with normal provider fallback.
 
     `buildSystemPromptHintAsync(config, agentId?, options?)` returns the TTS prompt hint as `Promise<string | undefined>`. Older hosts may lack it; require an upgrade when it is absent. See the [async prompt preparation recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
 

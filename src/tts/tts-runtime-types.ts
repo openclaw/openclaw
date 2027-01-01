@@ -21,6 +21,7 @@ export type TtsDirectiveParseResult = {
 };
 
 export type SpeechProviderPreparedSynthesis = {
+  preferBuffered?: boolean;
   text?: string;
   providerConfig?: SpeechProviderConfig;
   providerOverrides?: SpeechProviderOverrides;

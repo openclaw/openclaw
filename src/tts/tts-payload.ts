@@ -17,15 +17,20 @@ import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
+import { localVoiceCatalogSettings, resolveLocalTalkVoiceConfig } from "./talk-config.js";
 import { summarizeText } from "./tts-core.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "./tts-preferences.js";
 import {
   getResolvedSpeechProviderConfig,
+  mergeProviderConfigWithPersona,
   resolveSpeechProviderTimeoutMs,
   resolveTtsProviderAsync,
 } from "./tts-provider-resolution.js";
 import type { SpeechVoiceOption, TtsStatusEntry } from "./tts-runtime-types.js";
 import {
+  readTtsPrefsAsync,
+  resolveTtsPersonaFromPrefs,
+  resolveTtsPrefsPathAsync,
   resolveTtsConfig,
   resolveTtsSettingsSnapshotAsync,
   type ResolvedTtsConfig,
@@ -45,26 +50,43 @@ export function setLastTtsAttempt(entry: TtsStatusEntry | undefined): void {
 export async function listSpeechVoices(params: {
   provider: string;
   cfg?: OpenClawConfig;
+  talk?: boolean;
   config?: ResolvedTtsConfig;
   apiKey?: string;
   baseUrl?: string;
 }): Promise<SpeechVoiceOption[]> {
-  assertSpeechRuntimeAvailable();
-  const cfg = params.cfg ? selectLiveRuntimeConfig(params.cfg) : undefined;
-  const provider = canonicalizeSpeechProviderId(params.provider, cfg);
+  const runtime = params.cfg ? selectLiveRuntimeConfig(params.cfg) : undefined;
+  const provider = canonicalizeSpeechProviderId(params.provider, runtime);
   if (!provider) {
     throw new Error("speech provider id is required");
   }
-  const config = params.config ?? (cfg ? resolveTtsConfig(cfg) : undefined);
-  if (!config) {
-    throw new Error(`speech provider ${provider} requires cfg or resolved config`);
-  }
-  const resolvedProvider = getSpeechProvider(provider, cfg);
+  const resolvedProvider = getSpeechProvider(provider, runtime);
   if (!resolvedProvider) {
     throw new Error(`speech provider ${provider} is not registered`);
   }
   if (!resolvedProvider.listVoices) {
     throw new Error(`speech provider ${provider} does not support voice listing`);
+  }
+  if (params.talk && runtime && resolvedProvider.localVoiceCatalog) {
+    const config = resolveTtsConfig(runtime);
+    const timeoutMs = resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider });
+    const providerConfig = resolveLocalTalkVoiceConfig(runtime, resolvedProvider, timeoutMs);
+    const prefs = await readTtsPrefsAsync(await resolveTtsPrefsPathAsync(config));
+    const merged = mergeProviderConfigWithPersona({
+      providerConfig,
+      provider: resolvedProvider,
+      persona: resolveTtsPersonaFromPrefs(config, prefs),
+    });
+    return await resolvedProvider.listVoices({
+      providerConfig: localVoiceCatalogSettings(merged.providerConfig),
+      timeoutMs,
+    });
+  }
+  assertSpeechRuntimeAvailable();
+  const cfg = runtime;
+  const config = params.config ?? (cfg ? resolveTtsConfig(cfg) : undefined);
+  if (!config) {
+    throw new Error(`speech provider ${provider} requires cfg or resolved config`);
   }
   const timeoutMs = resolveSpeechProviderTimeoutMs({
     config,

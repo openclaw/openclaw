@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,7 +29,9 @@ function asLegacyTtsConfig(value: unknown): OpenClawConfig {
   return value as OpenClawConfig;
 }
 
-function createOpenAiSpeechCfg(model: "tts-1" | "gpt-4o-mini-tts"): OpenClawConfig {
+function createOpenAiSpeechCfg(
+  model: "tts-1" | "gpt-4o-mini-tts" | "gpt-realtime-2.1-mini",
+): OpenClawConfig {
   return asLegacyTtsConfig({
     tts: {
       provider: "openai",
@@ -156,6 +159,113 @@ describe("OpenAI speech public runtime contract", () => {
   ])("selects OpenAI through public readiness resolution: $name", ({ apiKey, expected }) => {
     vi.stubEnv("OPENAI_API_KEY", apiKey);
     expect(getTtsProvider(resolveTtsConfig({ tts: {} }), prefsPath)).toBe(expected);
+  });
+
+  it.each([
+    ["gpt-realtime-2.1-mini", "tts-1", true],
+    ["tts-1", "gpt-realtime-2.1-mini", false],
+  ] as const)(
+    "keeps voice inventories separate for ordinary %s and Talk %s",
+    async (model, modelId, talkHasNova) => {
+      const cfg = createOpenAiSpeechCfg(model);
+      cfg.talk = { provider: "openai", providers: { openai: { modelId } } };
+      for (const talk of [true, false]) {
+        const voices = await ttsRuntime.listSpeechVoices({ provider: "openai", cfg, talk });
+        expect(voices.some(({ id }) => id === "nova")).toBe(talk ? talkHasNova : !talkHasNova);
+      }
+      expect(cfg.talk.providers?.openai?.modelId).toBe(modelId);
+    },
+  );
+
+  it("uses the saved persona model for Talk without resolving a Talk API key", async () => {
+    const cfg = createOpenAiSpeechCfg("tts-1");
+    cfg.talk = {
+      provider: "openai",
+      providers: {
+        openai: {
+          modelId: "tts-1",
+          apiKey: { source: "env", provider: "default", id: "UNAVAILABLE_TALK_KEY" },
+        },
+      },
+    };
+    cfg.tts = {
+      ...cfg.tts,
+      persona: "ordinary",
+      personas: {
+        ordinary: { providers: { openai: { model: "tts-1" } } },
+        narrator: { providers: { openai: { model: "gpt-realtime-2.1-mini" } } },
+      },
+    };
+    const list = async () =>
+      (await ttsRuntime.listSpeechVoices({ provider: "openai", cfg, talk: true })).map(
+        ({ id }) => id,
+      );
+    expect(await list()).toContain("nova");
+    await writeFile(prefsPath, JSON.stringify({ tts: { persona: "narrator" } }));
+    try {
+      const voices = await list();
+      expect(voices).not.toContain("nova");
+      expect(voices).toContain("marin");
+    } finally {
+      await rm(prefsPath, { force: true });
+    }
+  });
+
+  it("defers hosted Realtime Mini to one buffered attempt when the caller can play files", async () => {
+    const streamSynthesize = vi.fn(async () => {
+      throw new Error("unexpected streaming synthesis");
+    });
+    const registry = createEmptyPluginRegistry();
+    registry.speechProviders = [
+      {
+        pluginId: "openai",
+        provider: { ...buildOpenAISpeechProvider(), streamSynthesize },
+        source: "test",
+      },
+    ];
+    setActivePluginRegistry(registry);
+    const req = {
+      text: "Test number 42",
+      cfg: createOpenAiSpeechCfg("tts-1"),
+      prefsPath,
+      disableFallback: true,
+      overrides: { providerOverrides: { openai: { model: "gpt-realtime-2.1-mini" } } },
+    };
+    const result = await ttsRuntime.textToSpeechStream({ ...req, allowBufferedFallback: true });
+    expect(result.attempts).toMatchObject([
+      { provider: "openai", outcome: "skipped", reasonCode: "unsupported_for_streaming" },
+    ]);
+    expect(streamSynthesize).not.toHaveBeenCalled();
+    await ttsRuntime.textToSpeechStream(req);
+    expect(streamSynthesize).toHaveBeenCalledOnce();
+    const fallback = vi.fn(async () => {
+      throw new Error("fallback stream attempted");
+    });
+    registry.speechProviders.push({
+      pluginId: "alternate",
+      provider: {
+        id: "alternate",
+        label: "Alternate",
+        isConfigured: () => true,
+        synthesize: async () => {
+          throw new Error("unexpected file request");
+        },
+        streamSynthesize: fallback,
+      },
+      source: "test",
+    });
+    setActivePluginRegistry(registry);
+    const multiple = await ttsRuntime.textToSpeechStream({
+      ...req,
+      disableFallback: false,
+      allowBufferedFallback: true,
+    });
+    expect(multiple.attempts?.map(({ provider, outcome }) => [provider, outcome])).toEqual([
+      ["openai", "skipped"],
+      ["alternate", "failed"],
+    ]);
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(streamSynthesize).toHaveBeenCalledOnce();
   });
 
   describe("parseTtsDirectives", () => {

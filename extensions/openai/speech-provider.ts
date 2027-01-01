@@ -14,29 +14,25 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_API_BASE_URL as DEFAULT_OPENAI_BASE_URL } from "./base-url.js";
 import { OPENAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   resolveOpenAIProviderConfigRecord,
   resolveOpenAIRealtimeRequestHeaders,
 } from "./realtime-provider-shared.js";
+import {
+  REALTIME_SPEECH_MODEL,
+  OPENAI_REALTIME_VOICES,
+  isCustomOpenAITtsBaseUrl,
+  normalizeOpenAITtsBaseUrl,
+} from "./speech-models.js";
 
-const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
+const OPENAI_SPEECH_MODELS = [...OPENAI_TTS_MODELS, REALTIME_SPEECH_MODEL] as const;
 
 const MINI_TTS_ONLY_VOICES = new Set(["ballad", "cedar", "marin", "verse"]);
 
-function normalizeOpenAITtsBaseUrl(baseUrl?: string): string {
-  const trimmed = baseUrl?.trim();
-  if (!trimmed) {
-    return DEFAULT_OPENAI_BASE_URL;
-  }
-  return trimmed.replace(/\/+$/, "");
-}
-
-function isCustomOpenAITtsBaseUrl(baseUrl?: string): boolean {
-  return (
-    normalizeOpenAITtsBaseUrl(baseUrl ?? process.env.OPENAI_TTS_BASE_URL) !==
-    DEFAULT_OPENAI_BASE_URL
-  );
+function usesRealtimeSpeech(model: string, baseUrl?: string): boolean {
+  return model === REALTIME_SPEECH_MODEL && !isCustomOpenAITtsBaseUrl(baseUrl);
 }
 
 function claimsOpenAIDirectiveValue(
@@ -120,7 +116,11 @@ function normalizeOpenAIProviderConfig(
           })
         : normalizeOptionalString(raw.apiKey),
     baseUrl,
-    model: normalizeOptionalString(raw.model) ?? "gpt-4o-mini-tts",
+    model:
+      normalizeOptionalString(raw.model) ??
+      (usesRealtimeSpeech(normalizeOptionalString(raw.modelId) ?? "", baseUrl)
+        ? REALTIME_SPEECH_MODEL
+        : "gpt-4o-mini-tts"),
     voice: normalizeOptionalString(raw.voice) ?? OPENAI_SPEECH_DEFAULTS.voice,
     speed: normalizeOpenAISpeechSpeed(raw.speed, baseUrl),
     instructions: normalizeOptionalString(raw.instructions),
@@ -145,7 +145,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
     ["model", "openai_model", "openaimodel"],
     {
       parse: (ctx) =>
-        claimsOpenAIDirectiveValue(ctx.value, OPENAI_TTS_MODELS, ctx)
+        claimsOpenAIDirectiveValue(ctx.value, OPENAI_SPEECH_MODELS, ctx)
           ? { handled: true, overrides: { model: ctx.value } }
           : { handled: false },
     },
@@ -196,6 +196,30 @@ async function requestOpenAISpeech(
     await import("openclaw/plugin-sdk/media-generation-runtime");
   const { text, timeoutMs } = req;
   const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "audio");
+  if (usesRealtimeSpeech(model, config.baseUrl)) {
+    if (config.extraBody) {
+      throw new Error(
+        "OpenAI Realtime speech does not support extraBody. Remove extraBody or extra_body from tts.providers.openai or choose a Speech API model.",
+      );
+    }
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = req.signal ? AbortSignal.any([req.signal, timeout]) : timeout;
+    const { requestRealtimeSpeech } = await import("./realtime-speech.js");
+    const format = mode === "telephony" ? "pcm" : responseFormat;
+    const response = await requestRealtimeSpeech({
+      apiKey,
+      model,
+      voice,
+      text,
+      speed,
+      instructions: config.instructions,
+      format,
+      timeoutMs,
+      signal,
+      maxBytes,
+    });
+    return { response, release: async () => {}, responseFormat: format, maxBytes };
+  }
   const nextInstructions = config.instructions?.trim();
   const effectiveInstructions = !nextInstructions
     ? undefined
@@ -340,7 +364,7 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
     label: "OpenAI",
     autoSelectOrder: 10,
     defaultModel: OPENAI_TTS_MODELS[0],
-    models: OPENAI_TTS_MODELS,
+    models: OPENAI_SPEECH_MODELS,
     voices: OPENAI_TTS_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeOpenAIProviderConfig(rawConfig),
     parseDirectiveToken,
@@ -368,11 +392,14 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
       };
     },
     prepareSynthesis: ({ isTalk, providerConfig, providerOverrides }) => {
+      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
+      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
+      if (usesRealtimeSpeech(model, config.baseUrl)) {
+        return { preferBuffered: true };
+      }
       if (!isTalk) {
         return undefined;
       }
-      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
-      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
       const voice = normalizeOptionalString(providerOverrides?.voice) ?? config.voice;
       if (
         !isCustomOpenAITtsBaseUrl(config.baseUrl) &&
@@ -393,10 +420,14 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         ...(speed == null ? {} : { speed }),
       };
     },
+    localVoiceCatalog: true,
     listVoices: async ({ baseUrl, providerConfig }) => {
       const custom = isCustomOpenAITtsBaseUrl(
         baseUrl ?? normalizeOptionalString(providerConfig?.baseUrl),
       );
+      if (!custom && normalizeOptionalString(providerConfig?.model) === REALTIME_SPEECH_MODEL) {
+        return OPENAI_REALTIME_VOICES.map((voice) => ({ id: voice, name: voice }));
+      }
       return OPENAI_TTS_VOICES.filter((voice) => custom || voice !== "juniper").map((voice) => ({
         id: voice,
         name: voice,

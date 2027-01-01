@@ -264,6 +264,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   persona?: ResolvedTtsPersona;
   providers: VoiceProviderCandidate[];
   synthesisText: string;
+  allowBufferedFallback?: boolean;
   isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
@@ -445,6 +446,18 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
       }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
       params.signal?.throwIfAborted();
+      if (params.allowBufferedFallback && overrides?.preferBuffered) {
+        recordSkipped(
+          provider,
+          {
+            kind: "skip",
+            reasonCode: "unsupported_for_streaming",
+            message: `${provider} requires a complete recording before playback`,
+          },
+          { personaBinding: resolvedProvider.personaBinding },
+        );
+        continue;
+      }
       const prepared = {
         text: overrides?.text ?? request.text,
         providerConfig: overrides?.providerConfig

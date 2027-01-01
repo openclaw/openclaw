@@ -285,6 +285,49 @@ fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still
 For Xiaomi `mimo-v2.5-tts-voicedesign`, omit `speakerVoice` and set `style` to
 the voice-design prompt.
 
+### OpenAI Realtime Mini
+
+To use [GPT Realtime Mini](https://developers.openai.com/api/docs/guides/text-to-speech)
+for spoken replies, set `tts.providers.openai.model` to `"gpt-realtime-2.1-mini"`
+and choose a Realtime voice such as `marin` or `cedar`. Keep the default OpenAI
+base URL and supply an OpenAI Platform API key. Each reply uses a billable
+WebSocket request to `wss://api.openai.com/v1/realtime`. No microphone or
+live Talk session is required.
+
+New OpenAI API key setups without existing model or speech settings select
+Realtime Mini for OpenAI speech. This does not turn on automatic replies.
+
+OpenAI [retires the Speech API models](https://developers.openai.com/api/docs/deprecations)
+on January 6, 2027. Updates that run Doctor repairs automatically switch
+eligible OpenAI-hosted speech settings to Realtime Mini. Billing, narration
+and latency can change. Run `openclaw doctor` to preview the changes or
+`openclaw doctor --fix` to apply them separately. For Docker, run Doctor
+inside the Gateway container with the mounted configuration. Replacing the
+image alone does not rewrite settings.
+
+Doctor recognizes `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` and its March and
+December 2025 snapshots. It checks TTS, Talk and `agents.defaults.voiceModel`,
+including inherited voices. Doctor keeps supported voices and key references.
+For `fable`, `juniper`, `nova` and `onyx`, it reports the old voice and
+switches to `coral`. You can choose another supported voice afterward.
+
+Doctor leaves custom endpoints alone. If an override could affect a custom
+endpoint, a voice is unknown, Speech API options such as `extraBody` need
+review or required encoders are missing, Doctor leaves the settings unchanged.
+Resolve the warning and run `openclaw doctor --fix`.
+
+Install FFmpeg with the encoders for your output format on the Gateway host.
+Voice notes use Ogg Opus (`libopus`) and audio files use MP3 (`libmp3lame`)
+by default. OpenClaw waits for the complete recording before playback, even
+for streaming callers. If the connection drops, it discards partial audio.
+
+Use `instructions` for reading style. Realtime can change or omit words even
+when it finishes successfully. Check numbers, names, and identifiers against
+the text before relying on a recording.
+
+OpenClaw adjusts `speed` locally with FFmpeg. At normal speed, WAV files and
+phone calls use the original 24 kHz mono PCM audio without FFmpeg.
+
 ### Local Speech Swift and speech-core
 
 [Speech Swift](https://github.com/soniqo/speech-swift) and

@@ -92,6 +92,33 @@ describe("buildOpenAISpeechProvider", () => {
     vi.restoreAllMocks();
   });
 
+  it("reads hosted Realtime modelId without overriding model or custom routes", () => {
+    vi.stubEnv("OPENAI_TTS_BASE_URL", "");
+    const modelId = "gpt-realtime-2.1-mini";
+    const resolve = (openai: Record<string, unknown>) =>
+      provider.resolveConfig?.({
+        cfg: {},
+        timeoutMs: 30_000,
+        rawConfig: { providers: { openai } },
+      })?.model;
+    expect(resolve({ modelId })).toBe(modelId);
+    expect(resolve({ modelId, model: "tts-1" })).toBe("tts-1");
+    expect(resolve({ modelId, baseUrl: "https://example.invalid/v1" })).toBe("gpt-4o-mini-tts");
+  });
+
+  it("offers Realtime Mini without changing the default or redirecting compatible endpoints", async () => {
+    const model = "gpt-realtime-2.1-mini";
+    expect(provider.defaultModel).toBe("gpt-4o-mini-tts");
+    expect(provider.models).toContain(model);
+    expect(parseDirective("model", model)).toMatchObject({ overrides: { model } });
+    const baseUrl = "https://speech.example.test/v1";
+    const fetchMock = mockSpeechFetch({ model });
+    await provider.synthesize(
+      speechRequest({ providerConfig: { model, baseUrl, apiKey: "test-key" } }),
+    );
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${baseUrl}/audio/speech`);
+  });
+
   it.each([
     ["wav", "audio-file", {}, "wav"],
     ["wav", "voice-note", {}, "opus"],
