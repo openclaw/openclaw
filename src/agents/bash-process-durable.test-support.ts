@@ -999,7 +999,11 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
           assert.equal(saved?.endedAt, record?.endedAt);
         } finally {
           releaseRead.resolve();
-          await Promise.all(survivors().map((row) => getSession(row.processId)?.adopted?.stop()));
+          await Promise.all(
+            survivors().map(async (row) => {
+              await getSession(row.processId)?.adopted?.stop();
+            }),
+          );
           child.kill();
           await closed;
         }
