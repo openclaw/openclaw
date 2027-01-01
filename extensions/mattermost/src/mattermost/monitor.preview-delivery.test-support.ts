@@ -2,6 +2,7 @@ import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runt
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { expect, it, vi, type Mock } from "vitest";
 import type { OpenClawConfig, ReplyPayload } from "./runtime-api.js";
@@ -421,11 +422,106 @@ export function registerMattermostPreviewDeliveryTests(harness: {
     expectParticipation("confirmed-root");
   });
 
+  it.each([false, true])(
+    "keeps the progress post during completed delivery (partly accepted=%s)",
+    async (partlyAccepted) => {
+      const config = withStreaming({ mode: "progress" });
+      mockState.runtimeCore = createRuntimeCore(config);
+      const statusId = "progress-post";
+      const answerId = "accepted-answer";
+      const statusText = "Finish both requests";
+      const answer = "First completed answer";
+      const visible = new Map<string, string>();
+      const update = vi.fn((text: string) => {
+        visible.set(statusId, text);
+      });
+      const removeStatus = vi.fn(async () => {
+        visible.delete(statusId);
+      });
+      mockState.createMattermostDraftStream.mockReturnValue(
+        createFinalDraft({
+          update,
+          updateAssistantText: update,
+          postId: () => (visible.has(statusId) ? statusId : undefined),
+          deleteCurrentMessage: removeStatus,
+          clear: removeStatus,
+        }),
+      );
+      const receipt = createMessageReceiptFromOutboundResults({
+        results: [{ channel: "mattermost", messageId: answerId, channelId: "chan-1" }],
+        kind: "text",
+      });
+      mockState.sendMessageMattermost.mockImplementationOnce(
+        async (_target: unknown, text: string) => {
+          visible.set(answerId, text);
+          if (partlyAccepted) {
+            throw createChannelPartialDeliveryError(new Error("remaining send failed"), {
+              visibleReplySent: true,
+              messageIds: [answerId],
+              content: text,
+              receipt,
+            });
+          }
+          return { messageId: answerId, channelId: "chan-1", content: text, receipt };
+        },
+      );
+      let initialStatus: string | undefined;
+      let continuedStatus: string | undefined;
+      let held: Map<string, string> | undefined;
+      let delivered: unknown;
+      let failure: unknown;
+      mockState.dispatchInboundMessage.mockImplementation(
+        async ({ replyOptions: reply }: { replyOptions?: GetReplyOptions }) => {
+          try {
+            await reply?.onPlanUpdate?.({
+              phase: "update",
+              steps: [{ step: statusText, status: "in_progress" }],
+            });
+            initialStatus = visible.get(statusId);
+            try {
+              delivered = await dispatcher()?.deliver(
+                { text: answer },
+                { kind: "block", completedReply: true },
+              );
+            } catch (error) {
+              failure = error;
+            }
+            await reply?.onAssistantMessageStart?.();
+            held = new Map(visible);
+            await reply?.onPlanUpdate?.({
+              phase: "update",
+              steps: [{ step: "Continue the second request", status: "in_progress" }],
+            });
+            continuedStatus = visible.get(statusId);
+          } finally {
+            mockState.abortController?.abort();
+          }
+        },
+      );
+      await receivePost({ id: `completed-status-${partlyAccepted}`, message: "reply" }, config);
+      expect(initialStatus).toEqual(expect.stringContaining(statusText));
+      const accepted = { visibleReplySent: true, messageIds: [answerId] };
+      if (partlyAccepted) {
+        expect(failure).toMatchObject({ deliveryResult: accepted });
+      } else {
+        expect(failure).toBeUndefined();
+        expect(delivered).toMatchObject(accepted);
+      }
+      expect(held?.get(answerId)).toBe(answer);
+      expect(held?.has(statusId)).toBe(true);
+      expect(held?.get(statusId)).toEqual(expect.stringContaining(statusText));
+      expect(continuedStatus).toEqual(expect.stringContaining("Continue the second request"));
+    },
+  );
+
   it.each(["send", "preview", "accepted-part"] as const)(
     "retains accepted thread delivery when later %s work fails",
     async (failurePoint) => {
-      const progressConfig = withStreaming({ mode: "progress", progress: { toolProgress: true } });
-      mockState.runtimeCore = createRuntimeCore(progressConfig);
+      const config = withStreaming({
+        mode: failurePoint === "send" ? "progress" : "partial",
+        progress: { toolProgress: true },
+      });
+      mockState.runtimeCore = createRuntimeCore(config);
       const receipt = createMessageReceiptFromOutboundResults({
         results: [{ channel: "mattermost", messageId: "partial-post-1", channelId: "chan-1" }],
         kind: "text",
@@ -451,8 +547,14 @@ export function registerMattermostPreviewDeliveryTests(harness: {
       const retirePreview = vi.fn(async () => {
         throw new Error(failurePoint === "accepted-part" ? "cleanup failed" : "bookkeeping failed");
       });
+      let latePreview = "";
       mockState.createMattermostDraftStream.mockReturnValue(
-        createFinalDraft({ deleteCurrentMessage: retirePreview }),
+        createFinalDraft({
+          deleteCurrentMessage: retirePreview,
+          update: vi.fn((text: string) => {
+            latePreview = text;
+          }),
+        }),
       );
       mockState.dispatchInboundMessage.mockImplementation(
         async (dispatchParams: {
@@ -469,6 +571,7 @@ export function registerMattermostPreviewDeliveryTests(harness: {
             await expect(delivered).rejects.toMatchObject({
               deliveryResult: { visibleReplySent: true, messageIds: ["partial-post-1"] },
             });
+            latePreview = "";
             await dispatchParams.replyOptions?.onReasoningStream?.({ text: "late reasoning" });
           } finally {
             mockState.abortController?.abort();
@@ -476,17 +579,16 @@ export function registerMattermostPreviewDeliveryTests(harness: {
         },
       );
 
-      await receivePost(
-        { id: "partial-thread", message: "reply", rootId: "partial-root" },
-        progressConfig,
-      );
+      await receivePost({ id: "partial-thread", message: "reply", rootId: "partial-root" }, config);
       expectParticipation("partial-root");
       if (failurePoint === "accepted-part") {
         expect(retirePreview).toHaveBeenCalled();
       }
-      expect(mockState.progressDrafts.at(-1)?.getSnapshot().lines).toEqual(
-        failurePoint === "send" ? [] : [expect.stringContaining("late reasoning")],
-      );
+      if (failurePoint === "send") {
+        expect(mockState.progressDrafts.at(-1)?.getSnapshot().lines).toEqual([]);
+      } else {
+        expect(latePreview).not.toBe("");
+      }
     },
   );
 }

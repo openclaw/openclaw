@@ -280,7 +280,10 @@ export async function dispatchMattermostInboundTurn(
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,
     deliver: async (payloadEntry: ReplyPayload, info) => {
-      const completedAnswerBlock = info.kind === "block" && info.completedReply === true;
+      const retireCompletedAnswerPreview =
+        account.streamingMode !== "progress" &&
+        info.kind === "block" &&
+        info.completedReply === true;
       const retirePreview = async () => {
         await draftStream?.deleteCurrentMessage();
         hasStreamedPreview = false;
@@ -356,7 +359,7 @@ export async function dispatchMattermostInboundTurn(
       }).catch(async (error: unknown) => {
         if (isChannelPartialDeliveryError(error)) {
           await markThreadParticipation();
-          if (completedAnswerBlock) {
+          if (retireCompletedAnswerPreview) {
             try {
               await retirePreview();
             } catch {
@@ -368,7 +371,7 @@ export async function dispatchMattermostInboundTurn(
       });
       if (result.visibleReplySent) {
         await markThreadParticipation();
-        if (completedAnswerBlock) {
+        if (retireCompletedAnswerPreview) {
           try {
             await retirePreview();
           } catch (error) {
