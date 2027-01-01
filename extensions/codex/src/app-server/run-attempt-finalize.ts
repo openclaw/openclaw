@@ -441,6 +441,7 @@ export async function finalizeCodexAttempt(
         projectTerminalOutcome().turnSucceeded;
       if (
         !state.pluginRefreshAtCompletion &&
+        state.unconsumedUserInput.length === 0 &&
         (projectionDrained || state.settlementWarning) &&
         canSettleAnswer()
       ) {
@@ -512,6 +513,7 @@ export async function finalizeCodexAttempt(
     const { assistantTranscriptOwned, assistantTranscriptIdempotencyKey, terminalAnchor } =
       mirrorOutcome;
     const settledTurnFinalizationEligible =
+      state.unconsumedUserInput.length === 0 &&
       result.assistantTexts.every((text) => !text.trim()) &&
       result.messagesSnapshot.some((message) => message.role === "toolResult") &&
       (!finalPromptError || activeProjector.settledTurnFailureFinalizationAllowed);
@@ -532,6 +534,7 @@ export async function finalizeCodexAttempt(
       completedTurnSource:
         providerRefusal ||
         state.pluginRefreshAtCompletion ||
+        state.unconsumedUserInput.length > 0 ||
         (provisionalAnswer && !assistantTranscriptOwned)
           ? undefined
           : terminalAnchor,
@@ -645,6 +648,7 @@ export async function finalizeCodexAttempt(
     const terminalAssistantItemId = assistantTranscriptIdempotencyKey ?? terminalSourceKey;
     if (
       !state.pluginRefreshAtCompletion &&
+      state.unconsumedUserInput.length === 0 &&
       (!provisionalAnswer ||
         (turnSucceeded &&
           !resourceState.nativeSettlementExpired &&
@@ -671,6 +675,9 @@ export async function finalizeCodexAttempt(
     }
     const finalizedResult: EmbeddedRunAttemptResult = Object.assign(result, {
       ...(runtimeModelSelection ? { runtimeModelSelection } : {}),
+      ...(turnSucceeded && state.unconsumedUserInput.length > 0
+        ? { unconsumedUserInput: state.unconsumedUserInput }
+        : {}),
       ...(turnSucceeded && state.pluginRefreshAtCompletion
         ? {
             pluginRuntimeRefreshMessages:

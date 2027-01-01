@@ -125,6 +125,40 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it.each([
+    { late: false, status: "answered" },
+    { late: true, status: "answered" },
+    { late: true, status: "ready_to_verify" },
+    { late: true, status: "action_unresolved" },
+  ])(
+    "retains only accepted late user input for continuation ($late, $status)",
+    async ({ late, status }) => {
+      const pending = pendingTool("ask_user", "Color: Blue", { status });
+      const { harness, run } = await startTool(pending.tool);
+      await run.waitForTurnAccepted();
+      const response = callTool(harness, "ask_user", "question-answer");
+      await pending.started;
+      if (late) {
+        await harness.notify(answerCompleted("Which color should I use?"));
+      }
+      pending.finish();
+      expectToolResult(await response, "Color: Blue");
+      if (!late) {
+        await harness.notify(answerCompleted("I will use Blue."));
+      }
+      const result = await run;
+      if (late && status !== "action_unresolved") {
+        expect(result.unconsumedUserInput?.map((input) => JSON.parse(input))).toEqual([
+          { tool: "ask_user", arguments: {}, result: toolResponse("Color: Blue") },
+        ]);
+      } else {
+        expect(result.unconsumedUserInput).toBeUndefined();
+      }
+      expect(pending.tool.execute).toHaveBeenCalledOnce();
+      expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
+    },
+  );
+
   it("keeps a pending tool result when Codex completes silently before the tool", async () => {
     const pending = pendingTool("lookup", "found");
     const { harness, run } = await startTool(pending.tool);

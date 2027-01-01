@@ -50,6 +50,48 @@ describe("direct embedded retry lifecycle", () => {
     await session?.cleanup();
   });
 
+  it.each([false, true])(
+    "continues accepted late user input unless stopped (%s)",
+    async (stopped) => {
+      const controller = new AbortController();
+      const answer = makeRetryAssistant(false, "");
+      const input = JSON.stringify({ status: "answered", answers: { color: ["Blue"] } });
+      mockedRunEmbeddedAttempt.mockImplementationOnce(async () => {
+        if (stopped) {
+          controller.abort();
+        }
+        return session.makeAttemptResult({
+          assistantTexts: ["Which color should I use?"],
+          lastAssistant: answer,
+          currentAttemptAssistant: answer,
+          unconsumedUserInput: [input],
+        });
+      });
+      mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+        expect(attempt.prompt).toContain(input);
+        expect(attempt.suppressNextUserMessagePersistence).toBe(true);
+        expect(attempt.runId).toBe(session.runParams.runId);
+        return session.makeAttemptResult({
+          assistantTexts: ["I will use Blue."],
+          lastAssistant: answer,
+          currentAttemptAssistant: answer,
+        });
+      });
+      const result = run({
+        ...session.runParams,
+        provider: "mock",
+        model: "model",
+        abortSignal: controller.signal,
+      });
+      if (stopped) {
+        await expect(result).rejects.toThrow("This operation was aborted");
+      } else {
+        await result;
+      }
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(stopped ? 1 : 2);
+    },
+  );
+
   it("preserves the active turn through a deferred item conflict after a rate limit", async () => {
     const limited = makeRetryAssistant(true, "429 rate limit exceeded. Please try again in 221ms.");
     const conflict = {

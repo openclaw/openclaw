@@ -87,6 +87,7 @@ import {
   MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 
 export type SettledToolContinuation =
   | "finish"
@@ -331,6 +332,21 @@ export async function recoverEmbeddedRunAttempt(input: {
       lastRunPromptUsage: input.lastRunPromptUsage,
       currentAttemptAssistant,
     });
+  if (
+    attempt.unconsumedUserInput?.length &&
+    canContinueTranscript &&
+    !terminalInterrupted &&
+    !promptError &&
+    !attempt.yieldDetected &&
+    !attempt.clientToolCalls
+  ) {
+    runInput.laneController.throwIfAborted();
+    sessionPromptState.markOwnedTranscriptRetry();
+    sessionPromptState.activateInternalPrompt(
+      `${TRANSCRIPT_CONTINUATION_PROMPT}\n\nThe following user input arrived after your previous turn completed:\n${attempt.unconsumedUserInput.join("\n")}`,
+    );
+    return retry();
+  }
 
   const completeBlocked = (
     errorKind: Parameters<typeof buildEmbeddedRunBlockedResult>[0]["errorKind"],
