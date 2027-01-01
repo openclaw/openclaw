@@ -16,6 +16,7 @@ import {
 import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
 import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
+import { isAgentRunDeadlineError } from "../../agents/run-termination.js";
 import type {
   FollowupCompletionOwner,
   FollowupReply,
@@ -48,6 +49,7 @@ import { armAbortedPartialFallback } from "../server-methods/chat-aborted-partia
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { readCommittedAgentReply } from "./agent-committed-reply.js";
 import { setGatewayDedupeEntries } from "./agent-dedupe.js";
 import { captureAgentJobSession } from "./agent-job.js";
 import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
@@ -77,6 +79,8 @@ export function dispatchAgentRunFromGateway(params: {
   followupCompletion?: FollowupCompletionOwner;
   admittedRunEntry: RpcSourceRef | undefined;
   ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
+  validateCommittedInput?: () => Promise<string | undefined>;
+  turnSignal?: AbortSignal;
   loadMedia?: () => Promise<AgentRunMediaCustody | undefined>;
   runId: string;
   cronCreatorAuthority?: GatewayCronCreatorAuthorityAdmission;
@@ -292,6 +296,7 @@ export function dispatchAgentRunFromGateway(params: {
     const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
       {
         ...params.ingressOpts,
+        ...(params.turnSignal ? { abortSignal: params.turnSignal } : {}),
         ...(media
           ? { prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage }
           : {}),
@@ -337,6 +342,16 @@ export function dispatchAgentRunFromGateway(params: {
   const runAgent = () => {
     try {
       assertCurrent();
+      const validate = params.validateCommittedInput;
+      if (validate && registeredRunEntry) {
+        const identity = getRpcSourceIdentity(registeredRunEntry);
+        return validate().then((id) => {
+          if (!id) {
+            throw new Error("A plugin blocked this message. It was not run again.");
+          }
+          return readCommittedAgentReply(identity, params.runId, id);
+        });
+      }
       return params.loadMedia ? params.loadMedia().then(activateAgent) : activateAgent();
     } catch (error) {
       const failure = toErrorObject(error, formatErrorMessage(error));
@@ -514,7 +529,16 @@ export function dispatchAgentRunFromGateway(params: {
       const aborted =
         controllerAbortCommitted ||
         isGatewayAgentAbortRejection(abortCause, params.abortController.signal);
-      const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
+      const deadlineError =
+        !controllerAbortCommitted &&
+        !params.abortController.signal.aborted &&
+        isAgentRunDeadlineError(abortCause)
+          ? abortCause
+          : undefined;
+      const stopped = aborted && !deadlineError;
+      const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause, {
+        message: deadlineError?.message,
+      });
       const watchdogStop = readWatchdogStop() ?? readSessionWatchdogStopMessage(cause);
       const renderedErr = watchdogStop ?? error.message;
       const stopReason = aborted
@@ -549,7 +573,7 @@ export function dispatchAgentRunFromGateway(params: {
       const payload = {
         runId: params.runId,
         status: responseStatus,
-        summary: aborted ? "aborted" : renderedErr,
+        summary: stopped ? "aborted" : renderedErr,
         ...(watchdogStop ? { error: watchdogStop } : {}),
         ...(aborted
           ? {
@@ -564,9 +588,9 @@ export function dispatchAgentRunFromGateway(params: {
       const persistTerminalDedupe = (settlementPersisted: boolean) => {
         publishReplay({
           ts: Date.now(),
-          ok: aborted && settlementPersisted,
+          ok: stopped && settlementPersisted,
           payload,
-          ...(aborted ? {} : { error }),
+          ...(stopped ? {} : { error }),
         });
       };
       const settled = await settle({
@@ -575,10 +599,10 @@ export function dispatchAgentRunFromGateway(params: {
       });
       persistTerminalDedupe(settled);
       await cleanupRunOwner();
-      const responseError = aborted && settled ? undefined : error;
-      params.io.emitFinal([aborted && settled, projectInputOutcome(payload), responseError], {
+      const responseError = stopped && settled ? undefined : error;
+      params.io.emitFinal([stopped && settled, projectInputOutcome(payload), responseError], {
         runId: params.runId,
-        ...diagnostics.errorMeta(responseError?.message, !aborted),
+        ...diagnostics.errorMeta(responseError?.message, !stopped),
       });
       return { terminalOutcome, settled };
     });

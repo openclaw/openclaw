@@ -1,7 +1,6 @@
 import { cancel } from "@clack/prompts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { removeProviderAuthProfilesWithLock } from "../../agents/auth-profiles.js";
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
@@ -24,6 +23,7 @@ import {
   restorePriorAgentsDefaultsModelUnlessOptIn,
   resolveProviderMatch,
 } from "../../plugins/provider-auth-choice-helpers.js";
+import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
   createProviderAuthConfigPatch,
   writeProviderAuthConfig,
@@ -32,14 +32,16 @@ import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js"
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../../plugins/provider-auth-persistence.js";
-import { sortProvidersForLogin } from "../../plugins/provider-login-options.js";
+import {
+  createSetupOnlyLoginError,
+  sortProvidersForLogin,
+} from "../../plugins/provider-login-options.js";
 import { applyPrimaryModel } from "../../plugins/provider-model-primary.js";
 import type {
   ProviderAuthMethod,
   ProviderAuthResult,
   ProviderPlugin,
 } from "../../plugins/types.js";
-import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import {
   ProviderAuthConfigApplyError,
@@ -77,6 +79,7 @@ import {
   normalizeManualAuthProvider,
   readPipedStdin,
   resolveManualTokenExpiryMs,
+  resolvePasteTokenAgentFlag,
 } from "./auth-manual-input.js";
 import {
   allowLoginProviderModels,
@@ -345,19 +348,6 @@ async function runProviderAuthMethod(
   return { result, profiles: persistedProfiles, authRefresh, modelAccess };
 }
 
-function resolvePasteTokenAgentFlag(rawAgent: string | undefined): string {
-  if (rawAgent === undefined) {
-    return "";
-  }
-  const selector = normalizeAgentIdSelectorStrict(rawAgent);
-  if (!selector.ok) {
-    throw new Error(
-      `--agent "${sanitizeTerminalText(rawAgent)}" is not a usable agent id. Run ${formatCliCommand("openclaw agents list")} to pick a configured agent, then retry.`,
-    );
-  }
-  return ` --agent ${selector.value}`;
-}
-
 export async function modelsAuthSetupTokenCommand(
   opts: { provider?: string; yes?: boolean; agent?: string },
   runtime: RuntimeEnv,
@@ -449,7 +439,7 @@ async function pasteManualAuthCredential(
       : provider === "anthropic"
         ? validateAnthropicSetupToken(input.replaceAll(/\s+/g, ""))
         : provider === "openai" && looksLikeOpenAIApiKey(input)
-          ? `That looks like an OpenAI API key. Use ${formatCliCommand("openclaw models auth paste-api-key --provider openai")} for API-key auth.`
+          ? `That looks like an OpenAI API key. Use ${formatCliCommand(`openclaw models auth paste-api-key --provider openai${resolvePasteTokenAgentFlag(opts.agent)}`)} for API-key auth.`
           : undefined;
   if (invalid) {
     throw new Error(invalid);
@@ -486,6 +476,7 @@ async function pasteManualAuthCredential(
       agentDir,
       profileId: normalizeOptionalString(opts.profileId),
       keepSharedKey: true,
+      agentSelector: opts.agent,
     }));
   }
   await refreshRunningGatewayAuthState(agentId, "login", runtime);
@@ -695,10 +686,32 @@ async function runModelsAuthLoginFlow(
     throw new Error("The selected provider login is no longer available.");
   }
 
+  // A login only saves a connection. A free start must also select its model, so setup owns it.
+  const setupOnly = opts.ownerPluginId
+    ? []
+    : resolveManifestDeclaredProviderAuthChoices({
+        config: context.config,
+        includeUntrustedWorkspacePlugins: false,
+      }).filter(
+        (choice) =>
+          choice.onboardingFree &&
+          normalizeProviderId(choice.providerId) === normalizeProviderId(selectedProvider.id),
+      );
+  const requestedSetup = setupOnly.find(
+    (choice) => choice.methodId === opts.method?.trim().toLowerCase(),
+  );
+  if (requestedSetup) {
+    throw createSetupOnlyLoginError(requestedSetup);
+  }
   const chosenMethod = opts.ownerPluginId
     ? selectedProvider.auth.find((method) => method.id === opts.method)
     : await pickAuthMethod({
-        provider: selectedProvider,
+        provider: {
+          ...selectedProvider,
+          auth: selectedProvider.auth.filter(
+            (method) => !setupOnly.some((choice) => choice.methodId === method.id),
+          ),
+        },
         requestedMethod: opts.method,
         prompter,
         config: context.config,

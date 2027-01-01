@@ -28,8 +28,11 @@ import {
   attachInternalToolResultAcknowledgement,
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
+  setInternalBeforeNextModel,
 } from "./internal-hooks.js";
 import type { AssistantMessage, Context, Message } from "./llm.js";
+import { getAgentToolExecutionContext } from "./tool-execution-context.js";
+import { holdUserInterruption, ToolInterruptedByUser } from "./tool-interruption.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -68,6 +71,67 @@ function captureTools(
 }
 
 describe("Agent lifecycle and continuation", () => {
+  it.each(["terminal", "text-continuation", "tool", "delivered"])(
+    "checks handover only when the loop continues: %s",
+    async (kind) => {
+      const message = makeAssistantMessage(
+        kind === "tool" || kind === "delivered"
+          ? [makeCall("read")]
+          : [{ type: "text", text: "answer" }],
+      );
+      message.endTurn = kind !== "text-continuation";
+      const stream = createAssistantMessageEventStream();
+      finishMessageStream(stream, message);
+      const streamFn = vi.fn(() => stream);
+      const agent = new Agent({
+        initialState: { model, tools: [makeTool("read")] },
+        streamFn,
+        afterToolCall: () => Promise.resolve({ terminate: kind === "delivered" }),
+      });
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(agent, stop);
+      await agent.prompt("answer");
+      expect(agent.state.errorMessage).toBeUndefined();
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledTimes(kind === "terminal" || kind === "delivered" ? 0 : 1);
+    },
+  );
+
+  it.each(["getSteeringMessages", "getFollowUpMessages"] as const)(
+    "does not hand over for withdrawn input from %s",
+    async (queue) => {
+      const queued = user("withdrawn");
+      const take = vi.fn((): AgentMessage[] => []);
+      let cancelled = false;
+      const options = {
+        ...config,
+        [queue]: take,
+        consumeQueuedMessageCancellation: () => cancelled,
+      };
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(options, stop);
+      const streamFn = vi.fn(createTurnSequenceStream([[{ type: "text", text: "done" }]]));
+      const messages = await runAgentLoop(
+        [user()],
+        { systemPrompt: "", messages: [], tools: [] },
+        options,
+        (event) => {
+          if (event.type === "turn_end") {
+            take.mockReturnValueOnce([queued]);
+          }
+          if (event.type === "message_start" && event.message === queued) {
+            cancelled = true;
+          }
+        },
+        undefined,
+        streamFn,
+      );
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).not.toHaveBeenCalled();
+      expect(messages).not.toContain(queued);
+    },
+  );
+
   it("persists and replays interruption guidance after Agent aborts a rejected run", async () => {
     const started = createDeferred();
     const agent = new Agent({
@@ -1339,6 +1403,105 @@ describe("steering waiting before a parallel batch", () => {
     );
   });
 
+  it.each([
+    { from: "another session", arrivals: ["session"], ran: names, read: ["session"] },
+    { from: "a person", arrivals: ["person"], ran: ["first"], read: ["person"] },
+    {
+      from: "another session, with a person's message taken back",
+      arrivals: ["session", "person", "take back"],
+      ran: names,
+      read: ["session"],
+    },
+    {
+      from: "another session, then a system update",
+      arrivals: ["session", "update"],
+      ran: names,
+      read: ["session"],
+    },
+    {
+      from: "another session, then a person",
+      arrivals: ["session", "person"],
+      ran: ["first"],
+      read: ["session", "person"],
+    },
+  ])("runs the right sequential calls after input from $from", async ({ arrivals, ran, read }) => {
+    const executed: string[] = [];
+    const tools = names.map((name) => ({
+      ...makeTool(name, executed),
+      executionMode: "sequential" as const,
+    }));
+    const [first] = tools;
+    if (first) {
+      const execute = first.execute;
+      first.execute = async (...args) => {
+        for (const content of arrivals) {
+          if (content === "take back") {
+            agent.cancelSteeringMessage(
+              (message) => "content" in message && message.content === "person",
+            );
+            continue;
+          }
+          agent.admitSteeringMessage(
+            content === "update" ? systemUpdate : { ...steer, content },
+            content === "session" ? "after-step" : undefined,
+          )();
+        }
+        return execute(...args);
+      };
+    }
+    const { agent, requests } = captureAgent(tools, {}, [
+      names.map((name) => makeCall(name)),
+      ...read.map(() => [{ type: "text" as const, text: "ok" }]),
+    ]);
+    await agent.prompt("read three files");
+
+    expect(executed).toEqual(ran);
+    expect(requests[1]?.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(ran),
+    );
+    const inputs = requests
+      .slice(1)
+      .map((request) =>
+        request.findLast((message) => !JSON.stringify(message).includes(systemUpdate.content)),
+      );
+    expect(inputs).toMatchObject(read.map((content) => ({ role: "user", content })));
+  });
+
+  it.each([
+    { name: "another session", timings: ["after-step"], command: false, wait: false },
+    {
+      name: "another session, then input that waits for commands",
+      timings: ["after-step", "after-tool"],
+      command: false,
+      wait: true,
+    },
+    {
+      name: "another session, then a person",
+      timings: ["after-step", undefined],
+      command: true,
+      wait: true,
+    },
+  ] as const)("tells a running tool what input from $name may end", async (scenario) => {
+    const seen: unknown[] = [];
+    const tool = makeTool("first");
+    const execute = tool.execute;
+    tool.execute = async (...args) => {
+      const input = getAgentToolExecutionContext()?.pendingInput;
+      for (const timing of scenario.timings) {
+        agent.admitSteeringMessage({ ...steer, content: String(timing) }, timing)();
+      }
+      seen.push({ command: input?.hasPending(), wait: input?.hasPending("wait") });
+      return execute(...args);
+    };
+    const { agent } = captureAgent([tool], {}, [
+      [makeCall("first")],
+      ...scenario.timings.map(() => [{ type: "text" as const, text: "ok" }]),
+    ]);
+    await agent.prompt("run one tool");
+
+    expect(seen).toEqual([{ command: scenario.command, wait: scenario.wait }]);
+  });
+
   it("does not let an older steer interrupt a tool when delayed input arrives", async () => {
     const tool = makeTool("first");
     const execute = tool.execute;
@@ -1367,6 +1530,41 @@ describe("steering waiting before a parallel batch", () => {
     ]);
   });
 
+  it.each(["direct", "paused", "ready"] as const)("holds interruption (%s)", async (mode) => {
+    const call = { toolCallId: "exec", toolName: "exec" };
+    const tool = Object.assign(makeTool("exec"), { interruptible: true as const });
+    const seen: unknown[] = [];
+    tool.execute = async (_id, _args, signal) => {
+      const release = holdUserInterruption();
+      seen.push(agent.getToolInterruptionStatus(), agent.interruptTools());
+      agent.steer(steer);
+      const before = signal?.aborted;
+      release();
+      seen.push([before, agent.getToolInterruptionStatus(), signal?.aborted && signal.reason]);
+      return { content: [], details: {} };
+    };
+    if (mode !== "direct") {
+      attachInternalToolExecutionPreparer(tool, async ({ toolCallId, args, signal }) => {
+        const gate = createDeferred();
+        const run = () => tool.execute(toolCallId, {}, signal);
+        const paused = mode === "paused" ? gate.promise.then(run) : undefined;
+        const execute = (start?: () => void) => {
+          start?.();
+          gate.resolve();
+          return paused ?? run();
+        };
+        return { kind: "ready", args, execute, dispose: () => {} };
+      });
+    }
+    const { agent } = captureAgent([tool]);
+    await agent.prompt("run");
+    expect(seen).toEqual([
+      { interruptible: [], blocked: [call] },
+      { status: "blocked", tools: [call] },
+      [false, { interruptible: [call], blocked: [] }, expect.any(ToolInterruptedByUser)],
+    ]);
+  });
+
   it.each([
     { held: "a live-taken steer", liveTaken: true, ran: names },
     { held: "an undelivered steer", liveTaken: false, ran: [] as string[] },
@@ -1374,9 +1572,16 @@ describe("steering waiting before a parallel batch", () => {
       held: "a steer waiting for the tool",
       liveTaken: false,
       ran: [] as string[],
-      afterTool: true,
+      timing: "after-tool" as const,
     },
-  ])("decides a later batch with $held", async ({ liveTaken, ran, afterTool = false }) => {
+    {
+      held: "another session's message ahead of a person's",
+      liveTaken: false,
+      ran: [] as string[],
+      timing: "after-step" as const,
+    },
+  ])("decides a later batch with $held", async (scenario) => {
+    const { liveTaken, ran, timing } = scenario;
     const log: string[] = [];
     const live = { role: "user" as const, content: "held steer", timestamp: 1 };
     const later = { role: "user" as const, content: "arrived later", timestamp: 3 };
@@ -1397,13 +1602,13 @@ describe("steering waiting before a parallel batch", () => {
           return stream;
         }
         void Promise.resolve().then(async () => {
-          if (liveTaken || afterTool) {
+          if (liveTaken || timing === "after-tool") {
             options?.onActiveResponse?.({
               steer: async () => true,
               needsContinuation: () => false,
             });
           }
-          agent.admitSteeringMessage(live, afterTool ? "after-tool" : undefined)();
+          agent.admitSteeringMessage(live, timing)();
           await Promise.resolve();
           await Promise.resolve();
           stream.push({ type: "start", partial: makeAssistantMessage([]) });

@@ -34,6 +34,7 @@ export type CronJobBase<TSchedule, TSessionTarget, TWakeMode, TPayload, TDeliver
     name: string;
     description?: string;
     enabled: boolean;
+    lifetime?: "temporary" | "lasting";
     deleteAfterRun?: boolean;
     createdAtMs: number;
     updatedAtMs: number;

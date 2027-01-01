@@ -141,9 +141,12 @@ version; the build number and Git commit identify the source.
 When an App Store release will close the approved version, the planner submits one
 build of the current gateway version for beta review. It continues with the approved
 version while that review is pending. If no approved version remains open, the planner
-defers uploads until Apple approves the version already in review. An unchanged source SHA is skipped only when its build is awaiting
-review or available to testers and the group, notes, and automatic notification
-settings are verified. Each skip or deferral records its reason in
+keeps uploading to the version in review. Those builds are not submitted for external
+testing and have the outcome `internal-only`: an internal group with automatic
+distribution receives them, and external testers get the next build uploaded after
+Apple approves the version. An unchanged source SHA is skipped when a build is awaiting
+review, or when its own build is available to testers and the group, notes, and
+automatic notification settings are verified. Each skip or deferral records its reason in
 `testflight-result.json` and shows a warning on the workflow run.
 
 If the planned version already has a build from the same source that is selected by

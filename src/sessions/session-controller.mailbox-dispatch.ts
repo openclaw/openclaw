@@ -11,6 +11,7 @@ import {
   type FollowupRun,
 } from "../auto-reply/reply/queue/types.js";
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -58,12 +59,6 @@ function readSelectionRefusal(
 ): string | undefined {
   if (!admission.admitted) {
     return admission.reason;
-  }
-  if (first.retirementRequested) {
-    return "retirement-requested";
-  }
-  if (first.phase !== "waiting") {
-    return `input-${first.phase}`;
   }
   if (first.injection) {
     return "injection-pending";
@@ -182,7 +177,7 @@ function selectSessionControllerMailbox(
   const eligible = mailbox.entries.filter(
     (input) => input.phase !== "consumed" && holdsSessionControllerTurnOrder(input),
   );
-  let priority = mailbox.priority;
+  let priority = mailbox.priority?.paused ? undefined : mailbox.priority;
   if (!priority) {
     for (const input of eligible) {
       const order = input.steer?.requestedAtSequence;
@@ -413,13 +408,15 @@ function claimSessionControllerMailboxSelection(
     logSessionControllerSourceClaim(input, "selected");
   }
   notifyGatewayWorkMetricsChanged(first.mailbox.owner.aliases);
-  if (first.ready) {
-    first.ready(claim);
-  } else if (first.task) {
-    first.task(claim);
-  } else {
-    void mailbox.dispatch!(claim);
-  }
+  runWithDiagnosticTraceContext(inputs.at(-1)?.diagnosticTrace, () => {
+    if (first.ready) {
+      first.ready(claim);
+    } else if (first.task) {
+      first.task(claim);
+    } else {
+      void mailbox.dispatch!(claim);
+    }
+  });
 }
 
 function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): void {

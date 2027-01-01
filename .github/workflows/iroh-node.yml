@@ -104,6 +104,19 @@ jobs:
           cache-bin: "false"
           cmd-format: rustup run 1.99.0 {0}
 
+      - name: Check locked dependency licenses
+        if: matrix.full
+        env:
+          DENY_ARCHIVE: cargo-deny-0.22.3-x86_64-unknown-linux-musl
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/$DENY_ARCHIVE.tar.gz"
+          curl -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$DENY_ARCHIVE.tar.gz" -o "$archive"
+          echo "$DENY_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" "$DENY_ARCHIVE/cargo-deny"
+          "$RUNNER_TEMP/$DENY_ARCHIVE/cargo-deny" --locked check licenses
+
       - name: Check formatting and Clippy
         if: matrix.full
         run: |

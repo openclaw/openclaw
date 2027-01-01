@@ -92,6 +92,7 @@ export function createSandboxFsBridge(
       { input: stdin, allowFailure, signal },
     );
   return createSandboxFsBridgeImpl({
+    assertCurrent: () => {},
     ...params,
     sandbox: { ...sandbox, backend: sandbox.backend ?? { runShellCommand } },
   });

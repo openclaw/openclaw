@@ -90,6 +90,7 @@ read_when:
   <Accordion title="Minimal sane config for a first install">
     ```json5
     {
+      gateway: { mode: "local" },
       agents: { defaults: { workspace: "~/.openclaw/workspace" } },
       channels: { whatsapp: { allowFrom: ["+15555550123"] } },
     }

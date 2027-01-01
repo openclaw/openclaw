@@ -365,7 +365,15 @@ async function loadHooksReport<T>(
     }
     return withHooksReport(config, target, consume);
   }
-  return signal?.aborted ? undefined : consume(report);
+  if (signal?.aborted) {
+    return undefined;
+  }
+  if (!Array.isArray(report?.hooks)) {
+    throw hooksCliFailure(
+      "Gateway hooks.status reply did not include a hooks array. Try again, or contact the Gateway admin if the problem persists.",
+    );
+  }
+  return consume(report);
 }
 
 function resolveHookSelection(

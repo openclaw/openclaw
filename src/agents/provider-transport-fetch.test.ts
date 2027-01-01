@@ -124,6 +124,26 @@ function observeResendFloor(apiKey: string, retryAfterMs: number) {
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
 
+  it.each([200, 400])("reports the responding endpoint after a redirect (%i)", async (status) => {
+    const finalUrl = "https://answer.example.test/v1/responses";
+    fetchWithSsrFGuardMock.mockImplementation(
+      async (params: { onDispatch?: (origin: string) => void }) => {
+        params.onDispatch?.(new URL(model.baseUrl).origin);
+        params.onDispatch?.(new URL(finalUrl).origin);
+        return { response: new Response("ok", { status }), finalUrl, release: async () => {} };
+      },
+    );
+    const onEndpoint = vi.fn();
+    const response = await withModelTransportContext({ requestId: "redirect", onEndpoint }, () =>
+      request(),
+    );
+    expect(await response.text()).toBe("ok");
+    expect(onEndpoint.mock.calls).toEqual([
+      [new URL(model.baseUrl).origin],
+      [new URL(finalUrl).origin],
+    ]);
+  });
+
   it.each([
     { stderrTail: "", callerTimeoutMs: undefined, source: "retry.provider.timeoutMs" },
     {
@@ -506,6 +526,25 @@ describe("buildGuardedModelFetch", () => {
     expect(release).toHaveBeenCalledOnce();
     expect(managedStreamCleanupRegistrations).toHaveLength(0);
   });
+
+  it.each([true, false])(
+    "only records a buffered response for synthesized SSE (synthesized=%s)",
+    async (synthesized) => {
+      const payload = {
+        choices: [{ index: 0, delta: { content: "reply" }, finish_reason: "stop" }],
+      };
+      const json = JSON.stringify(payload);
+      const input = synthesized ? json : "data: " + json + "\n\ndata: [DONE]\n\n";
+      mockStream([input], "application/json");
+      const onBufferedResponse = vi.fn();
+      const response = await withModelTransportContext(
+        { requestId: "buffered", onBufferedResponse },
+        () => request(streaming),
+      );
+      await expect(parseSse(response)).resolves.toEqual([payload]);
+      expect(onBufferedResponse).toHaveBeenCalledTimes(synthesized ? 1 : 0);
+    },
+  );
 
   it.each([undefined, "\n", "\r\n", "\r"])("synthesizes %j JSON", async (ending) => {
     const payload = { text: "first\nsecond 🦞", nested: { ok: true } };
@@ -934,6 +973,64 @@ describe("buildGuardedModelFetch SSE readability", () => {
       }
     },
   );
+
+  it("filters empty events when mixed line endings arrive one byte at a time", async () => {
+    const bytes = new TextEncoder().encode(
+      'data: {\r\ndata: "ok": true}\n\r\nevent: ping\n\ndata: {"next": true}\r\n\r',
+    );
+    mockStream(
+      Array.from(bytes, (_, index) => bytes.subarray(index, index + 1)),
+      "text/event-stream",
+    );
+    await expect(parseSse(await request(streaming, completionModel))).resolves.toEqual([
+      { ok: true },
+      { next: true },
+    ]);
+  });
+
+  it.for(["\n\r", "\r\n\r"])(
+    "delivers a mixed-ending event %j before the next chunk",
+    async (ending, { signal }) => {
+      const source = mockStream([`data: {"ok": true}${ending}`], "text/event-stream", {
+        open: true,
+      });
+      const abort = new AbortController();
+      const events = Stream.fromSSEResponse(await request(streaming, completionModel), abort)[
+        Symbol.asyncIterator
+      ]();
+      try {
+        await expect(withinTest(events.next(), signal)).resolves.toEqual({
+          done: false,
+          value: { ok: true },
+        });
+      } finally {
+        source.close();
+        abort.abort();
+        await events.return?.();
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "keeps a split LF with its retained or filtered event",
+      chunks: ['data: {"ok": true}\n\r', "\nevent: ping\r\n\r", '\ndata: {"next": true}\n\r', "\n"],
+      expected: 'data: {"ok": true}\n\r\ndata: {"next": true}\n\r\n',
+    },
+    {
+      name: "leaves a later LF alone after a mid-chunk boundary",
+      chunks: ['data: {"ok": true}\n\rdata: {"next": true}\r\r', "\nevent: ping\n\n"],
+      expected: 'data: {"ok": true}\n\rdata: {"next": true}\r\r',
+    },
+    {
+      name: "leaves a later LF alone after a non-LF continuation",
+      chunks: ['data: {"ok": true}\n\r', 'data: {"next": true}\r\r', "\nevent: ping\n\n"],
+      expected: 'data: {"ok": true}\n\rdata: {"next": true}\r\r',
+    },
+  ])("preserves mixed-ending CRLF ownership: $name", async ({ chunks, expected }) => {
+    mockStream(chunks, "text/event-stream");
+    await expect((await request(streaming, completionModel)).text()).resolves.toBe(expected);
+  });
 
   it.each([
     {
