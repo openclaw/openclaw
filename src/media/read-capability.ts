@@ -139,6 +139,7 @@ function resolveAgentScopedMediaAccess(
     config: params.cfg,
     agentId: params.agentId,
     requesterOrigin: params.requesterOrigin,
+    skipOwnRoom: true,
     sessionKey: params.sessionKey,
     messageProvider: params.messageProvider,
     accountId: params.accountId,
