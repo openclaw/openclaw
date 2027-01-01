@@ -6,6 +6,7 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import {
   loadCronJobsStore,
   resolveCronJobsStorePathFromConfigAsync,
@@ -327,7 +328,7 @@ it(
                   type: "custom_message",
                   content: expect.stringContaining("Exec "),
                   display: true,
-                  excludeFromContext: true,
+                  excludeFromContext: false,
                 }),
               ),
             { timeout: 30_000, interval: 50 },
@@ -336,6 +337,14 @@ it(
           await sendChatAndWait(fixture.client, key, "Continue with the work.");
           await reached(3);
           expect(turns).toHaveLength(3);
+          const shown = (
+            await loadTranscriptEvents({ agentId: "main", sessionKey: key, sessionId })
+          )
+            .filter(isIndexedSessionEntry)
+            .find((event) => event.type === "custom_message" && event.display);
+          assert(shown?.type === "custom_message" && typeof shown.content === "string");
+          const result = shown.content.slice(shown.content.indexOf("Exec "));
+          expect(turns[2]?.body.split(JSON.stringify(result).slice(1, -1))).toHaveLength(2);
           await finish(3);
           await reached(4);
           expect(turns[3]?.body).toContain("COMMAND_3_42");
