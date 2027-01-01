@@ -398,7 +398,7 @@ export function createTerminalPanel(
         (element.toolbar !== undefined || (element.mobile && !tab.agentOwned))
       ) {
         let confirmed: boolean;
-        const name = owner.hostedTabs.find((entry) => entry.id === id)?.label ?? "";
+        const name = tab.folderName ?? tab.shellName ?? i18n.t("terminal.title");
         const request = new AbortController();
         closing = request;
         try {
@@ -501,6 +501,7 @@ export function createTerminalPanel(
         hosted: element.embedded && element.tabsInHeader,
         mobile: element.mobile,
         toolbar: element.toolbar,
+        onReconnect: (): void => element.onReconnect?.(),
         activeTab,
         draft: activeTab ? draftFor(activeTab).text : "",
         attachments: activeTab ? draftFor(activeTab).attachments : [],

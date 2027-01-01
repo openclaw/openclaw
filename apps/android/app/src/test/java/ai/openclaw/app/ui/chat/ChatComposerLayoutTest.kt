@@ -6318,9 +6318,9 @@ class ChatComposerLayoutTest {
             composeRule.onAllNodesWithContentDescription("image/jpeg").assertCountEquals(1)
             captureComposerProof("composer-photo")
             composeRule.onNodeWithContentDescription("image/jpeg").assertIsDisplayed().performClick()
-            composeRule.onNodeWithContentDescription(nativeString("Close image preview")).assertIsDisplayed()
-            composeRule.onNodeWithText("100%").assertIsDisplayed()
-            composeRule.onNodeWithContentDescription(nativeString("Close image preview")).performClick()
+            composeRule.onNodeWithContentDescription(nativeString("Back")).assertIsDisplayed()
+            composeRule.onNodeWithContentDescription(nativeString("Zoom in")).assertIsDisplayed()
+            composeRule.onNodeWithContentDescription(nativeString("Back")).performClick()
           } else {
             assertEquals("video/mp4", attachment.mimeType)
             assertEquals(Base64.getEncoder().encodeToString(videoBytes), attachment.base64)
@@ -6917,17 +6917,22 @@ class ChatComposerLayoutTest {
     composeRule.runOnUiThread { model.disconnect() }
     composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
     composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
-    composeRule.onNode(hasText(nativeString("Reconnecting…")) and hasClickAction()).assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Reconnecting")) and hasClickAction()).assertIsDisplayed()
     editor.assertIsDisplayed().assertTextEquals("Draft during retry")
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
 
     composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.Panel }
-    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Reconnecting")).assertDoesNotExist()
     editor.assertIsDisplayed().assertTextEquals("Draft during retry")
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
     composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
-    composeRule.onNodeWithText(nativeString("Fix connection")).performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Copy diagnostics")).performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Connection settings")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Retry")).assertIsDisplayed()
+
+    composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.None }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.Panel }
+    composeRule.onNodeWithText(nativeString("Connection settings")).assertDoesNotExist()
   }
 
   @Test

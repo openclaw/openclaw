@@ -174,6 +174,7 @@ internal fun ChatMessageList(
   inlineMediaPlaybackBlocked: Boolean,
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   inboundMediaBasePath: String?,
+  embedScriptsAllowed: Boolean,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -275,6 +276,7 @@ internal fun ChatMessageList(
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
     }
+  val endPull = rememberChatEndPull(readerScroll.listState, enabled = timeline.items.isNotEmpty() && !historyPaging.hasNewer && !historyLoading)
   ChatPaneLayout(
     tabletopPanes = tabletopPanes,
     features = features,
@@ -322,6 +324,7 @@ internal fun ChatMessageList(
                       if (down.position.y >= size.height + hiddenTop) down.consume()
                     }
                   }.nestedScroll(readerScroll.nestedScrollConnection)
+                  .then(endPull.modifier)
                   .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
@@ -361,6 +364,7 @@ internal fun ChatMessageList(
                           speechState = speechState,
                           onToggleListen = onToggleListen,
                           inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                          embedScriptsAllowed = embedScriptsAllowed,
                           inlineWidgetResolverReady = healthOk,
                           resolveInlineWidgetResource = resolveInlineWidgetResource,
                           loadImageArtifact = loadImageArtifact,
@@ -463,6 +467,7 @@ internal fun ChatMessageList(
                         speechState = null,
                         onToggleListen = onToggleListen,
                         inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                        embedScriptsAllowed = embedScriptsAllowed,
                         inlineWidgetResolverReady = healthOk,
                         resolveInlineWidgetResource = resolveInlineWidgetResource,
                         loadImageArtifact = loadImageArtifact,
@@ -512,6 +517,7 @@ internal fun ChatMessageList(
                 modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 12.dp - dockGap),
               )
             }
+            ChatEndPullIndicator(endPull, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp - dockGap))
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {

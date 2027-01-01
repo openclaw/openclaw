@@ -5,11 +5,14 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatWidgetPreview
 import ai.openclaw.app.chat.parseChatMessageContent
+import ai.openclaw.app.chat.parseYouTubeVideo
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.ClipboardManager
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
@@ -26,10 +29,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
@@ -119,6 +125,61 @@ class ChatMessageViewsTest {
   }
 
   @Test
+  fun retryReloadsOnlyTheUnavailablePreview() {
+    val requested = mutableListOf<String>()
+    composeRule.setContent {
+      ClawDesignTheme {
+        Column {
+          listOf("first", "second").forEach { path ->
+            ChatInlineWidget(ChatWidgetPreview(title = path, path = path, preferredHeight = null, sandbox = "scripts"), resolverReady = true) { target, _ ->
+              requested += target
+              null
+            }
+          }
+        }
+      }
+    }
+    composeRule.onAllNodesWithText("Preview unavailable").assertCountEquals(2)
+    composeRule.onAllNodesWithText("Retry")[1].performClick()
+    composeRule.runOnIdle { assertEquals(listOf("first", "second", "second"), requested) }
+  }
+
+  @Test
+  fun youTubeTagsBecomeCardsUnlessTheyAreQuoted() {
+    val tag = """[embed url="https://youtu.be/AbCdEfGhI_1?t=1m30s" title="Opening shot" /]"""
+    val literal = """Code: `[embed url="https://youtu.be/JkLmNoPqR_2" /]`"""
+    val shown = projectYouTubeEmbeds(listOf(ChatMessageContent(type = "text", text = "$literal\n\n$tag\n\n$tag")))
+
+    assertEquals(listOf("text", "canvas"), shown.map { it.type })
+    assertEquals(literal, shown.first().text?.trim())
+    assertEquals("Opening shot", shown.last().widget?.title)
+    assertEquals("https://www.youtube.com/watch?v=AbCdEfGhI_1&t=90", shown.last().widget?.path)
+    val chapter = ChatMessageContent(type = "canvas", widget = ChatWidgetPreview(title = null, path = "https://youtu.be/AbCdEfGhI_1", preferredHeight = null, sandbox = "scripts"))
+    val steps = projectYouTubeEmbeds(listOf(ChatMessageContent(type = "text", text = "First\n\n$tag\n\nThen"), chapter))
+    assertEquals(listOf("First", "https://www.youtube.com/watch?v=AbCdEfGhI_1&t=90", "Then", "https://youtu.be/AbCdEfGhI_1"), steps.map { it.text?.trim() ?: it.widget?.path })
+    listOf("https://youtu.be/short", "http://youtu.be/AbCdEfGhI_1", "https://youtube.com.example/watch?v=AbCdEfGhI_1").forEach { url ->
+      val content = listOf(ChatMessageContent(type = "text", text = """[embed url="$url" /]"""))
+      assertEquals(content, projectYouTubeEmbeds(content))
+    }
+  }
+
+  @Test
+  fun youTubeCardRecoversWithoutReloadingTheChat() {
+    var cover: ImageBitmap? = null
+    composeRule.setContent {
+      ClawDesignTheme {
+        ChatYouTubeCard(checkNotNull(parseYouTubeVideo("https://youtu.be/AbCdEfGhI_1")), title = "Opening shot", playbackAllowed = false, playbackBlocked = false, loadCover = { cover })
+      }
+    }
+    composeRule.onNodeWithText("YouTube video unavailable").assertIsDisplayed()
+    composeRule.onNodeWithText("Opening shot").assertIsDisplayed()
+    composeRule.runOnIdle { cover = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888).asImageBitmap() }
+    composeRule.onNodeWithText("Retry").performClick()
+    composeRule.onNodeWithText("YouTube video unavailable").assertDoesNotExist()
+    composeRule.onNodeWithContentDescription("Open on YouTube").assertIsDisplayed()
+  }
+
+  @Test
   fun inboundImageRetriesWhenControlUiBasePathArrives() {
     val basePath = mutableStateOf<String?>(null)
     var inboundAttempts = 0
@@ -126,9 +187,9 @@ class ChatMessageViewsTest {
     composeRule.setContent {
       ClawDesignTheme {
         Column {
-          ChatManagedImage(
-            artifactId = "media://inbound/photo.jpg",
-            label = "Inbound photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Inbound photo", artifactId = "media://inbound/photo.jpg")) },
+            user = false,
             resolverReady = true,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -136,9 +197,9 @@ class ChatMessageViewsTest {
               null
             },
           )
-          ChatManagedImage(
-            artifactId = "managed-photo",
-            label = "Managed photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Managed photo", artifactId = "managed-photo")) },
+            user = false,
             resolverReady = true,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -176,9 +237,9 @@ class ChatMessageViewsTest {
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
         ClawDesignTheme {
-          ChatManagedImage(
-            artifactId = "media://inbound/photo.jpg",
-            label = "Resolved inbound photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Resolved inbound photo", artifactId = "media://inbound/photo.jpg")) },
+            user = false,
             resolverReady = ready.value,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -819,11 +880,8 @@ class ChatMessageViewsTest {
     }
 
     composeRule.onNode(hasContentDescription("OpenClaw") and hasText("Attachment")).assertIsDisplayed()
-    (1..4).forEach { index -> composeRule.onNodeWithText("redacted-$index.png").assertIsDisplayed() }
-    composeRule.onAllNodesWithText("redacted-5.png").assertCountEquals(0)
-    composeRule.onNodeWithText("Next images").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("redacted-5.png").assertIsDisplayed()
-    (1..4).forEach { index -> composeRule.onAllNodesWithText("redacted-$index.png").assertCountEquals(0) }
+    composeRule.onNodeWithText("redacted-1.png").assertIsDisplayed()
+    composeRule.onNodeWithText("Next images").assertDoesNotExist()
     assertEquals(0, artifactRequests)
   }
 
