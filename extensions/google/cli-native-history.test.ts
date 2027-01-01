@@ -404,6 +404,47 @@ it("links a resumed reply without reading the old recording body", async () =>
       await fs.writeFile(file, JSON.stringify(header) + "\n");
       expect(await readGeminiCliNativeHistory(request)).toBeUndefined();
       expect(await captureGeminiCliNativeTurn({ homeDir })).toEqual({ position: 0 });
+      await fs.unlink(file);
+      const legacy = {
+        ...header,
+        messages: [{ id: "old", type: "gemini", content: "Earlier." }],
+      };
+      await fs.writeFile(file.slice(0, -1), JSON.stringify(legacy));
+      const createdDuringResume = await captureGeminiCliNativeTurn({ homeDir, cliSessionId });
+      expect(createdDuringResume).toBeDefined();
+      await fs.writeFile(
+        file,
+        [
+          header,
+          ...legacy.messages,
+          { id: "converted-user", type: "user", content: "Read the file." },
+          {
+            id: "converted-read",
+            type: "gemini",
+            toolCalls: [
+              {
+                id: "converted-call",
+                name: "read_file",
+                result: [{ functionResponse: { response: { output: "AFTER-CONVERSION" } } }],
+              },
+            ],
+          },
+          { id: "converted-reply", type: "gemini", content: "Converted.", timestamp },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
+      );
+      expect(
+        await readGeminiCliNativeHistory({
+          ...request,
+          start: createdDuringResume,
+          terminalText: "Converted.",
+          replyIds: ["converted-reply"],
+        }),
+      ).toMatchObject({
+        terminalMessageId: "converted-reply",
+        toolResults: [{ text: '{"output":"AFTER-CONVERSION"}' }],
+      });
     } finally {
       spy.mockRestore();
     }

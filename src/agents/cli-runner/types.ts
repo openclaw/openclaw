@@ -148,6 +148,8 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  onCommandStart?: () => Promise<void>;
+  getFallbackQueueDeadlineAtMs?: () => number | undefined;
   execCompletion?: true;
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {

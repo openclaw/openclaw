@@ -276,6 +276,7 @@ struct ChatComposerPanelHost: ViewModifier {
         }
         .frame(width: composer.width, height: room)
         .position(x: composer.midX, y: top + room / 2)
+        .modifier(ChatFloatingPanel())
         .transition(.opacity.combined(with: .offset(y: 6)))
     }
 

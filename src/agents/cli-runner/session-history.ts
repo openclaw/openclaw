@@ -1174,82 +1174,6 @@ export async function loadCliSessionPromptContext(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
-  if (params.geminiForkHistoryHome && !params.nativeSessionId && manager) {
-    const inheritedEnd = findInheritedBranchEnd(manager, entries);
-    const inheritedReplies = new Set(
-      entries.slice(0, inheritedEnd + 1).flatMap((entry) => {
-        const meta =
-          entry.type === "message" ? readTranscriptRunMetadata(entry.message) : undefined;
-        return meta?.importedFrom === "google-gemini-cli"
-          ? [JSON.stringify([meta.cliSessionId, meta.externalId])]
-          : [];
-      }),
-    );
-    const visibility = classifyTranscriptForModel(transcriptHistory, currentTurn);
-    const geminiReplies = new Map<string, Map<string, number>>();
-    transcriptHistory.forEach((message, index) => {
-      if (
-        message.role !== "assistant" ||
-        message.provider !== "google-gemini-cli" ||
-        message.stopReason !== "stop" ||
-        visibility[index] !== "replay"
-      ) {
-        return;
-      }
-      const meta = readTranscriptRunMetadata(message);
-      if (
-        meta?.importedFrom !== "google-gemini-cli" ||
-        typeof meta.cliSessionId !== "string" ||
-        typeof meta.externalId !== "string" ||
-        !inheritedReplies.has(JSON.stringify([meta.cliSessionId, meta.externalId]))
-      ) {
-        return;
-      }
-      const selected = geminiReplies.get(meta.cliSessionId) ?? new Map<string, number>();
-      selected.set(meta.externalId, index);
-      geminiReplies.set(meta.cliSessionId, selected);
-    });
-    const recovered = new BoundedBuffer<
-      { index: number; text: string } & Pick<
-        ToolResultMessage,
-        "toolCallId" | "toolName" | "isError" | "timestamp"
-      >
-    >(
-      MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS,
-      {
-        mode: "drop-oldest",
-        fit: (result, capacity) => ({ ...result, text: sliceUtf16Safe(result.text, -capacity) }),
-      },
-      (result) => result.text.length,
-    );
-    for (const [cliSessionId, selected] of geminiReplies) {
-      assertActive?.();
-      const native = await readGeminiCliNativeHistory({
-        homeDir: params.geminiForkHistoryHome,
-        cliSessionId,
-        replyIds: [...selected.keys()],
-        abortSignal: params.abortSignal,
-      });
-      assertActive?.();
-      const candidates = [
-        ...recovered.drain(),
-        ...(native?.toolResults ?? []).flatMap(({ externalId, ...result }) => {
-          const index = selected.get(externalId);
-          return index === undefined ? [] : [{ ...result, index }];
-        }),
-      ].toSorted((a, b) => a.index - b.index);
-      for (const result of candidates) {
-        recovered.push(result);
-      }
-    }
-    for (const { index, text, ...result } of recovered.drain().toReversed()) {
-      transcriptHistory.splice(index, 0, {
-        ...result,
-        role: "toolResult",
-        content: [{ type: "text", text }],
-      });
-    }
-  }
   const project = () =>
     projectCliReseedMessages(
       params,
@@ -1258,13 +1182,94 @@ export async function loadCliSessionPromptContext(
       hasSummary ? summary : undefined,
     );
   const source = params.claudeForkHistory;
-  const recoverFork = source
-    ? async (abortSignal?: AbortSignal) => {
-        await includeClaudeForkToolResults({ ...source, abortSignal }, transcriptHistory);
-        assertActive?.();
-        return project();
-      }
-    : undefined;
+  const recoverFork =
+    source || (params.geminiForkHistoryHome && manager)
+      ? async (abortSignal?: AbortSignal) => {
+          if (source) {
+            await includeClaudeForkToolResults({ ...source, abortSignal }, transcriptHistory);
+          } else if (params.geminiForkHistoryHome && manager) {
+            const inheritedEnd = findInheritedBranchEnd(manager, entries);
+            const inheritedReplies = new Set(
+              entries.slice(0, inheritedEnd + 1).flatMap((entry) => {
+                const meta =
+                  entry.type === "message" ? readTranscriptRunMetadata(entry.message) : undefined;
+                return meta?.importedFrom === "google-gemini-cli"
+                  ? [JSON.stringify([meta.cliSessionId, meta.externalId])]
+                  : [];
+              }),
+            );
+            const visibility = classifyTranscriptForModel(transcriptHistory, currentTurn);
+            const geminiReplies = new Map<string, Map<string, number>>();
+            transcriptHistory.forEach((message, index) => {
+              if (
+                message.role !== "assistant" ||
+                message.provider !== "google-gemini-cli" ||
+                message.stopReason !== "stop" ||
+                visibility[index] !== "replay"
+              ) {
+                return;
+              }
+              const meta = readTranscriptRunMetadata(message);
+              if (
+                meta?.importedFrom !== "google-gemini-cli" ||
+                typeof meta.cliSessionId !== "string" ||
+                typeof meta.externalId !== "string" ||
+                !inheritedReplies.has(JSON.stringify([meta.cliSessionId, meta.externalId]))
+              ) {
+                return;
+              }
+              const selected = geminiReplies.get(meta.cliSessionId) ?? new Map<string, number>();
+              selected.set(meta.externalId, index);
+              geminiReplies.set(meta.cliSessionId, selected);
+            });
+            const recovered = new BoundedBuffer<
+              { index: number; text: string } & Pick<
+                ToolResultMessage,
+                "toolCallId" | "toolName" | "isError" | "timestamp"
+              >
+            >(
+              MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS,
+              {
+                mode: "drop-oldest",
+                fit: (result, capacity) => ({
+                  ...result,
+                  text: sliceUtf16Safe(result.text, -capacity),
+                }),
+              },
+              (result) => result.text.length,
+            );
+            for (const [cliSessionId, selected] of geminiReplies) {
+              assertActive?.();
+              const native = await readGeminiCliNativeHistory({
+                homeDir: params.geminiForkHistoryHome,
+                cliSessionId,
+                replyIds: [...selected.keys()],
+                abortSignal,
+              });
+              assertActive?.();
+              const candidates = [
+                ...recovered.drain(),
+                ...(native?.toolResults ?? []).flatMap(({ externalId, ...result }) => {
+                  const index = selected.get(externalId);
+                  return index === undefined ? [] : [{ ...result, index }];
+                }),
+              ].toSorted((a, b) => a.index - b.index);
+              for (const result of candidates) {
+                recovered.push(result);
+              }
+            }
+            for (const { index, text, ...result } of recovered.drain().toReversed()) {
+              transcriptHistory.splice(index, 0, {
+                ...result,
+                role: "toolResult",
+                content: [{ type: "text", text }],
+              });
+            }
+          }
+          assertActive?.();
+          return project();
+        }
+      : undefined;
   return {
     ...(recoverFork && !params.nativeSessionId ? await recoverFork(params.abortSignal) : project()),
     ...(params.nativeSessionId && recoverFork && { recoverFork }),
