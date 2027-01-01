@@ -836,9 +836,14 @@ function installControlUiMockGateway(
     return isRecord(value) && typeof value.raw === "string";
   }
 
+  function structuredConfigFields(value: Record<string, unknown>) {
+    return ["parsed", "sourceConfig", "resolved"].filter((key) => isRecord(value[key]));
+  }
+
   function hasFileContents(value: unknown) {
     return (
-      hasRawConfig(value) || (isRecord(value) && isRecord(value.parsed) && isRecord(value.config))
+      hasRawConfig(value) ||
+      (isRecord(value) && isRecord(value.config) && structuredConfigFields(value).length > 0)
     );
   }
 
@@ -889,18 +894,24 @@ function installControlUiMockGateway(
     if (!hash || !isRecord(view) || hasOwn(view, "raw")) {
       return false;
     }
-    if (hash !== configHash(file)) {
-      return hash === configState?.hash;
+    const current = hash === configState?.hash ? configState : file;
+    if (!isRecord(current) || hash !== configHash(current) || !hasFileContents(current)) {
+      return false;
     }
+    const fields = structuredConfigFields(view);
+    if (hasRawConfig(current) && fields.length === 0) {
+      return true;
+    }
+    const authored = authoredConfig(current);
+    const source = current.sourceConfig ?? current.resolved ?? authored;
     return (
-      hasRawConfig(file) ||
-      (isRecord(file) &&
-        isRecord(file.parsed) &&
-        !isRecord(view.parsed) &&
-        preferenceFixtures.sameValue(view.config, file.config) &&
-        ["sourceConfig", "resolved"].every(
-          (key) => !isRecord(view[key]) || preferenceFixtures.sameValue(view[key], file[key]),
-        ))
+      preferenceFixtures.sameValue(view.config, current.config) &&
+      fields.every((key) =>
+        preferenceFixtures.sameValue(
+          view[key],
+          key === "parsed" ? authored : (current[key] ?? source),
+        ),
+      )
     );
   }
 

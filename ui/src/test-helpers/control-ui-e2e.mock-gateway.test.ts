@@ -663,6 +663,62 @@ it.for(["raw", "parsed", "expression", "sourceConfig", "resolved"] as const)(
   },
 );
 
+it.for(
+  ["raw", "withheld"].flatMap((text) =>
+    ["original", "saved"].flatMap((revision) =>
+      ["parsed", "sourceConfig", "resolved"].map((field) => ({ text, revision, field })),
+    ),
+  ),
+)(
+  "recognizes a $field edit under the $revision label with $text text",
+  async ({ text, revision, field }, { gatewayPage }) => {
+    const config = { logging: { level: "info" } };
+    const seed = {
+      hash: "original",
+      raw: text === "raw" ? JSON.stringify(config) : null,
+      parsed: config,
+      config,
+    };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const ui = { prefs: { themeMode: "dark" } };
+    const saved = await request("patch", "config.patch", { raw: JSON.stringify({ ui }) });
+    expect(saved.hash).toBe("mock-config-hash-1");
+    const hash = revision === "saved" ? saved.hash : seed.hash;
+    const gateway = getGateway(gatewayPage.window);
+    const unchanged = revision === "saved" ? { ...config, ui } : config;
+    gateway.setMethodResponse("config.get", {
+      hash,
+      config: unchanged,
+      [field]: unchanged,
+      appliedConfigHash: "previous",
+    });
+    expect(await request("same", "config.get", {})).toMatchObject({
+      hash: saved.hash,
+      config: { ...config, ui },
+      appliedConfigHash: revision === "saved" ? "previous" : saved.hash,
+    });
+    const changed = { logging: { level: "warn" } };
+    const replacement = { hash, config: changed, [field]: changed };
+    gateway.setMethodResponse("config.get", replacement);
+    expect(await request("changed", "config.get", {})).toEqual(replacement);
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await reloaded.request("again", "config.get", {})).toEqual(replacement);
+    const light = { prefs: { themeMode: "light" } };
+    const raw = JSON.stringify({ ui: light });
+    expect(await reloaded.request("edit", "config.patch", { raw })).toMatchObject({
+      hash: "mock-config-hash-2",
+      config: { ...changed, ui: light },
+    });
+  },
+);
+
 it.for(["initial", "saved", "stale"] as const)(
   "keeps authored values through status updates without raw text (%s)",
   async (revision, { gatewayPage }) => {
