@@ -381,8 +381,12 @@ void it("observes durable completion outside the initiating request context", as
   });
 });
 
-for (const stopping of [true, false]) {
-  void it(`${stopping ? "doesn't report" : "reports"} a status check that fails ${stopping ? "because the Gateway stops" : "while the Gateway runs"}`, async (t) => {
+for (const [name, stops, cancelled] of [
+  ["doesn't report a status check that fails because the Gateway stops", true, true],
+  ["reports a status check that fails while the Gateway runs", false, false],
+  ["reports a status check that fails by itself just as the Gateway stops", true, false],
+] as const) {
+  void it(name, async (t) => {
     await scenario(async (state) => {
       const connection = new GatewayConnectionWork();
       const log = state.path("exec-warnings.log");
@@ -395,21 +399,21 @@ for (const stopping of [true, false]) {
         const { id } = await launch(state, false);
         const checked = createDeferredCore();
         const held = createDeferredCore<{ state: "missing" }>();
-        t.mock.method(systemdDurableSupervisor, "read", async () => {
+        t.mock.method(systemdDurableSupervisor, "read", () => {
           checked.resolve();
-          if (stopping) {
-            return await held.promise;
-          }
-          throw new Error("status check failed");
+          return held.promise;
         });
         now += 1000;
         t.mock.timers.tick(1000);
         await checked.promise;
-        if (stopping) {
+        if (!cancelled) {
+          held.reject(new Error("status check failed"));
+        }
+        if (stops) {
           connection.beginClose(createAgentRunRestartAbortError());
         }
         await assert.rejects(getSession(id)!.durable!.drain(), {
-          name: stopping ? "AbortError" : "Error",
+          name: stops ? "AbortError" : "Error",
         });
         held.resolve({ state: "missing" });
         await nextTurn();
@@ -417,7 +421,7 @@ for (const stopping of [true, false]) {
         const warnings = await fs.readFile(log, "utf8").catch(() => "");
         assert.equal(
           warnings.includes("durable process observation or persistence failed"),
-          !stopping,
+          !cancelled,
         );
         assert.equal(getSession(id)?.exited, false);
       } finally {

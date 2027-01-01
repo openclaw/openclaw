@@ -65,6 +65,9 @@ export function getCronFeedback(state: CronState, field: CronFeedbackField): str
       );
     }
   }
+  if (field === "cronNotice" && state.cronDraftConflict) {
+    messages.unshift(state.cronDraftConflict);
+  }
   return messages.length ? messages.join("\n") : state[field];
 }
 
@@ -155,6 +158,7 @@ function clearCronEditState(state: CronState) {
   state.cronEditingDisplayName = false;
   state.cronCloningJob = null;
   state.cronFormEdited = false;
+  state.cronDraftConflict = null;
 }
 
 function resetCronFormToDefaults(state: CronState, agentId: string | null) {
@@ -547,14 +551,13 @@ async function updateCronJobDefinition(
         replaceEditedCronJob(state, latest);
         const ownerId = latest.ownerProfileId;
         const taken = ownerId && ownerId !== job.ownerProfileId;
-        reportFeedback(
-          edited
-            ? t(taken ? "cron.saveConflictOwner" : "cron.saveConflict", {
-                name: state.ownerName?.(ownerId) ?? ownerId ?? "",
-              })
-            : t("cron.changedOnGateway"),
-          "cronNotice",
-        );
+        if (edited) {
+          state.cronDraftConflict = t(taken ? "cron.saveConflictOwner" : "cron.saveConflict", {
+            name: state.ownerName?.(ownerId) ?? ownerId ?? "",
+          });
+        } else {
+          reportFeedback(t("cron.changedOnGateway"), "cronNotice");
+        }
       }
     } catch {
       if (isCurrent() && ownsEditor()) {
@@ -728,6 +731,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
   state.cronRunsJobId = job.id;
   state.cronForm = form;
   state.cronFormEdited = edited;
+  state.cronDraftConflict = edited ? state.cronDraftConflict : null;
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 

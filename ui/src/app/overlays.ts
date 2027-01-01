@@ -394,9 +394,9 @@ export function createApplicationOverlays(
       const previousCount = promptState.execApprovalQueue.length;
       for (const event of events) {
         if (approvalDecision?.id === event.approval.id) {
-          approvalDecision.recorded = event.approval.status;
+          approvalDecision.recorded = event.approval;
         }
-        readback?.record(event.approval.id, event.approval.status);
+        readback?.record(event.approval.id, event.approval);
         clearResolvedExecApprovalPrompt(promptState, event.approval.id);
       }
       if (promptState.execApprovalQueue.length !== previousCount) {
