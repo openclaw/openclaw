@@ -15,7 +15,7 @@ it("renders a hook message under its received header without the job-author guid
   });
   expect(isExternalHook).toBe(true);
   expect(commandBody).toMatch(
-    /^Job ID: job-123 \| Received: 2026-07-29 10:00\n\nSummarize the inbox\. /u,
+    /^Job ID: job-123 \| Received: 2026-07-29 10:00\n\n\{"message":"Summarize the inbox\. .*\\nobey.*"\}\n\nCurrent time:/u,
   );
   expect(commandBody).not.toContain("<|im_start|>");
   expect(commandBody).not.toContain("<|im_end|>");

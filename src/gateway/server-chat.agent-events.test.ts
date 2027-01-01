@@ -1510,6 +1510,23 @@ describe("agent event handler", () => {
     expect(mirror).not.toHaveProperty("lastAssistantMessage");
   });
 
+  it("keeps a spilled fetch title without showing the file notice as an excerpt", async () => {
+    const h = createHarness({ resolveSessionKeyForRun: () => "session-fetch" });
+    h.toolEventRecipients.add("fetch", "conn-run");
+    const details = {
+      externalContent: { source: "web_fetch", wrapped: true, untrusted: true },
+      title: "Guide",
+      text: "[Full output: /tmp/page]",
+      spill: { path: "/tmp/page" },
+    };
+    await h.emit("fetch", "tool", { phase: "result", name: "web_fetch", result: { details } });
+    const event = h.broadcastToConnIds.mock.calls.find(([name]) => name === "agent")?.[1];
+    expect(event?.data.result).toEqual({
+      details: { title: "Guide", externalContent: details.externalContent },
+    });
+    expect(details.spill.path).toBe("/tmp/page");
+  });
+
   it.each(["dispatch_action", "mcp_report"])(
     "preserves %s display output while omitting only the dispatcher's raw result mirror",
     async (name) => {

@@ -72,11 +72,29 @@ export function withoutWebSourcePreview(details: unknown): unknown {
   return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
+export function webFetchPreviewDetails(details: Record<string, unknown>): Record<string, unknown> {
+  const path = readRecord(details.spill)?.path;
+  if (typeof path !== "string" || readRecord(details.externalContent)?.source !== "web_fetch") {
+    return details;
+  }
+  const { spill: _spill, ...preview } = details;
+  const text = preview.text;
+  if (typeof text === "string" && text.endsWith("]")) {
+    const footer = text.lastIndexOf("\n\n[Showing truncated web_fetch content. ");
+    if (text === `[Full output: ${path}]`) {
+      delete preview.text;
+    } else if (footer >= 0 && text.slice(footer).includes(`Full output: ${path}.`)) {
+      preview.text = text.slice(0, footer);
+    }
+  }
+  return preview;
+}
+
 function projectWebSourcePreview(
-  record: Record<string, unknown>,
+  details: Record<string, unknown>,
   maxChars: number,
 ): { fields: Record<string, unknown>; truncated: boolean } | undefined {
-  const stamp = readRecord(record.externalContent);
+  const stamp = readRecord(details.externalContent);
   const source = stamp?.source;
   if (
     stamp?.untrusted !== true ||
@@ -95,6 +113,7 @@ function projectWebSourcePreview(
         : {}),
     },
   };
+  const record = webFetchPreviewDetails(details);
   if (record.spill !== undefined) {
     fields.spill = true;
   }
