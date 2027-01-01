@@ -189,7 +189,7 @@ describe("Doctor installation replacement diagnostics", () => {
         waitOutcome,
         probeError:
           waitOutcome === "port-held"
-            ? "Gateway port 18789 is held by another process. Inspect it with openclaw gateway status --deep."
+            ? "Gateway port 18789 is held by another process. Inspect it with openclaw gateway status --deep; stop the conflicting listener or choose another Gateway port."
             : "Readiness probe expired",
         runtime: { status: "running", pid: 42 },
         portUsage: { port: 18789, status: "busy", listeners: [], hints: [] },
@@ -205,7 +205,7 @@ describe("Doctor installation replacement diagnostics", () => {
       const output = ctx.runtime.log.mock.calls.flat().join("\n");
       expect(output).toContain(
         waitOutcome === "port-held"
-          ? "Gateway port 18789 is held by another process"
+          ? "Gateway port 18789 is held by another process. Stop the conflicting listener or choose another Gateway port."
           : "Readiness probe expired",
       );
       expect(output).toContain("openclaw --profile work gateway status --deep");

@@ -54,7 +54,7 @@ export async function waitForGatewayDiagnostic(
   }
   const reason =
     nextStep === "separate" && readiness?.waitOutcome === "port-held"
-      ? `Gateway port ${readiness.portUsage.port} is held by another process.`
+      ? `Gateway port ${readiness.portUsage.port} is held by another process. Stop the conflicting listener or choose another Gateway port.`
       : (readiness?.probeError ?? readiness?.startupPhase ?? "Readiness could not be confirmed.");
   const advice = nextStep === "inline" ? "\nRun openclaw gateway status --deep to diagnose." : "";
   throw new GatewayTransportError({
