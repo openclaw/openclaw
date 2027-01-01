@@ -1,0 +1,353 @@
+// src/tui/tui.chat-state-026.test.ts
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { it, vi } from "vitest";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import type { TuiBackend } from "./tui-backend.js";
+import { synchronizedFrameRows } from "./tui-pty-terminal-evidence-test-support.js";
+import * as actionsModule from "./tui-session-actions.js";
+import * as historyModule from "./tui-session-history.js";
+import { runTui } from "./tui.js";
+
+// Same terminal boundary as tui-fast-startup.test.ts:21–78. The real renderer
+// supplies all text and synchronized-frame delimiters. No PTY child is started.
+const io = vi.hoisted(() => {
+  class Terminal {
+    columns = 120;
+    rows = 36;
+    raw = "";
+    started = false;
+    stopped = false;
+    private input?: (data: string) => void;
+
+    start(input: (data: string) => void) {
+      this.input = input;
+      this.started = true;
+    }
+    stop() {
+      this.stopped = true;
+      this.input = undefined;
+    }
+    async drainInput() {}
+    emit(data: string) {
+      if (!this.input) throw Error("terminal not accepting input");
+      this.input(data);
+    }
+    write(data: string) {
+      if (this.raw.length + data.length > 2_097_152) throw Error("terminal capture limit");
+      this.raw += data;
+    }
+    moveBy(n: number) {
+      if (n !== 0) this.write(`\x1b[${Math.abs(n)}${n > 0 ? "B" : "A"}`);
+    }
+    hideCursor() { this.write("\x1b[?25l"); }
+    showCursor() { this.write("\x1b[?25h"); }
+    clearLine() { this.write("\x1b[2K"); }
+    clearFromCursor() { this.write("\x1b[J"); }
+    clearScreen() { this.write("\x1b[2J\x1b[H"); }
+    setTitle() {} // Window title is not screen evidence.
+    frameNumber() {
+      // Count control sequences only; never search raw writes for visible text.
+      return this.raw.split("\x1b[?2026l").length - 1;
+    }
+  }
+  return { Terminal, current: undefined as Terminal | undefined };
+});
+
+vi.mock("./tui-process-terminal.js", async (original) => ({
+  ...(await original<typeof import("./tui-process-terminal.js")>()),
+  TuiProcessTerminal: class extends io.Terminal {
+    constructor() {
+      super();
+      io.current = this;
+    }
+  },
+}));
+
+const K = {
+  literal: "agent:research:global",
+  home: "agent:research:main",
+  notes: "agent:research:notes",
+} as const;
+const ID = {
+  literal: "folio-literal-026",
+  home: "folio-home-026",
+  notes: "folio-notes-026",
+} as const;
+const MARK = { home: "JuniperFolio826", notes: "MarigoldFolio731" } as const;
+type Key = keyof typeof K;
+type Mode = "switch" | "control" | "existing";
+type Page = {
+  messages: { role: "assistant"; content: { type: "text"; text: string }[] }[];
+  sessionId?: string;
+  sessionInfo?: { sessionId: string };
+};
+
+function keyOf(value: unknown): Key {
+  for (const k of ["literal", "home", "notes"] as const) if (value === K[k]) return k;
+  throw Error("unexpected session key");
+}
+function physical(value: unknown) {
+  if (value === undefined) return null;
+  for (const k of ["literal", "home", "notes"] as const) if (value === ID[k]) return k;
+  throw Error("unexpected physical identity");
+}
+function page(k: Key, mode: Mode): Page {
+  if (k === "literal" && mode !== "existing") return { messages: [] };
+  return {
+    messages: k === "literal" ? [] : [{
+      role: "assistant",
+      content: [{ type: "text", text: MARK[k] }],
+    }],
+    sessionId: ID[k],
+    // No sessionInfo.key: a Home adoption must come from the stock fallback.
+    sessionInfo: { sessionId: ID[k] },
+  };
+}
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => { open = resolve; });
+  return { promise, open };
+}
+async function until<T>(read: () => T | undefined): Promise<T> {
+  const end = performance.now() + 10_000;
+  do {
+    const value = read();
+    if (value !== undefined) return value;
+    await delay(5);
+  } while (performance.now() < end);
+  throw Error("observation deadline");
+}
+async function bounded<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Error("settlement deadline")), 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function chrome(label: string | undefined): Key | undefined {
+  if (label === "global") return "literal";
+  if (label === "main") return "home";
+  if (label === "notes") return "notes";
+  return undefined;
+}
+
+async function scenario(mode: Mode) {
+  const box = await createOpenClawTestState({
+    label: "folio-history-026",
+    applyEnv: true,
+    env: { PI_PROGRAM_STATUS: "0", OPENCLAW_THEME: "dark" },
+  });
+  io.current = undefined;
+  const homeGate = gate();
+  const trace: string[] = [];
+  const reads: {
+    key: Key; agent: "implicit" | "research"; count: number;
+    top: Key | null; nested: Key | null;
+  }[] = [];
+  const returned = new Map<Key, Page>();
+  const mark = (s: string) => {
+    assert.ok(trace.length < 32, "event bound");
+    trace.push(s);
+  };
+  const started = gate();
+  let sends = 0;
+  let unexpected = 0;
+  let released = false;
+  const forbidden = async (): Promise<never> => {
+    unexpected++;
+    throw Error("unexpected backend operation");
+  };
+  const backend: TuiBackend = {
+    connection: { url: "local" },
+    start: started.open,
+    stop() {},
+    subscribeSessionEvents: async () => ({ ok: true }),
+    listAgents: async () => ({
+      defaultId: "main", mainKey: "main", scope: "per-sender",
+      agents: [{ id: "main" }, { id: "research" }],
+    }),
+    listSessions: async () => ({ ts: 0, path: "", count: 0, sessions: [] }),
+    describeSession: async () => ({ session: null }),
+    listModels: async () => [],
+    listCommands: async () => [],
+    listPluginApprovals: async () => [],
+    listQuestions: async () => ({ questions: [] }),
+    listTaskSuggestions: async () => [],
+    getGatewayStatus: async () => ({}),
+    sendChat: async () => { sends++; return forbidden(); },
+    abortChat: forbidden,
+    patchSession: forbidden,
+    createSession: forbidden,
+    resetSession: forbidden,
+    loadHistory: async (req) => {
+      // tui-session-history.ts:15–39: qualified reads omit agentId;
+      // the second read explicitly carries the agent that owned the first.
+      const k = keyOf(req.sessionKey);
+      assert.equal(req.agentId, k === "home" ? "research" : undefined);
+      assert.equal(req.limit, 23);
+      mark(`ask-${k}`);
+      if (k === "home") {
+        assert.notEqual(mode, "existing");
+        assert.equal(released, false);
+        await homeGate.promise;
+      }
+      const result = page(k, mode);
+      assert.ok(!returned.has(k), "duplicate history response");
+      returned.set(k, result);
+      reads.push({
+        key: k, agent: req.agentId === undefined ? "implicit" : "research",
+        count: result.messages.length,
+        top: physical(result.sessionId), nested: physical(result.sessionInfo?.sessionId),
+      });
+      mark(`return-${k}`);
+      return result;
+    },
+  };
+
+  // Both spies call the originals without implementations or substituted values.
+  // tui.ts:633–657,1462–1469: factory receives the live getter-backed state.
+  const factory = vi.spyOn(actionsModule, "createSessionActions");
+  const history = vi.spyOn(historyModule, "readTuiSessionHistory");
+  let run: ReturnType<typeof runTui> | undefined;
+  try {
+    const config = {
+      agents: { entries: { main: {}, research: {} } },
+      session: { scope: "per-sender" as const, mainKey: "main" },
+    };
+    await box.writeConfig(config);
+    run = runTui({
+      backend, config, session: K.literal, historyLimit: 23, screenReader: false,
+    });
+    const premature = run.then((): never => { throw Error("TUI returned before observation"); });
+    const observe = async () => {
+      await bounded(started.promise);
+      const term = await until(() => io.current?.started ? io.current : undefined);
+      assert.equal(factory.mock.calls.length, 1);
+      const context = factory.mock.calls[0][0];
+      assert.equal(context.initialSessionInput, K.literal);
+      const state = context.state;
+      assert.ok(backend.onConnected);
+      backend.onConnected();
+
+      await until(() => mode === "existing"
+        ? (returned.has("literal") ? true : undefined)
+        : (trace.includes("ask-home") ? true : undefined));
+      assert.equal(history.mock.calls.length, 1);
+      const args = history.mock.calls[0][0];
+      assert.equal(args.sessionKey, K.literal);
+      assert.equal(args.agentId, "research");
+      assert.equal(args.homeSessionKey, K.home);
+      const original = history.mock.results[0];
+      assert.equal(original.type, "return");
+      assert.ok(original.value);
+      const pendingRead = original.value;
+
+      // Reconstruct *current* cells, never concatenated printable writes. Read
+      // physical identity separately, not from header text or the backend stub.
+      const screen = (k: Key, ready: boolean, afterFrame: number) => until(() => {
+        const frame = term.frameNumber();
+        if (frame <= afterFrame) return undefined;
+        const rows = synchronizedFrameRows(term.raw, { cols: term.columns, rows: term.rows }).at(0);
+        if (!rows || rows.some(row => row.includes("\u0000"))) return undefined;
+        const lines = rows.map(row => row.trim().replace(/\s+/gu, " "));
+        const headers = lines.slice(0, 2)
+          .map(row => /^openclaw tui - local - agent research - session (\w+)$/u.exec(row))
+          .filter(m => m !== null);
+        const footers = lines
+          .map(row => /^agent research \| session (\w+) \|/u.exec(row))
+          .filter(m => m !== null);
+        if (headers.length !== 1 || footers.length !== 1) return undefined;
+        const header = chrome(headers[0][1]), footer = chrome(footers[0][1]);
+        const isReady = lines.some(row => /\blocal ready\b/u.test(row));
+        const hits = (text: string) => lines.reduce((n, row) => n + row.split(text).length - 1, 0);
+        const notes = hits(MARK.notes), home = hits(MARK.home);
+        if (header !== k || footer !== k || isReady !== ready ||
+            notes !== Number(k === "notes") || home !== Number(k === "home")) return undefined;
+        if (state.currentSessionKey !== K[k] || state.currentAgentId !== "research" ||
+            state.currentSessionId !== ID[k]) return undefined;
+        assert.ok(frame <= 8192);
+        return {
+          frame, header, footer, ready: isReady, notes, home,
+          selected: keyOf(state.currentSessionKey), physical: physical(state.currentSessionId),
+        };
+      });
+
+      let pre: Awaited<ReturnType<typeof screen>> | null = null;
+      if (mode === "switch") {
+        assert.ok(!released && !returned.has("home"));
+        mark("keyboard");
+        term.emit("/session agent:research:notes");
+        term.emit("\r");
+        pre = await screen("notes", false, 0);
+        assert.ok(!released && !returned.has("home"));
+        assert.equal(returned.get("notes")?.sessionId, state.currentSessionId);
+        mark("pre-frame");
+      }
+
+      // Attach before unblocking Home. This is the original stock reader's
+      // result, not the fixture's permission to reply. For the already-existing
+      // literal row there is no hold; local ready is its startup barrier.
+      const settlement = pendingRead.then(result => {
+        const disposition = result === undefined ? "superseded"
+          : result.legacyHistoryKey === K.home && result.history === returned.get("home") ? "home"
+          : result.legacyHistoryKey === undefined && result.history === returned.get("literal")
+            ? "literal" : "unexpected";
+        assert.equal(disposition, mode === "switch" ? "superseded"
+          : mode === "control" ? "home" : "literal");
+        mark("reader-settled");
+        return { disposition, frame: term.frameNumber() };
+      });
+      if (mode !== "existing") {
+        assert.ok(!returned.has("home"));
+        mark("release");
+        released = true;
+        homeGate.open();
+      }
+      const settled = await bounded(settlement);
+      // tui.ts:2550–2564: initial loadHistory returns before local ready is set.
+      const selected = mode === "switch" ? "notes" : mode === "control" ? "home" : "literal";
+      const post = await screen(selected, true, mode === "existing" ? 0 : settled.frame);
+      mark("post-frame");
+      assert.equal(history.mock.calls.length, mode === "switch" ? 2 : 1);
+      assert.equal(sends, 0);
+      assert.equal(unexpected, 0);
+      return { mode, trace, reads, pre, settled, post, sends, unexpected };
+    };
+    return await Promise.race([observe(), premature]);
+  } finally {
+    homeGate.open();
+    try {
+      if (run) {
+        if (io.current?.started && !io.current.stopped) io.current.emit("\u0004");
+        const exit = await bounded(run);
+        assert.equal(exit.exitReason, "exit");
+        assert.equal(io.current?.stopped, true);
+      }
+    } finally {
+      history.mockRestore();
+      factory.mockRestore();
+      io.current = undefined;
+      await box.cleanup();
+    }
+  }
+}
+
+it("keeps keyboard-selected Notes when the legacy Home history settles",
+  { timeout: 90_000, retry: 0 }, async () => {
+    const cases = [];
+    for (const mode of ["switch", "control", "existing"] as const) {
+      cases.push(await scenario(mode));
+    }
+    const json = JSON.stringify({ validation:process.env.CASE_HEAD, product:process.env.CASE_PRODUCT, tree:process.env.CASE_TREE, run:process.env.CASE_RUN, attempt:process.env.CASE_ATTEMPT, observation:{ version: 1, cases } });
+    assert.ok(Buffer.byteLength(json, "utf8") <= 5500);
+    await writeFile("/evidence/observation.json", json, { flag: "wx" });
+  });
