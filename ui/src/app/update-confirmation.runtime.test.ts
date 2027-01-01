@@ -796,6 +796,20 @@ it.each([
   }
 });
 
+it("does not call a finished repair an update", async () => {
+  const run = createUpdateRunFixture({
+    status: "succeeded",
+    phase: "finished",
+    finishedAtMs: 4_000,
+    steps: [{ step: "repairing", status: "completed" }],
+  });
+  const { settled } = startUpdate({ existingRun: run });
+  const { dialog } = await getRenderedModalDialog(document.body);
+  expect(dialog.getAttribute("aria-label")).toBe("Update progress");
+  findButton("Close").click();
+  await settled;
+});
+
 it.each([
   { status: "succeeded", reason: null, recovery: false, watch: false },
   { status: "succeeded", reason: null, recovery: false, watch: true },

@@ -1,6 +1,6 @@
 import { render } from "@solidjs/web";
 import { createMemo, createStore, Errored, For, isPending, Loading, Show } from "solid-js";
-import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
+import { isUpdateRepairRun, type UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import { DialogHeader } from "../components/solid/dialog-header.tsx";
@@ -166,7 +166,7 @@ export async function confirmAndStartUpdateRuntime(
         title:
           current.kind === "confirm"
             ? route.title
-            : current.kind === "failed"
+            : current.kind === "failed" || (run && isUpdateRepairRun(run))
               ? t("updates.run.title")
               : t(`updates.history.untargeted.${run?.status ?? "running"}`),
         details,
