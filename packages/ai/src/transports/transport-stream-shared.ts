@@ -221,6 +221,82 @@ export class IncompleteToolCallError extends Error {
 
 const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
 
+/**
+ * Tool-call framing tokens observed leaking inside argument string values
+ * (issue #238596): some models emit their own delimiter markup mid-argument.
+ * Whitespace-tolerant because leaked fragments carry arbitrary interior spaces
+ * (e.g. `<  /arg_value>`). Only close-tag and the observed delimiter form are
+ * matched: bare open tags like `<arg_key>` occur in legitimate prose, and a
+ * broader delimiter match would reject every CDATA opener (`<![`), so the
+ * double-equals delimiter seen in the leak is matched exactly.
+ */
+const TOOL_CALL_FRAMING_FRAGMENT_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>|<!==/;
+
+const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
+
+function argumentValueContainsFramingFragment(value: unknown): boolean {
+  if (typeof value === "string") {
+    // A lone trailing close-tag suffix is the known recoverable corruption
+    // shape (stripMalformedXmlArgValueSuffix repairs it at param validation,
+    // PR #88347); leave it so a previously self-healing invocation stays
+    // self-healing instead of becoming a rejected turn.
+    return TOOL_CALL_FRAMING_FRAGMENT_RE.test(value.replace(TRAILING_ARG_VALUE_SUFFIX_RE, ""));
+  }
+  if (Array.isArray(value)) {
+    return value.some((entry) => argumentValueContainsFramingFragment(entry));
+  }
+  if (value && typeof value === "object") {
+    return Object.values(value).some((entry) => argumentValueContainsFramingFragment(entry));
+  }
+  return false;
+}
+
+/**
+ * Bounded, content-free diagnostics for a rejected terminal argument buffer. Carried as the
+ * error `cause` and mirrored onto the error's `errorCode` / `errorBody` fields so
+ * `projectProviderError` surfaces them on the terminal assistant message.
+ */
+function malformedTerminalArgumentsError(
+  text: string | undefined,
+  repairAttempted: boolean,
+  errorMessage: string,
+): Error {
+  const diagnostics: {
+    code: typeof MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE;
+    argumentChars: number;
+    argumentHash: string;
+    repairAttempted: boolean;
+  } = {
+    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    argumentChars: text?.length ?? 0,
+    argumentHash: text === undefined ? "" : shortHash(text),
+    repairAttempted,
+  };
+  const error = new Error(errorMessage, { cause: diagnostics });
+  Object.assign(error, {
+    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    errorBody: JSON.stringify(diagnostics),
+  });
+  return error;
+}
+
+/** Fail fast when a parsed argument value embeds leaked tool-call framing markup. */
+function assertNoLeakedFramingFragments(
+  argumentsValue: Record<string, unknown>,
+  diagnosticsSource: string | undefined,
+  repairAttempted: boolean,
+): void {
+  for (const value of Object.values(argumentsValue)) {
+    if (argumentValueContainsFramingFragment(value)) {
+      throw malformedTerminalArgumentsError(
+        diagnosticsSource,
+        repairAttempted,
+        "Provider completed tool call with leaked tool-call framing markup in arguments",
+      );
+    }
+  }
+}
+
 function repairTerminalToolCallArguments(value: string): Record<string, unknown> | null {
   const repaired = repairJson(value, { preserveValidControlEscapes: true });
   if (repaired === value) {
@@ -236,33 +312,19 @@ export function parseTerminalToolCallArguments(
 ): Record<string, unknown> {
   const parsed = parseJsonObjectPreservingUnsafeIntegers(value);
   if (parsed) {
+    assertNoLeakedFramingFragments(parsed, typeof value === "string" ? value : undefined, false);
     return parsed;
   }
   const repairStringLiterals = options?.repairStringLiterals === true && typeof value === "string";
   if (repairStringLiterals) {
     const repaired = repairTerminalToolCallArguments(value);
     if (repaired) {
+      assertNoLeakedFramingFragments(repaired, value, true);
       return repaired;
     }
   }
   const text = typeof value === "string" ? value : undefined;
-  const diagnostics: {
-    code: typeof MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE;
-    argumentChars: number;
-    argumentHash: string;
-    repairAttempted: boolean;
-  } = {
-    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    argumentChars: text?.length ?? 0,
-    argumentHash: text === undefined ? "" : shortHash(text),
-    repairAttempted: repairStringLiterals,
-  };
-  const error = new Error(errorMessage, { cause: diagnostics });
-  Object.assign(error, {
-    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    errorBody: JSON.stringify(diagnostics),
-  });
-  throw error;
+  throw malformedTerminalArgumentsError(text, repairStringLiterals, errorMessage);
 }
 
 export function finalizeTerminalToolCallArguments<T extends { arguments: Record<string, unknown> }>(

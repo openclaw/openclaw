@@ -159,6 +159,50 @@ it("joins async stream acceptance without treating synchronous results as promis
   expect(calls).toEqual(["opened", "saved", "previous"]);
 });
 
+it.each([
+  // Verbatim leak shape from issue #238596: framing tokens inside argument values.
+  '{"command":"echo hello\u003c  /arg_value>   \u003c!==  title\u003c  /arg_key>  Test exec"}',
+  '{"path":"notes\u003c/arg_value>"}',
+  '{"nested":{"list":["prefix \u003c/arg_value>"]}}',
+])("rejects parsed arguments embedding leaked framing markup %#", (value) => {
+  const thrown = captureError(() => parseArguments(value));
+  expect(thrown).toMatchObject({
+    message: "Provider completed tool call with leaked tool-call framing markup in arguments",
+    errorCode: "malformed_tool_call_arguments",
+  });
+  expect(thrown.cause).toMatchObject({
+    code: "malformed_tool_call_arguments",
+    repairAttempted: false,
+  });
+  // Content-free failure: the leaked fragment must not surface in the error.
+  const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
+  expect(surfaced).not.toContain("arg_value");
+});
+
+it.each([
+  '{"command":"compare \u003carg_key> with prose"}',
+  '{"content":"docs example: <arg_value> placeholder"}',
+])("admits literal prose mentioning framing tag names %#", (value) => {
+  expect(parseArguments(value)).toEqual(JSON.parse(value as string));
+});
+
+it("admits a CDATA opener, which only the broader delimiter form would reject", () => {
+  expect(parseArguments('{"content":"<root><![CDATA[hello]]></root>"}')).toEqual({
+    content: "<root><![CDATA[hello]]></root>",
+  });
+});
+
+it("leaves the recoverable trailing close-tag suffix to param-layer repair", () => {
+  expect(parseArguments('{"path":"notes.txt\u003c/arg_value>>"}')).toEqual({
+    path: "notes.txt\u003c/arg_value>>",
+  });
+});
+
+it("rejects the third close-tag alternative too", () => {
+  const thrown = captureError(() => parseArguments('{"text":"done \u003c/tool_call>"}'));
+  expect(thrown).toMatchObject({ errorCode: "malformed_tool_call_arguments" });
+});
+
 it("does not wait for unread response cancellation after the observer fails", async () => {
   const hookError = new Error("acceptance failed");
   const { promise: cancelStarted, resolve: markCancelStarted } = Promise.withResolvers<void>();
