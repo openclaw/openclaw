@@ -1,5 +1,6 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import MarkdownIt from "markdown-it";
 import { t } from "../../i18n/index.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
@@ -11,9 +12,60 @@ import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { resolveMessageSenderLabel } from "../../lib/chat/sender-label.ts";
 import { downloadTextFile } from "../../lib/download.ts";
-import { closeMarkdownTurns } from "./export-turn.ts";
 
 export type ChatExportResult = "downloaded" | "empty";
+
+const fenceReader = new MarkdownIt({ html: true });
+const FENCE_MARKER_RE = /```|~~~/u;
+const LINE_BREAK_RE = /\r\n?|\n/u;
+const lineEnd = (text: string) => `${text}\n`.split(LINE_BREAK_RE).length - 1;
+
+function findUnclosedEndFence(text: string) {
+  const endLine = lineEnd(text);
+  return fenceReader.parse(`${text}\n\n##\n`, {}).find(({ type, map, content }) => {
+    const [start, end] = map ?? [0, 0];
+    return type === "fence" && end >= endLine && end - start === content.split("\n").length;
+  });
+}
+
+function appendFenceCloser(text: string, startLine: number, markup: string): string {
+  const opener = text.split(LINE_BREAK_RE)[startLine] ?? "";
+  const closer = opener.slice(0, opener.indexOf(markup)).replace(/[^> \t]/gu, " ") + markup;
+  return text + (/[\r\n]$/u.test(text) ? "" : "\n") + closer;
+}
+
+function closeMarkdownTurnFences(parts: string[]): string {
+  const closed: string[] = [];
+  let rest = parts;
+  while (rest.length > 0) {
+    if (!rest.some((part) => FENCE_MARKER_RE.test(part))) {
+      closed.push(...rest);
+      break;
+    }
+    const open = findUnclosedEndFence(rest.join("\n\n"));
+    if (!open?.map) {
+      closed.push(...rest);
+      break;
+    }
+    const [start] = open.map;
+    let line = 0;
+    let split = rest.length;
+    for (let index = 0; index < rest.length - 1; index += 1) {
+      line += lineEnd(rest[index] ?? "") + 1;
+      if (line - 1 > start) {
+        split = index + 1;
+        break;
+      }
+    }
+    const chunk = rest.slice(0, split).join("\n\n");
+    const chunkOpen = findUnclosedEndFence(chunk);
+    closed.push(
+      chunkOpen?.map ? appendFenceCloser(chunk, chunkOpen.map[0], chunkOpen.markup) : chunk,
+    );
+    rest = rest.slice(split);
+  }
+  return closed.join("\n\n");
+}
 
 function chatMarkdownRole(message: unknown) {
   const rawRole = asOptionalRecord(message)?.role;
@@ -38,7 +90,7 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
 
 export function buildChatMarkdown(messages: unknown[], assistantName: string): string | null {
   const history = visibleChatHistoryMessages(messages.map(removePrivateChatDisplay));
-  const turns: string[][] = [];
+  const lines: string[] = [];
   const seen = new Set<string>();
   for (const [index, msg] of history.entries()) {
     const role = chatMarkdownRole(msg);
@@ -62,9 +114,7 @@ export function buildChatMarkdown(messages: unknown[], assistantName: string): s
         ? (resolveMessageSenderLabel(msg) ?? t("chat.messages.unattributedSender"))
         : (resolveMessageSenderLabel(msg) ?? assistantName);
     const ts = timestampMsToIsoString(asOptionalRecord(msg)?.timestamp) ?? "";
-    turns.push([`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts]);
+    lines.push(`## ${speaker}${ts ? ` (${ts})` : ""}`, "", closeMarkdownTurnFences(parts), "");
   }
-  return turns.length > 0
-    ? `# Chat with ${assistantName}\n\n${closeMarkdownTurns(turns).join("\n\n")}\n`
-    : null;
+  return lines.length > 0 ? [`# Chat with ${assistantName}`, "", ...lines].join("\n") : null;
 }
