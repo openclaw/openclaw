@@ -359,9 +359,8 @@ it.each([
       choices.map((entry) => (entry ? entries.concat([[key, entry]]) : entries)),
     );
   }
-  const wider: string[] = [];
+  const wrong: string[] = [];
   const otherSettings: string[] = [];
-  let admittedCount = 0;
   for (const combination of combinations.filter((entries) => entries.length > 0)) {
     for (const reversed of [false, true]) {
       const ordered = combination.map(([key, entry]): [string, object] => {
@@ -385,7 +384,9 @@ it.each([
       });
       const entries = reversed ? ordered.toReversed() : ordered;
       const configured: NonNullable<DiscordGuildEntry["channels"]> = Object.fromEntries(entries);
-      const named = entries.filter(([key]) => key !== "*").map(([, entry]) => entry);
+      const named = Object.entries(configured).flatMap(([key, entry]) =>
+        key === "*" ? [] : [entry],
+      );
       const byName = configured[normalizeDiscordSlug(name)] ?? configured[name] ?? configured["*"];
       const merged = named.length > 0 ? Object.assign({}, ...named.toReversed()) : byName;
       for (const [link, entry] of [
@@ -403,28 +404,29 @@ it.each([
         const { guildEntries } = await resolve({
           guildEntries: { "145": { channels: configured } },
         });
-        const expected =
-          !entry || entry.enabled === false ? [] : entry.users ? ["alice"] : everyone;
+        const rules = link === "this channel" ? [entry] : [entry, ...named];
+        const expected = everyone.filter((person) =>
+          rules.every(
+            (rule) => rule && rule.enabled !== false && (!rule.users || person === "alice"),
+          ),
+        );
         const guildInfo = { ...guildEntries?.["145"], id: "145" };
         for (const [scope, admitted, channelConfig] of admittedPeople(guildInfo, name)) {
-          admittedCount += admitted.length;
           const shown = settingsOf(channelConfig);
           if (admitted.length > 0 && shown !== settingsOf(entry)) {
             otherSettings.push(
               `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${shown}`,
             );
           }
-          const extra = admitted.filter((person) => !expected.includes(person));
-          if (extra.length > 0) {
-            wider.push(
-              `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${extra.join(", ")}`,
+          if (admitted.join(", ") !== expected.join(", ")) {
+            wrong.push(
+              `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${admitted.join(", ")}`,
             );
           }
         }
       }
     }
   }
-  expect(wider).toEqual([]);
+  expect(wrong.slice(0, 5)).toEqual([]);
   expect(otherSettings.slice(0, 5)).toEqual([]);
-  expect(admittedCount).toBeGreaterThan(0);
 });
