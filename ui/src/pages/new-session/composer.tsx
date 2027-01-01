@@ -53,14 +53,10 @@ import {
   paneDomId,
 } from "../chat/components/chat-composer-dom.ts";
 import "../../components/tooltip.ts";
-import { EmojiMenu } from "../chat/components/chat-composer-emoji.tsx";
 import type { HumanMentionMenuHost } from "../chat/components/chat-composer-mention-menu-state.ts";
-import { HumanMentionMenuView } from "../chat/components/chat-composer-mention-menu.tsx";
 import { resolveComposerMenus } from "../chat/components/chat-composer-menus.ts";
 import type { SkillMenuHost } from "../chat/components/chat-composer-skill-menu-state.ts";
-import { SkillMenu } from "../chat/components/chat-composer-skill-menu.tsx";
 import type { SlashMenuHost } from "../chat/components/chat-composer-slash-menu-state.ts";
-import { SlashMenu } from "../chat/components/chat-composer-slash-menu.tsx";
 import {
   ComposerWidthEdge,
   prepareComposerWidthEdge,
@@ -300,6 +296,19 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
 const [petAdmitted, admitPet] = createSignal(false);
 const LobsterPet = lazy(() => import("../../components/lobster-pet.tsx"), {
   export: "LobsterPet",
+});
+const SlashMenu = lazy(() => import("../chat/components/chat-composer-slash-menu.tsx"), {
+  export: "SlashMenu",
+});
+const SkillMenu = lazy(() => import("../chat/components/chat-composer-skill-menu.tsx"), {
+  export: "SkillMenu",
+});
+const HumanMentionMenuView = lazy(
+  () => import("../chat/components/chat-composer-mention-menu.tsx"),
+  { export: "HumanMentionMenuView" },
+);
+const EmojiMenu = lazy(() => import("../chat/components/chat-composer-emoji.tsx"), {
+  export: "EmojiMenu",
 });
 const ChatInviteAccess = lazy(() => import("../chat/components/chat-invite-access.tsx"), {
   export: "ChatInviteAccess",
@@ -597,14 +606,24 @@ export function NewSessionComposer(props: {
           </Show>
         </PetBoundary>
         <Show when={frame().slashMenuVisible}>
-          <SlashMenu
-            menu={textarea.slashMenu}
-            host={frame().slashMenuHost}
-            draft={frame().visibleMessage}
-          />
+          <ChatLazyBoundary onClose={() => textarea.slashMenu.reset()}>
+            <SlashMenu
+              menu={textarea.slashMenu}
+              host={frame().slashMenuHost}
+              draft={frame().visibleMessage}
+            />
+          </ChatLazyBoundary>
         </Show>
-        <HumanMentionMenuView args={[textarea.mentionMenu, frame().mentionMenuHost]} />
-        <EmojiMenu args={[textarea.emojiMenu, "new-session", textarea.getTextarea()]} />
+        <Show when={textarea.mentionMenu.open}>
+          <ChatLazyBoundary onClose={() => textarea.mentionMenu.close()}>
+            <HumanMentionMenuView args={[textarea.mentionMenu, frame().mentionMenuHost]} />
+          </ChatLazyBoundary>
+        </Show>
+        <Show when={textarea.emojiMenu.open}>
+          <ChatLazyBoundary onClose={() => textarea.emojiMenu.close()}>
+            <EmojiMenu args={[textarea.emojiMenu, "new-session", textarea.getTextarea()]} />
+          </ChatLazyBoundary>
+        </Show>
         <Show
           when={
             frame().mentionDirectory?.inviteAccessAvailable &&
@@ -636,7 +655,9 @@ export function NewSessionComposer(props: {
         <div class="agent-chat__composer-input-row">
           <div class="agent-chat__composer-combobox">
             <Show when={frame().skillMenuVisible}>
-              <SkillMenu menu={textarea.skillMenu} host={frame().skillMenuHost} />
+              <ChatLazyBoundary onClose={() => textarea.skillMenu.reset()}>
+                <SkillMenu menu={textarea.skillMenu} host={frame().skillMenuHost} />
+              </ChatLazyBoundary>
             </Show>
             <Show when={options().draftOwnerKey} keyed>
               {(_draftOwnerKey) => (

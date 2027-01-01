@@ -166,6 +166,11 @@ function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSou
   }
 }
 
+export function configureSqliteTemporarySnapshotReadCache(database: DatabaseSync): void {
+  // sqlite-allow-raw -- Release build pages and bound the private page cache for subsequent reads.
+  database.exec("PRAGMA cache_size = -256; PRAGMA shrink_memory");
+}
+
 export function configureSqliteSnapshotReadCache(
   database: DatabaseSync,
   sample?:

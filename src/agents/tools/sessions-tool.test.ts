@@ -400,6 +400,27 @@ describe("sessions tool", () => {
     expectReceipt(work, "restore", "session_restore_committed");
   });
 
+  it("promotes the current branch only with a durable session identity", async () => {
+    const key = "agent:main:dashboard:branch";
+    const callGateway = vi.fn().mockResolvedValue({ ok: true });
+    const tool = mainTool({ agentSessionKey: key, agentSessionId: "branch-id", callGateway });
+
+    await tool.execute("promote", { action: "patch", sidebarRoot: true });
+    expectGateway(callGateway, "sessions.patch", {
+      key,
+      expectedSessionId: "branch-id",
+      sidebarRoot: true,
+    });
+
+    await expect(
+      mainTool({ agentSessionKey: key, callGateway }).execute("promote-no-id", {
+        action: "patch",
+        sidebarRoot: true,
+      }),
+    ).rejects.toThrow("requires a durable session identity");
+    expect(callGateway).toHaveBeenCalledTimes(1);
+  });
+
   it("records a typed archive conflict", async () => {
     const callGateway: AgentToolGatewayRequestCaller = vi.fn(async () => {
       throw new GatewayClientRequestError({
@@ -834,6 +855,7 @@ describe("sessions tool", () => {
         archived: true,
         expectedSessionId: sessionId,
       },
+      timeoutMs: null,
     });
   });
 

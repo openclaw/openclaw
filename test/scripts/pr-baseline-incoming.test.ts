@@ -74,6 +74,25 @@ describePosix("first baseline integration from the reviewed incoming head", () =
     expect(f.publish()).toBe(candidate);
   });
 
+  it("rejects an annotated tag as the baseline parent before sealing a signing request", () => {
+    const f = fixture();
+    f.prepGit("tag", "-a", "baseline", "-m", "Upstream baseline", f.baseline);
+    const tag = f.prepGit("rev-parse", "refs/tags/baseline");
+    const signer = f.prepGit("show", "-s", "--format=%GF", "HEAD");
+    const result = f.run("prepare-baseline-signing-request", [
+      ...f.manifest(tag),
+      "--signer",
+      signer,
+    ]);
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(result.stderr).toContain("Baseline parent must be a commit object.");
+    expect(
+      readdirSync(f.local(".")).some((name) => name.startsWith("prepare-baseline-signing.")),
+    ).toBe(false);
+    expectUnchanged(f);
+    f.expectReviews();
+  });
+
   it("binds incoming authority across signing and resumes only the same installed candidate", () => {
     const f = fixture();
     const signer = f.prepGit("show", "-s", "--format=%GF", "HEAD");

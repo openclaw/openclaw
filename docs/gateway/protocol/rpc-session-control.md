@@ -137,17 +137,17 @@ fields depend on the state:
 
 | Method                   | Use                                                                                                                                                                                                         |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessions.describe`      | One row for an exact key, with the caller's `sharingRole`.                                                                                                                                                  |
-| `sessions.get`           | `{ messages }` with recent stored messages. Excludes external CLI transcripts. Use `chat.history` for display.                                                                                              |
-| `sessions.preview`       | Short previews for given keys. An archived transcript returns `status: "cold"` and empty `items`; show a placeholder. Opening the chat restores it.                                                         |
+| `sessions.describe`      | One row by exact key, with the caller's `sharingRole`.                                                                                                                                                      |
+| `sessions.get`           | `{ messages }`: recent stored messages. Excludes external CLI transcripts. Use `chat.history` for display.                                                                                                  |
+| `sessions.preview`       | Short previews by key. Archived transcripts return `status: "cold"` and empty `items`; show a placeholder. Opening the chat restores it.                                                                    |
 | `sessions.resolve`       | Finds a session by key, session ID, label, Control UI short ID, or `reference: { key, slug? }`. Ambiguous input returns up to ten candidates. `allowMissing: true` returns `{ ok: false }` when none match. |
-| `sessions.search`        | Searches transcripts. See below.                                                                                                                                                                            |
+| `sessions.search`        | Searches transcripts. A new `query` cancels the previous one (same connection and `scope`).                                                                                                                 |
 | `sessions.branches.list` | Lists saved transcript branches.                                                                                                                                                                            |
 
 To highlight search matches, advertise `session-search-match-lines` in `connect.caps`.
-`sessions.search` hits can then include `matchLines`: up to 48 line numbers, starting at 0, in the
-message text. Full history pages can include `startLine` (inclusive) and `endLine` (exclusive) on
-`openclawStreamFallback`. If they are missing, link to the whole message.
+Hits can then include `matchLines`: up to 48 zero-based line numbers in the message text. Full
+history can include `startLine` (inclusive) and `endLine` (exclusive) on
+`openclawStreamFallback`. Without them, link to the whole message.
 
 ### Subscribe to changes
 

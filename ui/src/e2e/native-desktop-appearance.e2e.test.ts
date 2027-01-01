@@ -274,15 +274,17 @@ suite.define(() => {
         await installNative(page);
         await page.goto(`${suite.server.baseUrl}companion/${file}`);
         const logo = page.locator(".brand img");
-        const expectLogo = (asset: string) =>
-          expect
+        const expectLogo = (asset: string) => {
+          const url = new URL(asset, page.url()).href;
+          return expect
             .poll(() =>
               logo.evaluate(async (img: HTMLImageElement) => {
                 await img.decode();
-                return [img.currentSrc, img.width, img.height];
+                return [img.src, img.currentSrc, img.width, img.height];
               }),
             )
-            .toEqual([new URL(asset, page.url()).href, 22, 22]);
+            .toEqual([url, url, 22, 22]);
+        };
 
         await expectLogo("favicon-still.svg");
         await page.emulateMedia({ reducedMotion: "no-preference" });
