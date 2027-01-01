@@ -110,34 +110,28 @@ describe("runPreparedCliAgent interrupted partial output", () => {
         return { ...parser.getOutput(), terminalInterruption: { reason: "aborted" } };
       });
       await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
-      expect(append.mock.calls.map(([row]) => row.message)).toMatchObject(
-        mode === "stop"
-          ? []
-          : [
-              {
-                role: "assistant",
-                stopReason: "aborted",
-                endTurn: false,
-                excludeFromContext: true,
-                __openclaw: { externalId: "native", cliBlockIndex: 0, cliToolUseIds: ["call"] },
-                content: [
-                  {
-                    text: "Checking.",
-                    textSignature: expect.stringContaining('"phase":"commentary"'),
-                  },
-                ],
-              },
-              {
-                role: "assistant",
-                stopReason: "aborted",
-                __openclaw: { externalId: "native", cliBlockIndex: 2 },
-                content: [{ text: "Ready." }],
-              },
-            ],
-      );
-      if (mode === "restart") {
-        expect(append.mock.calls[1]?.[0].message).not.toHaveProperty("excludeFromContext", true);
+      const rows = append.mock.calls.map(([row]) => row.message);
+      if (mode === "stop") {
+        expect(rows).toEqual([]);
+        return;
       }
+      const base = { role: "assistant", stopReason: "aborted" };
+      const signature = expect.stringContaining('"phase":"commentary"');
+      expect(rows).toMatchObject([
+        {
+          ...base,
+          endTurn: false,
+          excludeFromContext: true,
+          __openclaw: { externalId: "native", cliBlockIndex: 0, cliToolUseIds: ["call"] },
+          content: [{ text: "Checking.", textSignature: signature }],
+        },
+        {
+          ...base,
+          __openclaw: { externalId: "native", cliBlockIndex: 2 },
+          content: [{ text: "Ready." }],
+        },
+      ]);
+      expect(rows[1]).not.toHaveProperty("excludeFromContext", true);
     },
   );
 

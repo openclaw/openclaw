@@ -209,10 +209,7 @@ describe("CLI execution cancellation", () => {
         sessionKey: "agent:main:main",
         storePath: path.join(
           tempDirs.make("cli-delivery-"),
-          "agents",
-          "main",
-          "agent",
-          "openclaw-agent.sqlite",
+          "agents/main/agent/openclaw-agent.sqlite",
         ),
       };
       await upsertSessionEntry({ ...target, entry: { sessionId: target.sessionId, updatedAt: 1 } });
@@ -242,16 +239,16 @@ describe("CLI execution cancellation", () => {
             yield { type: "result", result: text, openclaw_interim_result: true };
           }
           const args = { action: "send", message: "Delivered.", final };
+          const send = {
+            type: "tool_use",
+            id: "send-1",
+            name: "mcp__openclaw__message",
+            input: args,
+          };
           yield {
             type: "assistant",
             uuid: "send",
-            message: {
-              id: "tool-message",
-              role: "assistant",
-              content: [
-                { type: "tool_use", id: "send-1", name: "mcp__openclaw__message", input: args },
-              ],
-            },
+            message: { id: "tool-message", role: "assistant", content: [send] },
           };
           const request = mcp.markMcpLoopbackRequestStarted(
             execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY,
@@ -296,14 +293,8 @@ describe("CLI execution cancellation", () => {
           });
           mcp.markMcpLoopbackToolCallFinished(call);
           mcp.markMcpLoopbackRequestFinished(request);
-          yield {
-            type: "user",
-            uuid: "receipt",
-            message: {
-              role: "user",
-              content: [{ type: "tool_result", tool_use_id: "send-1", ...result }],
-            },
-          };
+          const receipt = { type: "tool_result", tool_use_id: send.id, ...result };
+          yield { type: "user", uuid: "receipt", message: { role: "user", content: [receipt] } };
           await Promise.resolve();
           earlyBound = (await bind.mock.results[0]?.value) ?? false;
           earlyRows = await loadTranscriptEvents(target);
@@ -329,18 +320,15 @@ describe("CLI execution cancellation", () => {
       };
       if (mode !== "declined") {
         expect(earlyRows).toMatchObject([expect.anything(), { message: mirror }]);
+        expect(earlyRows[1]).not.toHaveProperty("message.__openclaw.cliRestart");
       }
-      if (final) {
-        expect(interrupt).toHaveBeenCalledWith("source_reply");
-      } else {
-        expect(interrupt).not.toHaveBeenCalled();
-      }
+      expect(interrupt.mock.calls).toEqual(final ? [["source_reply"]] : []);
       await waitForSessionTranscriptProjection(target);
       const rows = (await loadTranscriptEvents(target)).flatMap((event) =>
         typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
       );
       expect(rows).toMatchObject([
-        mirror,
+        { ...mirror, __openclaw: { ...mirror["__openclaw"], cliRestart: true } },
         { content: [{ text: "Delivered." }], __openclaw: { externalId: "earlier" } },
         { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
       ]);

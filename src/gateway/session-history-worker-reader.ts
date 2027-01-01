@@ -233,32 +233,33 @@ export async function readSessionHistoryRequest(
     try {
       const page = await runInScopedOpenClawAgentReadSnapshot(async () => {
         const { params } = request;
-        let session: string | undefined;
-        let local;
-        if (!getCliSessionBinding(params.entry, "claude-cli")) {
-          local = await readChatHistoryPageKernel(params, options);
-          for (const value of local.messages) {
-            const row = asOptionalRecord(value);
-            const meta = asOptionalRecord(row?.["__openclaw"]);
-            if (
-              row?.stopReason === "aborted" &&
-              meta?.importedFrom === "claude-cli" &&
-              typeof meta.cliStreamPosition === "number" &&
-              typeof meta.cliSessionId === "string"
-            ) {
-              session = meta.cliSessionId;
+        const binding = getCliSessionBinding(params.entry, "claude-cli");
+        let interrupted: string | undefined;
+        if (
+          !binding &&
+          !params.ignoreCliSessionImports &&
+          (params.provider === "anthropic" || params.provider === "claude-cli")
+        ) {
+          const tail = options.readers.readBoundedMessageTail({
+            offset: 0,
+            maxMessages: 65,
+            maxBytes: 1024 * 1024,
+          });
+          for (const { event } of tail.events) {
+            const meta = asOptionalRecord(
+              asOptionalRecord(asOptionalRecord(event)?.message)?.["__openclaw"],
+            );
+            if (meta?.cliRestart === true && typeof meta.cliSessionId === "string") {
+              interrupted = meta.cliSessionId;
             }
           }
-          if (!session) {
-            return local;
-          }
         }
-        cli = await (
-          await import("./cli-session-history.js")
-        ).prepareCliSessionHistoryReader(params, options.readers, session);
-        if (!cli && local) {
-          return local;
-        }
+        cli =
+          binding || interrupted
+            ? await (
+                await import("./cli-session-history.js")
+              ).prepareCliSessionHistoryReader(params, options.readers, interrupted)
+            : undefined;
         return readChatHistoryPageKernel(params, {
           ...options,
           ...(cli ? { readers: cli.readers, readMessageSequence: cli.sequence } : {}),

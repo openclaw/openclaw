@@ -313,6 +313,7 @@ export async function persistCliAssistantTranscript(params: {
   const restart = params.restartPosition !== undefined && {
     cliSessionId,
     cliStreamPosition: params.restartPosition,
+    ...(params.stopReason === "aborted" && { cliRestart: true }),
     ...(binding &&
       binding.sessionId === cliSessionId && { cliPreviousId: binding.resumeCheckpointId }),
   };

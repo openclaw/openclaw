@@ -169,40 +169,26 @@ function readPreparedPage(
 
 async function verifyMainWrittenLegacy() {
   await withPagingHistory("cli-legacy", async (fixture) => {
-    const message = {
-      role: "assistant",
-      openclawDelivery: { mediaUrls: [] },
-      content: [{ type: "text", text: "Status.\n\n**Ready.**" }],
-      api: "openclaw-transcript",
-      provider: "openclaw",
-      model: "delivery-mirror",
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: "stop",
-      timestamp: 1798753735019,
-      idempotencyKey: "delivered",
-      __openclaw: {
-        runId: "legacy-run",
-        importedFrom: "claude-cli",
-        cliSessionId: fixture.nativeId,
-        externalId: "ready",
-      },
-    };
-    await fixture.setEvents([{ type: "message", id: "mirror", parentId: null, message }]);
+    const message = expectDefined(
+      asOptionalRecord(
+        JSON.parse(
+          String.raw`{"role":"assistant","openclawDelivery":{"mediaUrls":[]},"content":[{"type":"text","text":"Status.\n\n**Ready.**"}],"api":"openclaw-transcript","provider":"openclaw","model":"delivery-mirror","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1798753735019,"idempotencyKey":"delivered","__openclaw":{"runId":"legacy-run","importedFrom":"claude-cli","cliSessionId":"${fixture.nativeId}","externalId":"ready"}}`,
+        ),
+      ),
+      "main-written mirror",
+    );
+    const mirror = { type: "message", id: "mirror", parentId: null, message };
+    const read = () =>
+      fixture.owner.run(fixture.target.database, () =>
+        readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+      );
+    await fixture.setEvents([mirror]);
     await fs.writeFile(
       fixture.filePath,
       [native("status", "Status.", 1000), native("ready", "Ready.", 2000)].join("\n"),
     );
     for (let i = 0; i < 2; i++) {
-      const page = await fixture.owner.run(fixture.target.database, () =>
-        readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
-      );
+      const page = await read();
       expect(page.messages.map(readChatHistoryMessageId)).toEqual(["status", "ready", "mirror"]);
       expect(page.messages.map((row) => extractAssistantTranscriptSourceText(row))).toEqual([
         "Status.",
@@ -212,7 +198,7 @@ async function verifyMainWrittenLegacy() {
     }
     await fs.appendFile(fixture.filePath, "\n" + native("separate", "Separate.", 2001));
     await fixture.setEvents([
-      { type: "message", id: "mirror", parentId: null, message },
+      mirror,
       {
         type: "message",
         id: "new-mirror",
@@ -231,9 +217,7 @@ async function verifyMainWrittenLegacy() {
         },
       },
     ]);
-    const page = await fixture.owner.run(fixture.target.database, () =>
-      readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
-    );
+    const page = await read();
     expect(page.messages.map((row) => extractAssistantTranscriptSourceText(row))).toEqual([
       "Status.",
       "Ready.",
@@ -322,6 +306,9 @@ it.each([
   "later repeated progress receipt",
   "progress then new CLI session",
   "reopen before resume writes anything",
+  "delivery only",
+  "missing native file",
+  "small page after restart",
   "progress then same CLI session",
   "main-written legacy",
   "unflushed restart turn",
@@ -335,29 +322,28 @@ it.each([
     const combined = mode === "native Read between text blocks";
     const loopback = !combined && mode !== "live Haiku";
     const resumed = mode === "progress then same CLI session";
-    const beforeResume = mode === "reopen before resume writes anything";
+    const only = mode === "delivery only";
+    const noFile = mode === "missing native file";
+    const small = mode === "small page after restart";
+    const beforeResume = only || noFile || small || mode === "reopen before resume writes anything";
     const recovered = mode === "progress then new CLI session" || resumed;
     const source = combined
       ? [mixed]
       : loopback
         ? capturedInterleavings.loopback
         : capturedInterleavings.haiku;
-    const frames = (missing ? source.slice(-3) : source).map((frame, i) =>
-      Object.assign(
-        { session_id: fixture.nativeId, timestamp: new Date(1000 + i).toISOString() },
-        frame,
-      ),
+    const frames = (only ? source.slice(-3, -1) : missing ? source.slice(-3) : source).map(
+      (frame, i) =>
+        Object.assign(
+          { session_id: fixture.nativeId, timestamp: new Date(1000 + i).toISOString() },
+          frame,
+        ),
     );
-    const workingId = "e57f7319-f21d-4dad-ac36-ef916f5be910";
-    await fs.writeFile(
-      fixture.filePath,
-      missing
-        ? native("prior", "Earlier.", 1)
-        : frames
-            .filter((frame) => frame.uuid !== workingId)
-            .map((frame) => JSON.stringify(frame))
-            .join("\n"),
-    );
+    const flushed = frames.filter((frame) => frame.uuid !== "e57f7319-f21d-4dad-ac36-ef916f5be910");
+    const log = missing
+      ? native("prior", "Earlier.", 1)
+      : flushed.map((frame) => JSON.stringify(frame)).join("\n");
+    await fs.writeFile(fixture.filePath, log);
     const runParams = {
       ...restartParams(fixture),
       cliSessionBinding: missing
@@ -420,12 +406,11 @@ it.each([
       ).toEqual(["toolu_send_fixture"]);
     }
     for (const row of resolveCliRestartRows(output, replies.replies)) {
-      await persistCliAssistantTranscript({
-        runParams,
-        modelId: "fixture",
-        stopReason: "aborted",
-        ...row,
-      });
+      const write = { runParams, modelId: "fixture", ...row };
+      if (only) {
+        await persistCliAssistantTranscript({ ...write, stopReason: "toolUse" });
+      }
+      await persistCliAssistantTranscript({ ...write, stopReason: "aborted" });
     }
     if (resumed || missing) {
       await fs.appendFile(
@@ -436,22 +421,42 @@ it.each([
           native("later-reply", "Resume complete.", 2000),
       );
     } else if (beforeResume) {
+      if (noFile) {
+        await fs.unlink(fixture.filePath);
+      }
+      if (small) {
+        await appendTranscriptMessage(fixture.scope, {
+          message: { role: "user", content: "Continue", timestamp: Date.now() },
+        });
+      }
       await waitForSessionTranscriptProjection(fixture.scope);
       const { sessionId, storePath } = fixture.scope;
-      const first = await readSessionHistoryPageInWorker({
-        kind: "rpc",
-        params: {
-          ...historyParams(fixture, fixture.homeDir),
-          sessionId,
-          storePath,
-          entry: { sessionId, updatedAt: 1 },
-        },
-      });
+      const read = (max: number) =>
+        readSessionHistoryPageInWorker({
+          kind: "rpc",
+          params: {
+            ...historyParams(fixture, fixture.homeDir, max),
+            sessionId,
+            storePath,
+            entry: { sessionId, updatedAt: 1 },
+          },
+        });
+      const first = await read(small ? 1 : 20);
+      if (small) {
+        expect(first.pagination?.totalMessages).toBe((await read(20)).pagination?.totalMessages);
+        return;
+      }
+      if (noFile) {
+        expect(
+          first.messages.map((row) => extractAssistantTranscriptSourceText(row)).filter(Boolean),
+        ).toEqual(["Checking.", "Ready.", "Ready.", "Working."]);
+        return;
+      }
       expect(
         first.activity?.flatMap((a) => a.items).map((item) => item.toolCallId) ?? [],
-      ).toContain("toolu_read_fixture");
+      ).toContain(only ? "toolu_send_fixture" : "toolu_read_fixture");
       expect(first.messages.map(readChatHistoryMessageId)).toContain(
-        "df52f975-a7a5-4c8d-b2af-65b46f38c648",
+        only ? "fb238318-5bcb-48c7-a8f4-750f1e90b621" : "df52f975-a7a5-4c8d-b2af-65b46f38c648",
       );
       return;
     } else if (recovered) {
@@ -476,22 +481,21 @@ it.each([
           .map(asOptionalRecord)
           .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
       });
+    const readId = combined
+      ? "read-1"
+      : loopback
+        ? "toolu_read_fixture"
+        : "toolu_01EuHvyRPA6HeBXorjGAeXdx";
     const expected = combined
-      ? ["Checking.", "read-1", "Ready."]
+      ? ["Checking.", readId, "Ready."]
       : missing
         ? ["Earlier.", "Checking.", "Ready.", "Working.", "Resume complete."]
         : loopback
-          ? [
-              "Checking.",
-              "toolu_read_fixture",
-              "Ready.",
-              "toolu_send_fixture",
-              "Ready.",
-              "Working.",
-              ...tail,
-              ...(recovered ? ["Resume complete."] : []),
-            ]
-          : ["Checking the file.", "toolu_01EuHvyRPA6HeBXorjGAeXdx", "It has two lines."];
+          ? ["Checking.", readId, "Ready.", "toolu_send_fixture", "Ready.", "Working.", ...tail]
+          : ["Checking the file.", readId, "It has two lines."];
+    if (recovered) {
+      expected.push("Resume complete.");
+    }
     for (let read = 0; read < 2; read++) {
       await fixture.owner.run(fixture.target.database, () =>
         withCliReader(historyParams(fixture, fixture.homeDir, 30), fixture.readers, async (cli) => {
@@ -509,11 +513,6 @@ it.each([
             Array.from({ length: cut }, (_, i) => i + 1),
           );
           const page = await readPreparedPage(historyParams(fixture, fixture.homeDir, 30), cli);
-          const readId = combined
-            ? "read-1"
-            : loopback
-              ? "toolu_read_fixture"
-              : "toolu_01EuHvyRPA6HeBXorjGAeXdx";
           const shown = expected.filter((item) => item !== readId && item !== "toolu_send_fixture");
           if (resumed || missing) {
             shown.splice(-1, 0, "Continue");

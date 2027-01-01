@@ -185,7 +185,10 @@ function nativeAnswerCoverage() {
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
       if (meta?.importedFrom === "claude-cli" && typeof meta.cliStreamPosition === "number") {
-        if (row.stopReason === "aborted" && typeof meta.runId === "string") {
+        if (
+          (meta.cliRestart === true || row.stopReason === "aborted") &&
+          typeof meta.runId === "string"
+        ) {
           restartRuns.add(meta.runId);
         }
         if (key && typeof meta.cliBlockIndex === "number" && Array.isArray(meta.cliToolUseIds)) {
@@ -479,7 +482,7 @@ export async function prepareCliSessionHistoryReader(
             meta?.importedFrom === "claude-cli" &&
             typeof meta.cliSessionId === "string" &&
             typeof meta.cliStreamPosition === "number" &&
-            asOptionalRecord(message)?.stopReason === "aborted"
+            (meta.cliRestart === true || asOptionalRecord(message)?.stopReason === "aborted")
           ) {
             await importSession(meta.cliSessionId);
           }
@@ -510,12 +513,10 @@ export async function prepareCliSessionHistoryReader(
           (await resolveClaudeCliHistorySource(nativeFor(session)))?.[1] === fingerprint;
       }
       await assertCurrent();
-      if (index.importedCount) {
+      if (index.importedCount || coverage.restartRuns.size) {
         index.finish(coverage.covered);
       }
-      const orderedIndex = index.importedCount
-        ? orderRestartHistory(index, coverage, native.cliSessionId)
-        : index;
+      const orderedIndex = orderRestartHistory(index, coverage, native.cliSessionId);
       if (activeSource && revision?.database && sourcesCurrent) {
         cached = {
           database: revision?.database,
@@ -561,7 +562,7 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   const index = cached.index;
-  if (!index.importedCount) {
+  if (!index.importedCount && !index.count) {
     if (!cached.database) {
       index.close();
     }
