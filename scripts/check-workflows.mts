@@ -132,10 +132,11 @@ const workflowConfig = z.looseObject({
 
 // The hook runner owns numeric resolution. Its YAML reader can interpret
 // 0129 as a filename regex, while a YAML 1.2 round trip changes it to 129.
-const hookSchema: SchemaOptions = { schema: "failsafe", customTags: ["bool", "null"], merge: true };
+const hookSchema: SchemaOptions = { schema: "failsafe", customTags: ["bool", "null"] };
 
 function readWorkflowConfig() {
-  const document = parseDocument(readFileSync(configPath, "utf8"), hookSchema);
+  // Merge only on read. On output the merge tag would unquote a literal "<<".
+  const document = parseDocument(readFileSync(configPath, "utf8"), { ...hookSchema, merge: true });
   if (document.errors.length) {
     throw document.errors[0];
   }

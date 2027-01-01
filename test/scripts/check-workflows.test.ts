@@ -362,7 +362,7 @@ describe("check-workflows", () => {
           .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
           .replace(
             "- id: zizmor",
-            '- id: zizmor\n        <<: {files: *selector, always_run: true}\n        alias: "0123"\n        name: "no"',
+            '- id: zizmor\n        <<: {files: *selector, always_run: true}\n        alias: "0123"\n        name: "no"\n        description: "<<"',
           ),
       );
       writeCommand(temp, "node", ["exit 0"]);
@@ -380,6 +380,7 @@ describe("check-workflows", () => {
       expect(selected).not.toContain("actionlint");
       expect(selected).not.toContain("*selector");
       expect(selected).toMatch(/files: 0129$/mu);
+      expect(selected).toContain('description: "<<"');
       expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
         repos: [{ hooks: [{ id: "zizmor", always_run: true, alias: "0123", name: "no" }] }],
       });
