@@ -9,8 +9,10 @@ hidden: true
 
 These steps are for an existing sandbox created with Daytona CLI 0.x. Use the
 [0.x CLI](https://www.daytona.io/docs/tools/cli#installation) (`daytona-v0`), not the 2.x CLI.
-Substitute your sandbox name and Gateway port for `openclaw` and `18789`.
-For a new deployment, see [Linux server](/vps).
+If this computer is not signed in, follow Daytona's
+[0.x CLI login instructions](https://www.daytona.io/docs/tools/cli) using your
+Daytona API key. Keep the key private. Substitute your sandbox name and Gateway
+port for `openclaw` and `18789`. For a new deployment, see [Linux server](/vps).
 
 <a id="connect-via-ssh" /><a id="sandbox-auto-stopped" />
 <a id="gateway-not-running-after-sandbox-restart" /><a id="gateway-port-not-reachable" />
