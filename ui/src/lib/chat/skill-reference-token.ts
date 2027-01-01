@@ -13,16 +13,17 @@ const markdown = createIdleImport(() => import("../../components/markdown-web-li
 
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
   const angled = /<https?:\/\/(?:\\.|[^\\<>\r\n])*/giu;
-  const bare = /(?<!<)https?:\/\/[^ \t\r\n]*/giu;
+  const bare = /(?<!<)https?:\/\/[^ \t\r\n"]*/giu;
   let destinations: Map<number, number> | undefined;
   function nextBare() {
     const address = bare.exec(value);
     if (address) {
       const scheme = address[0].indexOf(":") + 1;
       const github = githubLinkLengthBeforeCjk(address[0].slice(scheme));
-      if (github !== undefined) {
+      if (github !== undefined || value[bare.lastIndex] === '"') {
         destinations ??= markdownWebLinkRegions(value).destinations;
-        bare.lastIndex = destinations.get(address.index) ?? address.index + scheme + github;
+        const length = github === undefined ? address[0].length : scheme + github;
+        bare.lastIndex = destinations.get(address.index) ?? address.index + length;
       }
     }
     return address;

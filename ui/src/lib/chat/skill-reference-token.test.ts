@@ -17,6 +17,7 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     `[notes] See docs](${issue}`,
     "`[label]` See docs](" + issue,
     "See `[` docs](" + issue,
+    '"https://example.org/"',
   ].map((prefix) => `${prefix}$cla`);
   const literal = [
     "[docs](<https://example.org/a $cla>)",
@@ -24,6 +25,8 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     "[docs](https://example.org/a<$cla>)",
     "[docs](https://example.org/a\\<$cla>)",
     `[docs](${issue}$cla)`,
+    `<${issue}$cla>`,
+    '[docs](https://example.org/"$cla)',
     `[summary [docs]](${issue}$cla)`,
     `[summary \\] docs](${issue}$cla)`,
     "[type `]`](" + issue + "$cla)",

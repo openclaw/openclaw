@@ -74,6 +74,7 @@ export function mountReferenceComposerEditor(
   editing?: NativeComposerEdit,
   previousInput?: ComposerMentionSnapshot,
   paste?: NativeComposerPaste,
+  typingOrigin?: ComposerMentionSnapshot,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
@@ -95,6 +96,13 @@ export function mountReferenceComposerEditor(
     return undefined;
   }
   const pasteHistory = paste && pastedLinkHistory(paste, input.value, links, previousInput);
+  const typingHistory =
+    links?.ranges.size &&
+    typingOrigin &&
+    previousInput &&
+    typingOrigin.value !== previousInput.value
+      ? { ...typingOrigin, steps: [previousInput] }
+      : undefined;
   const editor = mountMentionComposerEditor(
     input,
     mentions,
@@ -102,7 +110,7 @@ export function mountReferenceComposerEditor(
     reason === "transfer"
       ? undefined
       : nativeHistory?.value === input.value && !people.length
-        ? (pasteHistory ?? previousInput)
+        ? (pasteHistory ?? typingHistory ?? previousInput)
         : nativeHistory,
     avatarUrls,
     [

@@ -28,6 +28,7 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
+    let typingOrigin: typeof entryHistory;
     let pasteOrigin: (NativeComposerPaste & { hasUrl: boolean }) | undefined;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
@@ -56,9 +57,10 @@ export function createReferenceComposerBinding(
           editing,
           previousInput,
           pasteOrigin?.hasUrl ? pasteOrigin : undefined,
+          typingOrigin,
         );
         if (editor) {
-          entryHistory = previousInput = undefined;
+          entryHistory = previousInput = typingOrigin = undefined;
           pasteOrigin = undefined;
           editing = undefined;
           native.abort();
@@ -107,6 +109,8 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
+          typingOrigin =
+            event.inputType === "insertText" ? (typingOrigin ?? previousInput) : undefined;
           const hasUrl = webScheme.test(node.value);
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -168,8 +172,8 @@ export function createReferenceComposerBinding(
     }
     const stopActivation = registerComposerActivation(node, {
       request: () => {
-        if (pasteOrigin && entryHistory?.value !== node.value) {
-          entryHistory = previousInput = pasteOrigin = undefined;
+        if ((pasteOrigin || typingOrigin) && entryHistory?.value !== node.value) {
+          entryHistory = previousInput = pasteOrigin = typingOrigin = undefined;
           editing = undefined;
         }
         requestActivation();
@@ -227,6 +231,8 @@ export function createReferenceComposerBinding(
         skillProbe?.beforeInput(event);
         if (!composing && event.inputType === "insertFromPaste") {
           entryHistory = snapshot();
+        } else if (!composing && event.inputType === "insertText" && !typingOrigin) {
+          typingOrigin = snapshot();
         }
         const copied = dropped;
         dropped = undefined;

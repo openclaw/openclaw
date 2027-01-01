@@ -123,6 +123,7 @@ describe.each(["chat", "new-session"] as const)(
       "See docs](https://github.com/openclaw/openclaw/issues/123，",
       "[notes]\n\nSee docs](https://github.com/openclaw/openclaw/issues/123，",
       "See `[` docs](https://github.com/openclaw/openclaw/issues/123，",
+      '"https://example.org/"',
     ];
     it.each(separateSkillPrefixes)(
       "completes a separate skill after %j on plain Enter before the matcher loads in modifier mode",
@@ -261,6 +262,9 @@ describe.each(["chat", "new-session"] as const)(
           ["[docs](https://example.org/a<", ">)"],
           ["[docs](https://example.org/a\\<", ">)"],
           ["[type `]`](https://github.com/openclaw/openclaw/issues/123，", ")"],
+          ["<https://github.com/openclaw/openclaw/issues/123，", ">"],
+          ["[docs](https://github.com/openclaw/openclaw/issues/123，", ")"],
+          ["[docs]\n\n[docs]: https://github.com/openclaw/openclaw/issues/123，", ""],
         ].map(([prefix, suffix]) => ({ mode, prefix, suffix })),
       ),
     )(
@@ -652,6 +656,28 @@ describe.each(["chat", "new-session"] as const)(
       await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
       for (const expected of [`Review ${url}`, "Review ", ""]) {
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        f.expectValue(expected);
+      }
+    });
+
+    it("undoes a typed URL after undoing its trailing space", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes";
+      await userEvent.keyboard(url);
+      await vi.dynamicImportSettled();
+      await userEvent.keyboard(" ");
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of [url, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        f.expectValue(expected);
+      }
+      for (const expected of [url, `${url} `]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
         f.refresh();
         f.expectValue(expected);
       }

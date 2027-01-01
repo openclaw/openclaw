@@ -12,17 +12,15 @@ export function findMarkdownLinkRegions(source: string) {
     if (phase !== "enter") {
       continue;
     }
-    switch (token.type) {
-      case "link":
-      case "image":
-      case "definition":
-      case "autolink":
-        spans.push([token.start.offset, token.end.offset]);
-        break;
-      case "resourceDestinationString":
-      case "definitionDestinationString":
-        destinations.set(token.start.offset, token.end.offset);
-        break;
+    const { type, start, end } = token;
+    if (type === "link" || type === "image" || type === "definition" || type === "autolink") {
+      spans.push([start.offset, end.offset]);
+    } else if (
+      type === "resourceDestinationString" ||
+      type === "definitionDestinationString" ||
+      type === "autolinkProtocol"
+    ) {
+      destinations.set(start.offset, end.offset);
     }
   }
   return { spans, destinations };
