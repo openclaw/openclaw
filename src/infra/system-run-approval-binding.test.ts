@@ -23,6 +23,7 @@ import {
 } from "./system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "./system-run-approval-plan.js";
 import * as mutableFilePolicy from "./system-run-mutable-file-policy.js";
+import * as windowsInstallRoots from "./windows-install-roots.js";
 
 function expectOk<T extends { ok: boolean }>(result: T): T & { ok: true } {
   expect(result.ok).toBe(true);
@@ -1566,6 +1567,48 @@ describe("mutable file operand binding", () => {
       fs.writeFileSync(file, "echo revised");
       await expectRevalidation(binding, cwd, false);
       await expectRevalidation(await bind(command, cwd), cwd);
+    });
+  });
+
+  it("binds a literal MSYS drive directory only for an installed Git shell", async () => {
+    await withTempDir("exec-drive-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const shell = path.join(cwd, "Git", "bin", "bash.exe");
+      const other = path.join(cwd, "bash.exe");
+      for (const file of [
+        shell,
+        other,
+        path.join(cwd, "Git", "cmd", "git.exe"),
+        path.join(cwd, "Git", "usr", "bin", "bash.exe"),
+      ]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "", { mode: 0o755 });
+      }
+      const drivePath = process.platform === "win32" ? path.join(cwd, "reports") : "C:/reports";
+      const directory = path.resolve(cwd, drivePath);
+      const msys = drivePath
+        .replaceAll("\\", "/")
+        .replace(/^([a-z]):/iu, (_, drive: string) => "/" + drive.toLowerCase());
+      const script = path.join(directory, "report.sh");
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(script, "echo report");
+      using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
+      roots.mockReturnValue([cwd]);
+      await withMockedPlatform("win32", async () => {
+        const command = (launcher: string, dir: string) => ({
+          kind: "argv" as const,
+          argv: [launcher, "-lc", 'env -C "' + dir + '" sh ./report.sh >out'],
+        });
+        const binding = await bind(command(shell, msys), cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "echo changed");
+        await expectRevalidation(binding, cwd, false);
+        for (const unverified of [command(other, msys), command(shell, "/reports")]) {
+          const result = await prepareSystemRunMutableFileBinding({ command: unverified, cwd });
+          expect(result.ok).toBe(false);
+        }
+      });
     });
   });
 

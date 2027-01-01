@@ -24,6 +24,7 @@ import { planShellAuthorization, resolveShellScriptPath } from "./exec-authoriza
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   bindSandboxProfile,
+  isInstalledGitExecutable,
   isPosixScriptShell,
   isSystemLauncherTarget,
   isTransparentEnv,
@@ -777,6 +778,21 @@ function resolvePayloadWrappers(argv: string[]) {
   return resolveExecWrapperTrustPlan(argv, undefined, "posix-shell");
 }
 
+async function resolveLoginDirectory(directory: string, cwd: string | undefined, argv: string[]) {
+  if (process.platform !== "win32" || !/^(?:[\\/]|[a-z]:(?![\\/]))/iu.test(directory)) {
+    return resolveShellScriptPath(directory, cwd, true);
+  }
+  const drive = /^\/([a-zA-Z])(?:\/([^:\\]*))?$/u.exec(directory);
+  if (!drive?.[1] || directory.split("/").includes("..") || !path.isAbsolute(argv[0] ?? "")) {
+    return undefined;
+  }
+  const launcher = await resolveExternalLauncher(argv, { shellCommand: false });
+  if (!(await isInstalledGitExecutable(launcher, "shell"))) {
+    return undefined;
+  }
+  return resolveShellScriptPath(`${drive[1].toUpperCase()}:/${drive[2] ?? ""}`, cwd, true);
+}
+
 function redirectedLoginCommand(
   words: string[],
   directories: string[],
@@ -1171,12 +1187,12 @@ async function prepareMutableFileBindingsForArgv(params: {
         }
         for (const directory of changes) {
           if (
-            (expansions.values().next().value ?? Infinity) < payloadArgv.length - command.length ||
-            (process.platform === "win32" && /^(?:[\\/]|[a-z]:(?![\\/]))/iu.test(directory))
+            (expansions.values().next().value ?? Infinity) <
+            payloadArgv.length - command.length
           ) {
             return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
           }
-          const resolved = await resolveShellScriptPath(directory, payloadCwd, true);
+          const resolved = await resolveLoginDirectory(directory, payloadCwd, argv);
           if (!resolved) {
             return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
           }
