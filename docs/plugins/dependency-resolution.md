@@ -96,16 +96,19 @@ plugin directory before you load it.
 
 ## Startup and reload
 
-If a dependency is missing, the plugin fails to load and the error names a fix:
+If a plugin fails to load because a dependency is missing, stop the Gateway
+before you install or update the plugin.
 
-```bash
-openclaw plugins update <id>
-openclaw plugins install <source>
-openclaw doctor --fix
-```
+- For an **official external plugin**, the error suggests
+  `openclaw plugins install <target>` or `openclaw doctor --fix`.
+  Doctor can recover a missing downloadable plugin that your config references.
+- For **other external plugins**, reinstall or update the package. If it
+  supports [updates](/cli/plugins/uninstall-and-update#update), run
+  `openclaw plugins update <id>`. This skips plugins that are already up to date.
+- For a **local plugin**, install dependencies in its directory. Doctor cannot
+  install them for you.
 
-`doctor --fix` can recover downloadable plugins that your config references but that
-are not installed. It does not repair the dependencies of a local plugin.
+Start the Gateway again after the repair.
 
 ### Nested dependency missing under preserve-symlinks
 
