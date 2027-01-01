@@ -526,8 +526,8 @@ describe("renderSessionProgressCard", () => {
   });
 
   it.each([
-    ["running", "2/3"],
-    ["done", "2/3"],
+    ["running", "1/3"],
+    ["done", "1/3"],
     ["failed", "Failed"],
     ["timeout", "Failed"],
     ["killed", "Stopped"],
@@ -552,6 +552,17 @@ describe("renderSessionProgressCard", () => {
         ).toBe(expected);
       }
     }
+  });
+
+  it.each([0, 1, 3])("counts %i finished steps in the details summary", (finished) => {
+    const steps = progressCard.steps?.map(({ step }, index) => ({
+      step,
+      status: index < finished ? ("completed" as const) : ("pending" as const),
+    }));
+    const container = mountCard({ card: { ...progressCard, steps }, placement: "details" });
+    const count = query(container, ".task-progress-details__count");
+    expect(count?.textContent).toBe(`${finished}/3`);
+    expect(count?.getAttribute("aria-label")).toBe(`${finished} of 3 completed`);
   });
 
   it("uses a terminal circle-x instead of pausing after the run stops", () => {

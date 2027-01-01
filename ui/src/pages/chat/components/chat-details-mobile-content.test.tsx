@@ -104,6 +104,31 @@ it("retains Outputs demand across publications and returns navigation origins wi
   expect(releaseReplacement).toHaveBeenCalledOnce();
 });
 
+it("counts finished steps in the mobile task progress entry", () => {
+  const value = details({
+    progressCard: {
+      sessionKey: "agent:main:details",
+      revision: 1,
+      updatedAt: 1,
+      steps: [
+        { step: "Inspect the project", status: "completed" },
+        { step: "Verify the changes", status: "in_progress" },
+        { step: "Record the result", status: "pending" },
+      ],
+    },
+  });
+  const view = mountSolid(() => (
+    <ChatDetailsMobileContent
+      details={value}
+      presented
+      page={{ kind: "root", content: rootContent() }}
+    />
+  ));
+  const entry = view.getByRole("button", { name: /Verify the changes/ });
+  expect(entry.querySelector(".chat-details-mobile-root__metadata")?.textContent).toBe("1 / 3");
+  view.unmount();
+});
+
 it("hides the mobile Subagents section for ordinary subsessions and retains native navigation", () => {
   const parent = "agent:main:details";
   const ordinary: GatewaySessionRow = {

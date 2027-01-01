@@ -285,14 +285,8 @@ export function MobileTaskProgressControls(props: MobileTaskProgressProps) {
   return (
     <div class="task-progress-details__mobile-controls">
       <Show when={view()?.counts}>
-        <output
-          class="task-progress-details__position"
-          aria-label={t("sessionProgressCard.stepCount", {
-            current: String(view()?.currentPosition),
-            total: String(view()?.counts?.total),
-          })}
-        >
-          {view()?.currentPosition} / {view()?.counts?.total}
+        <output class="task-progress-details__position" aria-label={view()?.countLabel}>
+          {view()?.counts?.completed} / {view()?.counts?.total}
         </output>
       </Show>
       <div class="task-progress-details__mobile-actions">

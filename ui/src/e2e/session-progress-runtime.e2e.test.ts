@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
-import { openChatTaskProgress } from "./chat-details.test-support.ts";
+import { closeChatDetails, openChatTaskProgress } from "./chat-details.test-support.ts";
 import {
   controlUiSessionUrl,
   createSessionManagementE2eSuite,
@@ -112,6 +112,12 @@ suite.define(() => {
         await expect
           .poll(() => mobile.locator(".session-progress-card__runtime").textContent())
           .toContain("1 running · 3 queued · 1 failed");
+        const position = page.locator(".task-progress-details__position");
+        expect(await position.textContent()).toBe("1 / 3");
+        expect(await position.getAttribute("aria-label")).toBe("1 of 3 completed");
+        await closeChatDetails(page);
+        const pill = page.locator('.chat-activity-pills [data-family="progress"]');
+        await pill.getByText("1/3", { exact: true }).waitFor();
         expect(await gateway.getRequests("progressCard.refresh")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       },
