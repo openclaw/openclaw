@@ -15,6 +15,7 @@ import {
 } from "./message-action-runner.test-support.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { enforceCrossContextPolicy } from "./outbound-policy.js";
+import { isDeliveredCurrentSourceReply } from "./source-reply-mirror.js";
 
 const contextFixture = createMessageActionContextFixture();
 const { handleWorkspaceAction } = contextFixture;
@@ -417,6 +418,46 @@ describe("runMessageAction context isolation", () => {
       expect.objectContaining({ messageThreadId: 5 }),
     );
   });
+
+  it.each(["send", "dice"] as const)(
+    "counts a Telegram %s by the topic it was delivered to",
+    async (action) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+      );
+      const chat = "-1001111111111";
+      const answers = (actionParams: Record<string, unknown>, deliveredThreadId: string) =>
+        isDeliveredCurrentSourceReply({
+          action,
+          channel: "telegram",
+          cfg: {},
+          actionParams,
+          sessionKey: `agent:main:telegram:group:${chat}:topic:5`,
+          toolContext: {
+            currentChannelId: `telegram:${chat}:topic:5`,
+            currentChannelProvider: "telegram",
+            currentThreadTs: "5",
+          },
+          deliveredPayload: {
+            ok: true,
+            messageId: "1",
+            chatId: chat,
+            receipt: { parts: [], threadId: deliveredThreadId },
+          },
+        });
+      expect(answers({ target: `${chat}:topic:5` }, "5")).toBe(true);
+      expect(answers({ target: `${chat}:topic:7`, threadId: "5" }, "5")).toBe(true);
+      expect(answers({ to: `${chat}:topic:7`, messageThreadId: 5 }, "5")).toBe(true);
+      expect(answers({ target: chat, messageThreadId: 0 }, "5")).toBe(true);
+      expect(answers({ target: `${chat}:topic:5`, threadId: "7" }, "7")).toBe(false);
+      expect(answers({ target: `${chat}:topic:7` }, "7")).toBe(false);
+      expect(answers({ target: "-1002222222222:topic:7", threadId: "5" }, "5")).toBe(false);
+    },
+  );
 
   it("retains direct-operator cross-provider reads", async () => {
     await expect(
