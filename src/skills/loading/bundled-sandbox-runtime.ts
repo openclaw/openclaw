@@ -224,9 +224,9 @@ export async function prepareBundledSandboxSkillSources(
         ) {
           continue;
         }
-        const generation = "sourceRevision" in bundle ? bundle : undefined;
-        const exact = generation?.sourceRevision === record.revision ? generation : undefined;
-        if (!generation || exact) {
+        const projection = "sourceRevision" in bundle ? bundle : undefined;
+        const exact = projection?.sourceRevision === record.revision ? projection : undefined;
+        if (!projection || exact) {
           unavailable.set(bundle.skillName, bundle);
         }
         const folder = path.join(retained.directory, bundle.destination);
@@ -236,7 +236,7 @@ export async function prepareBundledSandboxSkillSources(
         const files = await readSkillBundleTree(folder);
         const revision = prepareSkillBundle(files).revision;
         if (
-          generation ? revision !== generation.revision : !record.predecessors?.includes(revision)
+          projection ? revision !== projection.revision : !record.predecessors?.includes(revision)
         ) {
           continue;
         }
@@ -249,7 +249,7 @@ export async function prepareBundledSandboxSkillSources(
         if (
           frontmatter.name !== bundle.skillName ||
           !frontmatter.description ||
-          (generation && resolveSkillManifestMetadata(frontmatter)?.sandboxRuntime !== "node")
+          (projection && resolveSkillManifestMetadata(frontmatter)?.sandboxRuntime !== "node")
         ) {
           continue;
         }
