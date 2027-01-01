@@ -169,10 +169,14 @@ export async function resolveReplyDirectives(params: {
     surface: command.surface,
     commandSource: ctx.CommandSource,
   });
+  const canDispatchTextCommands = allowTextCommands && ctx.CommandInterpretationSuppressed !== true;
+  const sideQuestion =
+    canDispatchTextCommands &&
+    matchSlashCommandToken(command.commandBodyNormalized, "/btw") !== null;
   const canInterpretTextDirectives =
-    allowTextCommands &&
+    canDispatchTextCommands &&
     command.isAuthorizedSender &&
-    ctx.CommandInterpretationSuppressed !== true &&
+    !sideQuestion &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
   const aliases = listCommandModelAliases(cfg, agentId, commandText);
   const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
@@ -560,18 +564,22 @@ export async function resolveReplyDirectives(params: {
     isFastTestEnv: isFastTestRuntimeEnv(),
   });
 
+  const forkEntry = sideQuestion ? { ...targetSessionEntry } : undefined;
+  const sideQuestionSelection = forkEntry && {
+    sessionEntry: forkEntry,
+    sessionStore: { ...sessionStore, [sessionKey]: forkEntry },
+  };
   let modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   try {
     modelState = await createModelSelectionState({
       cfg,
       agentId,
       agentCfg,
-      sessionEntry: targetSessionEntry,
-      sessionStore,
+      ...(sideQuestionSelection ?? { sessionEntry: targetSessionEntry, sessionStore }),
       sessionKey,
       parentSessionKey:
         targetSessionEntry.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
-      storePath,
+      storePath: sideQuestionSelection ? undefined : storePath,
       defaultProvider,
       defaultModel,
       primaryProvider,
@@ -594,6 +602,14 @@ export async function resolveReplyDirectives(params: {
     typing.cleanup();
     recordReplyPreRunRejection(resolveReplyOperationRunState(opts), preRunRejection);
     return { kind: "reply" as const, reply };
+  }
+  if (sideQuestionSelection) {
+    modelState = {
+      ...modelState,
+      resetModelOverride: false,
+      resetModelOverrideRef: undefined,
+      resetModelOverrideReason: undefined,
+    };
   }
   ({ provider, model } = modelState);
 
@@ -689,6 +705,7 @@ export async function resolveReplyDirectives(params: {
     result: {
       commandSource: commandText,
       command,
+      sideQuestionSelection,
       allowTextCommands,
       skillCommands,
       directives,

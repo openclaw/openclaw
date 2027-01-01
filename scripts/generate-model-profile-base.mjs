@@ -12,6 +12,7 @@ import {
   resolvePluginRuntimeFormat,
   toPackageRuntimeEntry,
 } from "./lib/bundled-plugin-build-entries.mjs";
+import { intersectProfileScopes } from "./lib/model-profile-scope.mjs";
 
 const root = new URL("../", import.meta.url);
 const profileDir = "src/agents/model-profiles";
@@ -1411,16 +1412,7 @@ function pluginSelectors(binding, source) {
  * @param {"providers" | "runtimes" | "tasks"} field
  */
 function effectiveProfileScope(chain, field) {
-  /** @type {readonly string[] | undefined} */
-  let scope;
-  for (const { appliesTo } of chain) {
-    /** @type {readonly string[] | undefined} */
-    const layer = appliesTo?.[field];
-    if (layer) {
-      scope = scope?.filter((value) => layer.includes(value)) ?? layer;
-    }
-  }
-  return scope;
+  return intersectProfileScopes(chain.map(({ appliesTo }) => appliesTo?.[field]));
 }
 
 /**

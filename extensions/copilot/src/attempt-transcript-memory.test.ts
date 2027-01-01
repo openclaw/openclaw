@@ -171,9 +171,11 @@ it.each([
     });
     const memory = store === "memory" ? await memoryFixture() : undefined;
     const { journal, session, bridge, target } = memory ?? (await createFixture());
+    const abort = vi.spyOn(session, "abort");
     await journal.persistInitialUser();
     emitReplayGroup(session);
-    await journal.barrier("changed role").catch(() => undefined);
+    await journal.barrier("changed role");
+    expect(abort).not.toHaveBeenCalled();
     bridge.detach();
     const rows = transcriptMessages(
       memory ? memory.manager.getEntries() : await readSessionTranscriptEvents(target),
