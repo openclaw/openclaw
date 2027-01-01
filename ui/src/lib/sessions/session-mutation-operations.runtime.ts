@@ -377,35 +377,35 @@ export async function runSessionPatch(
       hasSettingsPatch && pendingTarget
         ? { ...options, expectedSessionId: pendingTarget.sessionId }
         : options;
-    const result = await requestSessionPatch(scope.client, key, patchParams, requestOptions).catch(
-      async (error: unknown) => {
-        if (
-          !changesSessionPlacement(patchParams) ||
-          isRejectedSessionMutation(error) ||
-          !host.connection.isCurrent(scope) ||
-          !owner.ownsPlacement()
-        ) {
-          throw error;
-        }
-        const retry = await readPlacementForRetry(
-          scope.client,
-          key,
-          patchParams,
-          options,
-          owner.placementBefore,
-          error,
-        );
-        if (!owner.ownsPlacement()) {
-          throw error;
-        }
-        return requestSessionPatch(scope.client, key, retry.patch, requestOptions).catch(
-          (retryError: unknown) => {
-            savedPlacement = retry.saved;
-            throw retryError;
-          },
-        );
-      },
-    );
+    const request = requestSessionPatch(scope.client, key, patchParams, requestOptions);
+    const result = await (changesSessionPlacement(patchParams)
+      ? request.catch(async (error: unknown) => {
+          if (
+            isRejectedSessionMutation(error) ||
+            !host.connection.isCurrent(scope) ||
+            !owner.ownsPlacement()
+          ) {
+            throw error;
+          }
+          const retry = await readPlacementForRetry(
+            scope.client,
+            key,
+            patchParams,
+            options,
+            owner.placementBefore,
+            error,
+          );
+          if (!owner.ownsPlacement()) {
+            throw error;
+          }
+          return requestSessionPatch(scope.client, key, retry.patch, requestOptions).catch(
+            (retryError: unknown) => {
+              savedPlacement = retry.saved;
+              throw retryError;
+            },
+          );
+        })
+      : request);
     writeConfirmed = true;
     if (!host.connection.isCurrent(scope)) {
       settleOptimisticPatch(false);
