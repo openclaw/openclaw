@@ -877,7 +877,17 @@ test("does not resample attempts after a fractional sampler drops their operatio
   expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(4);
 });
 
-test.each(["root", "sequential", "remote", "run", "operation"] as const)(
+test.each([
+  "root",
+  "sequential",
+  "remote",
+  "run",
+  "operation",
+  "deferred",
+  "rounds",
+  "external",
+  "nested",
+] as const)(
   "keeps group replies in one trace under their queued participant: %s",
   async (origin) => {
     await startOtelService({ traces: true });
@@ -893,11 +903,18 @@ test.each(["root", "sequential", "remote", "run", "operation"] as const)(
       origin === "run" ? run.trace : remote,
       () =>
         sendGroupOtelReplies(
-          origin === "sequential" ? "sequential" : "parallel",
+          origin === "root" || origin === "remote" || origin === "run" || origin === "operation"
+            ? "parallel"
+            : origin,
           origin === "operation" ? run.trace : undefined,
         ),
     );
-    const order = origin === "sequential" ? ["alice", "bob"] : ["bob", "alice"];
+    const order =
+      origin === "rounds"
+        ? ["alice", "alice"]
+        : origin === "sequential"
+          ? ["alice", "bob"]
+          : ["bob", "alice"];
     expect(delivered).toEqual(order.map((agent) => expect.stringContaining(agent)));
     if (hasRun) {
       emit({ type: "run.completed", ...run, ...completed });
@@ -916,8 +933,8 @@ test.each(["root", "sequential", "remote", "run", "operation"] as const)(
     expect(new Set(turns.map((s) => s.spanContext().traceId)).size).toBe(1);
     expect(parent).toBeDefined();
     for (const [i, agent] of order.entries()) {
-      const turn = turns.find((s) => s.attributes["openclaw.agent"] === agent);
-      expect(turn, agent).toBeDefined();
+      const turn = turns[i];
+      expect(turn?.attributes["openclaw.agent"]).toBe(agent);
       expect(replies[i]?.parentSpanContext?.spanId, agent).toBe(turn?.spanContext().spanId);
       expect(replies[i]?.spanContext().traceId, agent).toBe(turn?.spanContext().traceId);
       expect(turn?.parentSpanContext?.spanId, agent).toBe(parent?.spanId);
@@ -925,6 +942,25 @@ test.each(["root", "sequential", "remote", "run", "operation"] as const)(
         expect(turn?.spanContext().traceId, agent).toBe(parent.traceId);
       }
     }
+  },
+);
+
+test.each(["reject-prepared", "return-prepared"] as const)(
+  "closes an unreported queued prepared callback: %s",
+  async (phase) => {
+    await startOtelService({ traces: true });
+    const result = sendOtelChannelReply("discord", phase);
+    if (phase === "reject-prepared") {
+      await expect(result).rejects.toThrow("prepared dispatch rejected");
+    } else {
+      await result;
+    }
+    const turns = sdk.exporter
+      .getFinishedSpans()
+      .filter((s) => s.name === "openclaw.message.processed");
+    expect(turns.map((s) => s.status.code)).toEqual([
+      phase === "reject-prepared" ? SpanStatusCode.ERROR : SpanStatusCode.UNSET,
+    ]);
   },
 );
 

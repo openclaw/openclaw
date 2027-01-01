@@ -296,7 +296,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (typeof evt.queueDepth === "number") {
         runtime.queueDepthHistogram.record(evt.queueDepth, attrs);
       }
-      if (metadata.internal && evt.source === "dispatch") {
+      if (metadata.internal && evt.source === "dispatch" && privateData.onDispatchEnd) {
         startMessageSpan(evt, metadata, attrs, privateData);
       }
     },

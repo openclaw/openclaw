@@ -212,10 +212,13 @@ export function sendOtelCronAnnouncement() {
 }
 
 export async function sendGroupOtelReplies(
-  strategy: "sequential" | "parallel",
+  mode: "sequential" | "parallel" | "deferred" | "rounds" | "external" | "nested",
   operation?: DiagnosticTraceContext,
   beforeBobReply?: () => Promise<void>,
 ) {
+  const strategy = mode === "rounds" || mode === "sequential" ? "sequential" : "parallel";
+  const deferred = mode === "deferred" || mode === "rounds";
+  const senders: DiagnosticTraceContext[] = [];
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
   const channel = "discord";
@@ -225,23 +228,36 @@ export async function sendGroupOtelReplies(
     OriginatingChannel: channel,
     NativeChannelId: "example",
     ChatType: "group",
-    MessageSid: strategy,
+    MessageSid: mode,
+    SessionKey: "agent:main:discord:group:example",
     Body: "Synthetic request",
   });
   const aliceQueued = Promise.withResolvers<void>();
   const bobDone = Promise.withResolvers<void>();
   const delivered: string[] = [];
-  const dispatch = () =>
+  const dispatch = (agentId?: string) =>
     dispatchInboundMessageWithBufferedDispatcher({
-      ctx: ctxPayload,
+      ctx: agentId
+        ? {
+            ...ctxPayload,
+            AgentId: agentId,
+            SessionKey: "agent:" + agentId + ":discord:group:example",
+          }
+        : ctxPayload,
       cfg: {
         agents: { entries: { alice: {}, bob: {} } },
-        broadcast: { strategy, "discord:example": ["alice", "bob"] },
+        broadcast: {
+          strategy,
+          "discord:example":
+            mode === "rounds" ? { agents: ["alice"], maxRounds: 2, maxTurns: 2 } : ["alice", "bob"],
+        },
       },
       dispatcherOptions: {
         deliver: async (payload) => {
           delivered.push(payload.text ?? "");
-          await deliverTestPayload(channel);
+          if (!deferred) {
+            await deliverTestPayload(channel);
+          }
         },
       },
       dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
@@ -266,6 +282,10 @@ export async function sendGroupOtelReplies(
           }
           const queuedFinal = dispatcher.sendFinalReply({ text: ctx.AgentId });
           await dispatcher.waitForIdle();
+          const sender = getActiveDiagnosticTraceContext();
+          if (deferred && sender) {
+            senders.push(sender);
+          }
           lifecycle.markProcessed("completed");
           return { queuedFinal, counts: dispatcher.getQueuedCounts() };
         } finally {
@@ -274,15 +294,58 @@ export async function sendGroupOtelReplies(
         }
       },
     });
-  await runPreparedChannelTurn({
-    channel,
-    routeSessionKey: "agent:main:discord:group:example",
-    storePath: ":memory:",
-    ctxPayload,
-    recordInboundSession: async () => {},
-    runDispatch: () =>
+  const prepared = <T>(runDispatch: () => Promise<T>) =>
+    runPreparedChannelTurn({
+      channel,
+      routeSessionKey: "agent:main:discord:group:example",
+      storePath: ":memory:",
+      ctxPayload,
+      recordInboundSession: async () => {},
+      runDispatch,
+    });
+  if (mode === "external" || mode === "nested") {
+    const { runGroupThread } = await import("../../../../src/auto-reply/group-thread.js");
+    const group = () =>
+      runGroupThread({
+        cfg: {},
+        channel,
+        peerId: "example",
+        messageId: mode,
+        text: "hello",
+        group: {
+          agents: ["alice", "bob"],
+          unknownAgentIds: [],
+          qualified: true,
+          configuredAgentCount: 2,
+          mentionGating: false,
+          maxRounds: 1,
+          maxTurns: 2,
+          strategy: "parallel",
+        },
+        runTurn: async ({ agentId }) => {
+          if (mode === "nested") {
+            await prepared(() => dispatch(agentId));
+          } else {
+            await dispatch(agentId);
+          }
+        },
+      });
+    if (mode === "nested") {
+      await group();
+    } else {
+      await prepared(async () => {
+        await group();
+        return { queuedFinal: true, counts: { tool: 0, block: 0, final: 2 } };
+      });
+    }
+  } else {
+    await prepared(() =>
       operation ? runWithDiagnosticSpanParent(operation, "01", dispatch) : dispatch(),
-  });
+    );
+  }
+  for (const sender of senders) {
+    await runWithExportedDiagnosticTraceContext(sender, () => deliverTestPayload(channel));
+  }
   await waitForDiagnosticEventsDrained();
   return delivered;
 }
@@ -391,6 +454,8 @@ export async function sendOtelChannelReply(
     | "unqueued"
     | "resolver"
     | "untracked"
+    | "reject-prepared"
+    | "return-prepared"
     | "failed"
     | "unknown",
   startedAtMs?: number,
@@ -414,6 +479,13 @@ export async function sendOtelChannelReply(
           trackSessionState: phase !== "unqueued",
         });
         lifecycle.markProcessing();
+        if (phase === "reject-prepared" || phase === "return-prepared") {
+          lifecycle.markIdle();
+          if (phase === "reject-prepared") {
+            throw new Error("prepared dispatch rejected");
+          }
+          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+        }
         if (phase === "resolver") {
           logMessageDispatchStarted({ channel, sessionKey, source: "replyResolver" });
         }

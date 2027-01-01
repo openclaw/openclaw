@@ -71,7 +71,9 @@ import {
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
 import {
+  createDiagnosticTraceContextFromActiveScope,
   getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
@@ -867,6 +869,17 @@ export async function runWithQueuedMessageTrace<T>(
   }
 }
 
+export function runWithPreparedMessageTrace<T>(
+  run: () => Promise<T>,
+  signals?: { turnAdoptionLifecycle?: { abortSignal?: AbortSignal } },
+): Promise<T> {
+  const owner = messageTraceScope.getStore();
+  const dispatch = () => runWithQueuedMessageTrace(run, signals);
+  return owner?.onGroupEnd && owner.trace === getActiveDiagnosticTraceContext()
+    ? dispatch()
+    : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), dispatch);
+}
+
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
     onDispatchEnd?: MessageTraceScope["onDispatchEnd"];
@@ -1101,7 +1114,7 @@ function dispatchDiagnosticEvent(
           ) {
             privateValue = Object.freeze({
               ...privateValue,
-              localDeliveryScope: isLocalDiagnosticSpan(event.trace),
+              localDeliveryScope: isLocalDiagnosticSpan(enriched.trace),
             });
           }
           if (otel && options.postgresReservation && privateValue.postgres) {

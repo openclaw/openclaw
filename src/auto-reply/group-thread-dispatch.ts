@@ -5,15 +5,6 @@ import {
   recordAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
-import { runWithQueuedMessageTrace } from "../infra/diagnostic-events.js";
-import {
-  createDiagnosticTraceContext,
-  createDiagnosticTraceContextFromActiveScope,
-  getDiagnosticTraceParent,
-  runWithDiagnosticTraceContext,
-} from "../infra/diagnostic-trace-context.js";
-import { isLocalDiagnosticSpan } from "../infra/diagnostic-trace-origin.js";
-import { getActivePropagatedDiagnosticTraceContext } from "../infra/diagnostic-trace-propagation.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -225,33 +216,15 @@ function resolvePeer(ctx: FinalizedMsgContext, channel: string): string | undefi
   return unprefixed.replace(/^(?:group|channel):/, "");
 }
 
-function participantTrace() {
-  const group = getDiagnosticTraceParent();
-  return group &&
-    !group.httpRequest &&
-    isLocalDiagnosticSpan(group) &&
-    !runWithDiagnosticTraceContext(group, getActivePropagatedDiagnosticTraceContext)
-    ? createDiagnosticTraceContext({
-        traceId: group.traceId,
-        parentSpanId: group.parentSpanId,
-        parentKind: group.parentKind,
-        traceFlags: group.traceFlags,
-      })
-    : createDiagnosticTraceContextFromActiveScope();
-}
-
 export async function dispatchGroupThread(
   params: DispatchFromConfigParams,
   dispatch: DispatchReplyFromConfig,
 ): Promise<DispatchFromConfigResult | undefined> {
-  const dispatchParticipant = (sessionKey: string) => {
-    const child = prepareParticipant(params, sessionKey);
-    return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
-  };
   const activeTurn = getGroupThreadTurn();
   if (activeTurn) {
     await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
-    return dispatchParticipant(params.ctx.SessionKey ?? "");
+    const child = prepareParticipant(params, params.ctx.SessionKey ?? "");
+    return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
   }
   const { ctx, cfg } = params;
   if (
@@ -278,15 +251,6 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
-  using groupSpans = new DisposableStack();
-  const onGroupEnd = (end: () => void) =>
-    groupSpans.defer(() => {
-      try {
-        end();
-      } catch {}
-    });
-  const tracedGroup = group.agents.length > 1 && cfg.diagnostics?.enabled !== false;
-  const shared = tracedGroup && group.strategy === "sequential" ? participantTrace() : undefined;
   const run = await runGroupThread<DispatchFromConfigResult>({
     cfg,
     group,
@@ -327,19 +291,8 @@ export async function dispatchGroupThread(
           threadId: ctx.MessageThreadId?.toString(),
         }).sessionKey;
       }
-      if (!tracedGroup) {
-        return dispatchParticipant(sessionKey);
-      }
-      const sender = shared
-        ? createDiagnosticTraceContext({ ...shared, spanId: undefined })
-        : participantTrace();
-      return runWithDiagnosticTraceContext(sender, () =>
-        runWithQueuedMessageTrace(
-          () => dispatchParticipant(sessionKey),
-          params.replyOptions,
-          onGroupEnd,
-        ),
-      );
+      const child = prepareParticipant(params, sessionKey);
+      return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
     },
   });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>
