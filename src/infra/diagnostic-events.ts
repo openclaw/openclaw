@@ -815,6 +815,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 type QueuedSpanEnd = (outcome?: "skipped" | "error") => void;
 type MessageTraceScope = {
   trace?: DiagnosticTraceContext;
+  groupAbortSignal?: AbortSignal;
   processingStartedAtMs?: number;
   onDispatchEnd?: (end: QueuedSpanEnd) => void;
   onGroupEnd?: (end: () => void) => void;
@@ -847,11 +848,19 @@ export async function runWithQueuedMessageTrace<T>(
     return run();
   }
   using queued = new DisposableStack();
+  const outer = messageTraceScope.getStore();
+  let groupAbortSignal: AbortSignal | undefined;
+  if (onGroupEnd) {
+    groupAbortSignal =
+      outer?.onGroupEnd === onGroupEnd ? outer.groupAbortSignal : signals?.abortSignal;
+  } else if (outer?.trace === getActiveDiagnosticTraceContext()) {
+    groupAbortSignal = outer?.groupAbortSignal;
+  }
   let outcome: "skipped" | "error" | undefined;
   try {
     return await runWithMessageTraceScope(
       {
-        ...(onGroupEnd ? { onGroupEnd } : {}),
+        ...(onGroupEnd ? { onGroupEnd, groupAbortSignal } : {}),
         onDispatchEnd: (end) =>
           queued.defer(() => {
             try {
@@ -864,7 +873,7 @@ export async function runWithQueuedMessageTrace<T>(
   } catch (error) {
     const cancelled =
       isAbortError(error) ||
-      [signals?.abortSignal, signals?.turnAdoptionLifecycle?.abortSignal].some(
+      [signals?.abortSignal, signals?.turnAdoptionLifecycle?.abortSignal, groupAbortSignal].some(
         (signal) => signal?.aborted && signal.reason === error,
       );
     outcome = cancelled ? "skipped" : "error";

@@ -215,6 +215,7 @@ export async function sendGroupOtelReplies(
   mode: "sequential" | "parallel" | "deferred" | "rounds" | "external" | "nested" | "twice",
   operation?: DiagnosticTraceContext,
   beforeBobReply?: () => Promise<void>,
+  abortSignal?: AbortSignal,
 ) {
   const single = mode === "twice" || mode === "rounds";
   const strategy = single || mode === "sequential" ? "sequential" : "parallel";
@@ -313,6 +314,7 @@ export async function sendGroupOtelReplies(
         peerId: "example",
         messageId: mode,
         text: "hello",
+        abortSignal,
         group: {
           agents: single ? ["alice"] : ["alice", "bob"],
           unknownAgentIds: [],

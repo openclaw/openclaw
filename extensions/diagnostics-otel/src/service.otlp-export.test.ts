@@ -969,6 +969,27 @@ test.each(["reject-prepared", "return-prepared"] as const)(
   },
 );
 
+test("skips a queued nested prepared reply cancelled by the enclosing group with a custom reason", async () => {
+  await startOtelService({ traces: true });
+  const group = new AbortController();
+  await sendGroupOtelReplies(
+    "nested",
+    undefined,
+    async () => {
+      group.abort(new Error("group cancelled"));
+      group.signal.throwIfAborted();
+    },
+    group.signal,
+  );
+  const turns = sdk.exporter
+    .getFinishedSpans()
+    .filter((s) => s.name === "openclaw.message.processed");
+  expect(turns.map((s) => [s.attributes["openclaw.outcome"], s.status.code])).toEqual([
+    ["skipped", SpanStatusCode.UNSET],
+    ["completed", SpanStatusCode.UNSET],
+  ]);
+});
+
 test.each(["throw", "stop"] as const)(
   "closes queued group spans when dispatch exits via %s",
   async (exit) => {
