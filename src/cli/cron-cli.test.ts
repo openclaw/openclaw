@@ -276,6 +276,27 @@ it("reports the queued run ID only when the wait deadline limits a timed-out his
   expectRuntimeErrorContaining(timeout.message);
 });
 
+it.each([
+  [["--port", "65267"], "Reuse the same --port."],
+  [
+    ["--port", "65267", "--password", "private-value"],
+    "Reuse the same --port and authentication options.",
+  ],
+  [
+    ["--url", "wss://private-value@localhost", "--token", "private-value"],
+    "Reuse the same --url and authentication options.",
+  ],
+] as const)("keeps the Gateway selection in the wait hint for %j", async (options, hint) => {
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(new Error("gateway timeout after 1ms"));
+  const error = await parse([...RUN_WAIT, "--wait-timeout", "1ms", ...options]).catch(
+    (err: unknown) => err,
+  );
+  const lines = formatCliFailureLines({ title: "CLI failure", error }).map(stripAnsi);
+  expect(lines.join(" ")).toContain(hint);
+  expect(JSON.stringify([lines, formatCliJsonFailure(error)])).not.toContain("private-value");
+});
+
 it("bounds oversized poll intervals by the wait timeout", async () => {
   vi.useFakeTimers();
   mockQueuedRun();

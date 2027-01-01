@@ -107,12 +107,15 @@ async function waitForCronRunCompletion(params: {
   }
   const message = `timed out waiting for cron run ${params.runId}`;
   const historyCommand = formatCliCommand("openclaw automations runs");
+  const target = params.opts.url ? "--url" : params.opts.port ? "--port" : undefined;
+  const auth = params.opts.token || params.opts.password ? " and authentication options" : "";
+  const reminder = target ? ` Reuse the same ${target}${auth}.` : "";
   throw new ExpectedCliError({
     message,
     machineOutput: message,
     humanOutput: danger(
       "OpenClaw stopped waiting, but didn’t cancel the automation run.\n" +
-        `To check the result on the same Gateway, use \`${historyCommand}\` with the automation ID and \`--run-id ${sanitizeTerminalText(params.runId)}\`.`,
+        `To check the result on the same Gateway, use \`${historyCommand}\` with the automation ID and \`--run-id ${sanitizeTerminalText(params.runId)}\`.${reminder}`,
     ),
   });
 }
