@@ -66,6 +66,7 @@ import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-re
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { resolvePluginSetupCliBackend } from "../../plugins/setup-registry.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
+import { commitBackgroundResultToSession } from "../../sessions/background-session-result.js";
 import {
   createReplyOperation,
   type ReplyOperation,
@@ -4139,6 +4140,15 @@ describe("prepareCliRunContext", () => {
         applyCliSessionBindingResult(next, "google-gemini-cli", completed.meta.agentMeta);
         return { cliSessionBindings: next.cliSessionBindings };
       });
+      expect(
+        await commitBackgroundResultToSession({
+          agentId: sessionTarget.agentId,
+          sessionKey: sessionTarget.sessionKey,
+          text: "Scheduled report without a batch number.",
+          idempotencyKey: "scheduled-report",
+          config: { session: { store: sessionTarget.storePath } },
+        }),
+      ).toEqual({ ok: true });
       const sessionKey = "agent:main:subagent:native-history";
       const fork = await forkSessionEntryFromParent({
         agentId: sessionTarget.agentId,
@@ -4182,6 +4192,13 @@ describe("prepareCliRunContext", () => {
         'Tool result (read_file): {"output":"Batch number: 784","details":{"origin":"native read"}}',
       );
       expect(recovered.openClawHistoryPrompt).toContain("Recorded.");
+      const history = expectDefined(recovered.openClawHistoryPrompt, "fork history");
+      expect(history.indexOf("Tool result (read_file):")).toBeLessThan(
+        history.indexOf("Assistant: Recorded."),
+      );
+      expect(history.indexOf("Assistant: Recorded.")).toBeLessThan(
+        history.indexOf("Scheduled report without a batch number."),
+      );
       expect(recovered.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
       expect(visitForkHistory).toHaveBeenCalledTimes(1);
       expect(recordingLookups()).toBeGreaterThan(0);
