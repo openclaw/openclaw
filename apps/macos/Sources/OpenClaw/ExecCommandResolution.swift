@@ -103,9 +103,9 @@ struct ExecCommandResolution {
         let requestedPath: String
         let binding: String?
 
-        init(_ requestedPath: String) {
+        init(_ requestedPath: String, directoryKnown: Bool = true) {
             self.requestedPath = requestedPath
-            guard let path = ExecCommandResolution.existingApprovalPath(requestedPath),
+            guard directoryKnown, let path = ExecCommandResolution.existingApprovalPath(requestedPath),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: path),
                   attributes[.type] as? FileAttributeType == .typeRegular,
                   let digest = ExecCommandResolution.fileDigest(path)
@@ -274,18 +274,21 @@ struct ExecCommandResolution {
         cwd: String?,
         env: [String: String]?,
         bindProfiles: Bool = true,
-        initial: [ExecCommandResolution] = []) -> [ExecCommandResolution]
+        initial: [ExecCommandResolution] = [],
+        loginDirectoryChanged: Bool = false) -> [ExecCommandResolution]
     {
         var resolutions = initial
         for command in commands {
             var current = command
             var transparent: [ExecCommandResolution] = []
             var envOnly = false
+            var directoryChanged = loginDirectoryChanged
             var retained = resolutions.first?.retainsInvocation == true
             for _ in 0..<ExecEnvInvocationUnwrapper.maxWrapperDepth {
                 var profile: String?
-                guard let index = self.childIndex(in: current, mode: mode, profile: &profile),
-                      var launcher = self.resolveInvocation(current, cwd: cwd, env: env)
+                guard let index = self.childIndex(
+                    in: current, mode: mode, profile: &profile, directoryChanged: &directoryChanged),
+                    var launcher = self.resolveInvocation(current, cwd: cwd, env: env)
                 else { break }
                 if index == current.count {
                     envOnly = true
@@ -306,7 +309,9 @@ struct ExecCommandResolution {
                 }
                 if let profile, bindProfiles {
                     let root = cwd ?? FileManager.default.currentDirectoryPath
-                    launcher.sandboxProfile = SandboxProfile(profile.hasPrefix("/") ? profile : "\(root)/\(profile)")
+                    let absolute = profile.hasPrefix("/")
+                    launcher.sandboxProfile = SandboxProfile(
+                        absolute ? profile : "\(root)/\(profile)", directoryKnown: absolute || !directoryChanged)
                 }
                 launcher.childIndex = index
                 retained = true
@@ -323,6 +328,7 @@ struct ExecCommandResolution {
             guard var resolution = self.resolveInvocation(current, cwd: cwd, env: env) else { return [] }
             if mode == .login {
                 guard resolution.rawExecutable == current.first else { return [] }
+                resolution.loginDirectoryChanged = directoryChanged
                 if !envOnly, ExecCommandToken.basenameLower(resolution.rawExecutable) == "env", current.count > 1 {
                     return []
                 }
@@ -334,12 +340,18 @@ struct ExecCommandResolution {
         return resolutions
     }
 
-    private static func childIndex(in command: [String], mode: DispatchMode, profile: inout String?) -> Int? {
+    private static func childIndex(
+        in command: [String],
+        mode: DispatchMode,
+        profile: inout String?,
+        directoryChanged: inout Bool) -> Int?
+    {
         guard let token = command.first else { return nil }
         let name = ExecCommandToken.basenameLower(token)
         if name == "env" {
             guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(command, loginPayload: mode == .login),
                   mode == .login || !next.usesModifiers else { return nil }
+            directoryChanged = directoryChanged || next.changesDirectory
             return command.count - next.command.count
         }
         guard mode != .shell,

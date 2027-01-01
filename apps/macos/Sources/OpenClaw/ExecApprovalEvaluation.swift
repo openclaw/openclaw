@@ -250,20 +250,23 @@ enum ExecLoginApproval {
         cwd: String,
         env: [String: String],
         depth: Int = 0,
-        lookupChanged: Bool = false) -> [ExecCommandResolution]?
+        lookupChanged: Bool = false,
+        directoryChanged: Bool = false) -> [ExecCommandResolution]?
     {
-        let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
-        guard let invocation = outer.last?.argv else { return [] }
+        let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env, directoryChanged: directoryChanged)
+        guard let selected = outer.last, let invocation = selected.argv else { return [] }
+        let moved = selected.loginDirectoryChanged
         let lookup = self.lookupChanges(in: outer, inherited: lookupChanged)
-        if self.applies(to: command, selected: outer.last) {
+        if self.applies(to: command, selected: selected) {
             guard let lookup else { return [] }
             if let script = ExecCommandResolution.literalShellScriptArgv(invocation, allowDispatch: depth > 0) {
-                let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env)
+                let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env, directoryChanged: moved)
                 guard !inner.isEmpty, self.lookupChanges(in: inner, inherited: lookup) != nil else { return [] }
                 return outer + inner
             }
             guard depth == 0 else { return outer }
-            guard let payload = self.payloadLaunchers(invocation, cwd: cwd, env: env, lookupChanged: lookup)
+            guard let payload = self.payloadLaunchers(
+                invocation, cwd: cwd, env: env, directoryChanged: moved, lookupChanged: lookup)
             else { return [] }
             return outer + payload
         }
@@ -274,13 +277,19 @@ enum ExecLoginApproval {
             let words = ExecCommandResolution.unwrappingShellDispatch(step)
             guard !words.isEmpty else { continue }
             guard let target = self.launchers(
-                command: words, cwd: cwd, env: env, depth: depth + 1, lookupChanged: lookup ?? true)
+                command: words,
+                cwd: cwd,
+                env: env,
+                depth: depth + 1,
+                lookupChanged: lookup ?? true,
+                directoryChanged: moved)
             else { continue }
             guard nested.count == 1, !target.isEmpty, let lookup else { return [] }
-            guard depth == 0, let login = target.last?.argv,
-                  self.applies(to: login, selected: target.last) else { return outer + target }
+            guard depth == 0, let child = target.last, let login = child.argv,
+                  self.applies(to: login, selected: child) else { return outer + target }
             guard let changed = self.lookupChanges(in: target, inherited: lookup),
-                  let payload = self.payloadLaunchers(login, cwd: cwd, env: env, lookupChanged: changed)
+                  let payload = self.payloadLaunchers(
+                      login, cwd: cwd, env: env, directoryChanged: child.loginDirectoryChanged, lookupChanged: changed)
             else { return [] }
             return outer + payload + target
         }
@@ -303,7 +312,8 @@ enum ExecLoginApproval {
             if let command = words.first, ["cd", "chdir", "popd", "pushd"].contains(command) {
                 changedDirectory = true
             }
-            let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
+            let executables = self.resolveLaunchers(
+                command: words, cwd: cwd, env: env, directoryChanged: changedDirectory)
             guard let launcher = executables.last, let target = launcher.argv,
                   let lookup = self.lookupChanges(in: executables, inherited: lookupChanged) else { return nil }
             if !literal {
@@ -317,18 +327,17 @@ enum ExecLoginApproval {
                     cwd: cwd,
                     env: env,
                     depth: depth + 1,
-                    directoryChanged: changedDirectory,
+                    directoryChanged: launcher.loginDirectoryChanged,
                     lookupChanged: lookup)
                 else { return nil }
                 payload.append(contentsOf: inner)
             }
-            for var launcher in executables {
+            for launcher in executables {
                 let raw = launcher.rawExecutable
                 if raw.contains("/"), launcher.resolvedPath == nil || (changedDirectory && !raw.hasPrefix("/")) {
                     return nil
                 }
                 guard launcher.resolvedPath != nil else { continue }
-                launcher.loginDirectoryChanged = changedDirectory
                 payload.append(launcher)
             }
         }
@@ -338,9 +347,11 @@ enum ExecLoginApproval {
     private static func resolveLaunchers(
         command: [String],
         cwd: String,
-        env: [String: String]) -> [ExecCommandResolution]
+        env: [String: String],
+        directoryChanged: Bool) -> [ExecCommandResolution]
     {
-        ExecCommandResolution.resolveCommands([command], mode: .login, cwd: cwd, env: env)
+        ExecCommandResolution.resolveCommands(
+            [command], mode: .login, cwd: cwd, env: env, loginDirectoryChanged: directoryChanged)
     }
 
     private static func writable(_ path: String) -> Bool {

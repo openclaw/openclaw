@@ -253,9 +253,10 @@ struct ExecHostRequestEvaluatorTests {
         func operation(
             _ payload: String,
             scripts: [ExecHostLoginScript]? = nil,
-            terminal: Bool = false) -> ExecLoginApproval.Operation?
+            terminal: Bool = false,
+            prefix: [String] = []) -> ExecLoginApproval.Operation?
         {
-            let command = ["/bin/sh", "-lc", payload]
+            let command = prefix + ["/bin/sh", "-lc", payload]
             guard let chain = ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]) else { return nil }
             return ExecLoginApproval.operation(
                 command: command,
@@ -300,6 +301,20 @@ struct ExecHostRequestEvaluatorTests {
             try original.write(to: file)
             #expect(operation(chain) == reviewed)
         }
+        let sub = dir.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        try Data("echo other".utf8).write(to: sub.appendingPathComponent("first.sh"))
+        let move = ["/usr/bin/env", "-C", "sub"]
+        #expect(operation("/bin/sh ./first.sh", prefix: move) == nil)
+        #expect(operation("/bin/sh \(files[0].path)", prefix: move) != nil)
+        for option in ["-C sub", "-Csub", "--chdir=sub"] {
+            #expect(operation("/usr/bin/env \(option) /bin/sh ./first.sh") == nil)
+        }
+        #expect(operation("/usr/bin/env -C sub /bin/sh -c '/bin/sh first.sh'") == nil)
+        #expect(operation("/usr/bin/env -C sub /bin/sh \(files[0].path)") != nil)
+        #expect(operation("/usr/bin/env PATH=/bin /bin/sh first.sh") != nil)
+        #expect(operation("/usr/bin/env -u -C /bin/sh first.sh") != nil)
+        #expect(operation("/usr/bin/env -C sub /bin/echo ok && /bin/sh first.sh") != nil)
         #expect(operation("/bin/sh first.sh && cd sub && /bin/sh second.sh") == nil)
         #expect(operation("cd sub && /bin/echo ok") != nil)
         for name in ["report", "env", "php", "gdb", "lldb", "irb"] {
@@ -465,6 +480,14 @@ struct ExecHostRequestEvaluatorTests {
         let positions = ExecCommandResolution.resolveForAllowlist(
             command: command, rawCommand: nil, cwd: cwd.path, env: nil)
         let snapshots = ExecCommandResolution.captureApprovalExecutables(positions)
+        let wrapper = "/usr/bin/env -C other /usr/bin/sandbox-exec -f"
+        for path in ["job.sb", file.path] {
+            let payload = ["/bin/sh", "-lc", "\(wrapper) \(path) /bin/echo ok"]
+            let selection = try #require(ExecLoginApproval.launchers(command: payload, cwd: cwd.path, env: [:]))
+            let approval = ExecLoginApproval.operation(
+                command: payload, launchers: selection, directory: cwd, env: nil, agentId: "main", nodeId: "node-1")
+            #expect((approval != nil) == (path == file.path))
+        }
         let login = ["/bin/bash", "-lc", "/usr/bin/nice /usr/bin/sandbox-exec -f job.sb /bin/echo ok"]
         func operation() throws -> ExecLoginApproval.Operation {
             let chain = try #require(ExecLoginApproval.launchers(command: login, cwd: cwd.path, env: [:]))

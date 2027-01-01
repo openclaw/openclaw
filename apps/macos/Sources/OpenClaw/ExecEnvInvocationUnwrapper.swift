@@ -15,6 +15,7 @@ enum ExecEnvInvocationUnwrapper {
     struct UnwrapResult {
         let command: [String]
         let usesModifiers: Bool
+        var changesDirectory = false
     }
 
     private static func isEnvAssignment(_ token: String) -> Bool {
@@ -30,6 +31,7 @@ enum ExecEnvInvocationUnwrapper {
         var idx = 1
         var expectsOptionValue = false
         var usesModifiers = false
+        var changesDirectory = false
         var optionsAllowed = true
         while idx < command.count {
             let token = loginPayload ? command[idx] : command[idx].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -70,6 +72,7 @@ enum ExecEnvInvocationUnwrapper {
                 let lower = token.lowercased()
                 let flag = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
                 if loginPayload, lower.hasPrefix("-s") || flag == "--split-string" { return nil }
+                if loginPayload, token.hasPrefix("-C") || flag == "--chdir" { changesDirectory = true }
                 if ExecEnvOptions.withValue.contains(flag), !ExecEnvOptions.flagOnly.contains(flag) {
                     expectsOptionValue = !lower.contains("=")
                 } else if !ExecEnvOptions.flagOnly.contains(flag),
@@ -90,7 +93,8 @@ enum ExecEnvInvocationUnwrapper {
               idx < command.count,
               skippingEmptyArguments || !command[idx].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return UnwrapResult(command: Array(command[idx...]), usesModifiers: usesModifiers)
+        return UnwrapResult(
+            command: Array(command[idx...]), usesModifiers: usesModifiers, changesDirectory: changesDirectory)
     }
 
     static func unwrapDispatchWrappersForResolution(_ command: [String]) -> [String] {
