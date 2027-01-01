@@ -498,6 +498,7 @@ export async function resolveGatewayScopedTools(
     allowMediaInvokeCommands: params.allowMediaInvokeCommands,
     runTrigger: params.trigger,
     scheduledRun:
+      params.scheduledRun === true ||
       params.admittedRunContext?.admissionSource !== undefined ||
       params.scheduledToolPolicy !== undefined
         ? true

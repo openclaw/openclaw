@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -133,7 +134,7 @@ export async function enforceWorkshopSkillMarkdownBytes(
   const existingEntries: Array<{
     filePath: string;
     lower: string;
-    stat: Awaited<ReturnType<typeof fs.lstat>> | undefined;
+    stat: Stats | undefined;
     prevBytes: number;
   }> = [];
   const existingByPath = new Map<string, (typeof existingEntries)[number]>();
@@ -192,7 +193,7 @@ export async function enforceWorkshopSkillMarkdownBytes(
       totalBytes += bytes;
     }
   }
-  if (totalBytes > limit && !(previousTotalBytes > limit && totalBytes < previousTotalBytes)) {
+  if (totalBytes > limit && !(previousTotalBytes > limit && totalBytes <= previousTotalBytes)) {
     throw new WorkshopWriteError(
       `Skill "${name}" markdown files would total ${totalBytes} bytes, exceeding the ${limit}-byte budget. Trim redundant guidance or split unrelated procedures into separate skills.`,
     );

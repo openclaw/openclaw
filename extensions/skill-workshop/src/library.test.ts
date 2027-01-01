@@ -569,6 +569,7 @@ it("refuses internal harness wrapper IDs and oversized total markdown across a s
     write("references/legacy.md", `${"l".repeat(30_001)}\n`),
     "markdown files would total",
   );
+  await write("references/legacy.md", `${"m".repeat(30_000)}\n`);
   await write("references/legacy.md", `${"l".repeat(26_000)}\n`);
 
   await seed(
@@ -885,14 +886,24 @@ describe("archiveUnusedWorkshopSkills", () => {
     } finally {
       spy.mockRestore();
     }
-    await expect(
-      lib.enforceWorkshopSkillMarkdownBytes(
-        { skillDir, target: { config: {}, agentId: "main" } },
-        "case-skill",
-        [["references/guide.md", `${"n".repeat(26_000)}\n`]],
-        {},
-      ),
-    ).rejects.toThrow("markdown files would total");
+    const missingSpy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).rejects.toThrow("markdown files would total");
+    } finally {
+      missingSpy.mockRestore();
+    }
   });
 
   it("keeps the observation window across observed turns", async () => {

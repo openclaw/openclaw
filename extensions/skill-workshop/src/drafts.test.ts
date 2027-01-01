@@ -198,8 +198,19 @@ it("applies pre-existing legacy drafts with wrapper mentions while enforcing the
   await writeWorkshopSkillFile(ctx, {
     name: "deploy",
     filePath: "references/notes.md",
+    content: `${"r".repeat(20_000)}\n`,
+  });
+  const newDraftId = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "s".repeat(19_000)),
+  });
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
     content: `${"r".repeat(30_000)}\n`,
   });
+  await expect(applyWorkshopDraft(ctx, newDraftId)).rejects.toThrow("markdown files would total");
+
   await expect(
     saveWorkshopDraft({}, "main", {
       name: "deploy",
