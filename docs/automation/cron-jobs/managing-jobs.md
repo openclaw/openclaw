@@ -13,12 +13,12 @@ CLI examples, management commands, run history, and the `cron.*` configuration k
 
 <a id="control-ui-automations-page" />
 
-In the Control UI, **Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**; **Not delivered** marks a finished run whose result failed to send. **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
+**Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**. **Not delivered** means delivery failed. **Start now** runs immediately, **Activity history** lists runs, and **Delete** removes the job permanently. Editing requires admin access or an owner with automation access.
 
-- **Owner left.** A job whose owner was deleted does not run. An administrator opens the job on **Automations**, selects an existing **Owner**, and saves. The new owner selects **Accept and use my account**. The job keeps its ID and next run, and a paused job stays paused. A personal model pin does not transfer. Commands, watched commands, streams and app automations cannot change owner; an administrator creates them again. Verify with `openclaw automations run <jobId> --wait`.
+- **Owner left.** A job whose owner was deleted does not run. An administrator signs in with their own profile, opens the job on **Automations** and chooses **Take over**. It then runs with their access. The job keeps its ID, and a paused job stays paused. A personal model pin does not transfer. App automations and streams that run in a sandbox cannot be taken over; create them again from your own chat. You cannot assign a job to someone else. Verify with `openclaw automations run <jobId> --wait`.
 - **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs. Doctor backs up the store first. If it cannot prove who created a job, an administrator must recover it.
-- **Chat cards.** When an agent or Template creates an automation in chat, a card shows a link and an on/off switch if you may edit the job.
-- **Deleted conversations.** Deleting a conversation does not remove its automations; command automations keep running. Disable or remove them separately.
+- **Chat cards.** Automations created by agents or Templates in chat show a link and, for editors, an on/off switch.
+- **Deleted conversations.** Review linked jobs before choosing **Delete chat**. Temporary jobs created here stop and their [recovery period](/automation/cron-jobs/schedules#job-lifetime) starts. Other jobs created here pause, even if deletion then fails. Jobs that only deliver here stay unchanged. Choose **Manage automations** to review them instead.
 - **Copied chat text.** A reminder created by an agent can contain excerpts of recent chat. Deleting the conversation or running `memory forget` does not remove them. In **Automations**, edit the reminder to remove the excerpts, or delete it. Neither action erases earlier deliveries.
 - **Run links.** Links in automation messages open the exact run. **Show all activity** returns to the full history.
 
@@ -170,7 +170,7 @@ openclaw automations edit <jobId> --clear-agent
 
 An automation created from a conversation cannot run in another conversation's workspace or worktree. If its named destination gains one, switch the destination back to the creating conversation or to **Its own session** (`openclaw automations edit <jobId> --session isolated`). To use the other workspace, create the automation there.
 
-Archiving a session (Control UI, or `sessions.patch { key, archived: true, expectedSessionId }` with the ID from `sessions.list`) disables every enabled job bound to it. Restoring does not re-enable them; use `openclaw automations enable <jobId>`. Sessions with a bound job show a clock badge, and the Control UI names the linked jobs before you archive or delete. An agent's main session cannot be archived.
+Before archiving, review linked jobs in the conversation's [**Details**](/web/control-ui/chat#session-details). With administrator access, [temporary jobs](/automation/cron-jobs/schedules#job-lifetime) created here stop and their recovery period starts. Other linked jobs pause. If warned or `automationPause.status` is `skipped` or `failed`, ask an admin to check `openclaw automations list --all`. Restoring offers a review, never automatic restart. Main sessions cannot be archived.
 
 ### Run timing and one-shots
 

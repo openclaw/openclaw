@@ -25,7 +25,7 @@ public enum ChatTranscriptExporter {
                 let heading = "### \(self.displayRole(message.role)) — \(timestamp)"
                 sections.append([heading, body].filter { !$0.isEmpty }.joined(separator: "\n\n"))
             #if os(iOS)
-            case .pluginViews:
+            case .pluginViews, .sentMessages:
                 continue
             #endif
             case .completedWork, .delegatedActivity:
@@ -108,7 +108,7 @@ public enum ChatTranscriptExporter {
 
     private static func dividerLine(_ divider: ChatTranscriptRow.HistoryDivider) -> String {
         switch divider.kind {
-        case .compaction, .projectMove, .modelFallback:
+        case .compaction, .idleCompaction, .projectMove, .modelFallback:
             let text = [divider.label, divider.metric]
                 .compactMap(\.self)
                 .joined(separator: " · ")

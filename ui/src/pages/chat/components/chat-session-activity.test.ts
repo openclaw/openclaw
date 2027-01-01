@@ -5,7 +5,10 @@ import {
   sourcePreviewFixture,
   sourcePreviewHistory,
 } from "../../../e2e/chat-source-previews.test-support.ts";
+import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-fixtures.ts";
+import { attachHistoryActivity } from "../chat-history-snapshot.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
+import { persistedMessageEntryId } from "../chat-thread-item-identity.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
 import {
   createMessageGroupHarness,
@@ -192,7 +195,7 @@ describe("session activity", () => {
     );
     const expansions = new Map<string, boolean>();
     const index = projectTranscriptIndex(projection, expansions, { assistantName: "OpenClaw" });
-    expect([...index.messageRowKeysById.values()]).toEqual([group.key, group.key, group.key]);
+    expect([...index.messageRowKeysById.values()]).toEqual(messages.map(() => index.rows[0]!.key));
     expect(index.loadedReplySources.get("second")?.message).toBe(messages[1]);
     expect(index.positionIndex.markers).toHaveLength(0);
     expandReplyTargetWork(projection.transcriptItems, expansions, "second");
@@ -499,5 +502,194 @@ describe("session activity", () => {
       );
       root.unmount();
     });
+  });
+});
+
+describe("messages sent to another chat", () => {
+  const call = (id: string, name: string, args: unknown) => ({
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [{ type: "toolCall", id, name, arguments: args }],
+    timestamp: 1000,
+    __openclaw: { id: "call-" + id, runId: "run-send" },
+  });
+  const result = (id: string, name: string, value: object, isError = false) => ({
+    role: "toolResult",
+    toolCallId: id,
+    toolName: name,
+    isError,
+    content: [{ type: "text", text: JSON.stringify(value) }],
+    details: value,
+    timestamp: 1001,
+    __openclaw: { id: "result-" + id, runId: "run-send" },
+  });
+  const args = { sessionKey: sourceKey, message: "The **build** is ready.", timeoutSeconds: 0 };
+  const show = (messages: Record<string, unknown>[], prepared = true) => {
+    view.unmount();
+    const history = prepared
+      ? attachHistoryActivity(prepareChatHistoryFixture(messages)).messages
+      : messages;
+    mountTranscriptItems(container, chain(history).transcriptItems, {
+      showReasoning: false,
+      showToolCalls: true,
+      agentId: "main",
+    });
+    return container;
+  };
+
+  it.each(
+    [
+      ["sent", { status: "accepted", sessionKey: sourceKey }, "Sent message"] as const,
+      ["queued", { status: "queued", sessionKey: sourceKey }, "Queued message"] as const,
+      [
+        "unconfirmed",
+        { status: "error", error: "lost", sentBeforeError: true, sessionKey: sourceKey },
+        "Delivery unconfirmed",
+      ] as const,
+    ].flatMap(([state, value, label]) => [
+      { state, value, label, prepared: true },
+      { state, value, label, prepared: false },
+    ]),
+  )("shows a $state message instead of a tool row (saved: $prepared)", (sent) => {
+    const { value, label, prepared } = sent;
+    const root = show(
+      [call("one", "sessions_send", args), result("one", "sessions_send", value)],
+      prepared,
+    );
+    const card = root.querySelector(".chat-group--inter-session");
+    expect(card?.textContent).toContain(label);
+    expect(card?.querySelector("strong")?.textContent).toBe("build");
+    expect(root.textContent).not.toContain("timeoutSeconds");
+    expect(card?.querySelector(".chat-avatar, .chat-avatar-slot")).toBeNull();
+    expect(root.querySelector(".chat-tool-row, .chat-activity-group")).toBeNull();
+  });
+
+  it.each([
+    ["error", "The run failed."],
+    ["timeout", "agent run timed out"],
+  ])("says why the delivery of a message is unclear (%s)", (status, reason) => {
+    const root = show([
+      call("one", "sessions_send", { ...args, timeoutSeconds: 30 }),
+      result("one", "sessions_send", {
+        status,
+        error: `${reason}\n\nCommands left behind (for the agent)`,
+        sentBeforeError: true,
+        sessionKey: sourceKey,
+      }),
+    ]);
+    const card = root.querySelector(".chat-group--inter-session");
+    expect(card?.textContent).toContain(reason);
+    expect(card?.textContent).not.toContain("Commands left behind");
+  });
+
+  it("names the chat that received the message, not the one it was addressed by", () => {
+    const root = show([
+      call("five", "sessions_send", {
+        ...args,
+        sessionKey: "91ee481c-f60c-42bc-a238-2fb0306e4f55",
+        label: "Old name",
+      }),
+      result("five", "sessions_send", { status: "accepted", sessionKey: sourceKey }),
+    ]);
+    const text = root.querySelector(".chat-group--inter-session")?.textContent?.toLowerCase();
+    expect(text).toContain("icon-work");
+    expect(text).not.toContain("91ee481c");
+    expect(text).not.toContain("old name");
+  });
+
+  it("shows a message sent through the tool dispatcher", () => {
+    const root = show([
+      call("two", "dispatch_action", { id: "sessions_send", args }),
+      result("two", "dispatch_action", { status: "accepted", sessionKey: sourceKey }),
+    ]);
+    expect(root.querySelector(".chat-group--inter-session strong")?.textContent).toBe("build");
+  });
+
+  const cliTurn = (turn: string, message: string) => [
+    {
+      role: "user",
+      content: [{ type: "text", text: "Tell the build chat " + turn }],
+      timestamp: 1000,
+      __openclaw: { id: "ask-" + turn },
+    },
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "I will tell the build chat." },
+        {
+          type: "tool_use",
+          id: "toolu_same",
+          name: "mcp__openclaw__sessions_send",
+          input: { ...args, message },
+        },
+      ],
+      timestamp: 1001,
+      __openclaw: { id: "cli-call-" + turn },
+    },
+    {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "toolu_same",
+          content: JSON.stringify({ status: "accepted", sessionKey: sourceKey }),
+        },
+      ],
+      timestamp: 1002,
+      __openclaw: { id: "cli-result-" + turn },
+    },
+  ];
+
+  it.each([true, false])(
+    "shows every message a CLI agent sends beside its own text (saved: %s)",
+    (prepared) => {
+      const root = show([...cliTurn("one", "First"), ...cliTurn("two", "Second")], prepared);
+      const cards = [...root.querySelectorAll(".chat-group--inter-session")];
+      expect(cards.map((card) => card.textContent)).toEqual([
+        expect.stringContaining("First"),
+        expect.stringContaining("Second"),
+      ]);
+      expect(root.textContent).toContain("I will tell the build chat.");
+    },
+  );
+
+  it("does not pass a sent message off as a saved one that can be replied to by ID", () => {
+    const groups = chain([
+      ...cliTurn("one", "Same"),
+      ...cliTurn("two", "Same"),
+    ]).transcriptItems.flatMap((item) =>
+      item.kind === "group" && item.recipientSession ? [item] : [],
+    );
+    expect(groups.map((group) => persistedMessageEntryId(group.messages[0]?.message))).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it("keeps a failed message as a tool row", async () => {
+    const root = show([
+      call("three", "sessions_send", args),
+      result("three", "sessions_send", { status: "forbidden", error: "Not allowed" }, true),
+    ]);
+    expect(root.querySelector(".chat-group--inter-session")).toBeNull();
+    await vi.waitFor(() => expect(root.textContent).toContain("Send message"));
+  });
+
+  it("keeps the messages before and after it apart", () => {
+    const root = show([
+      call("four", "sessions_send", args),
+      result("four", "sessions_send", { status: "accepted", sessionKey: sourceKey }),
+      {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "All done." }],
+        timestamp: 1002,
+        __openclaw: { id: "final", runId: "run-send" },
+      },
+    ]);
+    const cards = root.querySelectorAll(".chat-group--inter-session");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.textContent).not.toContain("All done.");
+    expect(root.textContent).toContain("All done.");
   });
 });

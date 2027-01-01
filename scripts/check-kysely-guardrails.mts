@@ -108,6 +108,7 @@ const rawSqliteAllowPathGroups = {
     "src/state/openclaw-state-db-schema-v40-worker-provision-source.ts",
     "src/state/openclaw-state-db-startup-checkpoint.ts",
     "src/state/openclaw-state-db-table-retirements.ts",
+    "src/state/openclaw-state-db-withdrawn-schema.ts",
     "src/state/openclaw-state-db-fast-path.ts",
     "src/state/openclaw-state-db.ts",
     "src/state/openclaw-state-ownership-operations.ts",
@@ -195,6 +196,7 @@ const storedTranscriptTables = [
 
 const storedTranscriptAllowPathGroups: Record<string, string[]> = {
   "shared fork storage owns range resolution and physical row transfer": [
+    "src/config/sessions/transcript-v2-convert.worker.ts",
     "src/config/sessions/transcript-v2-ranges.ts",
     "src/config/sessions/transcript-v2-read.ts",
     "src/state/openclaw-agent-transcript-v2-schema.ts",

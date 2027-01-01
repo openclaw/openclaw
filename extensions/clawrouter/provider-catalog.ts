@@ -2,6 +2,7 @@ import { ModelInferenceCapabilitiesSchema } from "openclaw/plugin-sdk/decisions"
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   getCachedLiveProviderModelRows,
+  LiveModelCatalogHttpError,
   loadBundledModelIdentityFactsResolver,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -34,6 +35,7 @@ export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
 );
 
 const PROVIDER_ID = "clawrouter";
+export const CLAWROUTER_CATALOG_UNAVAILABLE_CODE = "clawrouter_catalog_unavailable";
 export const CLAWROUTER_MODEL_NOT_OFFERED_CODE = "clawrouter_model_not_offered";
 export const CLAWROUTER_POOL_UNAVAILABLE_CODE = "upstream_grant_pool_unavailable";
 
@@ -45,6 +47,14 @@ export class ClawRouterCatalogRefusal extends Error {
     super(message);
   }
 }
+
+export function isClawRouterCatalogRefusal(error: unknown): boolean {
+  return (
+    error instanceof ClawRouterCatalogRefusal ||
+    (error instanceof LiveModelCatalogHttpError && (error.status === 401 || error.status === 403))
+  );
+}
+
 const CATALOG_CACHE_TTL_MS = 60 * 60_000;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const DEFAULT_MAX_TOKENS = 32_768;
@@ -259,6 +269,24 @@ const BUNDLED_CATALOG_PROVIDER_IDS = new Map([["google-gemini", "google"]]);
 
 function microsPerMillionToCost(value: number | undefined): number {
   return value === undefined ? 0 : value / 1_000_000;
+}
+
+function cacheWritePrice(pricing: Record<string, unknown>, openAIResponses: boolean) {
+  const durationRate =
+    asFiniteNumberInRange(pricing.cacheWrite5mInputMicrosPerMillion, { min: 0 }) ??
+    asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 });
+  if (durationRate !== undefined) {
+    return durationRate;
+  }
+  const rate = asFiniteNumberInRange(pricing.cacheWriteInputMicrosPerMillion, { min: 0 });
+  const input = asFiniteNumberInRange(pricing.inputMicrosPerMillion, { min: 0 });
+  const includesLongTtlPremium =
+    openAIResponses &&
+    pricing.settlementBasis === "published_upper_bound" &&
+    input !== undefined &&
+    rate !== undefined &&
+    rate === input * 2.5;
+  return includesLongTtlPremium ? rate / 2 : rate;
 }
 
 function buildRoutedModel(
@@ -498,7 +526,7 @@ function buildRoutedModel(
       thinkingLevels.push("persistent");
     }
   }
-  const permittedTiers =
+  const responsesOffer =
     provider.id === "openai" && api === "openai-responses"
       ? provider.httpOffers.find(
           (offer) =>
@@ -507,8 +535,11 @@ function buildRoutedModel(
             offer.endpoint === endpoint &&
             offer.requestFormat === "openai.responses" &&
             offer.methods.includes("POST"),
-        )?.permittedServiceTiers
+        )
       : undefined;
+  const permittedTiers = responsesOffer?.permittedServiceTiers;
+  const platformOnly =
+    responsesOffer?.productIds?.length === 1 && responsesOffer.productIds[0] === "platform-api";
   const serviceTiers = Array.isArray(pricing?.serviceTiers)
     ? normalizeTrimmedStringList(pricing.serviceTiers.map((tier) => asOptionalRecord(tier)?.id))
     : undefined;
@@ -518,7 +549,16 @@ function buildRoutedModel(
     modelId: upstream,
   });
   const nativeFacts = NATIVE_MODEL_FACT_PROVIDERS.has(provider.id) ? identityFacts : undefined;
+  const supportsPromptCache =
+    provider.id === "openai" &&
+    api === "openai-responses" &&
+    id === `openai/${upstream}` &&
+    upstream.startsWith("gpt-") &&
+    rootUrl === normalizeClawRouterRootUrl(undefined);
   const compat = {
+    ...(supportsPromptCache
+      ? { supportsPromptCacheKey: true, supportsLongCacheRetention: platformOnly }
+      : {}),
     ...nativeFacts?.compat,
     ...(thinkingLevels ? { thinkingLevels } : {}),
     ...(provider.id === "mistral" && api === "openai-completions"
@@ -563,8 +603,7 @@ function buildRoutedModel(
             asFiniteNumberInRange(pricing.cachedInputMicrosPerMillion, { min: 0 }),
           ),
           cacheWrite: microsPerMillionToCost(
-            asFiniteNumberInRange(pricing.cacheWrite5mInputMicrosPerMillion, { min: 0 }) ??
-              asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 }),
+            cacheWritePrice(pricing, provider.id === "openai" && api === "openai-responses"),
           ),
         }
       : DEFAULT_COST,
@@ -580,6 +619,7 @@ function buildRoutedModel(
         ? Math.min(endpointMaxTokens, pricingMaxTokens)
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
+      ...(supportsPromptCache ? { openaiPromptCacheModel: upstream } : {}),
       ...(thinkingLevels ? { persistentReasoning: { api, baseUrl, deadline: "24h" } } : {}),
       [ROUTE_METADATA_KEY]: {
         api,
@@ -632,7 +672,8 @@ export async function buildClawRouterProviderConfig(params: {
   if (
     requestedModelId &&
     !models.has(requestedModelId) &&
-    (params.requestedModelApi === "anthropic-messages" ||
+    (requestedModelId.startsWith("anthropic/") ||
+      params.requestedModelApi === "anthropic-messages" ||
       rows.some((value) => {
         const provider = asOptionalRecord(asOptionalRecord(value)?.provider);
         if (!provider) {
@@ -657,10 +698,11 @@ export async function buildClawRouterProviderConfig(params: {
       }))
   ) {
     const poolUnavailable = providers.some(
-      ({ declaration, uniqueProvider, models: declaredModels }) =>
+      ({ id, declaration, uniqueProvider, models: declaredModels }) =>
         uniqueProvider &&
         declaration.allowed === true &&
-        declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId) &&
+        (requestedModelId.startsWith(`${id}/`) ||
+          declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId)) &&
         Array.isArray(declaration.offers) &&
         declaration.offers.some((value) => {
           const offer = asOptionalRecord(value);

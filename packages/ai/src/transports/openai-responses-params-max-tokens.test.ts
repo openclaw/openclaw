@@ -18,11 +18,18 @@ function responsesModel(overrides: Partial<Model>): Model {
 }
 
 describe("Responses output capacity", () => {
+  const unknownCapacities = [undefined, 0, -10, Number.NaN, -Infinity, Infinity];
+
   it.each([
     { requested: 256, capacity: 128, expected: 128 },
     { requested: 64, capacity: 128, expected: 64 },
     { requested: 1, capacity: 128, expected: 16 },
-    { requested: 360, capacity: undefined, expected: 360 },
+    { requested: 360, capacity: 128, expected: 128 },
+    ...unknownCapacities.map((capacity) => ({
+      requested: 360,
+      capacity,
+      expected: 360,
+    })),
   ])(
     "bounds $requested tokens by capacity $capacity in both request owners",
     ({ requested, capacity, expected }) => {
@@ -36,7 +43,28 @@ describe("Responses output capacity", () => {
     },
   );
 
-  it.each([undefined, 0])("retains the managed default for an unset limit (%s)", (maxTokens) => {
-    expect(buildOpenAIResponsesParams(model, context, { maxTokens }).max_output_tokens).toBe(128);
+  it.each([
+    { capacity: 128, expected: 128 },
+    { capacity: 8, expected: 8 },
+    ...unknownCapacities.map((capacity) => ({ capacity, expected: undefined })),
+  ])("uses only a valid managed default for capacity $capacity", ({ capacity, expected }) => {
+    const selected = responsesModel({ maxTokens: capacity });
+    for (const maxTokens of [undefined, 0]) {
+      expect(buildOpenAIResponsesParams(selected, context, { maxTokens }).max_output_tokens).toBe(
+        expected,
+      );
+    }
+  });
+
+  it("reads a stateful model ceiling once when resolving the managed default", () => {
+    let reads = 0;
+    const selected = responsesModel({});
+    Object.defineProperty(selected, "maxTokens", {
+      configurable: true,
+      enumerable: true,
+      get: () => (reads++ === 0 ? 8 : Number.NaN),
+    });
+    expect(buildOpenAIResponsesParams(selected, context, {}).max_output_tokens).toBe(8);
+    expect(reads).toBe(1);
   });
 });

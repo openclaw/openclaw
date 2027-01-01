@@ -5,12 +5,19 @@ import type {
   MusicGenerationProviderCapabilities,
 } from "./types.js";
 
+export function getOwnModelEntry<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  model: string,
+): T | undefined {
+  return record && Object.hasOwn(record, model) ? record[model] : undefined;
+}
+
 export function validateMusicGenerationDuration(params: {
   capabilities: MusicGenerationModeCapabilities;
   model: string;
   durationSeconds: number | undefined;
 }): boolean {
-  const constraint = params.capabilities.durationConstraintsByModel?.[params.model];
+  const constraint = getOwnModelEntry(params.capabilities.durationConstraintsByModel, params.model);
   const duration = params.durationSeconds;
   if (constraint === undefined) {
     return false;
