@@ -708,6 +708,56 @@ describe.each(["chat", "new-session"] as const)(
       }
     });
 
+    it("undoes the trailing space separately after correcting a typed URL", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const base = "https://example.org/";
+      await userEvent.keyboard(`${base}x{Backspace}notes `);
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      const history = ["", `${base}x`, base, `${base}notes`];
+      for (const expected of history.toReversed()) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+      for (const expected of [...history.slice(1), `${base}notes `]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(expected);
+      }
+    });
+
+    it.each(["insertText", "insertFromPaste"])(
+      "keeps the original %s boundary after native Redo before activation",
+      async (inputType) => {
+        const f = composerFixture(kind, "", []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const base = "https://example.org/";
+        f.edit("Review ", { inputType: "insertFromPaste", data: "Review " });
+        const url = `Review ${base}`;
+        f.edit(url, { inputType, data: base });
+        f.edit("Review ", { inputType: "historyUndo" });
+        f.edit(url, { inputType: "historyRedo" });
+        f.edit(`${url}notes`, { data: "notes" });
+        f.edit(`${url}notes `, { data: " " });
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        const history = ["", "Review ", url];
+        if (inputType === "insertText") {
+          history.push(`${url}notes`);
+        }
+        for (const expected of history.toReversed()) {
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+          f.expectValue(expected);
+        }
+        for (const expected of [...history.slice(1), `${url}notes `]) {
+          await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+          f.expectValue(expected);
+        }
+      },
+    );
+
     it("does not replay typing undone before a URL is entered", async () => {
       const f = composerFixture(kind, "draft", []);
       vi.useRealTimers();

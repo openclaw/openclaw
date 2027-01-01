@@ -14,13 +14,18 @@ import {
 } from "./composer-editor-web-links.ts";
 
 export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
-export type NativeComposerPaste = {
-  applied: { inputType: string; before: ComposerMentionSnapshot; after: ComposerMentionSnapshot }[];
-  redo: ComposerMentionSnapshot[];
+type NativeComposerStep = {
+  inputType: string;
+  before: ComposerMentionSnapshot;
+  after: ComposerMentionSnapshot;
+};
+export type NativeComposerHistory = {
+  applied: NativeComposerStep[];
+  redo: NativeComposerStep[];
 };
 
 function pastedLinkHistory(
-  paste: NativeComposerPaste,
+  paste: NativeComposerHistory,
   value: string,
   links: ReturnType<typeof webLinkDecorations>,
   typingOrigin: ComposerMentionSnapshot | undefined,
@@ -30,7 +35,10 @@ function pastedLinkHistory(
   if (!origin) {
     return undefined;
   }
-  const pastedLink = paste.applied.some(({ before, after }) => {
+  const pastedLink = paste.applied.some(({ inputType, before, after }) => {
+    if (inputType !== "insertFromPaste") {
+      return false;
+    }
     const pastedLinks = after.value === value ? links : webLinkDecorations(after.value);
     const start = before.selection.start;
     const end = after.selection.start;
@@ -61,7 +69,7 @@ function pastedLinkHistory(
       }
     }
   }
-  return { ...origin.before, steps, redo: paste.redo.toReversed() };
+  return { ...origin.before, steps, redo: paste.redo.toReversed().map(({ after }) => after) };
 }
 
 export function mountReferenceComposerEditor(
@@ -73,7 +81,7 @@ export function mountReferenceComposerEditor(
   reason?: "transfer" | "completion",
   editing?: NativeComposerEdit,
   previousInput?: ComposerMentionSnapshot,
-  paste?: NativeComposerPaste,
+  paste?: NativeComposerHistory,
   typingOrigin?: ComposerMentionSnapshot,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];

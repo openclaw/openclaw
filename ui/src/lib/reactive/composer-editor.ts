@@ -1,6 +1,6 @@
 import type {
   NativeComposerEdit,
-  NativeComposerPaste,
+  NativeComposerHistory,
 } from "../../pages/chat/components/composer-editor-references.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
 import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "../chat/human-mentions.ts";
@@ -32,7 +32,7 @@ export function createReferenceComposerBinding(
       | { inputType: string; origin: NonNullable<typeof entryHistory>; end: number }
       | undefined;
     let startsGroup = false;
-    let pasteOrigin: (NativeComposerPaste & { hasUrl: boolean }) | undefined;
+    let pasteOrigin: (NativeComposerHistory & { hasUrl: boolean }) | undefined;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
@@ -124,15 +124,20 @@ export function createReferenceComposerBinding(
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
             if (previousInput && pasteOrigin && event.inputType === "historyUndo") {
-              pasteOrigin.redo.push(previousInput);
-              if (pasteOrigin.applied.at(-1)?.after.value === previousInput.value) {
-                pasteOrigin.applied.pop();
-              }
+              const last = pasteOrigin.applied.at(-1);
+              const undone =
+                last?.after.value === previousInput.value ? pasteOrigin.applied.pop() : undefined;
+              pasteOrigin.redo.push(
+                undone ?? {
+                  inputType: prior?.inputType ?? event.inputType,
+                  before: entryHistory,
+                  after: previousInput,
+                },
+              );
             } else {
-              const redo = pasteOrigin && event.inputType === "historyRedo";
-              if (redo) {
-                pasteOrigin?.redo.pop();
-              } else if (
+              const redo = event.inputType === "historyRedo" ? pasteOrigin?.redo.pop() : undefined;
+              if (
+                !redo &&
                 pasteOrigin &&
                 !pasteOrigin.hasUrl &&
                 hasUrl &&
@@ -140,7 +145,7 @@ export function createReferenceComposerBinding(
                 pasteOrigin.applied.some(({ after }) => webScheme.test(after.value))
               ) {
                 pasteOrigin = undefined;
-              } else if (pasteOrigin) {
+              } else if (!redo && pasteOrigin) {
                 pasteOrigin.redo.length = 0;
               }
               const paste = event.inputType === "insertFromPaste";
@@ -168,7 +173,13 @@ export function createReferenceComposerBinding(
                   });
                 }
               }
-              if (previousInput && (paste || redo)) {
+              if (
+                redo &&
+                redo.before.value === previousInput?.value &&
+                redo.after.value === entryHistory.value
+              ) {
+                pasteOrigin?.applied.push(redo);
+              } else if (previousInput && (paste || redo)) {
                 pasteOrigin ??= { applied: [], redo: [], hasUrl };
                 pasteOrigin.applied.push({
                   inputType: event.inputType,
