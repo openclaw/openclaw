@@ -79,20 +79,22 @@ their delivery is unknown.
 OpenClaw waits and retries temporary failures, then moves to another auth profile or
 fallback model. See [Model failover](/concepts/model-failover).
 
-| Failure                                                  | With a usable fallback model                              | Without one                                  |
-| -------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------- |
-| Temporary rate limit                                     | Up to 15 retries                                          | Up to 15 retries                             |
-| Shared organization tokens-per-minute limit              | Two retries within 15 seconds, then fallback              | Up to 15 retries                             |
-| Other temporary failures                                 | Up to 8 retries within 90 seconds, including request time | Up to 8 retries within 90 seconds of waiting |
-| Connection refused, host missing, or network unreachable | Up to 2 retries, then fallback                            | Same as other temporary failures             |
-| Model stops responding                                   | Up to 1 retry, then fallback                              | Up to 2 retries                              |
-| Subscription, daily, weekly, or monthly quota exhausted  | Next auth profile or model at once                        | Next auth profile, or the error              |
-| Billing, authentication, or refusal                      | No retry on the same account and model                    | No retry on the same account and model       |
-| HTTP `400` or `422` with an empty body                   | Not retried                                               | Not retried                                  |
+| Failure                                                  | With a usable fallback model                                         | Without one                                             |
+| -------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------- |
+| Temporary rate limit                                     | Up to 15 retries                                                     | Up to 15 retries                                        |
+| Shared organization tokens-per-minute limit              | Two retries within 15 seconds, then fallback                         | Up to 15 retries                                        |
+| Other temporary failures                                 | Up to 8 retries within 90 seconds by default, including request time | Up to 8 retries within 90 seconds of waiting by default |
+| Connection refused, host missing, or network unreachable | Up to 2 retries, then fallback                                       | Same as other temporary failures                        |
+| Model stops responding                                   | Up to 1 retry, then fallback                                         | Up to 2 retries                                         |
+| Subscription, daily, weekly, or monthly quota exhausted  | Next auth profile or model at once                                   | Next auth profile, or the error                         |
+| Billing, authentication, or refusal                      | No retry on the same account and model                               | No retry on the same account and model                  |
+| HTTP `400` or `422` with an empty body                   | Not retried                                                          | Not retried                                             |
 
 - The limits apply to one outage. A completed model response resets them.
+- If a server returns HTTP `503` while loading a model, set `retry.provider.maxRetryWindowMs` to `180000` for a three-minute window. This does not raise the retry count or extend request, run, or cron timeouts. A refused local Ollama connection still goes straight to fallback or error.
 - Waits start around one second and grow, up to 60 seconds for rate limits and 30 seconds for other failures.
-- OpenClaw honors a wait stated by the provider, up to `retry.provider.maxRetryDelayMs`. A longer rate-limit wait moves to another profile or model. If none is left, you see the rate-limit error.
+- A rate-limit wait above `retry.provider.maxRetryDelayMs` moves to another profile or model. If none is left, you see the rate-limit error.
+- For other temporary failures, a `Retry-After` wait within the cap does not count against the window when there is no usable fallback. Provider-scheduled retries use their exact delays and count against the window. A wait above the cap can still fit in the first 90 seconds and counts against the window. A shorter window applies, but a longer one does not extend this allowance.
 - With a fallback available, no new retry starts once half of the run timeout is used, so the fallback has time to run. A request already in progress is not cut off. This limit does not apply if you set `retry.provider.maxRetries` or a provider request timeout.
 - The run shows one retry indicator while it waits. You can cancel it.
 
@@ -154,11 +156,12 @@ These keys go in `settings.json`, not `openclaw.json`. Agent-wide settings, enab
 bundles, and trusted project settings are merged. A running session keeps the values
 it started with.
 
-| Key                              | Default              | Meaning                                                                                                                                                                                                                                                                                                      |
-| -------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `retry.provider.maxRetries`      | See the limits above | Retries for temporary model failures. `0` turns them off. Rate limits stay capped at 15. Also applies to local Codex, Copilot, and Muse.                                                                                                                                                                     |
-| `retry.provider.maxRetryDelayMs` | `60000`              | Longest provider-stated wait to honor. `0` removes the cap. Built-in runtime only.                                                                                                                                                                                                                           |
-| `retry.provider.timeoutMs`       | -                    | Wait for the model to start responding (response headers), per request in the built-in runtime. Applies to the OpenAI Chat and Responses, Anthropic, and Google Gemini APIs, but not Vertex AI or ChatGPT subscription models. Streaming stalls use the [model idle timeout](/concepts/agent-loop#timeouts). |
+| Key                               | Default              | Meaning                                                                                                                                                                                                                                                                                                      |
+| --------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `retry.provider.maxRetries`       | See the limits above | Retries for temporary model failures. `0` turns them off. Rate limits stay capped at 15. Also applies to local Codex, Copilot, and Muse.                                                                                                                                                                     |
+| `retry.provider.maxRetryDelayMs`  | `60000`              | Cap on provider-requested waits, with the [non-rate-limit exception](#model-requests) above. `0` removes the cap. Built-in runtime only.                                                                                                                                                                     |
+| `retry.provider.maxRetryWindowMs` | `90000`              | Same-model retry window for temporary failures other than rate limits. Use whole milliseconds from `1` to `2147000000`. Invalid values use the default. Built-in runtime only.                                                                                                                               |
+| `retry.provider.timeoutMs`        | -                    | Wait for the model to start responding (response headers), per request in the built-in runtime. Applies to the OpenAI Chat and Responses, Anthropic, and Google Gemini APIs, but not Vertex AI or ChatGPT subscription models. Streaming stalls use the [model idle timeout](/concepts/agent-loop#timeouts). |
 
 `OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS=<seconds>` caps how long the Anthropic and
 OpenAI SDKs wait internally on `Retry-After` (default `60`). Set it to `0`, `false`,

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { boundSessionParticipationSchema } from "../../config/sessions/session-participation-source.js";
+import { decodeRuntimeCronJobConfig } from "./job-config-codec.js";
 import { retireSavedCronLogin } from "./saved-login-retirement.js";
 
 const login = (snapshot: Record<string, unknown>) => ({
@@ -14,6 +15,21 @@ const authority = { v: 2, clawId: "claw", generation: "g1", grantId: "grant" };
 
 it.each([
   { name: "leaves a job without a saved login untouched", saved: {}, retired: {} },
+  {
+    name: "keeps the recipient's account preference without the saved login",
+    saved: {
+      payload: { kind: "systemEvent", text: "Daily report" },
+      ownerProfileId: "bob",
+      useTransferredOwnerAccount: true,
+      operatorSource: login({ profileId: "bob" }),
+    },
+    retired: {
+      payload: { kind: "systemEvent", text: "Daily report" },
+      ownerProfileId: "bob",
+      useTransferredOwnerAccount: true,
+      accessSource,
+    },
+  },
   {
     name: "keeps a job saved with the Gateway token running for its person",
     saved: { operatorSource: login({ profileId: "gateway-owner", localOperator: true }) },
@@ -71,7 +87,9 @@ it.each([
     },
   },
 ])("$name", ({ saved, retired }) => {
-  expect(retireSavedCronLogin({ ...job, ...saved })).toEqual({ config: { ...job, ...retired } });
+  const loaded = decodeRuntimeCronJobConfig({ ...job, ...saved });
+  expect(loaded).toEqual({ config: { ...job, ...retired } });
+  expect(decodeRuntimeCronJobConfig(loaded.config)).toEqual(loaded);
 });
 
 it.each([

@@ -115,6 +115,7 @@ type CodexAppServerClientStartupOptions = Omit<
     | "timeoutMs"
     | "abandonSignal"
     | "onStartedClient"
+    | "requireConfirmedStartupCleanup"
     | "assertCurrent"
     | "assertCurrentAsync"
   > & {
@@ -187,6 +188,7 @@ export type CodexAppServerClientOptions = {
   agentDir?: string;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
   onStartedClient?: (client: CodexAppServerClient) => void;
+  requireConfirmedStartupCleanup?: boolean;
   abandonSignal?: AbortSignal;
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
@@ -728,6 +730,7 @@ export async function createIsolatedCodexAppServerClient(
       abandonSignal,
       assertCurrent: options?.assertCurrent,
       assertCurrentAsync: options?.assertCurrentAsync,
+      requireConfirmedStartupCleanup: options?.requireConfirmedStartupCleanup,
       onStartedClient: (client) => {
         trackIsolatedCodexAppServerClient(client);
         options?.onStartedClient?.(client);
@@ -748,6 +751,13 @@ async function startInitializedCodexAppServerClientOnce(
   params: CodexAppServerClientStartupOptions,
 ): Promise<CodexAppServerClient> {
   const acquireStartedAt = performance.now();
+  const closeFailedClient = async (client: CodexAppServerClient) => {
+    if (params.requireConfirmedStartupCleanup) {
+      await client.closeForCatalogRecovery();
+    } else {
+      await client.closeAndWait();
+    }
+  };
   const timeoutMs = params.timeoutMs ?? 0;
   const abandonSignal = params.abandonSignal ?? params.lifetime.controller.signal;
   const waitForStartup = <T>(
@@ -787,7 +797,13 @@ async function startInitializedCodexAppServerClientOnce(
       return false;
     }
     const ownsFallback = params.onManagedFallback?.(startOptionsCandidates[index + 1]!) ?? true;
-    rejectInstalledCodexAppServer(command, error);
+    rejectInstalledCodexAppServer(
+      command,
+      error,
+      error instanceof CodexAppServerStartupError && error.reason === "timed_out"
+        ? "timed-out"
+        : "unknown",
+    );
     if (!ownsFallback) {
       throw new SharedCodexFallbackJoinError();
     }
@@ -889,12 +905,9 @@ async function startInitializedCodexAppServerClientOnce(
       if (starting) {
         await ownCodexStartup(
           params.lifetime,
-          starting.then(
-            (lateClient) => lateClient.closeAndWait(),
-            (startupError: unknown) => {
-              error = startupError;
-            },
-          ),
+          starting.then(closeFailedClient, (startupError: unknown) => {
+            error = startupError;
+          }),
         );
       }
       if (!startupSuperseded && yieldInstalledCodex(index, startOptions.command, error)) {
@@ -1040,7 +1053,7 @@ async function startInitializedCodexAppServerClientOnce(
       return client;
     } finally {
       if (!ready) {
-        await ownCodexStartup(params.lifetime, client.closeAndWait());
+        await ownCodexStartup(params.lifetime, closeFailedClient(client));
       }
     }
   }

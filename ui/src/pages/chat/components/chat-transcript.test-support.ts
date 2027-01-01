@@ -4,7 +4,6 @@ import { resetChatThreadState } from "../chat-thread.ts";
 import { resetThreadPresentation, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 
-export const observedElements = new Set<Element>();
 export const resizeObservers = new Set<RecordingResizeObserver>();
 export const transcriptDomState = { measuredRowHeight: 100, detachedRowHeight: 100 };
 
@@ -17,12 +16,10 @@ class RecordingResizeObserver implements ResizeObserver {
 
   observe(target: Element): void {
     this.targets.add(target);
-    observedElements.add(target);
   }
 
   unobserve(target: Element): void {
     this.targets.delete(target);
-    observedElements.delete(target);
   }
 
   disconnect(): void {
@@ -101,15 +98,6 @@ export function requireElement(container: ParentNode, selector: string): HTMLEle
   return expectDefined(container.querySelector<HTMLElement>(selector), selector);
 }
 
-export function transcriptRows(container: HTMLElement): HTMLElement[] {
-  return [...container.querySelectorAll<HTMLElement>(".chat-virtual-row")];
-}
-
-export function transcriptSize(container: ParentNode): number {
-  const extent = requireElement(container, ".chat-thread-inner--virtual");
-  return Number.parseFloat(extent.style.height);
-}
-
 export async function flushDeferredRowPrune(): Promise<void> {
   await new Promise((resolve) => {
     setTimeout(resolve, 0);
@@ -121,7 +109,7 @@ export async function flushDeferredRowPrune(): Promise<void> {
   }
 }
 
-export function mockScrolledRects(height: number): void {
+function mockScrolledRects(height: number): void {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     let top = 0;
     for (let parent = this.parentElement; parent; parent = parent.parentElement) {
@@ -144,7 +132,6 @@ export function useTranscriptDom(resetView?: () => void): void {
 }
 
 export function installTranscriptDomMocks(): void {
-  observedElements.clear();
   resizeObservers.clear();
   transcriptDomState.measuredRowHeight = 100;
   transcriptDomState.detachedRowHeight = 100;

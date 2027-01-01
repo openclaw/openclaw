@@ -1,5 +1,5 @@
 import { RUNTIME_CONTEXT_CUSTOM_TYPE } from "@openclaw/llm-core/types";
-import { sql } from "kysely";
+import { sql, type InferResult } from "kysely";
 import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
 import {
   isSystemPromptUpdateBoundary,
@@ -10,6 +10,7 @@ import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
@@ -121,8 +122,20 @@ export function readSessionTranscriptReplayGroupsCore(
           }
           return projectSessionEntryMessage(entry);
         };
+        let prepared: ReturnType<typeof prepareAtPosition> | undefined;
+        const prepareAtPosition = () =>
+          prepareSqliteQuerySync<number, InferResult<typeof metadata>[number]>(
+            database.db,
+            (parameter) =>
+              metadata.where(
+                "active.active_position",
+                "=",
+                parameter((position) => position),
+              ),
+          );
         return {
           metadata,
+          atPosition: (position: number) => (prepared ??= prepareAtPosition())(position).rows[0],
           hydrate,
           operatorBoundary: () => (operatorBoundary ??= readOperatorBoundary()),
         };
@@ -130,19 +143,22 @@ export function readSessionTranscriptReplayGroupsCore(
       const fenced = createReader(fence?.beforeRawSeq ?? Number.MAX_SAFE_INTEGER);
       const admitted = fence ? createReader(Number.MAX_SAFE_INTEGER) : fenced;
       for (const entryId of new Set(selection.entryIds)) {
-        const { metadata, hydrate, operatorBoundary } =
+        const { metadata, atPosition, hydrate, operatorBoundary } =
           entryId === fence?.admission.entryId ? admitted : fenced;
-        const user = executeSqliteQueryTakeFirstSync(
+        const identity = executeSqliteQueryTakeFirstSync(
           database.db,
-          metadata
-            .innerJoin("transcript_event_identities as identity", (join) =>
-              join
-                .onRef("identity.session_id", "=", "active.session_id")
-                .onRef("identity.seq", "=", "active.event_seq"),
-            )
-            .where("identity.event_id", "=", entryId)
-            .where("identity.session_id", "=", resolved.sessionId),
+          db
+            .selectFrom("transcript_event_identities")
+            .select("seq")
+            .where("session_id", "=", resolved.sessionId)
+            .where("event_id", "=", entryId),
         );
+        const user =
+          identity &&
+          executeSqliteQueryTakeFirstSync(
+            database.db,
+            metadata.where("active.event_seq", "=", identity.seq),
+          );
         if (!user || user.type !== "message" || user.role !== "user") {
           continue;
         }
@@ -152,10 +168,7 @@ export function readSessionTranscriptReplayGroupsCore(
         }
         const group: SessionTranscriptReplayGroup = { entryId, message, carriers: [] };
         for (let position = user.active_position + 1; ; position += 1) {
-          const next = executeSqliteQueryTakeFirstSync(
-            database.db,
-            metadata.where("active.active_position", "=", position),
-          );
+          const next = atPosition(position);
           if (next && isSessionTranscriptReplayMetadataType(next.type, next.customType)) {
             continue;
           }

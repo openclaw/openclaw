@@ -98,3 +98,33 @@ posixIt("imports ordinary source files through symlinks", async () => {
   expect(await fs.readFile(at("target", "AGENTS.md"), "utf8")).toContain("# Linked instructions\n");
   expect(await fs.readFile(instructions, "utf8")).toBe("# Linked instructions\n");
 });
+
+posixIt.each([
+  ["project", "project", ".claude/skills", "project"],
+  ["Claude home", ".claude", "skills", "user"],
+])(
+  "warns about linked skills in a %s without reading them",
+  async (_label, root, skillsDir, scope) => {
+    const skills = at(root, skillsDir);
+    await writeFile(path.join(skills, "ordinary", "SKILL.md"), "# Ordinary\n");
+    await writeFile(at("shared", "SKILL.md"), "# Shared\n");
+    await fs.symlink(at("shared"), path.join(skills, "linked"));
+    await fs.symlink(at("missing"), path.join(skills, "broken"));
+    const importCtx = { ...ctx, source: at(root) };
+
+    const plan = await provider.plan(importCtx);
+    expect(plan.items.map((item) => item.id)).toEqual(["skill:ordinary"]);
+    const linkWarnings = plan.warnings?.filter((warning) =>
+      warning.includes("because it is a link"),
+    );
+    expect(linkWarnings?.toSorted()).toEqual([
+      expect.stringContaining(`Skipped "broken" in the ${scope} Claude skills folder`),
+      expect.stringContaining(`Skipped "linked" in the ${scope} Claude skills folder`),
+    ]);
+
+    const result = await provider.apply(importCtx, plan);
+    expect(result.summary).toMatchObject({ migrated: 1, errors: 0 });
+    expect(result.warnings).toEqual(plan.warnings);
+    expect(await fs.readdir(at("target", "skills"))).toEqual(["ordinary"]);
+  },
+);

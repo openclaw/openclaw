@@ -519,6 +519,14 @@ extension OpenClawChatViewModel {
         var updated = self.messages
         updated[matchIndex] = Self.adoptingCanonicalMessage(incoming, over: existing)
         updated.insert(contentsOf: precedingMessages, at: matchIndex)
+        if incoming.steerTargetRunID != nil, existing.steerTargetRunID == nil,
+           self.outboxStatesByMessageID[existing.id] != nil, let run = existing.workRunID,
+           self.sendWaitsForReply(runID: run, queueMode: .steer)
+        {
+            let held = Set(self.messageQueue.held.map(\.id))
+            let steer = updated.remove(at: matchIndex + precedingMessages.count)
+            updated = updated.filter { !held.contains($0.id) } + [steer] + updated.filter { held.contains($0.id) }
+        }
         self.replaceMessages(Self.dedupeMessages(updated))
         self.prunePendingLocalUserEchoMessageIDs()
         return true
@@ -821,6 +829,7 @@ extension OpenClawChatViewModel {
     }
 
     func refreshRunStateAfterForeground() async -> RunHistoryRefreshResult {
+        guard !self.isAwaitingSessionOpen else { return .failed }
         if self.usesWebConversation {
             self.loadWebConversationChrome()
             return .failed
@@ -1088,7 +1097,7 @@ extension OpenClawChatViewModel {
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
         self.outboxRestoreEvidence.latestAppliedHistoryRequestID = request.id
-        let entryIDs = Set(incoming.compactMap(\.transcriptMessageID))
+        let entryIDs = Set(incoming.compactMap(\.branchEntryID))
         self.outboxRestoreEvidence.confirmedEntryIDs = isDelta
             ? self.outboxRestoreEvidence.confirmedEntryIDs.union(entryIDs) : entryIDs
         self.cancelTranscriptCacheRead()
@@ -1112,6 +1121,7 @@ extension OpenClawChatViewModel {
             // A stop or /btw answer the Gateway has not saved stays in the open chat only.
             persistTranscriptToCache(
                 session: request.session,
+                activeEntryID: payload.sessionRow?.activeLeafEntryId,
                 messages: self.provisionalOlderHistoryIDs.isEmpty && self.provisionalFinalMessagesByID.isEmpty &&
                     self.sideQuestionIDsByReplyID.isEmpty
                     ? nextMessages : nextMessages.filter {

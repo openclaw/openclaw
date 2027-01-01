@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   asOptionalObjectRecord,
   asOptionalRecord as transcriptEventRecord,
@@ -21,16 +22,23 @@ import { withPreparedTranscriptCorrection } from "../../config/sessions/session-
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
+import {
+  isTemporaryStorageFailure,
+  saveWhenStorageAllows,
+} from "../../config/sessions/storage-wait.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-mirror.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
+import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   readAssistantDisplayContent,
 } from "../../shared/assistant-display-content.js";
 import {
   extractAssistantPhaseText,
+  isAssistantTextContentBlockType,
+  parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../../shared/chat-message-content.js";
 import {
@@ -40,6 +48,8 @@ import {
 } from "./chat-aborted-partial.js";
 import { appendCaptionUsage, findAssistantCaptionBlocks } from "./chat-assistant-caption.js";
 import {
+  extractAssistantDisplayText,
+  hasManagedOutgoingAssistantContent,
   sanitizeAssistantDisplayText,
   type AssistantDisplayContentBlock,
   type AssistantDisplayMediaBySource,
@@ -140,6 +150,163 @@ export function splitAssistantMediaText(
   return { parsed, segments, kept };
 }
 
+const FINAL_DISPLAY_TEXT_SIGNATURE = JSON.stringify({ v: 1, phase: "final_answer" });
+
+function readAssistantAnswerBlocks(message: Record<string, unknown>) {
+  const final = readAssistantTextBlocksForPhase(message, "final_answer");
+  return final.length ? final : readAssistantTextBlocksForPhase(message);
+}
+
+type AssistantDisplayTextBlock = AssistantDisplayContentBlock & {
+  type: string;
+  text: string;
+  textSignature?: unknown;
+};
+
+function isAssistantDisplayTextBlock(
+  block: AssistantDisplayContentBlock,
+): block is AssistantDisplayTextBlock {
+  return isAssistantTextContentBlockType(block.type) && typeof block.text === "string";
+}
+
+function prepareOwnedTtsDisplayText(
+  blocks: AssistantDisplayTextBlock[],
+  options: {
+    signature?: "preserve" | "final_answer";
+    keepFileLinks?: (source: AssistantDisplayTextBlock) => boolean;
+  },
+) {
+  const copies = new Map(
+    blocks.map((block) => {
+      const { textSignature: _textSignature, ...copy } = block;
+      copy.type = "text";
+      return [block, copy];
+    }),
+  );
+  applyAssistantDeliveryDirectives({ role: "assistant", content: [...copies.values()] });
+  const keepFileLinks = options.keepFileLinks;
+  for (const [source, block] of copies) {
+    const { text } = splitMediaFromOutput(block.text, {
+      keepFileLink: keepFileLinks ? () => keepFileLinks(source) : undefined,
+    });
+    block.text = sanitizeAssistantDisplayText(text, { preserveBoundaries: true }) ?? "";
+    const signature =
+      options.signature === "preserve"
+        ? source.textSignature
+        : options.signature
+          ? FINAL_DISPLAY_TEXT_SIGNATURE
+          : undefined;
+    if (typeof signature === "string") {
+      Object.assign(block, { textSignature: signature });
+    }
+  }
+  return copies;
+}
+
+function copyOwnedTtsProgressDisplay(
+  modelContent: AssistantDisplayContentBlock[],
+  commentary: ReadonlySet<unknown>,
+): AssistantDisplayContentBlock[] {
+  let inProgress = false;
+  return modelContent.flatMap((block) => {
+    if (isAssistantTextContentBlockType(block.type)) {
+      inProgress = commentary.has(block);
+      return inProgress ? [block] : [];
+    }
+    return block.type === "thinking" ||
+      block.type === "toolCall" ||
+      (inProgress && hasManagedOutgoingAssistantContent([block]))
+      ? [block]
+      : [];
+  });
+}
+
+function mergeOwnedTtsSupplementDisplay(
+  message: Record<string, unknown>,
+  previousDisplay: AssistantDisplayContentBlock[] | undefined,
+  modelContent: AssistantDisplayContentBlock[],
+  supplement: AssistantDisplayContentBlock[],
+): AssistantDisplayContentBlock[] {
+  const projected = { ...message, content: previousDisplay ?? modelContent };
+  const signedProgress = readAssistantTextBlocksForPhase(projected, "commentary").filter(
+    (block) => parseAssistantTextSignature(block)?.phase === "commentary",
+  );
+  const commentary = new Set<unknown>(signedProgress);
+  const hasSignedCommentary = commentary.size > 0;
+  const content = previousDisplay
+    ? [...previousDisplay]
+    : copyOwnedTtsProgressDisplay(modelContent, commentary);
+  const priorAnswer = previousDisplay
+    ? readAssistantAnswerBlocks(projected).filter(isAssistantDisplayTextBlock)
+    : [];
+  const needsFinalDisplayPhase =
+    hasSignedCommentary ||
+    priorAnswer.some((block) => parseAssistantTextSignature(block)?.phase === "final_answer");
+  const keepPreparedAnswerLinks = (block: AssistantDisplayTextBlock) =>
+    !hasSignedCommentary || !modelContent.some((raw) => isDeepStrictEqual(raw, block));
+  const cleanedPrior = prepareOwnedTtsDisplayText(priorAnswer, {
+    signature: "preserve",
+    keepFileLinks: keepPreparedAnswerLinks,
+  });
+  let hasAnswer = Boolean(extractAssistantDisplayText([...cleanedPrior.values()])?.trim());
+  if (!hasAnswer && previousDisplay && needsFinalDisplayPhase) {
+    const afterProgress = content.findLastIndex((block) => commentary.has(block)) + 1;
+    const captions = content
+      .slice(afterProgress)
+      .filter(isAssistantDisplayTextBlock)
+      .filter((block) => !parseAssistantTextSignature(block)?.phase);
+    const prepared = prepareOwnedTtsDisplayText(captions, {
+      signature: "final_answer",
+      keepFileLinks: keepPreparedAnswerLinks,
+    });
+    for (const [source, block] of prepared) {
+      cleanedPrior.set(source, block);
+    }
+    hasAnswer = Boolean(extractAssistantDisplayText([...prepared.values()])?.trim());
+  }
+  if (!hasAnswer) {
+    const authored = readAssistantAnswerBlocks(message).filter(isAssistantDisplayTextBlock);
+    const keepFinalPhase =
+      needsFinalDisplayPhase ||
+      authored.some((block) => parseAssistantTextSignature(block)?.phase === "final_answer");
+    const prepared = prepareOwnedTtsDisplayText(authored, {
+      signature: keepFinalPhase ? "final_answer" : undefined,
+    });
+    const answer = [...prepared.values()].filter((block) => block.text);
+    content.push(...answer);
+    hasAnswer = answer.length > 0;
+  }
+  for (const candidate of supplement) {
+    if (hasAnswer && candidate.type === "text") {
+      continue;
+    }
+    const block =
+      needsFinalDisplayPhase && candidate.type === "text"
+        ? { ...candidate, textSignature: FINAL_DISPLAY_TEXT_SIGNATURE }
+        : candidate;
+    if (
+      !content.some(
+        (prior) =>
+          prior.type === block.type &&
+          ((typeof block.artifactId === "string" && prior.artifactId === block.artifactId) ||
+            (typeof block.url === "string" && prior.url === block.url) ||
+            isDeepStrictEqual(prior, block)),
+      )
+    ) {
+      content.push(block);
+    }
+  }
+  const preparedProgress = prepareOwnedTtsDisplayText(signedProgress, {
+    signature: "preserve",
+    keepFileLinks: previousDisplay ? () => true : undefined,
+  });
+  return content.map((block) =>
+    isAssistantDisplayTextBlock(block)
+      ? (cleanedPrior.get(block) ?? preparedProgress.get(block) ?? block)
+      : block,
+  );
+}
+
 export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
@@ -147,6 +314,7 @@ export function buildAssistantDisplayRewrite(params: {
   responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
   retainOriginalText?: true;
+  ttsSupplement?: boolean;
 }): Record<string, unknown> {
   const previousDisplay = Array.isArray(params.message[ASSISTANT_DISPLAY_CONTENT_FIELD])
     ? readAssistantDisplayContent(params.message)
@@ -170,12 +338,21 @@ export function buildAssistantDisplayRewrite(params: {
   const modelContent = Array.isArray(params.message.content)
     ? (params.message.content as AssistantDisplayContentBlock[])
     : [];
+  if (params.ttsSupplement) {
+    return {
+      ...prepared,
+      content: params.message.content,
+      [ASSISTANT_DISPLAY_CONTENT_FIELD]: mergeOwnedTtsSupplementDisplay(
+        params.message,
+        previousDisplay,
+        modelContent,
+        prepared.content,
+      ),
+    };
+  }
   let original = previousDisplay ?? modelContent;
   if (previousDisplay && params.mediaBySource?.size) {
-    const phasedFinal = readAssistantTextBlocksForPhase(params.message, "final_answer");
-    const finalText = phasedFinal.length
-      ? phasedFinal
-      : readAssistantTextBlocksForPhase(params.message);
+    const finalText = readAssistantAnswerBlocks(params.message);
     const previousCommentary = new Set<unknown>(
       readAssistantTextBlocksForPhase(
         { ...params.message, content: previousDisplay },
@@ -491,6 +668,7 @@ export async function persistAbortedPartial(params: {
   context: { logGateway: { warn: (message: string) => void } };
   snapshot: AbortedPartialSnapshot;
   producerSettled?: true;
+  onWaiting?: () => void;
   previousWriterRunId?: string;
   missingToolResultText?: string;
 }): Promise<string | undefined> {
@@ -526,14 +704,27 @@ export async function persistAbortedPartial(params: {
       return undefined;
     }
   }
-  const appended = await appendInjectedAssistantMessageToTranscript({
-    ...snapshot.value,
-    abortMeta: {
-      ...snapshot.value.abortMeta,
-      ...(params.producerSettled ? { producerSettled: true } : {}),
-      ...(params.previousWriterRunId ? { previousWriterRunId: params.previousWriterRunId } : {}),
-    },
-  });
+  let waiting = false;
+  const append = async () => {
+    const result = await appendInjectedAssistantMessageToTranscript({
+      ...snapshot.value,
+      abortMeta: {
+        ...snapshot.value.abortMeta,
+        ...(params.producerSettled ? { producerSettled: true } : {}),
+        ...(params.previousWriterRunId ? { previousWriterRunId: params.previousWriterRunId } : {}),
+      },
+    });
+    if (params.producerSettled && isTemporaryStorageFailure(result.cause)) {
+      if (!waiting) {
+        waiting = true;
+        params.context.logGateway.warn(`A stopped reply is waiting to be saved: ${result.error}`);
+        params.onWaiting?.();
+      }
+      throw result.cause;
+    }
+    return result;
+  };
+  const appended = await saveWhenStorageAllows(append, getGatewayRestartDrainSignal());
   if (appended.skipped || appended.ok) {
     return undefined;
   }
@@ -655,6 +846,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
   responseUsageLine?: string;
   idempotencyKey: string;
   managedMediaUrls?: readonly string[];
+  ttsSupplement?: boolean;
   scope: SessionTranscriptWriteScope;
 }): Promise<{ messageId: string } | null> {
   const idempotencyKey = params.idempotencyKey.trim();
@@ -678,6 +870,7 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
                 mediaBySource: params.mediaBySource,
                 responseUsageLine: params.responseUsageLine,
                 managedMediaUrls: params.managedMediaUrls,
+                ttsSupplement: params.ttsSupplement,
               }),
             })
           : event,

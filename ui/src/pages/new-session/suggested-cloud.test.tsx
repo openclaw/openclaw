@@ -209,6 +209,22 @@ it.each([
   },
 );
 
+it("asks for profiles that fit the selected agent runtime", async () => {
+  const request = vi.fn(async (_method: string, _params?: unknown) => emptyCatalog());
+  const { gateway, place } = createDraftFixture({
+    methods: ["environments.list"],
+    scopes: ["operator.admin", "operator.read", "operator.write"],
+    request,
+  });
+  vi.spyOn(place, "devicePlacementRuntime").mockReturnValue({ id: "codex", source: "agent" });
+  request.mockClear();
+  await gateway.refreshCloudProfiles();
+  expect(request).toHaveBeenCalledWith("environments.list", {
+    runtimeId: "codex",
+    projection: "profiles",
+  });
+});
+
 it("rereads backends still being checked without holding configured profiles", async () => {
   const later = Promise.withResolvers<unknown>();
   let hold = false;
@@ -277,4 +293,29 @@ it("rereads in the background while the Gateway is still discovering backends", 
     timeout: 5_000,
   });
   expect(reads).toBeGreaterThan(before);
+});
+
+it("keeps rereading for as long as the Gateway is still checking", async () => {
+  vi.useFakeTimers();
+  try {
+    let reads = 0;
+    const { gateway } = createDraftFixture({
+      methods: ["environments.list"],
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+      request: async (method) => {
+        if (method !== "environments.list") {
+          return {};
+        }
+        reads += 1;
+        return reads > 60
+          ? { environments: [], profiles: [profile], suggestedProfiles: [suggestion] }
+          : { environments: [], profiles: [profile], suggestedProfilesChecking: true };
+      },
+    });
+    await gateway.refreshCloudProfiles();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(gateway.suggestedProfiles).toEqual([suggestion]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

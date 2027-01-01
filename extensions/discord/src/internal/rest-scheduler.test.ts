@@ -10,11 +10,7 @@ const messageRequest = {
   path: "/channels/c1/messages",
   priority: "standard",
 } as const;
-function recordLimit(
-  scheduler: RestScheduler<unknown>,
-  retry_after: number,
-  headers?: HeadersInit,
-) {
+function recordLimit<T>(scheduler: RestScheduler<T>, retry_after: number, headers?: HeadersInit) {
   const body = { retry_after, global: headers === undefined };
   scheduler.recordResponse(
     "POST /channels/c1/messages",
@@ -104,5 +100,93 @@ describe("RestScheduler", () => {
 
     expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
     queued.catch(() => undefined);
+  });
+
+  it("requeues 429 retries ahead of newer pending requests in the same bucket", async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    const delivered: string[] = [];
+    let retried = false;
+    const scheduler = new RestScheduler<string>(async (req) => {
+      if (req.data === "first" && !retried) {
+        retried = true;
+        recordLimit(scheduler, 0.5, { "X-RateLimit-Bucket": "bucket-msg" });
+        const body = { message: "Rate limited", retry_after: 0.5, global: false };
+        throw new RateLimitError(createJsonResponse(body, { status: 429 }), body);
+      }
+      delivered.push(req.data ?? "");
+      return req.data;
+    });
+    const reqs = ["first", "second"].map((data) => scheduler.enqueue({ ...messageRequest, data }));
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(Promise.all(reqs)).resolves.toEqual(["first", "second"]);
+    expect(delivered).toEqual(["first", "second"]);
+  });
+
+  it("reschedules drain earlier when another bucket resets sooner", async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    const executed: string[] = [];
+    const scheduler = new RestScheduler<string>(async (req) => {
+      executed.push(req.data ?? "");
+      return req.data;
+    });
+    const exhaust = (ch: string, bucket: string, resetAfter: string) => {
+      const headers = {
+        "X-RateLimit-Bucket": bucket,
+        "X-RateLimit-Remaining": "0",
+        "X-RateLimit-Reset-After": resetAfter,
+      };
+      const path = `/channels/${ch}/messages`;
+      scheduler.recordResponse(`POST ${path}`, path, createJsonResponse({}, { headers }), {});
+    };
+    exhaust("c1", "bucket-a", "60");
+    const reqA = scheduler.enqueue({ ...messageRequest, data: "a" });
+    exhaust("c2", "bucket-b", "1");
+    const reqB = scheduler.enqueue({ ...messageRequest, path: "/channels/c2/messages", data: "b" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(executed).toEqual(["b"]);
+    await expect(reqB).resolves.toBe("b");
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(executed).toEqual(["b", "a"]);
+    await expect(reqA).resolves.toBe("a");
+  });
+
+  it.each([
+    ["first-then-second", [0, 1]],
+    ["second-then-first", [1, 0]],
+  ] as const)("keeps enqueue order across shared-bucket 429 retries (%s)", async (_, order) => {
+    vi.useFakeTimers({ now: 1_000 });
+    const delivered: string[] = [];
+    const gates = [createDeferred<void>(), createDeferred<void>()] as const;
+    const retried = new Set<string>();
+    const scheduler = new RestScheduler<string>(async (req) => {
+      const id = req.data ?? "";
+      if ((id === "m1" || id === "m3") && !retried.has(id)) {
+        retried.add(id);
+        await (id === "m1" ? gates[0] : gates[1]).promise;
+        const body = { message: "Rate limited", retry_after: 0.2, global: false };
+        const res = createJsonResponse(body, {
+          status: 429,
+          headers: { "X-RateLimit-Bucket": "shared-edit" },
+        });
+        scheduler.recordResponse(req.routeKey, req.path, res, body);
+        throw new RateLimitError(res, body);
+      }
+      delivered.push(id);
+      return id;
+    });
+    const patch = (m: string, data: string) =>
+      scheduler.enqueue({
+        ...messageRequest,
+        method: "PATCH",
+        path: `/channels/c1/messages/${m}`,
+        data,
+      });
+    const reqs = [patch("1", "m1"), patch("1", "m2"), patch("2", "m3"), patch("1", "m4")];
+    gates[order[0]].resolve();
+    await Promise.resolve();
+    gates[order[1]].resolve();
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(Promise.all(reqs)).resolves.toEqual(["m1", "m2", "m3", "m4"]);
+    expect(delivered).toEqual(["m1", "m2", "m3", "m4"]);
   });
 });

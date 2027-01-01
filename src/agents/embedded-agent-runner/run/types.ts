@@ -111,6 +111,7 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 type HarnessAttemptBase = Omit<EmbeddedRunAttemptBase, "toolsAllow"> & ToolGrantOptions;
 
 export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
+  promptCacheLifecycleRevision?: string;
   memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
     dispatcher?: "tool-search" | "code-mode";
   };
@@ -124,6 +125,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   disableToolSearch?: true;
   compactionForbidden?: boolean;
   reuseChatPrompt?: boolean;
+  onlyAccount?: import("../../prompt-cache-keep-warm-candidates.js").ServedAccount;
   sessionReadScopeKey?: string;
   admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
   prepareSessionProjectGuidance?: (canCreateSessions?: boolean) => Promise<string | undefined>;
@@ -255,6 +257,10 @@ export type NativeAwareEmbeddedRunAttemptParams =
       > & { model: "native"; auth: "native" };
       thinkLevel?: ThinkLevel;
     });
+
+export type EmbeddedRunAttemptInternalResult = EmbeddedRunAttemptResult & {
+  providerRetryMaxWindowMs?: number;
+};
 
 export type EmbeddedRunAttemptResult = {
   agentTerminal?: AgentTerminalSnapshot;

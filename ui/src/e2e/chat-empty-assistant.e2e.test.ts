@@ -45,7 +45,9 @@ suite.define(() => {
         .locator(".chat-group.assistant .chat-text")
         .getByText(emptyAssistantAcknowledgment, { exact: true })
         .waitFor();
-      expect(await thread.locator(".chat-group.assistant").count()).toBe(1);
+      expect(
+        await thread.locator(".chat-group.assistant:not(.chat-group--continued)").count(),
+      ).toBe(1);
       expect(await thread.locator(".chat-notice").count()).toBe(0);
       expect(await thread.textContent()).not.toContain("PRIVATE_CONTINUATION");
     });

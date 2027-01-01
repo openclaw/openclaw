@@ -40,6 +40,7 @@ import {
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
+import { GUEST_CREATE_REFUSED } from "../../cron/store/saved-login-retirement.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -437,9 +438,7 @@ export async function captureCronCreatorSession(
         job.payload.kind === "command" ||
         (job.payload.kind === "script" && !operatorAuthority.openclawIdPrincipal))
     ) {
-      throw new TypeError(
-        "Guests can schedule a message to the agent. Ask the session's owner to set up anything else.",
-      );
+      throw new TypeError(GUEST_CREATE_REFUSED);
     }
     const admitted = operatorAuthority ?? client?.internal?.scheduledRequesterCeiling;
     if (admitted && !caller.unchanged) {

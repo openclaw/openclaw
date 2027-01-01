@@ -167,12 +167,9 @@ async function checkStatusStateSchema(
   );
   if (unreadableStateDatabase) {
     const cause = getOpenClawDatabaseReadinessFailure(unreadableStateDatabase);
-    if (
-      startupPid &&
-      cause instanceof StateDatabaseOfflineMaintenanceError &&
-      cause.localHolder &&
-      cause.holderPid === startupPid
-    ) {
+    const holder =
+      cause instanceof StateDatabaseOfflineMaintenanceError && cause.localHolder && cause.holderPid;
+    if (startupPid && holder === startupPid) {
       throw cause;
     }
     const { problem, recovery } = describeUnreadableStateDatabase(
@@ -180,7 +177,11 @@ async function checkStatusStateSchema(
       unreadableStateDatabase.reason,
       { cause },
     );
-    throw new Error(`${problem}. ${recovery}`);
+    const error = new Error(`${problem}. ${recovery}`);
+    if (holder) {
+      Object.assign(error, { code: "STATE_DATABASE_OFFLINE_MAINTENANCE" });
+    }
+    throw error;
   }
 }
 

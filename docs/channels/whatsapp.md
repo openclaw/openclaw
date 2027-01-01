@@ -83,9 +83,8 @@ openclaw pairing approve whatsapp <CODE>
 
 ## Runtime model
 
-- **Reconnects:** outbound sends wait up to 10 seconds for a reconnecting account. If `message send` reports pending delivery, the Gateway has kept the message for recovery. Do not resend it.
-- **Offline queue:** queued messages can stay pending until the account reconnects.
-- **Catch-up:** after startup or reconnect, established sessions can auto-reply to offline messages up to 20 minutes old.
+- **Reconnects:** outbound sends wait up to 10 seconds for a reconnecting account. If `message send` reports pending delivery, the Gateway keeps the message until the account reconnects. Do not resend it.
+- **Catch-up:** after restart or reconnect, established sessions answer offline DMs up to 24 hours old. After 20 minutes, group messages, self-chat and DMs you answered from your phone are skipped. `openclaw channels logs --channel whatsapp` shows skipped DMs.
 - **Group mentions:** `@+<digits>` and `@<digits>` in text and captions become native mentions when they match a current participant.
 - **Ignored chats:** `@status` and `@broadcast`.
 - **Sessions:** direct chats follow `session.dmScope` (default `main`, the agent main session). With the default `session.groupScope: "per-group"`, each group uses `agent:<agentId>:whatsapp:group:<jid>`.
@@ -250,6 +249,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 
 - **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
+- **Albums:** Linked photos and videos arrive together with their caption.
 - **Forwarded messages** are marked as forwarded for the agent. WhatsApp does not say who wrote them. Slash commands inside forwarded text do not run.
 - **Locations** render as coordinates. Location labels, contact cards, and ad details appear as fenced untrusted metadata.
 - **Read receipts** are sent for accepted messages. Turn them off with `channels.whatsapp.sendReadReceipts: false` or `channels.whatsapp.accounts.<id>.sendReadReceipts`.
@@ -327,7 +327,7 @@ Set `messages.statusReactions.enabled: true` to replace the ack reaction with tu
 
 ### Active-turn typing
 
-WhatsApp shows a typing indicator while an automatic turn runs, unless typing is suppressed. Clients may not show it continuously.
+WhatsApp shows a typing indicator while an automatic turn runs, unless typing is suppressed. Clients may not show it continuously. After WhatsApp accepts a reply, OpenClaw asks it to clear the indicator without waiting for that update. A failed typing update never retries the message.
 
 ## Multi-account and credentials
 
@@ -335,13 +335,12 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 - **Inheritance:** named accounts resolve settings from the account, then `accounts.default`, then the channel root. The default account's `authDir`, `enabled`, `name`, and `selfChatMode` are not inherited.
 - **Credentials:** stored in `~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (backup: `creds.json.bak`) unless you set `authDir`.
 - **Legacy credentials:** `openclaw doctor --fix` moves default auth from `~/.openclaw/credentials/` into the account directory and keeps `.migrated` backups. If current and legacy credentials differ, Doctor warns and changes neither.
-- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
+- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. Logout clears nothing if a nonblank `--account` matches no configured account and can't form an account ID. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
 
 ## Tools, actions, and config writes
 
-- Agents can use the WhatsApp reaction action (`react`).
-- `channels.whatsapp.actions.reactions` and `channels.whatsapp.actions.polls` default to `true`; `channels.whatsapp.actions.calls` defaults to `false`.
-- Config writes from the channel are on by default; disable them with `channels.whatsapp.configWrites: false`.
+- `channels.whatsapp.actions.reactions` (the `react` action) and `channels.whatsapp.actions.polls` default to `true`; `channels.whatsapp.actions.calls` defaults to `false`.
+- Config writes are on by default; disable with `channels.whatsapp.configWrites: false`.
 
 ## Troubleshooting
 

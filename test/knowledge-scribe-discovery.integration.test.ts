@@ -216,6 +216,7 @@ async function replay(
 it.each([
   { filter: {}, source: "unlinked" as const },
   { filter: involving, source: "linked" as const },
+  { filter: { activeOnly: true }, source: "unlinked" as const },
   { filter: {}, source: "linked" as const },
 ])("requires the listed Telegram source before done: %j", async ({ filter, source }) => {
   expect(await replay(filter, source)).toMatchObject({ keys: [dm], turns: 4, replies: [stopped] });
