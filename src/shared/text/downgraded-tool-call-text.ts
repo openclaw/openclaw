@@ -74,7 +74,7 @@ function boundedDowngradedPrefix(
 
 function partialDowngradedHeader(text: string): string | undefined {
   const bracket = text.lastIndexOf("[");
-  if (bracket < 0 || text.indexOf("]", bracket) >= 0) {
+  if (bracket < 0 || text.includes("]", bracket)) {
     return undefined;
   }
   const tail = text.slice(bracket).toLowerCase().trimEnd();

@@ -10,7 +10,7 @@ export function boundedEvictionText(text: string, start = 0): string | undefined
 
 export function trailingIncompleteAngle(text: string): string | undefined {
   const start = text.lastIndexOf("<");
-  if (start < 0 || text.indexOf(">", start) >= 0) {
+  if (start < 0 || text.includes(">", start)) {
     return undefined;
   }
   const tail = text.slice(start);
