@@ -10,10 +10,10 @@ import SwiftUI
 final class StatusMenuSessions: NSObject {
     static let shared = StatusMenuSessions()
 
-    final class SessionMenu: NSMenu {
+    private final class SessionMenu: NSMenu {
         var source: GatewayConnection.ServerLease?
         var sessionKey = ""
-        var row: SessionRow?
+        var agentId: String?
         var previews: [(item: NSMenuItem, title: String, maxLines: Int)] = []
     }
 
@@ -101,7 +101,8 @@ final class StatusMenuSessions: NSObject {
 
         let submenu: SessionMenu
         if let existing = item.submenu as? SessionMenu,
-           existing.source == self.currentCache?.lease, existing.sessionKey == row.key
+           existing.source == self.currentCache?.lease, existing.sessionKey == row.key,
+           row.key != "global" || existing.agentId == row.agentId
         {
             submenu = existing
             self.updateSessionSubmenu(submenu, row: row)
@@ -112,7 +113,6 @@ final class StatusMenuSessions: NSObject {
             submenu = self.buildSessionSubmenu(for: row)
             item.submenu = submenu
         }
-        submenu.row = row
         if let cached = self.previewCache.cachedSnapshot(
             for: row.key,
             gateway: self.control.gateway,
@@ -172,6 +172,7 @@ extension StatusMenuSessions {
         let menu = SessionMenu()
         menu.source = self.currentCache?.lease
         menu.sessionKey = row.key
+        menu.agentId = row.key == "global" ? row.agentId : nil
         menu.autoenablesItems = false
         menu.delegate = StatusMenuHighlightDelegate.shared
         StatusMenuAppearance.pin(menu)
@@ -547,11 +548,10 @@ extension StatusMenuSessions {
               key != "global"
         else { return }
 
-        let agentId = self.sessionAgentId(for: sender)
         Task {
             await self.performSessionAction(
                 sender,
-                request: OpenClawChatGatewayRequests.deleteSession(sessionKey: key, agentID: agentId),
+                request: OpenClawChatGatewayRequests.deleteSession(sessionKey: key, agentID: nil),
                 errorTitle: String(localized: "Delete failed"))
             {
                 await SessionActions.confirmDestructiveAction(
@@ -569,8 +569,7 @@ extension StatusMenuSessions {
         while let current = menu, !(current is SessionMenu) {
             menu = current.supermenu
         }
-        guard let row = (menu as? SessionMenu)?.row, row.key == "global" else { return nil }
-        return row.agentId
+        return (menu as? SessionMenu)?.agentId
     }
 
     func performSessionAction(

@@ -45,11 +45,12 @@ struct SessionDataTests {
             defaults: SessionDefaults(model: "fixture", contextTokens: 100)).first)
         #expect(row.agentId == agentID)
 
-        let menu = StatusMenuSessions.SessionMenu()
-        menu.row = row
+        let sessions = StatusMenuSessions()
         let item = NSMenuItem()
-        menu.addItem(item)
-        let selected = StatusMenuSessions().sessionAgentId(for: item)
+        sessions.configureSessionItem(item, row: row)
+        let menu = try #require(item.submenu)
+        let action = try #require(menu.items.first { $0.action == NSSelectorFromString("resetSession:") })
+        let selected = sessions.sessionAgentId(for: action)
         let reset = OpenClawChatGatewayRequests.resetSession(sessionKey: row.key, agentID: selected)
         let compact = OpenClawChatGatewayRequests.compactSession(
             sessionKey: row.key, agentID: selected, maxLines: 400)
@@ -58,6 +59,40 @@ struct SessionDataTests {
         #expect(compact.params["agentId"] == expected.params["agentId"])
         #expect(compact.params["key"] == expected.params["key"])
         #expect(compact.params["maxLines"]?.value as? Int == 400)
+    }
+
+    @MainActor
+    @Test func `global menu actions keep their owner across a session refresh`() throws {
+        let sessions = StatusMenuSessions()
+        let item = NSMenuItem()
+        let response = try JSONDecoder().decode(
+            OpenClawChatSessionsListResponse.self,
+            from: Data("""
+            {"sessions":[{"key":"global","kind":"global","agentId":"work"}]}
+            """.utf8))
+        var row = try #require(SessionLoader.rows(
+            from: response.sessions,
+            defaults: SessionDefaults(model: "fixture", contextTokens: 100)).first)
+        sessions.configureSessionItem(item, row: row)
+        let work = try #require(item.submenu)
+        sessions.configureSessionItem(item, row: row)
+        #expect(item.submenu === work)
+
+        row.agentId = "main"
+        sessions.configureSessionItem(item, row: row)
+        let main = try #require(item.submenu)
+        #expect(main !== work)
+        for (menu, owner) in [(work, "work"), (main, "main")] {
+            for selector in ["resetSession:", "compactSession:"] {
+                let action = try #require(menu.items.first { $0.action == NSSelectorFromString(selector) })
+                #expect(sessions.sessionAgentId(for: action) == owner)
+            }
+            for id in ["session.thinking", "session.color"] {
+                let parent = try #require(menu.items.first { $0.identifier?.rawValue == id })
+                let action = try #require(parent.submenu?.items.first)
+                #expect(sessions.sessionAgentId(for: action) == owner)
+            }
+        }
     }
 
     @Test(arguments: [(250_000, 200_000, 100), (Int.max, 1, 100), (1, 8, 13)])
