@@ -58,7 +58,7 @@ export function buildCronCommandBody(params: {
   const isExternalHook =
     hookExternalContentSource !== undefined || isExternalHookSession(baseSessionKey);
   let commandBody = isExternalHook
-    ? `Job ID: ${job.id} | Received: ${params.formattedTime}\n\n${JSON.stringify({ message: sanitizeModelSpecialTokens(message) })}\n\n${timeLine}`.trim()
+    ? `Job ID: ${job.id} | Received: ${params.formattedTime}\n\n${sanitizeModelSpecialTokens(message)}\n\n${timeLine}`.trim()
     : `${base}\n${timeLine}`.trim();
   const automationsAllowed = isRuntimeToolAllowed(
     AUTOMATIONS_TOOL_NAME,
