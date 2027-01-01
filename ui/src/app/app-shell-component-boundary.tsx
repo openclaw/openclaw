@@ -39,6 +39,31 @@ export function ShellLoadState(props: {
   );
 }
 
+function retryWhenReachable(canReload: () => boolean) {
+  return retryStaleChunkReloadWhenReachable({ canReload });
+}
+
+export function createLazyLoadRetry(error: () => unknown, reset: () => void) {
+  let current = true;
+  const canReload = () => current;
+  const stale = () => isStaleChunkImportError(error());
+  const retire = () => {
+    current = false;
+    if (stale()) {
+      cancelStaleChunkRecovery();
+    }
+  };
+  const retry = async (retryStale = retryWhenReachable) => {
+    if (stale() && (await retryStale(canReload))) {
+      return;
+    }
+    if (current) {
+      reset();
+    }
+  };
+  return { stale, canReload, retire, retry };
+}
+
 export function ShellComponentBoundary(props: {
   children: Element;
   label: string;
@@ -79,26 +104,11 @@ export function ShellComponentBoundary(props: {
         fallback={(error, reset) => (
           <Show when={!dismissed() && props.visible !== false}>
             {(_visible) => {
-              let current = true;
-              const stale = () => isStaleChunkImportError(error());
-              onSettled(() => () => {
-                current = false;
-                if (stale()) {
-                  cancelStaleChunkRecovery();
-                }
+              const { stale, retire, retry } = createLazyLoadRetry(error, () => {
+                setAttempt((value) => value + 1);
+                reset();
               });
-              const retry = async () => {
-                const retryStale =
-                  props.retryStale ??
-                  ((canReload: () => boolean) => retryStaleChunkReloadWhenReachable({ canReload }));
-                if (stale() && (await retryStale(() => current))) {
-                  return;
-                }
-                if (current) {
-                  setAttempt((value) => value + 1);
-                  reset();
-                }
-              };
+              onSettled(() => retire);
               return (
                 <>
                   {renderState(
@@ -108,12 +118,9 @@ export function ShellComponentBoundary(props: {
                       error: error(),
                       stale: stale(),
                     },
-                    () => void retry(),
+                    () => void retry(props.retryStale),
                     () => {
-                      current = false;
-                      if (stale()) {
-                        cancelStaleChunkRecovery();
-                      }
+                      retire();
                       close();
                     },
                   )}

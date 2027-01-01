@@ -34,6 +34,7 @@ import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import "./app-shell-locale-recovery.ts";
 import type { FocusDashboardRouteState } from "./app-root-focus.ts";
 import { createLegacyFocusEscape } from "./app-root-lit.ts";
+import { createLazyLoadRetry } from "./app-shell-component-boundary.tsx";
 import { ShellLoader } from "./app-shell-loader.tsx";
 import { adoptBootComposer, finishBootFrame } from "./boot-composer.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
@@ -54,11 +55,6 @@ import { isDesktopPanelAvailable } from "./panel-availability.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { resolveGatewayCredentialsForUrlEdit } from "./settings.ts";
 import { connectShellViewport } from "./shell-viewport.ts";
-import {
-  cancelStaleChunkRecovery,
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "./stale-chunk-reload.ts";
 
 const GatewayUrlConfirmation = lazy(
   () => import("../components/solid/gateway-url-confirmation.tsx"),
@@ -355,26 +351,15 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     label?: string;
     onClose?: () => void;
   }): SolidJSX.Element {
-    let current = true;
-    const stale = () => isStaleChunkImportError(props.error);
-    const retire = () => {
-      current = false;
-      if (stale()) {
-        cancelStaleChunkRecovery();
-      }
-    };
+    const { stale, retire, retry } = createLazyLoadRetry(
+      () => props.error,
+      () => props.reset(),
+    );
     onSettled(() => {
       readiness?.invalidate();
       finishBootFrame();
       return retire;
     });
-    const retry = async () => {
-      if (!stale() || !(await retryStaleChunkReloadWhenReachable({ canReload: () => current }))) {
-        if (current) {
-          props.reset();
-        }
-      }
-    };
     const content = () => (
       <openclaw-route-fragment style={{ display: "contents" }}>
         <LazyViewError

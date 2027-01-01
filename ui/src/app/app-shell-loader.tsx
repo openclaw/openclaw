@@ -5,13 +5,9 @@ import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
 import { yieldAfterLayout } from "../lib/layout-frame.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import type { OpenClawShellProps } from "./app-host.tsx";
+import { createLazyLoadRetry } from "./app-shell-component-boundary.tsx";
 import { bootComposerElement, finishBootFrame } from "./boot-composer.ts";
-import {
-  cancelStaleChunkRecovery,
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-  scheduleStaleChunkReload,
-} from "./stale-chunk-reload.ts";
+import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 type ShellLoaderProps = OpenClawShellProps & { fallback: SolidJSX.Element };
 
@@ -41,48 +37,30 @@ export function ShellLoader(props: ShellLoaderProps): SolidJSX.Element {
 }
 
 function ShellLoadError(props: { error: unknown; reset: () => void }): SolidJSX.Element {
-  let active = true;
+  const { stale, canReload, retire, retry } = createLazyLoadRetry(
+    () => props.error,
+    () => props.reset(),
+  );
   onSettled(() => {
     finishBootFrame();
-    if (isStaleChunkImportError(props.error)) {
-      void scheduleStaleChunkReload({ canReload: () => active });
+    if (stale()) {
+      void scheduleStaleChunkReload({ canReload });
     }
-    return () => {
-      active = false;
-      if (isStaleChunkImportError(props.error)) {
-        cancelStaleChunkRecovery();
-      }
-    };
+    return retire;
   });
-  const retry = async () => {
-    const stale = isStaleChunkImportError(props.error);
-    const reloading =
-      stale && (await retryStaleChunkReloadWhenReachable({ canReload: () => active }));
-    if (active && !reloading) {
-      props.reset();
-    }
-  };
   const failure = () => (
     <LazyViewError
       error={props.error}
-      stale={isStaleChunkImportError(props.error)}
-      subtitle={
-        bootComposerElement() && isStaleChunkImportError(props.error)
-          ? t("lazyView.bootDraftRecovery")
-          : undefined
-      }
-      onRetry={() => {
-        void retry();
-      }}
+      stale={stale()}
+      subtitle={bootComposerElement() && stale() ? t("lazyView.bootDraftRecovery") : undefined}
+      onRetry={() => void retry()}
     />
   );
   return (
     <openclaw-route-fragment style={{ display: "contents" }}>
       {bootComposerElement() ? (
         <ConnectingSplash
-          status={t(
-            isStaleChunkImportError(props.error) ? "lazyView.staleTitle" : "lazyView.errorTitle",
-          )}
+          status={t(stale() ? "lazyView.staleTitle" : "lazyView.errorTitle")}
           renderContent={failure}
         />
       ) : (
