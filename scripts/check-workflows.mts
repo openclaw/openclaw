@@ -100,7 +100,7 @@ const knownTags = new Set(identify.tags);
 const filenameTags = new Map(Object.entries(identify.filenameTags));
 const typeTags = z.array(
   z.string().refine((tag) => knownTags.has(tag), {
-    error: (issue) => `Type tag '${issue.input}' is not recognized`,
+    error: (issue) => `Type tag '${String(issue.input)}' is not recognized`,
   }),
 );
 const filters = z.object({ files: z.string().optional(), exclude: z.string().optional() });

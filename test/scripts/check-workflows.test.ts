@@ -860,6 +860,7 @@ describe("check-workflows", () => {
           aceType: "allow" as const,
           mask: 0x1200a9,
           flags: {
+            raw: 0,
             objectInherit: false,
             containerInherit: false,
             noPropagateInherit: false,
