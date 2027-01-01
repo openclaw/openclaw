@@ -152,12 +152,12 @@ it("retains approved member display in canonical profiles after invite sweep and
       mail.message.from,
     ),
   ).toMatchObject({ ok: true });
+  vi.useFakeTimers({ toFake: ["Date"] });
   const approvedAt = Math.floor(Date.now() / 1000);
-  expect(
-    await claw.authority.submit(await claw.sign(bobOperator(mail, invite.inviteId)), "tunnel"),
-  ).toMatchObject({ ok: true });
   try {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    expect(
+      await claw.authority.submit(await claw.sign(bobOperator(mail, invite.inviteId)), "tunnel"),
+    ).toMatchObject({ ok: true });
     vi.setSystemTime(Date.now() + 361_000);
     const next = await ownerInvite(claw, { email: "carol@example.test" });
     expect(

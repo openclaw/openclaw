@@ -64,7 +64,8 @@ export function watchSentMessage(
     const latest = second ?? find(runId);
     const createdAt = reply.sessionCreatedAt;
     const deleted =
-      createdAt === null || Number(createdAt) > Number(asNullableRecord(message())?.timestamp);
+      !latest &&
+      (createdAt === null || Number(createdAt) > Number(asNullableRecord(message())?.timestamp));
     const next: Settled = {
       runId,
       sessionId: reply.sessionId,
