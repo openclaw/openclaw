@@ -38,7 +38,7 @@ type ParsedOutput = CliOutput & { partialOutputRejected?: true };
 
 function interruptedProtocolStart(text: string) {
   const codeRegions = findCodeRegions(text);
-  for (const match of text.matchAll(/(?:^|\n)[ \t]*<(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
+  for (const match of text.matchAll(/(?:^|\n)[ \t]*<\/?(?:invoke|parameter)(?=[\s/>]|$)/gu)) {
     if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
       return match.index;
     }
@@ -50,7 +50,8 @@ export function createClaudeRestartStream() {
   const blocks: CliRestartBlock[] = [];
   const tools = new Map<string, Extract<CliRestartBlock, { kind: "tool" }>>();
   const nativeOffsets = new Map<string, number>();
-  const current = new Map<number, CliRestartBlock>();
+  const current = new Map<number, Extract<CliRestartBlock, { kind: "text" }>>();
+  const nonText = new Set<number>();
   let messageId: string | undefined;
   let previousId: string | undefined;
   let messageStart = 0;
@@ -60,23 +61,25 @@ export function createClaudeRestartStream() {
     messageId = id;
     messageStart = blocks.length;
     current.clear();
+    nonText.clear();
     nextNative = nextDelta = 0;
   };
-  const put = (block: CliRestartBlock) => {
-    current.set(block.index, block);
-    blocks.push(block);
+  const text = (index: number, value: string, streamed = false) => {
+    let block = current.get(index);
+    if (!block) {
+      const position = blocks.length;
+      block = { kind: "text", messageId, index, position, text: "", previousId };
+      current.set(index, block);
+      blocks.push(block);
+    }
+    block.text = streamed ? block.text + value : value;
     return block;
   };
-  const text = (index: number, value: string, streamed: boolean) => {
-    const previous = current.get(index);
-    if (previous?.kind === "text") {
-      previous.text = streamed ? previous.text + value : value;
-      return previous;
+  const use = (index: number, part: Record<string, unknown>) => {
+    if (!isClaudeToolUseBlockType(part.type) || typeof part.id !== "string") {
+      return;
     }
-    const position = blocks.length;
-    return put({ kind: "text", messageId, index, position, text: value, previousId });
-  };
-  const tool = (index: number, toolUseId: string) => {
+    const toolUseId = part.id;
     const prior = tools.get(toolUseId);
     if (prior) {
       return prior;
@@ -91,25 +94,21 @@ export function createClaudeRestartStream() {
     const position = blocks.length;
     const block: CliRestartBlock = { kind: "tool", messageId, index, position, toolUseId };
     tools.set(toolUseId, block);
-    return put(block);
+    blocks.push(block);
+    return block;
   };
   return {
     start,
-    event(event: Record<string, unknown>) {
+    event(event: Record<string, unknown>, delta: string | null) {
       const index = typeof event.index === "number" ? event.index : nextDelta;
-      if (event.type === "content_block_start" && isRecord(event.content_block)) {
-        const block = event.content_block;
-        if (isClaudeToolUseBlockType(block.type) && typeof block.id === "string") {
-          tool(index, block.id);
+      if (delta) {
+        text(index, delta, true);
+      } else if (event.type === "content_block_start" && isRecord(event.content_block)) {
+        if (event.content_block.type !== "text") {
+          nonText.add(index);
         }
+        use(index, event.content_block);
         nextDelta = index;
-      } else if (
-        event.type === "content_block_delta" &&
-        isRecord(event.delta) &&
-        event.delta.type === "text_delta" &&
-        typeof event.delta.text === "string"
-      ) {
-        text(index, event.delta.text, true);
       } else if (event.type === "content_block_stop") {
         nextDelta = index + 1;
       }
@@ -118,10 +117,17 @@ export function createClaudeRestartStream() {
       if (!Array.isArray(content)) {
         return;
       }
-      const offset = nativeOffsets.get(externalId) ?? nextNative;
+      let offset = nativeOffsets.get(externalId) ?? nextNative;
+      if (messageId && content[0]?.type === "text" && nonText.has(offset)) {
+        let slot = offset;
+        while (nonText.has(slot)) {
+          slot++;
+        }
+        if (current.has(slot)) {
+          offset = slot;
+        }
+      }
       nativeOffsets.set(externalId, offset);
-      let anchor: CliRestartBlock["native"];
-      let leading: string[] = [];
       for (const [cliBlockIndex, part] of content.entries()) {
         if (!isRecord(part)) {
           continue;
@@ -129,23 +135,10 @@ export function createClaudeRestartStream() {
         const index = offset + cliBlockIndex;
         const block =
           part.type === "text" && typeof part.text === "string"
-            ? text(index, part.text, false)
-            : isClaudeToolUseBlockType(part.type) && typeof part.id === "string"
-              ? tool(index, part.id)
-              : undefined;
+            ? text(index, part.text)
+            : use(index, part);
         if (block) {
           block.native = { cliSessionId, externalId, cliBlockIndex };
-          if (block.kind === "text") {
-            anchor = block.native;
-            if (leading.length) {
-              anchor.cliToolUseIds = leading;
-              leading = [];
-            }
-          } else if (anchor) {
-            (anchor.cliToolUseIds ??= []).push(block.toolUseId);
-          } else {
-            leading.push(block.toolUseId);
-          }
         }
       }
       previousId = externalId;
@@ -159,8 +152,11 @@ export function createClaudeRestartStream() {
       }
     },
     interim(value: string) {
-      if (blocks.length === messageStart || blocks.at(-1)?.kind === "tool") {
-        text(nextNative, value, false);
+      const last = blocks.at(-1);
+      if (!last || blocks.length === messageStart || last.kind === "tool") {
+        text(nextNative, value);
+      } else if (!last.native) {
+        last.text = value;
       }
     },
     reject() {
@@ -171,13 +167,16 @@ export function createClaudeRestartStream() {
     },
     needsSnapshot: () => blocks.some((block) => block.kind === "tool" || !block.native),
     snapshot() {
-      return blocks.flatMap<CliRestartBlock>((block) => {
+      const visible = blocks.map((b) => (b.kind === "text" ? claudeVisibleText(b.text) : ""));
+      let remaining = interruptedProtocolStart(visible.join("\n")) ?? Infinity;
+      return blocks.flatMap<CliRestartBlock>((block, i) => {
+        const part = visible[i]!;
+        const accepted = part.slice(0, Math.max(0, remaining)).trimEnd();
+        remaining -= part.length + 1;
         if (block.kind === "tool") {
-          return [{ ...block }];
+          return block;
         }
-        const visible = claudeVisibleText(block.text);
-        const accepted = visible.slice(0, interruptedProtocolStart(visible)).trimEnd();
-        return accepted ? [{ ...block, text: accepted }] : [];
+        return accepted ? Object.assign({}, block, { text: accepted }) : [];
       });
     },
   };

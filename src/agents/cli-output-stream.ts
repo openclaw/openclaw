@@ -72,6 +72,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
+  const acceptsOutput = () => !params.shouldSuppressAssistantOutput?.();
   const restart =
     claudeStreamJson && params.onNativeReply ? createClaudeRestartStream() : undefined;
   const nativeReplies = createClaudeNativeReplies(
@@ -392,12 +393,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         nativeId,
         preToolText || output?.preToolText ? rawLines : undefined,
       );
-      if (
-        nativeId &&
-        sessionId &&
-        !isClaudeSyntheticNoResponse(parsed) &&
-        !params.shouldSuppressAssistantOutput?.()
-      ) {
+      if (nativeId && sessionId && !isClaudeSyntheticNoResponse(parsed) && acceptsOutput()) {
         restart?.record(assistant.content, sessionId, nativeId);
       }
       if (nativeSource) {
@@ -568,7 +564,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
-        if (!params.shouldSuppressAssistantOutput?.()) {
+        if (acceptsOutput()) {
           restart?.interim(completedInterim);
         }
         params.onCompletedReply?.(completedInterim, partIndex);
@@ -587,9 +583,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         beginClaudeMessage(typeof message?.id === "string" ? message.id : undefined);
       } else if (evt.type === "message_stop") {
         finishTaggedReasoningMessage();
-      }
-      if (!isClaudeSubagentRecord(parsed) && !params.shouldSuppressAssistantOutput?.()) {
-        restart?.event(evt);
       }
       const isToolUseBlockStart =
         evt.type === "content_block_start" &&
@@ -619,6 +612,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       parsed,
       previousText: currentClaudeMessageText,
     });
+    const event = streamEvent && isRecord(parsed.event) && parsed.event;
+    if (event && !isClaudeSubagentRecord(parsed) && acceptsOutput()) {
+      restart?.event(event, delta);
+    }
     if (delta) {
       currentClaudeMessageText += delta;
       if (claudeStreamJson) {
@@ -863,12 +860,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
-      return parsed &&
-        restart &&
-        !parseErrorText &&
-        (!terminalResultCount ||
-          restart.needsSnapshot() ||
-          params.shouldSuppressAssistantOutput?.())
+      const capture = !terminalResultCount || restart?.needsSnapshot() || !acceptsOutput();
+      return parsed && restart && !parseErrorText && capture
         ? { ...parsed, restartBlocks: restart.snapshot() }
         : parsed;
     },

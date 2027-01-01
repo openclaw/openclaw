@@ -278,12 +278,13 @@ export async function persistCliAssistantTranscript(params: {
   restartPosition?: number;
   restartSessionId?: string;
   restartToolId?: string;
+  restartDelta?: { messageId?: string; index: number };
   restartPreviousId?: string;
   modelId: string;
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
-  nativeIdentity?: { cliSessionId: string; externalId: string };
+  nativeIdentity?: { cliSessionId: string; externalId: string; cliToolUseId?: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
   phase?: "commentary";
@@ -317,6 +318,10 @@ export async function persistCliAssistantTranscript(params: {
     cliStreamPosition: params.restartPosition,
     cliRestart: true,
     cliAssistantId: params.restartToolId,
+    ...(params.restartDelta?.messageId && {
+      cliResponseId: params.restartDelta.messageId,
+      cliBlockIndex: params.restartDelta.index,
+    }),
     cliPreviousId:
       params.restartPreviousId ??
       (params.restartPosition === 0 && binding?.sessionId === cliSessionId
@@ -388,22 +393,19 @@ export async function persistCliAssistantTranscript(params: {
   ) {
     return noReply;
   }
-  const baseKey = usageOnly
+  const idempotencyKey = usageOnly
     ? cliUsageItemId(runParams.runId)
     : params.narrationOffset !== undefined
       ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
       : params.interim && params.nativeIdentity
         ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-        : cliAssistantItemId(runParams.runId);
-  const idempotencyKey =
-    !usageOnly && params.restartPosition !== undefined
-      ? `${baseKey}:restart:${params.restartPosition}`
-      : baseKey;
+        : cliAssistantItemId(runParams.runId) +
+          (restart ? `:restart:${restart.cliStreamPosition}` : "");
+  const commentary = restart && params.phase === "commentary";
   const narration =
-    params.narrationOffset !== undefined ||
-    (params.restartPosition !== undefined && params.phase === "commentary")
-      ? { endTurn: false, excludeFromContext: true }
-      : undefined;
+    params.narrationOffset === undefined && !commentary
+      ? undefined
+      : { endTurn: false, excludeFromContext: true };
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
@@ -479,7 +481,7 @@ export async function persistCliAssistantTranscript(params: {
                   type: "text",
                   text: params.text,
                   ...((narration || params.phase) &&
-                    (params.stopReason === "stop" || params.restartPosition !== undefined) && {
+                    (params.stopReason === "stop" || restart) && {
                       textSignature: JSON.stringify({
                         v: 1,
                         id: idempotencyKey,

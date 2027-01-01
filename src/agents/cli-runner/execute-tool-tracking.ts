@@ -560,9 +560,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeCliTools.delete(event.toolCallId);
     retireCliLoopbackCorrelation(activeTool);
     const pending = pendingMessagingCalls.get(event.toolCallId);
-    let mirrorKey = activeTool?.loopbackCall
-      ? deliveryKeys.get(activeTool.loopbackCall)
-      : undefined;
+    const correlation = activeTool?.loopbackCall;
+    let mirrorKey = correlation && deliveryKeys.get(correlation);
     if (pending) {
       pendingMessagingCalls.delete(event.toolCallId);
       mirrorKey = commitMessagingToolResult({
@@ -572,23 +571,12 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         isLatestToolResult,
       });
     }
-    const checkpoint = event.nativeCheckpoint;
-    if (
-      mirrorKey &&
-      cliSessionId &&
-      checkpoint?.assistantId &&
-      !event.isError &&
-      !activeTool?.loopbackAmbiguous
-    ) {
-      deliveryCheckpoints.push({
-        sourceReplyCheckpointKey: mirrorKey,
-        nativeIdentity: {
-          cliSessionId,
-          externalId: checkpoint.resultId,
-          cliAssistantId: checkpoint.assistantId,
-          cliToolUseId: event.toolCallId,
-        },
-      });
+    const checkpoint = !event.isError && !activeTool?.loopbackAmbiguous && event.nativeCheckpoint;
+    if (mirrorKey && cliSessionId && checkpoint && checkpoint.assistantId) {
+      const { assistantId: cliAssistantId, resultId: externalId } = checkpoint;
+      const cliToolUseId = event.toolCallId;
+      const nativeIdentity = { cliSessionId, externalId, cliAssistantId, cliToolUseId };
+      deliveryCheckpoints.push({ sourceReplyCheckpointKey: mirrorKey, nativeIdentity });
     }
     if (terminalSourceReply && isLatestToolResult) {
       if (!activeTool?.loopbackAmbiguous && !event.isError) {

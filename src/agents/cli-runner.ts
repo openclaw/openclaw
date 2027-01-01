@@ -504,14 +504,9 @@ async function runPreparedCliAgentOwned(
         readAgentRunAbortCause(error) === "restart"
       ) {
         const transforms = context.backendResolved.textTransforms?.output;
+        const target = { runParams: params, modelId: context.modelId, tainted: turnTaint.observed };
         for (const row of resolveCliRestartRows(output, nativeReplies.replies, transforms)) {
-          await persistCliAssistantTranscript({
-            runParams: params,
-            ...row,
-            modelId: context.modelId,
-            stopReason: "aborted",
-            tainted: turnTaint.observed,
-          });
+          await persistCliAssistantTranscript({ ...target, ...row, stopReason: "aborted" });
         }
         return true;
       }

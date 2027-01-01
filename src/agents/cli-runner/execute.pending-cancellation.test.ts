@@ -21,7 +21,11 @@ import { createProcessSupervisor } from "../../process/supervisor/supervisor.js"
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
-import { claudeMessageStart, claudeTextDelta } from "../cli-output.test-helpers.js";
+import {
+  claudeMessageStart,
+  claudeTextDelta,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
@@ -205,6 +209,7 @@ describe("CLI execution cancellation", () => {
       const checking = "Checking the file. Loading the message and read tools first.";
       const now = "Now calling the message tool and read tool.";
       const progress = "Progress: starting the file check.";
+      const delivered = "Delivered.";
       const cliId = "sdk-session";
       const search = { type: "tool_use", id: "search", name: "ToolSearch", input: {} };
       const found = { type: "tool_result", tool_use_id: search.id, content: "Read" };
@@ -244,43 +249,37 @@ describe("CLI execution cancellation", () => {
         context,
         async function* (execution) {
           execution.registerTurnInterrupt?.({ interrupt });
-          yield { type: "system", subtype: "init", session_id: "sdk-session" };
+          yield { type: "system", subtype: "init", session_id: cliId };
           if (completed) {
             yield* reply("checking", checking);
             yield record("tools", [search]);
             yield record("found", [found], "user");
             yield* reply("now", now);
           } else {
-            const replies = { earlier: "Delivered.", middle: "Checking." };
+            const replies = { earlier: delivered, middle: "Checking." };
             for (const [id, value] of Object.entries(replies)) {
               yield* reply(id, value);
               yield { type: "result", result: value, openclaw_interim_result: true };
             }
           }
-          const args = { action: "send", message: completed ? progress : "Delivered.", final };
+          const args = { action: "send", message: completed ? progress : delivered, final };
           const name = "mcp__openclaw__message";
           const send = { type: "tool_use", id: "send-1", name, input: args };
           yield record("send", [send]);
           const key = execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
-          const request = mcp.markMcpLoopbackRequestStarted(key);
+          const requestCaptureHandle = mcp.markMcpLoopbackRequestStarted(key);
           const tool = { toolName: "message", args };
-          const call = mcp.markMcpLoopbackToolCallStarted({
-            requestCaptureHandle: request,
-            ...tool,
-          });
-          if (!call) {
-            throw new Error("Missing message capture");
-          }
+          const call = mcp.markMcpLoopbackToolCallStarted({ requestCaptureHandle, ...tool });
+          expect.assert(call);
           const source = { ...target, expectedSessionId: sessionId, runId: context.params.runId };
           const delivery = { ...source, idempotencyKey: "sent", text: args.message };
-          const saved = await appendAssistantMessageToSessionTranscript(delivery);
-          expect(saved.ok).toBe(true);
+          expect((await appendAssistantMessageToSessionTranscript(delivery)).ok).toBe(true);
           const payload = String.raw`{"content":[{"type":"text","text":"sent"}],"details":{"deliveryStatus":"sent","sourceReplySink":"internal-ui","sourceReplyTranscriptOwner":true,"idempotencyKey":"sent","sourceReply":{"text":"${args.message}"},"messageDelivery":{"status":"settled","partialDelivery":false,"createdThreadIds":[],"sourceReplyDelivered":${final}}}}`;
           const result: Record<string, unknown> = JSON.parse(payload);
           const capture = { captureHandle: call, ...tool };
           mcp.recordMcpLoopbackToolCallResult({ ...capture, outcome: "completed", result });
           mcp.markMcpLoopbackToolCallFinished(call);
-          mcp.markMcpLoopbackRequestFinished(request);
+          mcp.markMcpLoopbackRequestFinished(requestCaptureHandle);
           const receipt = { type: "tool_result", tool_use_id: send.id, ...result };
           yield record("receipt", [receipt], "user");
           if (completed) {
@@ -302,8 +301,7 @@ describe("CLI execution cancellation", () => {
         await waitForSessionTranscriptProjection(target);
         const dir = path.join(root, "project");
         await fs.mkdir(dir);
-        const log = frames.map((frame) => JSON.stringify(frame)).join("\n");
-        await fs.writeFile(path.join(dir, cliId + ".jsonl"), log);
+        await fs.writeFile(path.join(dir, cliId + ".jsonl"), joinJsonlFrames(...frames));
         const request = { ...target, provider: "claude-cli", entry, cliHistoryProjectsDir: root };
         const owner = { sessionAgentId: target.agentId, canonicalKey: target.sessionKey };
         const limits = { max: 25, maxHistoryBytes: 65536, effectiveMaxChars: 4096 };
@@ -320,7 +318,7 @@ describe("CLI execution cancellation", () => {
       await expect(run).rejects.toBe(reason);
       const receipt = { cliSessionId: cliId, externalId: "receipt" };
       const ids = { ...receipt, cliToolUseId: "send-1", cliAssistantId: "send" };
-      const content = [{ text: "Delivered." }];
+      const content = [{ text: delivered }];
       const mirror = { idempotencyKey: "sent", content };
       expect(bind).toHaveBeenCalledOnce();
       expect(interrupt.mock.calls).toEqual(final ? [["source_reply"]] : []);
@@ -330,7 +328,7 @@ describe("CLI execution cancellation", () => {
       );
       expect(rows).toMatchObject([
         { ...mirror, __openclaw: { ...ids, cliRestart: true, cliStreamPosition: 2 } },
-        { content: [{ text: "Delivered." }], __openclaw: { externalId: "earlier" } },
+        { content, __openclaw: { externalId: "earlier" } },
         { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
       ]);
     },

@@ -49,15 +49,16 @@ const otherStops = new Map<string, Error>([
   ["superseded", createAgentRunSupersededAbortError()],
 ]);
 const modes = ["restart", "stop", "signal only", "short delta", "timeout", "superseded"] as const;
-async function interrupt(
-  mode: (typeof modes)[number] | "pending" | "finished",
-  ...frames: unknown[]
-) {
+type Mode = (typeof modes)[number] | "pending" | "finished" | "filtered";
+async function interrupt(mode: Mode, ...frames: unknown[]) {
   const sessionKey = "agent:main:restart";
   const target = { agentId: "main", sessionKey, sessionId: "restart", storePath: "store" };
   const context = buildPreparedCliRunContext({ sessionTarget: target });
   const controller = new AbortController();
   const { signal } = controller;
+  if (mode === "filtered") {
+    context.backendResolved.textTransforms = { output: [{ from: "private-marker", to: "" }] };
+  }
   context.params.persistAssistantTranscript = true;
   context.params.abortSignal = signal;
   context.params.assertCurrent = mode === "signal only" ? undefined : () => signal.throwIfAborted();
@@ -69,7 +70,7 @@ async function interrupt(
   executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
     const parser = stream.createClaudeParser({ ...options, onCommentaryText: note });
     stream.finishCliFrames(parser, ...frames);
-    if (mode !== "pending" && mode !== "finished") {
+    if (mode !== "pending" && mode !== "finished" && mode !== "filtered") {
       expect(note.mock.calls).toEqual([["Checking."]]);
     }
     controller.abort(reason);
@@ -111,24 +112,74 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     ]);
     expect(rows[1]).not.toHaveProperty("excludeFromContext", true);
   });
-  it.each(["", '\n<invoke name="Read">'])(
-    "retains only accepted unfinished text on restart: %s",
-    async (suffix) => {
-      const start = stream.claudeMessageStart("pending");
-      const first = stream.claudeTextDelta("First.", 0);
-      const last = stream.claudeTextDelta(" More." + suffix, 0);
-      const rows = await interrupt("pending", start, first, last);
-      expect(rows).toMatchObject([{ stopReason: "aborted", content: [{ text: "First. More." }] }]);
+  const { claudeTextDelta: delta, claudeMessageStart: start } = stream;
+  const first = delta("First.", 0);
+  const completion = { type: "result", result: "First. More.", openclaw_interim_result: true };
+  const next = [completion, start("next"), delta("Next.", 0)];
+  const fence = "```xml",
+    example = "<invoke>\n```";
+  const pending = (suffix = "") => [start("pending"), first, delta(" More." + suffix, 0)];
+  it.each([
+    ["unfinished text", pending(), ["First. More."]],
+    ["protocol suffix", pending('\n<invoke name="Read">'), ["First. More."]],
+    ["result-only interim", next, ["First. More.", "Next."]],
+    ["interim completing a prefix", [first, ...next], ["First. More.", "Next."]],
+    [
+      "closing protocol across blocks",
+      [delta("path: x\n", 0), delta("</invoke>\nleaked tail", 1)],
+      ["path: x"],
+    ],
+    [
+      "open protocol across blocks",
+      [delta('Accepted.\n<invoke name="Read">', 0), delta("path: x\n</invoke>\nleaked tail", 1)],
+      ["Accepted."],
+    ],
+    ["fenced invoke across blocks", [delta(fence + "\n", 0), delta(example, 1)], [fence, example]],
+  ] as const)("retains %s on restart", async (_, frames, expected) => {
+    const rows = await interrupt("pending", ...frames);
+    expect(rows).toMatchObject(
+      expected.map((text) => ({ stopReason: "aborted", content: [{ text }] })),
+    );
+  });
+  const readCall = { type: "tool_use", id: "read-1", name: "Read", input: {} };
+  const block = (text: string) => ({ type: "text", text });
+  const record = (...content: unknown[]) => ({
+    type: "assistant",
+    session_id: sessionId,
+    uuid: "record",
+    message: { id: "response", role: "assistant", content },
+  });
+  const ready = block("Ready."),
+    space = block(" ");
+  it.each([
+    ["whitespace", [space, readCall, ready], 2],
+    ["leading call", [readCall, space, ready], 2],
+    ["hidden thinking", [block("<think>hidden</think>"), readCall, ready], 2],
+    ["transformed carrier", [block("private-marker"), readCall, ready], 2],
+    ["discarded middle", [ready, space, readCall], 0],
+  ] as const)(
+    "keeps the native tool with the surviving text: %s",
+    async (_label, parts, cliBlockIndex) => {
+      const rows = await interrupt("filtered", record(...parts));
+      const ids = { externalId: "record", cliBlockIndex, cliToolUseIds: [readCall.id] };
+      expect(rows).toMatchObject([{ content: [ready], __openclaw: ids }]);
     },
   );
-
-  it("keeps an accepted result-only interim before the next delta", async () => {
-    const result = { type: "result", result: "First.", openclaw_interim_result: true };
-    const start = stream.claudeMessageStart("next");
-    const rows = await interrupt("pending", result, start, stream.claudeTextDelta("Next.", 0));
-    expect(rows.map((row) => row.content)).toMatchObject([
-      [{ text: "First." }],
-      [{ text: "Next." }],
+  it("keeps a single Checking block across an unrecorded stream tool", async () => {
+    const frames = [
+      start("response"),
+      stream.claudeBlockStart(readCall, 0),
+      stream.claudeBlockStop(0),
+      delta("Checking.", 1),
+      stream.claudeBlockStop(1),
+    ];
+    const checking = block("Checking.");
+    const rows = await interrupt("pending", ...frames, record(checking));
+    expect(rows).toMatchObject([
+      {
+        content: [checking],
+        __openclaw: { externalId: "record", cliStreamPosition: 1, cliBlockIndex: 0 },
+      },
     ]);
   });
   it("settles the completed native reply if restart wins after the result", async () => {
@@ -146,8 +197,8 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     const onNativeReply = vi.fn();
     const parser = stream.createClaudeParser({ onNativeReply, onNativeReplyRejected: vi.fn() });
     const frame = String.raw`{"type":"assistant","session_id":"native","uuid":"note","message":{"role":"assistant","id":"draft","content":[{"type":"text","text":"Note."},{"type":"tool_use","id":"send","name":"message","input":{}},{"type":"text","text":"Rejected."}]}}`;
-    const delta = { stop_reason: "end_turn" };
-    const end = stream.claudeStreamEvent({ type: "message_delta", delta });
+    const endTurn = { stop_reason: "end_turn" };
+    const end = stream.claudeStreamEvent({ type: "message_delta", delta: endTurn });
     stream.finishCliFrames(parser, frame, end, stream.claudeStopHookFeedback);
     expect(parser.getOutput()?.restartBlocks).toMatchObject([
       { text: "Note.", phase: "commentary" },

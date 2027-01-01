@@ -1,21 +1,20 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
 import type { PluginTextReplacement } from "../../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
-import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
+import type {
+  CliNativeReply,
+  CliOutput,
+  CliPreToolText,
+  CliRestartBlock,
+} from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
-type RestartRow = {
-  text: string;
-  restartPosition: number;
-  restartSessionId?: string;
-  restartToolId?: string;
-  restartPreviousId?: string;
-  phase?: "commentary";
-  sourceReplyCheckpointKey?: string;
-  nativeIdentity?: { cliSessionId: string; externalId: string; cliToolUseId?: string };
-};
+type RestartRow = Omit<
+  Parameters<typeof import("./cli-run-transcript.js").persistCliAssistantTranscript>[0],
+  "runParams" | "modelId" | "stopReason"
+>;
 
 export function resolveCliRestartRows(
   output: CliOutput,
@@ -23,25 +22,35 @@ export function resolveCliRestartRows(
   replacements?: PluginTextReplacement[],
 ): RestartRow[] {
   if (!output.restartBlocks) {
-    return [...replies.values()].map((reply, restartPosition) => ({
-      restartPosition,
-      text: reply.text,
-      phase: reply.phase,
-      nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-    }));
+    return [...replies.values()].map((reply, restartPosition) => {
+      const { text, phase, cliSessionId, externalId } = reply;
+      return { text, phase, restartPosition, nativeIdentity: { cliSessionId, externalId } };
+    });
   }
   const rows: RestartRow[] = [];
+  type Native = NonNullable<CliRestartBlock["native"]>;
+  const carriers = new Map<string, { last?: Native; leading: string[] }>();
   let previousTool: string | undefined;
   for (const block of output.restartBlocks) {
-    const restartPosition = block.position;
+    const { position: restartPosition, native } = block;
+    const key = native && cliNativeReplyKey(native);
+    const group = key ? (carriers.get(key) ?? { leading: [] }) : undefined;
+    if (key && group) {
+      carriers.set(key, group);
+    }
     if (block.kind === "tool") {
-      previousTool = block.native?.externalId;
+      if (group) {
+        const ids = group.last ? (group.last.cliToolUseIds ??= []) : group.leading;
+        ids.push(block.toolUseId);
+      }
+      const nativeIdentity = native;
+      previousTool = nativeIdentity?.externalId;
       const checkpoint = output.deliveryCheckpoints?.find(
         ({ nativeIdentity: id }) =>
           id.cliToolUseId === block.toolUseId &&
           id.externalId === block.resultId &&
-          id.cliSessionId === block.native?.cliSessionId &&
-          id.cliAssistantId === block.native.externalId,
+          id.cliSessionId === nativeIdentity?.cliSessionId &&
+          id.cliAssistantId === nativeIdentity.externalId,
       );
       if (checkpoint) {
         rows.push({ text: "", restartPosition, ...checkpoint });
@@ -50,15 +59,18 @@ export function resolveCliRestartRows(
     }
     const text = applyPluginTextReplacements(block.text, replacements);
     if (text.trim()) {
-      rows.push({
-        restartPosition,
-        restartSessionId: output.sessionId,
-        restartPreviousId: block.previousId,
-        restartToolId: block.native ? undefined : previousTool,
-        text,
-        phase: block.phase,
-        nativeIdentity: block.native,
-      });
+      const nativeIdentity = native && { ...native };
+      if (group && nativeIdentity) {
+        if (group.leading.length) {
+          nativeIdentity.cliToolUseIds = group.leading.splice(0);
+        }
+        group.last = nativeIdentity;
+      }
+      const { phase, previousId: restartPreviousId } = block;
+      const restartDelta = nativeIdentity ? undefined : block;
+      const restartToolId = restartDelta && previousTool;
+      const origin = { restartPosition, restartSessionId: output.sessionId, restartPreviousId };
+      rows.push({ ...origin, restartToolId, restartDelta, text, phase, nativeIdentity });
     }
     previousTool = undefined;
   }
