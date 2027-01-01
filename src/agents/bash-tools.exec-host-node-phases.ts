@@ -329,7 +329,7 @@ export function buildNodeSystemRunInvoke(params: {
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
-      ...(params.target.pty ? { pty: true } : {}),
+      ...(request.pty === true ? { pty: true } : {}),
       timeoutMs: runTimeoutMs,
       ...(companionInvokeReserveMs !== undefined ? { companionInvokeReserveMs } : {}),
       agentId: prepared.agentId,

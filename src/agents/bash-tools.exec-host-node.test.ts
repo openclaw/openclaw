@@ -1309,9 +1309,7 @@ describe("executeNodeHostCommand", () => {
         capable || undefined,
       );
       if (!capable || confirmed) {
-        expect(requireRunParams(requireGatewayCommand("system.run")).pty).toBe(
-          confirmed || undefined,
-        );
+        expect(requireRunParams(requireGatewayCommand("system.run")).pty).toBe(true);
       }
     },
   );
@@ -1325,13 +1323,16 @@ describe("executeNodeHostCommand", () => {
     );
     usePlan({ ...plan, cwd: "/srv/reports", loginOperation: "a".repeat(64) });
     setHostPolicy("full", "always");
-    await runNode({ command, workdir: undefined, approvalFollowupMode: "agent" });
-    expect(pendingResultMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        command: '/bin/sh -lc "PGPASSWORD=*** /bin/echo ok"',
-        cwd: "/srv/reports",
-      }),
-    );
+    const { buildExecApprovalPendingToolResult } = await vi.importActual<
+      typeof import("./bash-tools.exec-host-shared.js")
+    >("./bash-tools.exec-host-shared.js");
+    pendingResultMock.mockImplementationOnce(buildExecApprovalPendingToolResult);
+    const result = await runNode({ command, workdir: undefined, approvalFollowupMode: "agent" });
+    expect(result.details).toMatchObject({
+      command: '/bin/sh -lc "PGPASSWORD=*** /bin/echo ok"',
+      cwd: "/srv/reports",
+    });
+    expect(JSON.stringify(result)).not.toContain("PGPASSWORD=private");
   });
 
   it.each([false, true])(
