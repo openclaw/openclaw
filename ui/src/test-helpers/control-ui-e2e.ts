@@ -803,6 +803,7 @@ function installControlUiMockGateway(
   const configScriptOnLoad = isConfigScript(configFixture);
   let rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
   let configState: MockConfigSnapshot | null = null;
+  let configReadbackIndexes = new Set<number>();
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
@@ -812,14 +813,19 @@ function installControlUiMockGateway(
       if (
         configScriptOnLoad ||
         fixtureRejected(configFixture) ||
-        // A versioned override already went through selectConfigFixture. Replaying
-        // it on reload could roll back a later save to the revision it once echoed.
         (configState &&
           configHash(configFixture) &&
           hasOwn(methodResponseOverrides, "config.get")) ||
         projectsConfigFile(configFixture, stored.fixture)
       ) {
         configFixture = stored.fixture;
+        if (
+          configScriptOnLoad &&
+          hasOwn(methodResponseOverrides, "config.get") &&
+          Array.isArray(stored.readbacks)
+        ) {
+          configReadbackIndexes = new Set<number>(stored.readbacks);
+        }
         rawFileOnLoad = hasRawConfig(stored.rawFileOnLoad) ? stored.rawFileOnLoad : null;
       } else if (!sameConfigFile(configFixture, stored.fixture)) {
         configState = null;
@@ -829,6 +835,9 @@ function installControlUiMockGateway(
 
   function persistMockConfig(snapshot: MockConfigSnapshot | null = configState) {
     configState = snapshot;
+    if (!snapshot) {
+      configReadbackIndexes.clear();
+    }
     try {
       window.sessionStorage.setItem(
         configStateKey,
@@ -836,6 +845,7 @@ function installControlUiMockGateway(
           snapshot,
           revision: configRevision,
           fixture: configFixture,
+          readbacks: [...configReadbackIndexes],
           rawFileOnLoad,
         }),
       );
@@ -912,8 +922,6 @@ function installControlUiMockGateway(
     if (!isRecord(current) || hash !== configHash(current) || !hasFileContents(current)) {
       return false;
     }
-    // A full read can echo a save. Keep its backing fixture so an unmatched read
-    // still sees the commit. Different text or authored fields select a replacement.
     if (hasOwn(view, "raw") && (current !== configState || view.raw !== current.raw)) {
       return false;
     }
@@ -935,6 +943,14 @@ function installControlUiMockGateway(
   }
 
   function selectConfigFixture(next: unknown) {
+    const reads = scenario.methodResponses["config.get"];
+    const replies =
+      responseFixtures.sequence(reads) ??
+      responseFixtures.cases(reads)?.map((entry) => entry.response);
+    const index = replies?.findIndex((reply) => preferenceFixtures.sameValue(reply, next)) ?? -1;
+    if (configState && configHash(next) !== configState.hash && configReadbackIndexes.has(index)) {
+      return false;
+    }
     if (projectsConfigFile(next, configFixture)) {
       const current = configState ?? (isRecord(configFixture) ? { ...configFixture } : null);
       if (current && isRecord(next) && next.hash === current.hash && !isLimitedView(next)) {
@@ -944,6 +960,11 @@ function installControlUiMockGateway(
             current[key] = value;
           }
         }
+        for (const key of ["valid", "issues", "warnings", "legacyIssues", "writeError"]) {
+          if (hasOwn(next, key)) {
+            current[key] = next[key];
+          }
+        }
         if (typeof next.applyFailed === "boolean") {
           current.applyFailed = next.applyFailed;
         } else if (hasOwn(next, "applyFailed") || hasOwn(next, "appliedConfigHash")) {
@@ -951,6 +972,8 @@ function installControlUiMockGateway(
         }
         if (!configState) {
           configFixture = current;
+        } else if (index >= 0) {
+          configReadbackIndexes.add(index);
         }
       }
       persistMockConfig();
@@ -2577,6 +2600,7 @@ function installControlUiMockGateway(
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
       if (method === "config.get") {
+        configReadbackIndexes.clear();
         if (isConfigScript(payload) || fixtureRejected(payload)) {
           persistMockConfig();
         } else {

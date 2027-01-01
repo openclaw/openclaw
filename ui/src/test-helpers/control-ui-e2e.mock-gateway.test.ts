@@ -1083,6 +1083,7 @@ it.for(
     getGateway(gatewayPage.window).setMethodResponse("config.get", {
       cases: [
         { match: { probe: true }, response: responses[read] },
+        { match: { info: true }, response: { hash: saved.hash, config } },
         { match: { replace: true }, response: replacement },
       ],
     });
@@ -1095,13 +1096,62 @@ it.for(
     expect(await request("after-reload", "config.get", {})).toEqual(committed);
     expect(await request("reload", "config.get", params)).toEqual(committed);
     expect(await request("ordinary", "config.get", {})).toEqual(committed);
-    expect(await request("next", "config.get", { replace: true })).toEqual(replacement);
-    expect(await request("write", "config.set", { baseHash: replacement.hash, raw })).toMatchObject(
-      {
-        hash: "mock-config-hash-2",
-        config,
-      },
+    expect(await request("info", "config.get", { info: true })).toEqual(committed);
+    const edited = await request("edit", "config.set", { raw: "{}", baseHash: saved.hash });
+    const latest = await request("latest", "config.get", {});
+    expect(latest).toMatchObject({ hash: edited.hash, config: {} });
+    expect(await request("repeat", "config.get", params)).toEqual(latest);
+    gatewayPage.execute(script);
+    const restored = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await restored.request("again", "config.get", params)).toEqual(latest);
+    expect(await restored.request("status", "config.get", { info: true })).toEqual(latest);
+    expect(await restored.request("next", "config.get", { replace: true })).toEqual(replacement);
+    expect(
+      await restored.request("write", "config.set", { baseHash: replacement.hash, raw }),
+    ).toMatchObject({
+      hash: "mock-config-hash-3",
+      config,
+    });
+  },
+);
+
+it.for(["direct", "scripted"] as const)(
+  "honors a %s validation change on a saved file",
+  async (mode, { gatewayPage }) => {
+    const file = { hash: "initial", raw: "{}", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": file },
+    });
+    gatewayPage.execute(script);
+    const { request, frames } = gatewayPage.connect();
+    await flushMockTimers();
+    const raw = "{ logging: { level: 'debug' } }";
+    const saved = await request("save", "config.set", { raw, baseHash: file.hash });
+    const invalid = {
+      ...(await request("read", "config.get", {})),
+      configRevisionHash: null,
+      valid: false,
+      issues: [{ path: "logging.level", message: "Unsupported level" }],
+    };
+    getGateway(gatewayPage.window).setMethodResponse(
+      "config.get",
+      mode === "direct" ? invalid : { sequence: [invalid] },
     );
+    expect(await request("invalid", "config.get", {})).toMatchObject(invalid);
+    await request("patch", "config.patch", {
+      raw: JSON.stringify({ ui: { prefs: { themeMode: "dark" } } }),
+    });
+    expect(frames.find((frame) => frame.id === "patch")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST" },
+    });
+    const repaired = await request("repair", "config.set", { baseHash: saved.hash, raw: "{}" });
+    expect(await request("current", "config.get", {})).toMatchObject({
+      hash: repaired.hash,
+      valid: true,
+      issues: [],
+    });
   },
 );
 
