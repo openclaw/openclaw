@@ -348,7 +348,7 @@ export function hasAwaitedExecResultFromRun(runId: string): boolean {
   return [...listRunningSessions(), ...listAwaitedExitsInDelivery()].some(
     (session) =>
       matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }) &&
-      (exitsInDelivery.has(session) || hasExitWake(session)) &&
+      (exitsInDelivery.has(session) || (hasExitWake(session) && !session.exitWakeAfterYield)) &&
       isExitResultAwaited(session),
   );
 }

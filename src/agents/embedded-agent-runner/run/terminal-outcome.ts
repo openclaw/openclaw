@@ -1,4 +1,5 @@
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
+import { isOneShotRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { hasCompletionMessageSessionSpawn } from "../../accepted-session-spawn.js";
 import {
   buildAgentRunTerminalOutcomeFromAttempt,
@@ -76,21 +77,22 @@ export function resolveEmbeddedRunAttemptTerminalState(
 
 export function canYieldSilentTurn(
   terminal: EmbeddedRunAttemptResult["terminal"],
-  run: Pick<RunEmbeddedAgentParams, "jobId" | "oneShotCliRun">,
+  run: Pick<RunEmbeddedAgentParams, "jobId" | "oneShotCliRun" | "sessionKey">,
 ): boolean {
   return (
     terminal.kind === "timeout" &&
     terminal.phase === "prompt" &&
     terminal.source === "idle" &&
     run.oneShotCliRun !== true &&
-    !run.jobId
+    !run.jobId &&
+    !isOneShotRunSessionKey(run.sessionKey)
   );
 }
 
 export function yieldSilentTurnToOwedResult(
   attempt: EmbeddedRunAttemptResult,
   terminalState: EmbeddedRunTerminalState,
-  run: Pick<RunEmbeddedAgentParams, "runId" | "oneShotCliRun" | "jobId">,
+  run: Pick<RunEmbeddedAgentParams, "runId" | "oneShotCliRun" | "jobId" | "sessionKey">,
 ): { attempt: EmbeddedRunAttemptResult; terminalState: EmbeddedRunTerminalState } {
   if (
     !canYieldSilentTurn(attempt.terminal, run) ||

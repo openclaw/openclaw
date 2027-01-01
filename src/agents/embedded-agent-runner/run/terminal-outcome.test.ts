@@ -503,6 +503,22 @@ describe("silent model with background work", () => {
       start: () => startCommand({ replyOnExit: true, notifyOnExitEmptySuccess: false }),
       yields: false,
     },
+    {
+      name: "a command that only wakes a yielded run",
+      start: () =>
+        startCommand({
+          replyOnExit: true,
+          exitWakeAfterYield: true,
+          requiredSubagentHandoff: true,
+        }),
+      yields: false,
+    },
+    {
+      name: "a sub-agent's own child",
+      spawns: [child],
+      run: { sessionKey: "agent:main:subagent:worker" },
+      yields: false,
+    },
     { name: "a command nobody is waiting for", start: () => startCommand({}), yields: false },
     { name: "a one-shot CLI run", spawns: [child], run: { oneShotCliRun: true }, yields: false },
     {

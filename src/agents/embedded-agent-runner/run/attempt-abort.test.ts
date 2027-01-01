@@ -236,14 +236,15 @@ describe("embedded attempt abort", () => {
   });
 
   it.each([
-    { name: "a chat turn", jobId: undefined, abandoned: 0 },
-    { name: "an automation", jobId: "job-1", abandoned: 1 },
-  ])("after $name goes silent, abandons the requester $abandoned times", ({ jobId, abandoned }) => {
+    { name: "a chat turn", run: {}, abandoned: 0 },
+    { name: "an automation", run: { jobId: "job-1" }, abandoned: 1 },
+    { name: "a sub-agent", run: { sessionKey: "agent:main:subagent:worker" }, abandoned: 1 },
+  ])("after $name goes silent, abandons the requester $abandoned times", ({ run, abandoned }) => {
     const fixture = createAbortFixture();
     fixture.state.terminal = { kind: "timeout", phase: "prompt", source: "idle" };
     const abortRun = createEmbeddedAttemptRunAbort({
       ...fixture,
-      attempt: { ...fixture.attempt, jobId },
+      attempt: { ...fixture.attempt, ...run },
       getQueueHandle: () => ({}) as EmbeddedAgentQueueHandle,
     });
 
