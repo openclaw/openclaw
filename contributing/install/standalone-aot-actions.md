@@ -81,5 +81,11 @@ Interrupted measurement receives SIGTERM, records failure evidence, and stops
 its dedicated process group. SIGKILL or loss of the runner cannot preserve a
 final receipt; the Actions run remains the authority for an interrupted job.
 
+The verifier allows 120 seconds each for `--version` and `--help`. When
+repeating the check on a prepared output directory, pass `--timeout-ms` to
+`node scripts/aot-artifact/verify-output.mjs` to change the per-command limit.
+Use a whole number from 1 to 2147483647 milliseconds. A timeout stops the
+command and fails verification before archiving.
+
 The `macos27-only` artifact name is intentional. Version/help smoke on the build
 host does not qualify other macOS versions or every native sidecar operation.

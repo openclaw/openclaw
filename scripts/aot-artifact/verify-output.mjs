@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import { describeStandaloneRuntime, sha256File } from "../lib/bun-standalone-contract.mjs";
+import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const archiveName = "openclaw-aot-js-darwin-arm64-macos27-only";
 
-function smoke(root, binary) {
+function smoke(root, binary, timeout) {
   const home = path.join(root, "smoke-home");
   fs.mkdirSync(home);
   const env = {
@@ -24,7 +26,7 @@ function smoke(root, binary) {
       execFileSync(binary, [option], {
         cwd: home,
         env,
-        timeout: 120_000,
+        timeout,
         killSignal: "SIGKILL",
         stdio: ["ignore", log, log],
       });
@@ -35,7 +37,7 @@ function smoke(root, binary) {
   return options;
 }
 
-async function verify(root) {
+async function verify(root, timeout) {
   assert(root && path.isAbsolute(root), "Set AOT_ROOT to the absolute workflow output directory");
   const read = (name) => JSON.parse(fs.readFileSync(path.join(root, name), "utf8"));
   const write = (name, data) =>
@@ -70,7 +72,7 @@ async function verify(root) {
     profile: "emitted-js-standard",
     signed: false,
     notarized: false,
-    smoke: smoke(root, binary),
+    smoke: smoke(root, binary, timeout),
     qualification: "Experimental. Full runtime and distribution qualification remain separate.",
   };
   write("output/experimental-artifact.json", descriptor);
@@ -99,7 +101,15 @@ async function verify(root) {
 }
 
 try {
-  await verify(process.env.AOT_ROOT);
+  const { values } = parseArgs({ options: { "timeout-ms": { type: "string" } } });
+  const timeout = parseStrictIntegerOption({
+    label: "--timeout-ms",
+    raw: values["timeout-ms"],
+    min: 1,
+    fallback: 120_000,
+  });
+  assert(timeout <= 2_147_483_647, "--timeout-ms must be at most 2147483647");
+  await verify(process.env.AOT_ROOT, timeout);
 } catch (error) {
   console.error(error);
   console.error("[aot-artifact] FAILED (exit 1)");

@@ -15,7 +15,7 @@ const verify = fileURLToPath(
 );
 const stem = "openclaw-aot-js-darwin-arm64-macos27-only";
 
-test(
+await test(
   "AOT output preserves the isolated smoke, executable mode and relative sidecar links",
   { skip: process.platform !== "darwin" },
   async (t) => {
@@ -32,8 +32,8 @@ test(
       OPENCLAW_BUILD_TIMESTAMP: "2026-12-01T00:00:00.000Z",
       OPENCLAW_MACOS_DEPLOYMENT_TARGET: "27.0",
     };
-    const launch = () =>
-      spawnSync(process.execPath, [verify], { env, cwd: root, encoding: "utf8" });
+    const launch = (...args) =>
+      spawnSync(process.execPath, [verify, ...args], { env, cwd: root, encoding: "utf8" });
     const binary = join("output/openclaw");
     fs.writeFileSync(
       binary,
@@ -45,6 +45,7 @@ test(
         'test "$OPENCLAW_NO_RESPAWN" = 1',
         'test "$OPENCLAW_CONFIG_PATH" = "$HOME/config.json"',
         'test "$OPENCLAW_STATE_DIR" = "$HOME/state"',
+        'if [ -f "$HOME/../delay" ]; then exec /bin/sleep 4; fi',
         'echo "$1"',
       ].join("\n") + "\n",
       { mode: 0o755 },
@@ -96,6 +97,23 @@ test(
       assert.equal(fs.existsSync(join("smoke-home")), false);
     }
     save(manifest);
+    for (const invalid of ["0", "1s", "2147483648"]) {
+      const result = launch("--timeout-ms", invalid);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /--timeout-ms/u);
+      assert.equal(fs.existsSync(join("smoke-home")), false);
+    }
+    fs.writeFileSync(join("delay"), "");
+    const slow = launch("--timeout-ms", "80");
+    assert.equal(slow.status, 1);
+    assert.match(slow.stderr, /ETIMEDOUT/u);
+    assert.equal(fs.existsSync(archive), false);
+    fs.unlinkSync(join("delay"));
+    fs.rmdirSync(join("smoke-home"));
+    const longer = launch("--timeout-ms", "150000");
+    assert.equal(longer.status, 0, longer.stderr);
+    fs.rmdirSync(join("smoke-home"));
+    fs.unlinkSync(archive);
     const result = launch();
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fs.readFileSync(join("evidence/smoke.log"), "utf8"), "--version\n--help\n");
