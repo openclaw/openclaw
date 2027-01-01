@@ -145,7 +145,10 @@ it.each([
   ]);
 });
 
-it("invalidates a dispatched DM quote across its LID and phone aliases", async () => {
+it.each([
+  ["555@lid", "999@s.whatsapp.net"],
+  ["999@s.whatsapp.net", "555@lid"],
+])("refreshes dispatched DM quotes across %s and %s", async (original, revision) => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});
   const { listener, sock } = await startInboxMonitor(onMessage, {
     debounceMs: 60_000,
@@ -159,8 +162,8 @@ it("invalidates a dispatched DM quote across its LID and phone aliases", async (
   try {
     sock.ev.emit("messages.upsert", {
       type: "notify",
-      messages: ["withdrawn", "ordinary"].map((id) =>
-        direct("555@lid", id, {
+      messages: ["edited", "withdrawn", "ordinary"].map((id) =>
+        direct(original, id, {
           extendedTextMessage: {
             text: `${id} follow-up`,
             contextInfo: {
@@ -171,11 +174,18 @@ it("invalidates a dispatched DM quote across its LID and phone aliases", async (
         }),
       ),
     });
-    await waitForMessageCalls(onMessage, 2);
+    await waitForMessageCalls(onMessage, 3);
     sock.ev.emit("messages.upsert", {
       type: "notify",
       messages: [
-        direct("999@s.whatsapp.net", "withdraw-event", {
+        direct(revision, "edit-event", {
+          protocolMessage: {
+            type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+            key: { id: "edited" },
+            editedMessage: { conversation: "Delivery Friday" },
+          },
+        }),
+        direct(revision, "withdraw-event", {
           protocolMessage: {
             type: proto.Message.ProtocolMessage.Type.REVOKE,
             key: { id: "withdrawn" },
@@ -184,6 +194,10 @@ it("invalidates a dispatched DM quote across its LID and phone aliases", async (
       ],
     });
     await waitForInboundWorkDrained();
+    expect(onMessage).toHaveBeenCalledTimes(3);
+    expect(
+      lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "edited"),
+    ).toMatchObject({ remoteJid: original, body: "Delivery Friday", fromMe: false });
     expect(
       lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "withdrawn"),
     ).toBeUndefined();
