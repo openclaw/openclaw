@@ -287,6 +287,9 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
               hasObservers: false,
             });
             if (fastPath.resolved) {
+              if (member === leader) {
+                leader.settle = () => ({ entry: fastPath.entry });
+              }
               break;
             }
             const memberSessionIds = [

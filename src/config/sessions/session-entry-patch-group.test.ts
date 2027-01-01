@@ -23,6 +23,7 @@ import {
   loadSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.sqlite-entry.js";
+import { commitSessionEntryPatchInGroup } from "./session-entry-patch-group.js";
 
 const { getSessionEntryPatchDelivery } =
   await import("./session-entry-patch-delivery.test-support.js");
@@ -480,6 +481,54 @@ it("rejects mismatched birthtime or shared-state followers, groups writes after 
       ]);
     } finally {
       noopHold.gate.resolve();
+    }
+
+    delivery.commands = [];
+    const runAlone = vi.fn(async () => ({ entry: null }));
+    const leaderNoopHold = await holdWriter(storePath);
+    try {
+      const leaderNoop = commitSessionEntryPatchInGroup({
+        scope: { agentId: "main", env: state.env, path: storePath },
+        database: { agentId: "main", env: state.env, path: storePath },
+        expectedCreationIdentity: readDatabasePathIdentitySync(storePath),
+        agentId: "main",
+        operationLabel: "session-entry.patch",
+        reentrant: true,
+        reduction: {
+          operation: { kind: "fields", patch: { totalTokens: 710 } },
+          selection: { kind: "entry", sessionKey: keys[5]!, exact: true },
+          sessionKey: keys[5]!,
+          operationLabel: "session-entry.patch",
+          preserveActivity: true,
+        },
+        assertCurrent: () => {},
+        runAlone,
+      });
+      const nextA = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[6]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 731 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      const nextB = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[7]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 741 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      await waitForQueued(3);
+      leaderNoopHold.gate.resolve();
+      await leaderNoopHold.hold;
+      const [leaderNoopOutcome, nextAEntry, nextBEntry] = await Promise.all([
+        leaderNoop,
+        nextA,
+        nextB,
+      ]);
+      expect(leaderNoopOutcome.entry?.totalTokens).toBe(710);
+      expect(nextAEntry?.totalTokens).toBe(731);
+      expect(nextBEntry?.totalTokens).toBe(741);
+      expect(runAlone).not.toHaveBeenCalled();
+      expect(delivery.commands).toEqual(["session.entry.patch.commitGroup"]);
+    } finally {
+      leaderNoopHold.gate.resolve();
     }
 
     enableTurnObjectCensus();
