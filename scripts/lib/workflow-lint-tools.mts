@@ -848,23 +848,30 @@ function sameHookDirectory(saved: unknown, dir: string) {
   );
 }
 
-function protectedGoCommands(dir: string) {
-  const commands = ["actionlint", "shellcheck", "pyflakes"];
-  if (process.platform !== "win32") {
-    return commands.every((name) => protectedCacheEntry(join(dir, name)));
-  }
+export function windowsGoCommandSuffixes(pathExt?: string) {
   const suffixes = new Set(["", ".exe"]);
-  for (const ext of (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";")) {
+  for (const ext of (pathExt || ".com;.exe;.bat;.cmd").toLowerCase().split(";")) {
     if (/[\\/:]/u.test(ext)) {
-      return false;
+      return undefined;
     }
     if (ext) {
       suffixes.add(ext.startsWith(".") ? ext : "." + ext);
     }
   }
+  return suffixes;
+}
+
+function protectedGoCommands(dir: string) {
+  const suffixes =
+    process.platform === "win32" ? windowsGoCommandSuffixes(process.env.PATHEXT) : [""];
+  if (!suffixes) {
+    return false;
+  }
   for (const ext of suffixes) {
-    if (!commands.every((name) => protectedCacheEntry(join(dir, name + ext)))) {
-      return false;
+    for (const name of ["actionlint", "shellcheck", "pyflakes"]) {
+      if (!protectedCacheEntry(join(dir, name + ext))) {
+        return false;
+      }
     }
   }
   return true;

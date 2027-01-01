@@ -28,6 +28,7 @@ import {
   pinnedActionlintBuild,
   stageZizmor,
   workflowCacheAclAllowed,
+  windowsGoCommandSuffixes,
   zizmorWheel,
 } from "../../scripts/lib/workflow-lint-tools.mts";
 import { createGatewayTaskSupervisorProbe } from "../../src/daemon/schtasks.task-supervisor.native-test-support.js";
@@ -821,6 +822,7 @@ describe("check-workflows", () => {
         )!;
         const repos = [
           { ...sibling, hooks: [{ id: other, stages: ["pre-commit"] }] },
+          { ...repo, rev: "manual-revision", hooks: [{ id: tool, stages: ["manual"] }] },
           {
             ...repo,
             hooks: [
@@ -1182,6 +1184,14 @@ describe("check-workflows", () => {
       expect(lint.mock.calls).toEqual([[mode === "protected" ? "second" : "private"]]);
     },
   );
+
+  it("checks the lowercase executable suffixes Go searches on Windows", () => {
+    expect(windowsGoCommandSuffixes()).toEqual(new Set(["", ".exe", ".com", ".bat", ".cmd"]));
+    expect(windowsGoCommandSuffixes("CMD;.EXE;;.Cmd;.ExTra")).toEqual(
+      new Set(["", ".exe", ".cmd", ".extra"]),
+    );
+    expect(windowsGoCommandSuffixes(".cmd;dir\\file")).toBeUndefined();
+  });
 
   it("allows protected Windows tool stores and checks who can replace them", () => {
     const acl = {
