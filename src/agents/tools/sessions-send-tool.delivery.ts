@@ -29,6 +29,7 @@ import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-ru
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createExecRequestOwner, holdExecRequestOwners } from "../../infra/exec-request-context.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
@@ -550,7 +551,10 @@ export async function trySessionsSendActiveRunDelivery(
         : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
       const stored = createDeferredCore<boolean>();
       if (!childReport) {
-        recorder.prepareQueuedMessage = () => stored.promise.then(() => undefined);
+        recorder.prepareQueuedMessage = async (signal) => {
+          await waitForAbortSignal(signal, stored.promise);
+          return undefined;
+        };
       }
       const steerTarget = () =>
         steerSessionControllerOperation({
