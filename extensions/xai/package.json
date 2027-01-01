@@ -5,7 +5,7 @@
   "description": "OpenClaw xAI plugin",
   "type": "module",
   "dependencies": {
-    "typebox": "1.4.5",
+    "typebox": "1.4.12",
     "ws": "8.23.4"
   },
   "devDependencies": {
