@@ -9,7 +9,6 @@ import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -32,9 +31,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -188,16 +191,25 @@ private fun PluginRow(
   val source = pluginSourceLabel(plugin.source)
   val status = if (change?.stage == GatewayPluginChange.Stage.RestartRequired) nativeString("Restart required") else pluginStatusLabel(plugin.status)
   val statusAside = plugin.status == GatewayPluginStatus.Failed && LocalDensity.current.fontScale < 1.6f
-  ClawRow(
+  val detail = if (statusAside) source else nativeString("\$source · \$status", source, status)
+  CatalogRow(
     title = plugin.name,
-    detail = if (statusAside) source else nativeString("\$source · \$status", source, status),
+    detail = if (plugin.status == GatewayPluginStatus.Failed) detail.withColor(status, ClawTheme.colors.danger) else detail,
     icon = pluginIcon(plugin.category),
-    emphasized = true,
-    detailSpacing = 2.dp,
     trailing = if (statusAside) ({ PluginIssue(status) }) else null,
     onClick = onClick,
   )
 }
+
+private fun String.withColor(
+  part: String,
+  color: Color,
+): AnnotatedString =
+  buildAnnotatedString {
+    append(this@withColor)
+    val start = lastIndexOf(part)
+    if (start >= 0) addStyle(SpanStyle(color = color), start, start + part.length)
+  }
 
 @Composable
 private fun PluginIssue(text: String) {
