@@ -599,6 +599,9 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
       ) {
         return unknown(`incomplete-required-status:${requirement.context}`);
       }
+      if (time(status.created_at) < baseChangedAt) {
+        return unknown(`stale-required-status:${requirement.context}`);
+      }
       if (status.state !== "success") {
         return pending(`required-status-not-passing:${requirement.context}`);
       }

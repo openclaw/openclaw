@@ -9,6 +9,7 @@ import {
   snapshotOf,
   time,
   trustedBarnacle,
+  trustedClawSweeper,
 } from "./barnacle-state.mjs";
 import { addLabelsWithinCap } from "./labeler-labels.mjs";
 import { quotaCiRun, quotaIneligibility, quotaReadiness } from "./maintainer-handoff.mjs";
@@ -517,7 +518,7 @@ async function currentBaseIncluded(io, checksGithub, pr) {
   return ["ahead", "identical"].includes(data.status);
 }
 
-async function lastCommentDeletion(io, number, admissionOnly = false) {
+async function lastCommentDeletion(io, number, protectionOnly = false) {
   const cursors = new Set();
   const seen = new Set();
   let after = null;
@@ -542,10 +543,11 @@ async function lastCommentDeletion(io, number, admissionOnly = false) {
       seen.add(event.id);
       const authorId = event.deletedCommentAuthor?.databaseId;
       if (
-        !admissionOnly ||
+        !protectionOnly ||
         !Number.isSafeInteger(authorId) ||
         authorId <= 0 ||
-        BARNACLE.has(authorId)
+        BARNACLE.has(authorId) ||
+        authorId === CLAWSWEEPER
       ) {
         latest = Math.max(latest, time(event.createdAt));
       }
@@ -829,7 +831,7 @@ export async function readContributorCapacity({
           (deletedAt && Math.floor(deletedAt / 1000) >= openingSecond) ||
           current.comments.some(
             (comment) =>
-              trustedBarnacle(comment) &&
+              (trustedBarnacle(comment) || trustedClawSweeper(comment)) &&
               (!time(comment.created_at) ||
                 Math.floor(time(comment.created_at) / 1000) >= openingSecond) &&
               (comment.created_at !== comment.updated_at ||
@@ -840,7 +842,7 @@ export async function readContributorCapacity({
             ...decision,
             status: "reconcile",
             reason:
-              "An admission receipt for this opening may have been removed or edited; the PR stays open and counted for reconciliation.",
+              "An admission receipt or security hold for this opening may have been removed or edited; the PR stays open and counted for reconciliation.",
           };
         }
       }

@@ -1442,9 +1442,47 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [21]);
     });
   }
+  for (const mutation of ["deleted", "edited"]) {
+    it(`reconciles ${mutation} authenticated security protection without a label`, async () => {
+      const h = harness(inventory(21));
+      const target = h.state.get(21);
+      target.comments.push({
+        id: 901,
+        node_id: "security-hold",
+        user: sweeper,
+        performed_via_github_app: { id: 3306130 },
+        created_at: at(30),
+        updated_at: at(30),
+        body: `<!-- clawsweeper-security:security-sensitive item=21 sha=${target.pr.head.sha} -->`,
+      });
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      const writes = h.writes.length;
+      if (mutation === "deleted") {
+        target.comments = [];
+        target.deletedComments.push({
+          id: "removed-security-hold",
+          createdAt: at(31),
+          deletedCommentAuthor: { databaseId: sweeper.id },
+        });
+      } else {
+        target.comments[0].body = "Security hold withdrawn.";
+        target.comments[0].updated_at = at(31);
+      }
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(h.writes.length, writes);
+      target.pr.updated_at = at(40);
+      target.timeline.push({ id: 902, event: "reopened", created_at: at(40), actor: author });
+      h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+    });
+  }
   for (const [name, identity, blocks] of [
     ["contributor", author.id, false],
-    ["other-bot", sweeper.id, false],
+    ["other-bot", 789, false],
+    ["ClawSweeper", sweeper.id, true],
     ["Barnacle", barnacle.id, true],
     ["other-Barnacle", 264559031, true],
     ["unknown", null, true],
@@ -2489,6 +2527,35 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "admit");
   });
 
+  it("requires retarget freshness for additional merge status-only requirements", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.issueEvents.push({ id: 900, event: "base_ref_changed", created_at: "2026-12-19T00:00:00Z" });
+    s.mergeResults.runs.push(workflowCheck(s, { name: "openclaw/ci-gate", merge: true }));
+    const request = h.github.request;
+    h.github.request = async (route, params) => {
+      const result = await request(route, params);
+      result.data[0].parameters.required_status_checks.push({
+        context: "extra",
+        integration_id: null,
+      });
+      return result;
+    };
+    const status = {
+      ...s.statuses[0],
+      id: 902,
+      context: "extra",
+      created_at: "2026-12-18T00:00:00Z",
+    };
+    s.mergeResults.statuses.push(status);
+    assert.equal((await h.read()).status, "reconcile");
+    status.created_at = "2026-12-20T00:00:00Z";
+    assert.equal((await h.read()).status, "admit");
+    status.state = "pending";
+    assert.equal((await h.read()).protected, 0);
+    status.state = "success";
+    assert.equal((await h.read()).status, "admit");
+  });
   it("reads required merge checks beyond the first page", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);
