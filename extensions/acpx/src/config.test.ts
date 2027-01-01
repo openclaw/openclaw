@@ -38,6 +38,16 @@ it("resolves state independently of the session working directory", () => {
   expect(resolve({}, { stateDir: workspaceDir }).stateDir).toBe(path.join(workspaceDir, "acpx"));
 });
 
+it("offers the permission defaults first in configure", () => {
+  const { properties } = JSON.parse(
+    fs.readFileSync(new URL("../openclaw.plugin.json", import.meta.url), "utf8"),
+  ).configSchema;
+  expect(resolve()).toMatchObject({
+    permissionMode: properties.permissionMode.enum[0],
+    nonInteractivePermissions: properties.nonInteractivePermissions.enum[0],
+  });
+});
+
 it.each([
   ["win32", String.raw`node "say \"hello\""`, ["node", 'say "hello"']],
   ["linux", String.raw`node ./some\ file.js ""`, ["node", "./some file.js", ""]],

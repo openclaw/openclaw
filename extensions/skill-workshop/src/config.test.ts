@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { resolveSkillWorkshopConfig } from "./config.js";
@@ -12,6 +13,15 @@ describe("resolveSkillWorkshopConfig", () => {
       mode: "auto",
       channelNotices: false,
     });
+  });
+
+  it("offers the default autonomous mode first in configure", () => {
+    const { properties } = JSON.parse(
+      fs.readFileSync(new URL("../openclaw.plugin.json", import.meta.url), "utf8"),
+    ).configSchema;
+    expect(resolveSkillWorkshopConfig().autonomous.mode).toBe(
+      properties.autonomous.properties.mode.enum[0],
+    );
   });
 
   it.each([false, true])("reads channel notices %s", (channelNotices) => {
