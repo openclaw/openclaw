@@ -363,29 +363,45 @@ export function resolveDiscordChannelConfigWithFallback(params: {
   if (!hasConfiguredDiscordChannels(channels)) {
     return null;
   }
-  const nameKeys = scope === "thread" ? [] : listDiscordAccessNameKeys(channelName || channelSlug);
-  const parentNameKeys = listDiscordAccessNameKeys(parentName || parentSlug);
-  const match = resolveChannelEntryMatchWithFallback({
-    entries: channels,
-    keys: buildChannelKeyCandidates(channelId, ...nameKeys),
-    parentKeys: buildChannelKeyCandidates(parentId, ...parentNameKeys),
-    wildcardKey: "*",
-  });
-  const config = resolveChannelMatchConfig(match, resolveDiscordChannelConfigEntry);
+  const name = channelName || channelSlug;
+  const parent = parentName || parentSlug;
+  const nameKeys = scope === "thread" ? [] : listDiscordAccessNameKeys(name);
+  const parentNameKeys = listDiscordAccessNameKeys(parent);
+  const resolveConfig = (keys: string[], parentKeys: string[] = []) =>
+    resolveChannelMatchConfig(
+      resolveChannelEntryMatchWithFallback({
+        entries: channels,
+        keys,
+        parentKeys,
+        wildcardKey: "*",
+      }),
+      resolveDiscordChannelConfigEntry,
+    );
+  const found = resolveConfig(
+    buildChannelKeyCandidates(channelId, ...nameKeys),
+    buildChannelKeyCandidates(parentId, ...parentNameKeys),
+  );
+  const [matchedName, matchedKeys] =
+    found?.matchSource === "parent" ? [parent, parentNameKeys] : [name, nameKeys];
+  const matchKey = found?.matchKey;
+  if (!matchKey || !matchedName || !matchedKeys.includes(matchKey)) {
+    return found ?? { allowed: false };
+  }
+  const usesOwnName = [matchedName, normalizeDiscordSlug(matchedName)].includes(
+    matchKey.replace(/^#/, ""),
+  );
+  const config = usesOwnName ? found : resolveConfig([]);
   if (!config) {
     return { allowed: false };
   }
-  const matchedKeys = match.matchSource === "parent" ? parentNameKeys : nameKeys;
-  if (!config.matchKey || !matchedKeys.includes(config.matchKey)) {
-    return config;
-  }
-  const nameRules = [...new Set(matchedKeys)].flatMap((key) => {
-    const entry = Object.hasOwn(channels, key) ? channels[key] : undefined;
+  const otherRules = [...new Set(matchedKeys)].flatMap((key) => {
+    const entry = key !== config.matchKey && Object.hasOwn(channels, key) && channels[key];
     return entry ? [resolveDiscordChannelConfigEntry(entry)] : [];
   });
-  if (nameRules.length < 2) {
+  if (otherRules.length === 0) {
     return config;
   }
+  const nameRules = [config, ...otherRules];
   return nameRules.every((rule) => rule.allowed)
     ? { ...config, nameRules }
     : { ...config, allowed: false, enabled: false, nameRules };

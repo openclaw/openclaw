@@ -267,6 +267,9 @@ it.each<{
   { name: "café", channels: { caf: alice, "*": {} }, unlinked: ["alice"], linked: ["alice"] },
   { name: "café", channels: { "#caf": {}, "*": alice }, unlinked: ["alice"], linked: everyone },
   { name: "café", channels: { caf: {}, "*": alice }, unlinked: everyone, linked: everyone },
+  { name: "🔥-café", channels: { café: {}, "*": alice }, unlinked: ["alice"], linked: everyone },
+  { name: "🔥-café", channels: { café: alice, "*": {} }, unlinked: ["alice"], linked: ["alice"] },
+  { name: "🔥-café", channels: { café: alice, "*": bob }, unlinked: [], linked: ["alice"] },
   { name: "lobby", channels: { "#lobby": alice, "*": {} }, unlinked: ["alice"], linked: ["alice"] },
   { name: "lobby", channels: { "#lobby": {}, "*": alice }, unlinked: everyone, linked: everyone },
   {

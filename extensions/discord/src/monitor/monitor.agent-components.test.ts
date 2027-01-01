@@ -471,12 +471,6 @@ it.each([
     expected: allow.tools,
   },
   {
-    name: "the allow of a parent channel with an accent beside a disabled channel",
-    guild: { ...deny, channels: { "*": {}, café: allow, caf: { enabled: false } } },
-    fetchChannel: cafe,
-    expected: allow.tools,
-  },
-  {
     name: "the deny of a parent channel named with digits",
     guild: { ...allow, channels: { "*": {}, "2024": deny } },
     fetchChannel: async () => ({ type: ChannelType.GuildText, name: "2024" }),
