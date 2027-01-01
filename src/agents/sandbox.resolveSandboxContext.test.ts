@@ -179,10 +179,14 @@ describe("resolveSandboxContext", () => {
   it.each([
     ["docker", undefined, undefined, true],
     ["docker", "openclaw-sandbox:trixie-slim", undefined, true],
+    ["docker", "openclaw-sandbox-common:trixie-slim", undefined, true],
+    ["docker", "openclaw-sandbox-common:trixie-slim", "custom-sandbox:task", false],
     ["docker", "custom-sandbox:task", "openclaw-sandbox:trixie-slim", true],
     ["docker", "openclaw-sandbox:trixie-slim", "custom-sandbox:task", false],
     ["podman", "openclaw-sandbox:trixie-slim", undefined, true],
     ["podman", undefined, "openclaw-sandbox:trixie-slim", true],
+    ["podman", "custom-sandbox:task", "openclaw-sandbox-common:trixie-slim", true],
+    ["podman", "openclaw-sandbox-common:custom", undefined, false],
     ["podman", "custom-sandbox:task", undefined, false],
   ] as const)(
     "uses the effective %s image for helper policy (global=%s, agent=%s)",

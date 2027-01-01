@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import {
@@ -66,6 +67,8 @@ const RUNTIME_PENDING =
   "Bundled skill runtime is pending sandbox admission. Resume a sandboxed turn to qualify it. " +
   `For a custom image, provide ${INSTALLED_RUNTIME}; preserve needed data before using openclaw sandbox recreate.`;
 
+export type SkillRuntimeBudget = { signal: AbortSignal; timeoutMs: number };
+
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
@@ -73,9 +76,10 @@ export async function admitSandboxSkillRuntime(params: {
   rootIdentity: string;
   signal?: AbortSignal;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
-  stage?: (arch: LinuxNodeRuntimeArch) => Promise<VerifiedSandboxNode>;
+  stage?: (arch: LinuxNodeRuntimeArch, budget: SkillRuntimeBudget) => Promise<VerifiedSandboxNode>;
   verifyExisting?: (
     arch: LinuxNodeRuntimeArch,
+    budget: SkillRuntimeBudget,
     cachedStamp?: string,
   ) => Promise<VerifiedSandboxNode>;
 }): Promise<SandboxSkillRuntimeAdmission> {
@@ -86,8 +90,10 @@ export async function admitSandboxSkillRuntime(params: {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
   owner.assertCurrent();
-  const deadline = AbortSignal.timeout(30_000);
+  const timeoutMs = resolveTimeoutMs("sandbox.skill-runtime-admission", 30_000);
+  const deadline = AbortSignal.timeout(timeoutMs);
   const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+  const budget = { signal, timeoutMs };
   const admissionKey = JSON.stringify([
     owner.targetKey,
     owner.containerId,
@@ -106,7 +112,7 @@ export async function admitSandboxSkillRuntime(params: {
         params.requiredRuntime.executable === cached.runtime.executable))
   ) {
     const verified = await params
-      .verifyExisting(cached.runtime.arch, cached.stamp)
+      .verifyExisting(cached.runtime.arch, budget, cached.stamp)
       .catch((error: unknown) => {
         if (isMissingPathError(error)) {
           return undefined;
@@ -272,7 +278,8 @@ exit 3`
   if (!prepare) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
-  const verified = await prepare(arch);
+  signal.throwIfAborted();
+  const verified = await prepare(arch, budget);
   owner.assertCurrent();
   signal.throwIfAborted();
   const executable = path.posix.join(params.guestSkillsDir, verified.executable);

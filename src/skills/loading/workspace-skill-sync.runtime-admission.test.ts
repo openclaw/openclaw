@@ -1697,7 +1697,7 @@ it.each(["bin/node", "LICENSE"])(
       if (!stage) {
         throw new Error("Expected a runtime staging request");
       }
-      await stage("x64");
+      await stage("x64", { signal: new AbortController().signal, timeoutMs: 30_000 });
       throw new Error("Unexpected replacement of the retained runtime");
     });
     expect(await f.sync()).toEqual([]);

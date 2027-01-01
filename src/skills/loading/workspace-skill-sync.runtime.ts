@@ -4,7 +4,10 @@ import path from "node:path";
 import type { DirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSandboxPath } from "../../agents/sandbox-paths.js";
-import { admitSandboxSkillRuntime } from "../../agents/sandbox/skill-runtime.js";
+import {
+  admitSandboxSkillRuntime,
+  type SkillRuntimeBudget,
+} from "../../agents/sandbox/skill-runtime.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -344,12 +347,16 @@ export async function syncWorkspaceSkills(params: {
       ]),
     );
     phases.mark("attempt.setup.sandbox.layout.skills_sync.directory");
-    const filesystem = (operation: Parameters<typeof syncSkillsFilesystem>[0]) =>
+    const filesystem = (
+      operation: Parameters<typeof syncSkillsFilesystem>[0],
+      budget?: SkillRuntimeBudget,
+    ) =>
       syncSkillsFilesystem(
         operation,
         assertCurrent,
         (phase) => phases.mark(`attempt.setup.sandbox.layout.skills_sync.${phase}`),
         params.stateOwnerPath,
+        budget,
       );
     const prepared = await filesystem({ operation: "prepare", directory: targetSkillsDir });
     if (!prepared || !("target" in prepared)) {
@@ -629,8 +636,15 @@ export async function syncWorkspaceSkills(params: {
     }
     const sandboxRuntime = params.sandboxRuntime;
     const packagedSource = [...runtimeSources.values()].find((source) => source.kind === "ready");
-    const verifyExisting = async (arch: LinuxNodeRuntimeArch, cachedStamp?: string) => {
-      const verified = await filesystem({ operation: "verify-node", target, arch, cachedStamp });
+    const verifyExisting = async (
+      arch: LinuxNodeRuntimeArch,
+      budget?: SkillRuntimeBudget,
+      cachedStamp?: string,
+    ) => {
+      const verified = await filesystem(
+        { operation: "verify-node", target, arch, cachedStamp },
+        budget,
+      );
       if (!verified || !("executable" in verified)) {
         throw new Error("Sandbox runtime verification returned no executable.");
       }
@@ -667,13 +681,16 @@ export async function syncWorkspaceSkills(params: {
         verifyExisting,
         stage:
           packagedSource && !requiredRuntime
-            ? async (arch) => {
-                const staged = await filesystem({
-                  operation: "stage-node",
-                  target,
-                  packageRoot: packagedSource.packageRoot,
-                  arch,
-                });
+            ? async (arch, budget) => {
+                const staged = await filesystem(
+                  {
+                    operation: "stage-node",
+                    target,
+                    packageRoot: packagedSource.packageRoot,
+                    arch,
+                  },
+                  budget,
+                );
                 if (!staged || !("executable" in staged)) {
                   throw new Error("Sandbox runtime staging returned no executable.");
                 }

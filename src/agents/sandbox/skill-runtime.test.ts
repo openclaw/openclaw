@@ -16,6 +16,7 @@ import * as mounts from "./mount-plan.js";
 import { admitSandboxSkillRuntime, bindContainerSkillRuntimeOwner } from "./skill-runtime.js";
 
 afterEach(() => vi.restoreAllMocks());
+afterEach(() => vi.unstubAllEnvs());
 const temps = useAutoCleanupTempDirTracker(afterEach);
 
 function setup() {
@@ -80,17 +81,37 @@ function setup() {
   return { input, owner, run, exec, compare, stage };
 }
 
-it("qualifies the actual guest architecture once per protected container and root identity", async () => {
-  const f = setup();
-  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
-  expect(f.stage).toHaveBeenCalledExactlyOnceWith("x64");
-  const nativeCalls = f.exec.mock.calls.length;
-  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
-  expect(f.run).toHaveBeenCalledTimes(2);
-  expect(f.exec).toHaveBeenCalledTimes(nativeCalls);
-  expect(f.stage).toHaveBeenCalledTimes(1);
-  expect(f.input.verifyExisting).toHaveBeenCalledExactlyOnceWith("x64", "original");
-});
+it.each([
+  [undefined, 30_000],
+  [0, 30_000],
+  [3_000, 3_000],
+  [240_000, 240_000],
+] as const)(
+  "qualifies the guest once and shares the admission budget of %s ms with staging and reuse",
+  async (configured, timeoutMs) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "sandbox.skill-runtime-admission": configured }),
+    );
+    using timer = vi.spyOn(AbortSignal, "timeout");
+    const f = setup();
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
+    expect(timer).toHaveBeenCalledWith(timeoutMs);
+    const signal = f.run.mock.calls[0]![0].signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(f.stage).toHaveBeenCalledExactlyOnceWith("x64", { signal, timeoutMs });
+    const nativeCalls = f.exec.mock.calls.length;
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
+    expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.exec).toHaveBeenCalledTimes(nativeCalls);
+    expect(f.stage).toHaveBeenCalledTimes(1);
+    expect(f.input.verifyExisting).toHaveBeenCalledExactlyOnceWith(
+      "x64",
+      { signal: expect.any(AbortSignal), timeoutMs },
+      "original",
+    );
+  },
+);
 
 it.each(["missing", "replaced", "retained", "refused"])(
   "rechecks a cached sandbox runtime when its files are %s",
@@ -331,7 +352,10 @@ it.each([
   if (mode === "valid") {
     expect(result).toMatchObject({ kind: "bundled", executable: requiredRuntime.executable });
     expect(f.compare).toHaveBeenCalledTimes(2);
-    expect(verifyExisting).toHaveBeenCalledExactlyOnceWith("x64");
+    expect(verifyExisting).toHaveBeenCalledExactlyOnceWith("x64", {
+      signal: f.run.mock.calls[0]![0].signal,
+      timeoutMs: 30_000,
+    });
   } else if (mode === "path" || mode === "missing") {
     expect(result).toMatchObject({ kind: "pending" });
   } else {

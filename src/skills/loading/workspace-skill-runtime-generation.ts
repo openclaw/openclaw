@@ -114,9 +114,9 @@ export async function planSkillRetirement(directory: string, runtime: SyncedSkil
   if (!verified.size) {
     return undefined;
   }
-  const generations = runtime.generations.filter((generation) => {
-    const replacement = verified.get(generationSlot(generation));
-    return !replacement || generation === replacement;
+  const generations = runtime.generations.filter((row) => {
+    const replacement = verified.get(generationSlot(row));
+    return !replacement || row === replacement;
   });
   const replacedLegacy = new Set(
     (runtime.legacyRetirements ?? [])

@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
 import { constants, createZstdCompress, gunzipSync } from "node:zlib";
 import { create as createTar, Parser } from "tar/raw";
+import { resolveTimeoutMs } from "../src/config/timeout-defaults.js";
 import { syncDirectoryIfSupported } from "../src/infra/directory-durability.js";
 import { hasErrnoCode } from "../src/infra/errno.js";
 import { settleWithCleanup } from "../src/infra/error-graph-internal.js";
@@ -87,7 +88,7 @@ async function downloadNodeArchive(
   signal?: AbortSignal,
 ): Promise<void> {
   const name = `node-v${NODE_RUNTIME_VERSION}-linux-${arch}.tar.gz`;
-  const timeout = AbortSignal.timeout(120_000);
+  const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.skill-runtime-download", 120_000));
   const downloadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const response = await fetch(`https://nodejs.org/dist/v${NODE_RUNTIME_VERSION}/${name}`, {
     redirect: "error",

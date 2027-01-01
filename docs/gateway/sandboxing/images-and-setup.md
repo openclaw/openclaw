@@ -81,10 +81,17 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
 When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
 sandboxes first use their existing Node or Bun (1.3.3 or later). Bun runs helpers with
 `--no-env-file --no-install` so they use the caller's environment. When the effective image is
-`openclaw-sandbox:trixie-slim`, including an explicitly saved global or agent setting, OpenClaw
+`openclaw-sandbox:trixie-slim` or `openclaw-sandbox-common:trixie-slim`, OpenClaw
 can also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
 The selected skill instructions show that executable's path. This does not change the
 container's PATH, install packages, enable network access, or restart an active session.
+
+For slower hosts, use [operation timeouts](/gateway/configuration-reference#operation-timeouts).
+`sandbox.skill-runtime-admission` allows 30,000 ms for qualification, including staging.
+`sandbox.mount-inspect` allows 5,000 ms for each mount check. An earlier caller deadline
+still applies. When building from source, `sandbox.skill-runtime-download` allows 120,000 ms
+to fetch each required Node archive, including its body. Set it in `OPENCLAW_TIMEOUTS`
+in the build environment.
 
 A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
 sandboxed turn can qualify an update. Reading a prompt alone never starts the container.

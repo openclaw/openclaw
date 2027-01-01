@@ -60,16 +60,20 @@ export function createSkillsFilesystemOperations(
     assertCurrent?: () => void,
     stateOwnerPath?: SandboxStateOwnerPath,
     onPhase?: (phase: string) => void,
+    budget?: { signal: AbortSignal; timeoutMs: number },
   ) {
     const nativeMode = getFsSafeNativeConfig().mode;
     const worker = await getWorker();
-    const authority = assertCurrent ? createWorkerMutationAuthority(assertCurrent) : undefined;
+    const assertMutation = assertCurrent ?? (budget && (() => budget.signal.throwIfAborted()));
+    const authority = assertMutation
+      ? createWorkerMutationAuthority(assertMutation, budget?.signal)
+      : undefined;
     let result: SkillsDiscoveryOutput;
     try {
       result = await worker.run(
         { ...request, nativeMode, stateOwnerPath, authority: authority?.buffer },
         {
-          timeoutMs: 120_000,
+          timeoutMs: Math.max(120_000, budget?.timeoutMs ?? 0),
           onNotification: (notification) => {
             if (notification === "authority") {
               authority?.onNotification();
@@ -153,12 +157,14 @@ export function createSkillsFilesystemOperations(
     assertCurrent: (() => void) | undefined,
     onPhase: (phase: string) => void,
     stateOwnerPath?: SandboxStateOwnerPath,
+    budget?: { signal: AbortSignal; timeoutMs: number },
   ) {
     const result = await runFilesystemMutation(
       { kind: "sync-filesystem", operation },
       assertCurrent,
       stateOwnerPath,
       onPhase,
+      budget,
     );
     if (result.kind !== "sync-filesystem") {
       throw new Error("Unexpected Skills filesystem response");

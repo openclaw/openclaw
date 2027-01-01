@@ -15,7 +15,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
-import { DEFAULT_SANDBOX_IMAGE } from "./constants.js";
+import { DEFAULT_SANDBOX_COMMON_IMAGE, DEFAULT_SANDBOX_IMAGE } from "./constants.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
@@ -103,7 +103,8 @@ export async function ensureSandboxWorkspaceLayout(
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
   const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
-  const usesDefaultImage = cfg.docker.image === DEFAULT_SANDBOX_IMAGE;
+  const usesDefaultImage =
+    cfg.docker.image === DEFAULT_SANDBOX_IMAGE || cfg.docker.image === DEFAULT_SANDBOX_COMMON_IMAGE;
   const contextKey = sha256Hex(
     JSON.stringify([scopeKey, cfg.backend, cfg.workspaceAccess, cfg.docker]),
   );
