@@ -1884,7 +1884,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       threadNumber,
       lookupFailure,
       profileRecovery?: "recover" | "stall" | "no-token",
-      replyDeleted: boolean = false,
+      replyDeleted?: boolean,
     ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
