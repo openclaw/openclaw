@@ -83,9 +83,15 @@ Keep the existing volume, mount paths, and service configuration. Stop the old
 Gateway before starting its replacement; do not run two Gateways on the same
 state volume. After deployment, run `openclaw --version` in the service shell
 and check Gateway health. If you roll back, stop the Gateway and restore the
-matching pre-update volume backups and any external data before starting the
-previous image; newer versions can migrate state. Railway stages restored volumes
-for review before redeployment. Keep the replaced volumes until recovery is verified.
+matching pre-update volume backups and any external data; newer versions can
+migrate state. Railway stages restored volumes for review before redeployment.
+Also stage the previous image or source and build settings, including the
+compatible Dockerfile and build ref. In **Details**, verify that the restored
+volumes and previous release are in the same staged deployment before clicking
+**Deploy**. Applying a restore redeploys the service: do not let the upgraded
+Gateway start on the restored data. If you cannot stage the matching release
+and volumes together, keep the Gateway stopped and resolve that before deploying.
+Keep the replaced volumes until recovery is verified.
 
 ## Next steps
 
