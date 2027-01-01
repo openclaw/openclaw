@@ -22,8 +22,8 @@ function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
 it.each([
   ["command", { kind: "command", argv: ["true"] }, true],
   ["plugin command", { kind: "agentTurn", message: PLUGIN_COMMAND_SCHEDULE_MESSAGE }, false],
-  ["reminder", { kind: "systemEvent", text: "Stretch" }, false],
-] as const)("keeps the sender only where a saved command starts: %s", (_name, payload, kept) => {
+  ["reminder", { kind: "systemEvent", text: "Stretch" }, true],
+] as const)("saves the sender unless the tool policy already does: %s", (_name, payload, kept) => {
   const job = { ...toolJob(undefined), payload: structuredClone(payload) } as CronStoredJob;
   const channelRequester = {
     version: 1,

@@ -190,6 +190,7 @@ export async function prepareCliSessionHistoryInput(
   params: CliForkImageInput & {
     messages: CliSessionReseedMessage[];
     forkRequesterImageUrls?: string[];
+    preferRecentImageTurns?: boolean;
     prompt: string;
     maxHistoryChars?: number;
     escapeFileReferences?: boolean;
@@ -198,7 +199,7 @@ export async function prepareCliSessionHistoryInput(
 ) {
   const images: { kind: "image"; url: string; start: number }[] = [];
   const requesterImageIndexes: number[] = [];
-  const historyImageIndexes: number[] = [];
+  const historyImageIndexes: number[][] = [];
   const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
   const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
   if (historyBudget <= 0) {
@@ -225,14 +226,16 @@ export async function prepareCliSessionHistoryInput(
         noticeSpans.push([tailRaw.length, tailRaw.length + line.length]);
       }
       tailRaw += line;
+      const turnImageIndexes: number[] = [];
       for (const { url } of media ?? []) {
         (params.forkRequesterImageUrls?.includes(url)
           ? requesterImageIndexes
-          : historyImageIndexes
+          : turnImageIndexes
         ).push(images.length);
         images.push({ kind: "image", url, start: tailRaw.length + 1 });
         tailRaw += `\n[Screenshot ${images.length}]`;
       }
+      historyImageIndexes.push(turnImageIndexes);
     }
   }
   let kept = tailRaw;
@@ -306,14 +309,13 @@ export async function prepareCliSessionHistoryInput(
   }));
   const historyImages = media.some((image) => !image.hydrationSuppressed)
     ? (
-        await loadCliForkImages(
-          params,
-          media,
-          params.abortSignal,
-          params.forkRequesterImageUrls?.length
-            ? [...requesterImageIndexes, ...historyImageIndexes]
-            : undefined,
-        )
+        await loadCliForkImages(params, media, params.abortSignal, [
+          ...requesterImageIndexes,
+          ...(params.preferRecentImageTurns
+            ? historyImageIndexes.toReversed()
+            : historyImageIndexes
+          ).flat(),
+        ])
       ).images
     : undefined;
   return { openClawHistoryPrompt: prompt, historyImages };
