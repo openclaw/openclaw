@@ -131,6 +131,26 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("holds a requester dial after losing the carrier response", async () => {
+  const { ctx, place, initiateProviderCall } = dial({ maxConcurrentCalls: 1 });
+  initiateProviderCall.mockRejectedValueOnce(new Error("connection reset"));
+  const result = await place({
+    requesterConsult: {
+      sessionId: "original",
+      sessionKey: "agent:main:project",
+      lifecycleRevision: null,
+      bindCall: vi.fn(),
+      run: vi.fn(),
+    },
+  });
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("Do not redial");
+  expect(ctx.activeCalls.size).toBe(0);
+  expect(ctx.pendingCallAdmissions.get(result.callId)?.state).toBe("initiated");
+  expect((await place()).success).toBe(false);
+  expect(initiateProviderCall).toHaveBeenCalledOnce();
+});
+
 it("binds requester access to one active call in a running manager", async () => {
   const { ctx, place } = dial({});
   const bindCall = vi.fn<(check: () => boolean) => void>();

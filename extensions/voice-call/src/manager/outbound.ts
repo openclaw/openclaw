@@ -12,6 +12,7 @@ import {
   resolveVoiceCallSessionKey,
   type CallMode,
 } from "../config.js";
+import { isRejectedCarrierRequest } from "../providers/shared/guarded-json-api.js";
 import { resolvePreferredTtsVoice } from "../tts-provider-voice.js";
 import {
   type EndReason,
@@ -22,7 +23,7 @@ import {
 } from "../types.js";
 import { mapVoiceToPolly } from "../voice-mapping.js";
 import type { CallEndResult, CallManagerContext } from "./context.js";
-import { finalizeCall } from "./lifecycle.js";
+import { detachCall, finalizeCall } from "./lifecycle.js";
 import { getCallByProviderCallId } from "./lookup.js";
 import { updateCall } from "./mutations.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
@@ -204,6 +205,7 @@ export async function initiateCall(
     ctx.pendingCallAdmissions.delete(callId);
   }
 
+  let submitted = false;
   try {
     if (ctx.isStopping()) {
       throw new Error("Voice Call manager is stopping");
@@ -234,6 +236,7 @@ export async function initiateCall(
           })
         : undefined;
 
+    submitted = true;
     const result = await ctx.provider.initiateCall({
       callId,
       from,
@@ -263,14 +266,33 @@ export async function initiateCall(
 
     return { callId, success: true };
   } catch (err) {
-    await ctx.mutationQueue.enqueue("state", () =>
-      finalizeCall({
-        ctx,
-        call: callRecord,
-        endReason: "failed",
-      }),
-    );
-
+    const held = await ctx.mutationQueue.enqueue("state", async () => {
+      if (!isCurrentCall(ctx, callRecord)) {
+        return false;
+      }
+      if (
+        opts.requesterConsult &&
+        submitted &&
+        (callRecord.providerCallId || !isRejectedCarrierRequest(err))
+      ) {
+        detachCall(ctx, callRecord, "Carrier submission uncertain");
+        ctx.pendingCallAdmissions.set(callId, callRecord);
+        if (callRecord.providerCallId) {
+          ctx.reconcileInterrupted?.(callRecord);
+        }
+        return true;
+      }
+      await finalizeCall({ ctx, call: callRecord, endReason: "failed" });
+      return false;
+    });
+    if (held) {
+      return {
+        callId,
+        success: false,
+        error:
+          "Carrier acceptance is unknown. Do not redial. Check voicecall.status and verify the call with the carrier.",
+      };
+    }
     return {
       callId,
       success: false,

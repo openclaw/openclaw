@@ -510,6 +510,27 @@ it.each([
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
 });
 
+it.each(["busy", "no-answer", "failed"])(
+  "publishes %s when the carrier confirms a different outcome after hangup",
+  async (status) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "leg", { metadata: { requesterConsult: true } });
+    const updates = vi.fn();
+    store.manager.onCallUpdated = updates;
+    vi.spyOn(store.provider, "getCallStatus")
+      .mockResolvedValueOnce({ status: "ringing", isTerminal: false })
+      .mockResolvedValue({ status, isTerminal: true });
+    await store.initialize();
+    await vi.waitFor(() =>
+      expect(updates).toHaveBeenCalledWith(
+        expect.objectContaining({ callId: "held", endReason: status }),
+      ),
+    );
+    expect((await store.read("held"))?.endReason).toBe(status);
+    expect(store.manager.getPendingRecoveries()).toEqual([]);
+  },
+);
+
 it("reconciles a transient status failure on the next dial", async () => {
   const store = await createDelayedStore({ initialize: false });
   await store.persist("stale-leg", "provider-stale", { metadata: { requesterConsult: true } });

@@ -364,15 +364,16 @@ export class CallManager {
         return status;
       };
       const status = await readStatus();
+      let reason = mapProviderStatusToEndReason(status.status) ?? "completed";
       if (!status.isTerminal) {
         await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
-        if (!(await readStatus()).isTerminal) {
+        const confirmed = await readStatus();
+        if (!confirmed.isTerminal) {
           throw new Error("Carrier has not confirmed termination");
         }
+        const finalReason = mapProviderStatusToEndReason(confirmed.status);
+        reason = finalReason && finalReason !== "completed" ? finalReason : "hangup-bot";
       }
-      const reason = status.isTerminal
-        ? (mapProviderStatusToEndReason(status.status) ?? "completed")
-        : "hangup-bot";
       await this.finishInterrupted(callId, providerCallId, reason);
     } catch {
       if (this.pendingCallAdmissions.has(callId)) {

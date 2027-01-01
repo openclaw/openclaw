@@ -8,6 +8,12 @@ const VOICE_CALL_PROVIDER_API_TIMEOUT_MS = 30_000;
 const PROVIDER_JSON_RESPONSE_MAX_BYTES = 1 * 1024 * 1024;
 const PROVIDER_ERROR_RESPONSE_MAX_BYTES = 8 * 1024;
 
+const rejectedRequests = new WeakSet<Error>();
+
+export function isRejectedCarrierRequest(error: unknown): boolean {
+  return error instanceof Error && rejectedRequests.has(error);
+}
+
 export async function guardedJsonApiRequest<T = unknown>(params: {
   url: string;
   method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH";
@@ -47,9 +53,13 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
       const prefix = await readResponseTextPrefix(response, PROVIDER_ERROR_RESPONSE_MAX_BYTES);
       const text = redactSensitiveText(prefix.text, { mode: "tools" });
       const errorText = prefix.truncated ? `${text.trimEnd()}... [truncated]` : text;
-      throw params.createError
+      const error = params.createError
         ? params.createError(response.status, errorText)
         : new Error(`${params.errorPrefix}: ${response.status} ${errorText}`);
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        rejectedRequests.add(error);
+      }
+      throw error;
     }
 
     const body = await readResponseWithLimit(response, PROVIDER_JSON_RESPONSE_MAX_BYTES, {
