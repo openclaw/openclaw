@@ -40,14 +40,15 @@ export function readQueuedChatInputAdmission(runId: string): QueuedChatInputAdmi
 
 type QueuePause = Pick<SessionEntry, "queuePausedAt" | "queuePausedFor">;
 
+export const SENDER_WITHOUT_PROFILE = "";
+
 export function isInputPaused(
   pause: QueuePause | undefined,
   acceptedAt: number | undefined,
-  profileId: string | undefined,
+  profileId = SENDER_WITHOUT_PROFILE,
 ): boolean {
-  const personal = pause?.queuePausedFor ?? {};
-  const pausedAt = profileId ? [personal[profileId] ?? 0] : Object.values(personal);
-  return acceptedAt !== undefined && acceptedAt <= Math.max(pause?.queuePausedAt ?? 0, ...pausedAt);
+  const pausedAt = Math.max(pause?.queuePausedAt ?? 0, pause?.queuePausedFor?.[profileId] ?? 0);
+  return acceptedAt !== undefined && acceptedAt <= pausedAt;
 }
 
 export function isRestoredInputPaused(runId: string, pause: QueuePause | undefined): boolean {
