@@ -714,6 +714,18 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     },
   );
 
+  it.each([
+    [["qqbot: *"], { dmPolicy: "open", allowFrom: locked, groupPolicy: "open" }],
+    [["M9", "qqbot: *"], { dmPolicy: "open", allowFrom: ["M9"], groupPolicy: "open" }],
+    [["qqbot:"], { dmPolicy: "allowlist", allowFrom: locked, groupSenderAllowFrom: [""] }],
+    [["M9", "qqbot:"], { allowFrom: ["M9", ""], groupSenderAllowFrom: ["M9", ""] }],
+    [["qqbot: M9"], { allowFrom: [" M9"], groupSenderAllowFrom: [" M9"] }],
+  ])("keeps the same people for allowFrom %j after two runs", (allowFrom, expected) => {
+    const { config, qqbot } = migrate(migrateChannel({ allowFrom }).config);
+    expect(qqbot).toEqual(expected);
+    expect(migrate(config).changes).toEqual([]);
+  });
+
   it("selects the lowercase named default without closing wildcard DMs", () => {
     const { qqbot } = migrateChannel({
       defaultAccount: "Ops",
