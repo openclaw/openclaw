@@ -321,7 +321,7 @@ function PromptBlock(
   const payloadError = () => props.fieldErrors.payloadText;
   const unsavedName = () => {
     const job = props.editingJob;
-    return job && props.form.name !== (job.displayName ?? job.name);
+    return job && props.form.name !== job.name && props.form.name !== job.displayName;
   };
   return (
     <div class="cron-prompt cron-prompt--editing">

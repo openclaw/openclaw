@@ -818,6 +818,23 @@ it("offers the paused automations when the Gateway has one person", async () => 
   );
 });
 
+it("shows no name field to someone who can only look", async () => {
+  const job: CronJob = {
+    ...scheduledJob("weekly", { name: "Weekly report", displayName: "Team digest" }),
+    ownerProfileId: "sam",
+    canManage: false,
+  };
+  const request = cronRpc({
+    "users.list": people,
+    "cron.list": () => cronListResponse([job]),
+    "cron.get": () => job,
+  });
+  const { page } = await mountOwner(request, "alex", 1);
+  await editJob(page, job.id);
+  expect(page.querySelector("#cron-payload-text")).not.toBeNull();
+  expect(page.querySelector("#cron-name")).toBeNull();
+});
+
 it.each([
   { change: "took over", canManage: false },
   { change: "took over but still lets them edit", canManage: true },
