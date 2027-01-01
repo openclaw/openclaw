@@ -12,6 +12,7 @@ import {
   captureAgentRunLifecycleGeneration,
   withAgentRunLifecycleGeneration,
 } from "../infra/agent-events.js";
+import { captureIngressRunTrace } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
@@ -694,15 +695,17 @@ async function agentCommandFromIngressInternal(
       );
       try {
         const preparedAgentDir = prepared.agentDir;
-        const run = async () =>
-          await agentCommandInternal(
-            prepared,
-            { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
-            ingressRuntime,
-            deps,
-            true,
+        const run = () =>
+          captureIngressRunTrace(prepared.runId, () =>
+            agentCommandInternal(
+              prepared,
+              { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
+              ingressRuntime,
+              deps,
+              true,
+            ),
           );
-        const result = generation
+        const { result, trace } = generation
           ? await run()
           : await withAgentPluginRegistry({
               config: prepared.cfg,
@@ -712,7 +715,7 @@ async function agentCommandFromIngressInternal(
 
         if (result && preparedAgentDir) {
           try {
-            await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+            await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir, trace);
           } catch {
             if (!isIncognitoCommand(prepared)) {
               log.warn("Could not report usage for the completed turn.");

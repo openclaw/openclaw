@@ -1168,6 +1168,19 @@ type EmitDiagnosticEventOptions = {
   otelListenersOnly?: true;
 };
 
+type IngressDiagnosticRun = { runId: string; completed?: DiagnosticTraceContext };
+const ingressDiagnosticRun = new AsyncContext<IngressDiagnosticRun>(
+  Symbol.for("openclaw.diagnostics.ingressRun"),
+);
+
+export async function captureIngressRunTrace<T>(runId: string, run: () => Promise<T>) {
+  const scope: IngressDiagnosticRun = { runId };
+  const result = hasDiagnosticTracePropagationConsumer()
+    ? await ingressDiagnosticRun.run(scope, run)
+    : await run();
+  return { result, trace: scope.completed };
+}
+
 const subagentDiagnosticRun = new AsyncContext<{
   ownsRun: (runId: string) => boolean;
   completed?: DiagnosticTraceContext;
@@ -1215,6 +1228,12 @@ function emitDiagnosticEventWithTrust(
       event.type === "harness.run.error") &&
     event.runId
   ) {
+    if (event.type === "run.started" || event.type === "run.completed") {
+      const ingress = ingressDiagnosticRun.getStore();
+      if (ingress?.runId === event.runId) {
+        ingress.completed = event.type === "run.completed" ? event.trace : undefined;
+      }
+    }
     const scope = subagentDiagnosticRun.getStore();
     if (scope?.ownsRun(event.runId)) {
       subagentTrigger = !event.trigger || event.trigger === "user";

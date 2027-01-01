@@ -1,5 +1,9 @@
 import { getRuntimeConfig } from "../../config/io.js";
 import { isDiagnosticsEnabled, emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
+import {
+  createChildDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunMeta } from "../embedded-agent-runner/types.js";
@@ -17,6 +21,7 @@ export async function emitIngressModelUsageDiagnostic(
   result: AgentCommandResult,
   opts: AgentCommandGatewayIngressOpts,
   agentDir: string,
+  runTrace?: DiagnosticTraceContext,
 ): Promise<void> {
   const cfg = getRuntimeConfig();
   if (!isDiagnosticsEnabled(cfg)) {
@@ -43,6 +48,7 @@ export async function emitIngressModelUsageDiagnostic(
 
   emitTrustedDiagnosticEvent({
     type: "model.usage",
+    ...(runTrace?.spanId ? { trace: createChildDiagnosticTraceContext(runTrace) } : {}),
     sessionKey: opts.sessionKey,
     sessionId: agentMeta.sessionId,
     channel: opts.runContext?.messageChannel ?? opts.messageChannel ?? opts.channel ?? "http",
