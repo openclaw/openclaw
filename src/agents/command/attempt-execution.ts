@@ -46,6 +46,7 @@ import { withAdmittedCliCandidate } from "../embedded-agent-runner/run-entry-cli
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent, type EmbeddedAgentRunResult } from "../embedded-agent.js";
+import { AgentHarnessPreflightError } from "../harness/errors.js";
 import { resolveAvailableAgentHarnessPolicy } from "../harness/selection.js";
 import { buildAgentInternalEventContext as buildEventContext } from "../internal-events.js";
 import {
@@ -197,7 +198,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     : (params.route ?? { kind: "embedded" as const });
   const isCliExecutionProvider = route.kind === "cli";
   if (isCliExecutionProvider && params.opts.bootstrapContextMode === "none") {
-    throw new Error("Standalone CLI execution cannot guarantee workspace isolation.");
+    throw new AgentHarnessPreflightError(
+      "Standalone CLI execution cannot guarantee workspace isolation.",
+    );
   }
   const cliExecutionProvider = route.kind === "cli" ? route.backend : params.providerOverride;
   assertSandboxedDelegatedChildNotCli({
