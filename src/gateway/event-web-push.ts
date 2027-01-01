@@ -86,7 +86,8 @@ export function createWebPushNotificationDestination(
     }
   >();
   return {
-    deliver(intent: NotificationIntent) {
+    deliver(notification: NotificationIntent) {
+      let intent = notification;
       if (intent.question?.sessionKey) {
         const sessionKeys = [intent.question.sessionKey];
         const canReceive = intent.canReceive;
