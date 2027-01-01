@@ -9683,6 +9683,48 @@ class ChatController internal constructor(
     }
   }
 
+  internal suspend fun resolveLinkedSession(
+    gatewayId: String,
+    link: ChatSessionLink,
+  ): ChatSessionEntry? {
+    val request: suspend (String, String) -> String = { method, params ->
+      requestGatewayForGateway(gatewayId, method, params)
+    }
+    val reference = link.reference
+    val resolvedKey =
+      if (reference is ChatSessionLink.Reference.Key) {
+        reference.key
+      } else {
+        val params =
+          buildJsonObject {
+            when (reference) {
+              is ChatSessionLink.Reference.Slug -> {
+                put(
+                  "reference",
+                  buildJsonObject {
+                    put("key", JsonPrimitive(reference.key))
+                    put("slug", JsonPrimitive(reference.slug))
+                  },
+                )
+              }
+
+              is ChatSessionLink.Reference.Short -> {
+                put("shortId", JsonPrimitive(reference.id))
+                reference.slugHint?.let { put("slugHint", JsonPrimitive(it)) }
+              }
+            }
+            put("agentId", JsonPrimitive(link.agentId))
+            put("allowMissing", JsonPrimitive(true))
+            put("includeGlobal", JsonPrimitive(true))
+            put("includeUnknown", JsonPrimitive(true))
+          }
+        val result = json.parseToJsonElement(request("sessions.resolve", params.toString())).asObjectOrNull() ?: return null
+        if (result["candidates"] is JsonArray) return null
+        result.nonBlankString("key") ?: reference.key
+      }
+    return parseSessionEntry(fetchSessionDescription(resolvedKey, link.agentId, request), fallbackKey = resolvedKey)
+  }
+
   private suspend fun fetchSessionDescription(
     sessionKey: String,
     agentId: String? = null,

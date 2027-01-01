@@ -15,6 +15,7 @@ import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionLink
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.ChatSwarmGroup
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
@@ -1928,6 +1929,10 @@ class MainViewModel internal constructor(
   fun stopChatMessageSpeech() {
     runtimeRef.value?.stopMessageSpeech()
   }
+
+  internal fun parseChatSessionLink(url: String): ChatSessionLink? = runtimeRef.value?.parseChatSessionLink(url)
+
+  internal suspend fun openChatSessionLink(link: ChatSessionLink): Boolean = runtimeRef.value?.openChatSessionLink(link) ?: false
 
   internal fun homeSessionKey(): String? = runtimeRef.value?.chat?.homeSessionKey()
 

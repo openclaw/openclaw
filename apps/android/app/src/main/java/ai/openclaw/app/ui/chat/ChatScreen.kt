@@ -98,6 +98,7 @@ import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sessionPresentationTitle
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.sidebarCatalogHosts
+import android.content.Intent
 import android.icu.text.BreakIterator
 import android.os.SystemClock
 import android.widget.Toast
@@ -250,7 +251,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -274,6 +277,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -282,6 +286,7 @@ import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -593,6 +598,16 @@ internal fun ChatScreen(
   val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
   val resolver = context.applicationContext.contentResolver
   val scope = rememberCoroutineScope()
+  val uriHandler = LocalUriHandler.current
+  var sessionLinkJob by remember { mutableStateOf<Job?>(null) }
+  LifecycleEventEffect(Lifecycle.Event.ON_STOP) { sessionLinkJob?.cancel() }
+  val openExternalLink = { uri: String ->
+    try {
+      uriHandler.openUri(uri)
+    } catch (_: IllegalArgumentException) {
+      context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri.toUri()), null))
+    }
+  }
   val gatewayHandoff by viewModel.gatewayConnectionHandoff.collectAsState()
   // Keep stale rendered owners disabled until all presentation flows catch up to the runtime.
   val composerOwnerReady = !gatewayHandoff.pending && viewModel.isCurrentChatComposerOwner(composerOwner)
@@ -1209,6 +1224,15 @@ internal fun ChatScreen(
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
     sourcePreviewConfig = sourcePreviewConfig,
     loadSourceFavicon = viewModel::loadChatSourceFavicon,
+    onOpenLink = { uri ->
+      sessionLinkJob?.cancel()
+      val link = viewModel.parseChatSessionLink(uri)
+      if (link == null) {
+        openExternalLink(uri)
+      } else {
+        sessionLinkJob = scope.launch { if (!viewModel.openChatSessionLink(link)) openExternalLink(uri) }
+      }
+    },
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
@@ -2014,6 +2038,7 @@ private fun ChatMessageList(
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   sourcePreviewConfig: GatewaySourcePreviewConfig?,
   loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage?,
+  onOpenLink: (String) -> Unit,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -2098,6 +2123,14 @@ private fun ChatMessageList(
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
     }
+  val previousUriHandler = LocalUriHandler.current
+  val currentOpenLink by rememberUpdatedState(onOpenLink)
+  val chatUriHandler =
+    remember {
+      object : UriHandler {
+        override fun openUri(uri: String) = currentOpenLink(uri)
+      }
+    }
   ChatPaneLayout(
     tabletopPanes = tabletopPanes,
     features = features,
@@ -2108,9 +2141,16 @@ private fun ChatMessageList(
     modifier = modifier,
     header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
     status = conversationStatus,
-    composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
+    composer = { compact, tabletop ->
+      CompositionLocalProvider(LocalUriHandler provides chatUriHandler) {
+        composer(onJumpToLatest, compact, tabletop)
+      }
+    },
     transcript = {
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      CompositionLocalProvider(
+        LocalChatReaderNavigation provides readerScroll.navigation,
+        LocalUriHandler provides chatUriHandler,
+      ) {
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
@@ -2122,7 +2162,14 @@ private fun ChatMessageList(
             key(fullMessageOwner, selectionGeneration, sessionKey) {
               rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+          ChatBrowserLayout(
+            browser = { availableHeight ->
+              CompositionLocalProvider(LocalUriHandler provides previousUriHandler) {
+                browser(availableHeight)
+              }
+            },
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+          ) {
             LazyColumn(
               modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,

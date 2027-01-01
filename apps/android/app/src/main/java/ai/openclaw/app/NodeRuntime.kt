@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionLink
 import ai.openclaw.app.chat.ChatSessionMessageSubscription
 import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.chat.ChatWidgetResource
@@ -24,6 +25,8 @@ import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionRewindResult
+import ai.openclaw.app.chat.parseChatSessionLink
+import ai.openclaw.app.chat.parseHttpUrl
 import ai.openclaw.app.gateway.DeviceAuthEntry
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
@@ -1267,6 +1270,7 @@ class NodeRuntime internal constructor(
   // socket must not rebind Chat or Talk to the default agent.
   @Volatile private var selectedChatAgentId: String? = null
   private val chatSelectionSeq = AtomicLong(0)
+  private val chatDestinationSeq = AtomicLong(0)
   private val pendingVoiceWakeChat = MutableStateFlow<String?>(null)
   internal val voiceWakeChatPending = pendingVoiceWakeChat.map { it != null }
   private val _cronStatus = MutableStateFlow(GatewayCronStatus(enabled = false, jobs = 0, nextWakeAtMs = null))
@@ -6036,6 +6040,44 @@ class NodeRuntime internal constructor(
 
   suspend fun switchChatSessionBranch(leafEntryId: String): Boolean = chat.switchSessionBranch(chat.sessionKey.value, leafEntryId)
 
+  internal fun parseChatSessionLink(url: String): ChatSessionLink? {
+    val config = _gatewaySourcePreviewConfig.value
+    val gatewayUrl = config?.gatewayUrl ?: _gatewayControlPage.value?.baseUrl ?: return null
+    return parseChatSessionLink(
+      raw = url,
+      gatewayUrl = gatewayUrl,
+      basePath = config?.basePath ?: parseHttpUrl(gatewayUrl)?.encodedPath.orEmpty(),
+      publicOrigin = config?.publicOrigin,
+      mainKey = operatorSession.sessionRouting?.mainKey?.takeIf(String::isNotBlank) ?: "main",
+    )
+  }
+
+  internal suspend fun openChatSessionLink(link: ChatSessionLink): Boolean {
+    val gatewayScope = captureGatewayDataScope() ?: return false
+    val destination = chatDestinationSeq.get()
+    val selectionGeneration = chat.selectionGeneration.value
+    val entry =
+      try {
+        chat.resolveLinkedSession(gatewayScope.stableId, link)
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        null
+      }
+    return synchronized(gatewayDataScopeLock) {
+      if (
+        !isGatewayDataScopeCurrent(gatewayScope) ||
+        chatDestinationSeq.get() != destination ||
+        chat.selectionGeneration.value != selectionGeneration
+      ) {
+        return@synchronized true
+      }
+      if (entry == null) return@synchronized false
+      applyChatSessionSelection(entry.key, entry.ownerAgentId ?: link.agentId)
+      true
+    }
+  }
+
   fun switchChatSession(
     sessionKey: String,
     ownerAgentId: String? = null,
@@ -6948,6 +6990,7 @@ class NodeRuntime internal constructor(
     synchronized(gatewayDataScopeLock) {
       // Every explicit destination, including New, supersedes pending lookup or Continue work.
       pendingVoiceWakeChat.value = null
+      chatDestinationSeq.incrementAndGet()
       val selectionSequence = chatSelectionSeq.incrementAndGet()
       if (_sessionCatalogState.value.continuingEntryId != null) {
         sessionCatalogContinueSeq.incrementAndGet()
