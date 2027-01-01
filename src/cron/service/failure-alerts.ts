@@ -439,6 +439,11 @@ export function resolveFailureAlertRoute(
         normalizeOptionalStringifiedId(threadId) ===
           normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId)));
   const inheritsPrimaryTarget = primaryRouteMatches && !hasAlertRouteSelector;
+  const usesNestedRecipient =
+    alternateRoute?.mode === "announce" &&
+    alternateRoute.to !== undefined &&
+    failureDestination?.to !== undefined &&
+    jobConfig?.to === undefined;
 
   return {
     after: clampPositiveInt(jobConfig?.after ?? globalConfig?.after, DEFAULT_FAILURE_ALERT_AFTER),
@@ -451,7 +456,8 @@ export function resolveFailureAlertRoute(
     mode,
     accountId,
     target: inheritsPrimaryTarget ? primaryAnnounceRoute?.target : undefined,
-    directPolicy: inheritsPrimaryTarget ? primaryAnnounceRoute?.directPolicy : undefined,
+    directPolicy:
+      inheritsPrimaryTarget || usesNestedRecipient ? job.delivery?.directPolicy : undefined,
     threadId,
     includeSkipped: jobConfig?.includeSkipped ?? globalConfig?.includeSkipped ?? false,
     alternateRoute: alternateRoute !== null && !primaryRouteMatches,

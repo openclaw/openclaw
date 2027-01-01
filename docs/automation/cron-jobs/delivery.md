@@ -155,7 +155,7 @@ Failure alerts follow the same order: `cron.creators.<profileId>.failureAlert` o
 
 ### Owner delivery and direct messages
 
-Set `delivery.target: "owner"` (`--delivery-target owner`) to deliver to the owner's DM. If the owner cannot be identified, the job still runs and records the unavailable destination; the result does not go anywhere else. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DM delivery for the job; the default is `allow`.
+Set `delivery.target: "owner"` (`--delivery-target owner`) to send results to the owner’s DM. If no owner is found, the job runs but records the unavailable destination without redirecting. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DMs, including saved `delivery.failureDestination` chats. The default is `allow`.
 
 ```bash
 openclaw automations edit <job-id> \

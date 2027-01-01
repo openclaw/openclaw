@@ -8,6 +8,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { sendGatewayCronFailureAlert } from "../../gateway/server-cron-notifications.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { telegramMessagingForTest } from "../../infra/outbound/targets.test-helpers.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -17,6 +18,7 @@ import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { resolveCronReportDestination } from "../delivery-preview.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { createCliDeps } from "../isolated-agent.delivery.test-helpers.js";
 import { installCompletionChannel } from "../isolated-agent/current-session-completion.test-fixtures.js";
@@ -214,6 +216,114 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
     expect(await transcript()).toContain("Automation failed");
   });
 });
+
+it.each([
+  { name: "keyed DM", keyed: true, to: "222222222", blocked: true },
+  { name: "DM after redirecting the report", keyed: false, to: "222222222", blocked: true },
+  { name: "group after redirecting the report", keyed: false, to: "-100123", blocked: false },
+] as const)(
+  "checks the current DM policy for a saved failure chat: $name",
+  async ({ keyed, to, blocked }) => {
+    await withOwnerConversation(async ({ storePath, cfg }) => {
+      const registry = captureActivePluginRegistrySnapshot();
+      const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
+      const enqueueSessionEvent = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+      const webhook = { mode: "webhook", to: "https://example.test/failure" } as const;
+      const config = {
+        ...cfg,
+        channels: { telegram: { enabled: true } },
+        cron: {
+          delivery: { channel: "telegram", to },
+          failureAlert: { ...webhook, after: 1, cooldownMs: 0 },
+        },
+      };
+      const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>((params) =>
+        sendGatewayCronFailureAlert({
+          ...params,
+          deps: createCliDeps(),
+          logger: createNoopLogger(),
+          resolveCronAgent: () => ({ agentId: "main", cfg: config }),
+        }),
+      );
+      let failure = 0;
+      const open = () =>
+        new CronService(
+          cronTestDeps({
+            storePath,
+            cronEnabled: false,
+            cronConfig: config.cron,
+            enqueueSessionEvent,
+            resolveReportDestination: (job, plan) =>
+              resolveCronReportDestination({ cfg: config, defaultAgentId: "main", job, plan }),
+            sendCronFailureAlert: send,
+            runIsolatedAgentJob: async () => ({
+              status: "error",
+              error: "Synthetic failure " + ++failure,
+            }),
+          }),
+        );
+      let cron = open();
+      try {
+        installCompletionChannel(
+          "telegram",
+          { deliveryMode: "direct", sendText },
+          telegramMessagingForTest,
+        );
+        await cron.start();
+        const input = cronTestInput({
+          agentId: "main",
+          ...(keyed ? { declarationKey: "saved-chat" } : {}),
+          delivery: { mode: "announce", failureDestination: webhook },
+        });
+        const job = await cron.add(input);
+        const failureDestination = { mode: "announce" } as const;
+        if (keyed) {
+          await cron.add({ ...input, delivery: { mode: "announce", failureDestination } });
+        } else {
+          await cron.update(job.id, { delivery: { failureDestination } });
+          await cron.update(job.id, { delivery: { channel: "telegram", to: "-100456" } });
+        }
+        await cron.update(job.id, { delivery: { directPolicy: "block" } });
+        cron.stop();
+        cron = open();
+        await cron.start();
+        expect((await cron.readJob(job.id))?.delivery?.failureDestination).toMatchObject({
+          channel: "telegram",
+          to,
+          accountId: "default",
+        });
+        await cron.run(job.id, "force");
+        expect(send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ directPolicy: "block", to }),
+        );
+        const pending = send.mock.results[0]?.value;
+        if (blocked) {
+          await expect(pending).rejects.toThrow("blocked by delivery.directPolicy");
+          expect(sendText).not.toHaveBeenCalled();
+          expect(enqueueSessionEvent).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ deliver: false }),
+          );
+        } else {
+          await pending;
+        }
+        expect((await loadCronStore(storePath)).jobs[0]?.state).toMatchObject({
+          lastFailureNotificationDelivered: !blocked,
+          lastFailureNotificationDeliveryStatus: blocked ? "not-delivered" : "delivered",
+        });
+        if (blocked) {
+          await cron.update(job.id, { delivery: { directPolicy: null } });
+          await cron.run(job.id, "force");
+          await send.mock.results[1]?.value;
+        }
+        expect(sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to }));
+      } finally {
+        cron.stop();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);
 
 const telegramOwner = "account:telegram:default:222222222";
 it.each([
