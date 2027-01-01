@@ -755,7 +755,7 @@ describe("native app i18n inventory", () => {
               entry,
               (site) =>
                 site.path ===
-                "apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt",
+                "apps/android/app/src/main/java/ai/openclaw/app/ui/AppearanceSettingsScreen.kt",
             ),
         )
         .map((entry) => entry.source),
@@ -807,8 +807,8 @@ describe("native app i18n inventory", () => {
     expect(
       entries.some((entry) => entry.surface === "android" && entry.source === "Search OpenClaw"),
     ).toBe(true);
-    expectSourceAtSite("Message actions", (site) => site.path.endsWith("/ChatMessageActions.kt"));
-    expectSourceAtSite("Reply", (site) => site.path.endsWith("/ChatMessageActions.kt"));
+    expectSourceAtSite("Message actions", (site) => site.path.endsWith("/ChatActionMenu.kt"));
+    expectSourceAtSite("Reply", (site) => site.path.endsWith("/ChatActionMenu.kt"));
     expectSourceAtSite("Share message", (site) => site.path.endsWith("/ChatMessageActions.kt"));
     expectSourceAtSite(
       "Share Apple Health summaries with OpenClaw?",
