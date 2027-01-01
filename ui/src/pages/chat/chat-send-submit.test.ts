@@ -561,6 +561,7 @@ describe("failure recovery submission", () => {
       );
 
       actions.onRetryRun?.("failed-run");
+      actions.onRetryRun?.("failed-run");
       expect(submit).toHaveBeenCalledOnce();
       await submit.mock.results[0]?.value;
 

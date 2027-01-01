@@ -21,7 +21,10 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
     <div
       class={[
         "chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session",
-        { "chat-group--sent-message": sent() !== undefined },
+        {
+          "chat-group--sent-message": sent() !== undefined,
+          "chat-group--with-footer": sent() !== undefined,
+        },
       ]}
       style={
         peer()?.sessionKey
