@@ -219,6 +219,7 @@ function ChatComposerView(input: ChatViewInput) {
       progressCard={showProgress() ? input.props.progressCard : null}
       progressCardInitialLoading={showProgress() && input.props.progressCardInitialLoading}
       displayQueue={input.frame.displayQueue}
+      hiddenPausedCount={input.frame.hiddenPausedCount}
       onSteerNow={input.frame.onSteerNow}
       footerContent={
         <ChatFooterContent
