@@ -440,7 +440,7 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
     ],
   });
   const prompt =
-    "- Conversations: active only, from the last 30 days.\nUse knowledge_plan_conversations and finish all pending sources.";
+    "- Conversations: active only, from the last 30 days. \t\nUse knowledge_plan_conversations and finish all pending sources.";
   const completionCheck = { unfinishedPlan: false };
   const prepared = prepare({
     activeSession: session,
@@ -479,12 +479,12 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
 });
 
 function conversationWork(scope = "from any time") {
-  const prompt = `Use knowledge_plan_conversations.\n- Conversations: active only, ${scope}.`;
-  return ConversationScribeWork.fromPrompt("agent:main:scribe", prompt)!;
+  const prompt = `Follow the skill.\n- Conversations: active only, ${scope}.`;
+  return ConversationScribeWork.fromPrompt("agent:main:scribe", prompt);
 }
 
 it.each(["since 1970-01-01", "from the last 7 days"])("rejects scope %s", (scope) => {
-  expect(() => conversationWork(scope)).toThrow("Scribe settings");
+  expect(() => conversationWork(scope)).toThrow("Knowledge → Scribes");
 });
 
 function plannedConversation(updatedAt: number) {

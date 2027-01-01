@@ -44,7 +44,7 @@ export function prepareAttemptCompletionCheck(
   if (
     !state.conversationScribe &&
     attempt.sessionKey &&
-    attempt.prompt?.includes("knowledge_plan_conversations") &&
+    attempt.prompt &&
     attempt.toolBindings?.knowledge_scribe === "conversations"
   ) {
     state.conversationScribe = ConversationScribeWork.fromPrompt(

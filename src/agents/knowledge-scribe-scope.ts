@@ -3,6 +3,14 @@ import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
 
+export class ConversationScribeScopeError extends Error {
+  constructor() {
+    super(
+      "Unsupported conversation scope. Open Knowledge → Scribes and restart with a supported time range.",
+    );
+  }
+}
+
 export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
   Symbol.for("openclaw.memoryImportResult"),
 );

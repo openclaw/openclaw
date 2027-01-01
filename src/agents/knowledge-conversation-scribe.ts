@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
+  ConversationScribeScopeError,
   conversationReadActivity,
   learningProgress,
   scribeStatusLine,
@@ -147,16 +148,13 @@ export class ConversationScribeWork {
     timezone?: string,
     now = Date.now(),
     startedAtMs?: number,
-  ): ConversationScribeWork | undefined {
-    if (!prompt.includes("knowledge_plan_conversations")) {
-      return undefined;
-    }
+  ): ConversationScribeWork {
     const settings =
-      /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.$/m.exec(
+      /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
         prompt,
       );
     if (!settings) {
-      throw new Error("Unknown conversation scope. Reset the scope in Scribe settings and retry.");
+      throw new ConversationScribeScopeError();
     }
     const activeOnly = settings[1] === "active only";
     const earliest = settings[3] ? now - Number(settings[3]) * 86_400_000 : undefined;
