@@ -121,8 +121,8 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         return;
       }
       const layout = deps.layout.load();
-      persistedOpen = layout.open;
-      dock.open = layout.open && deps.isAvailable();
+      persistedOpen = layout.open && !isSheet();
+      dock.open = persistedOpen && deps.isAvailable();
       dock.dock = layout.dock;
       dock.height = layout.height;
       preferredWidth = Math.min(layout.width, deps.layout.maxWidth());

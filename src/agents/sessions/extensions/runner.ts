@@ -209,7 +209,7 @@ export class ExtensionRunner {
     bindExtensionPersistenceActions(this.sessionManager, this.runtime, actions);
   }
 
-  /** @deprecated Use bindCoreAsync with ExtensionActionsV2. Supported through 2026-12-31; removal ships in the first January 2027 stable release. */
+  /** @deprecated Use bindCoreAsync with ExtensionActionsV2. Removal is pending until published plugins have migrated. */
   bindCore(
     actions: ExtensionActions,
     contextActions: ExtensionContextActions,

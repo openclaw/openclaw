@@ -21,11 +21,13 @@ import {
 } from "../lib/session-pull-requests.ts";
 import { parseAgentSessionKey, scopedSessionArtifactKey } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { installCatalogHovercardProjector } from "./app-sidebar-session-lookup.ts";
 import type { AppSidebarElement, AppSidebarMethods } from "./app-sidebar.tsx";
 import { registryFor } from "./overlay-registry.ts";
 import { personActivityRouting } from "./person-activity-link.ts";
 import { controlsForHovercard, HovercardControlsContext } from "./portaled-hovercard-focus.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
+import { findCatalogSessionHovercardRow } from "./session-hovercard-catalog.ts";
 import { SessionHovercard, type SessionHovercardInput } from "./session-hovercard-solid.tsx";
 import { SessionLinkTitler } from "./session-link-titling.ts";
 import {
@@ -657,6 +659,8 @@ function createSessionProgressHovercard(
     </>
   );
 }
+
+installCatalogHovercardProjector(findCatalogSessionHovercardRow);
 
 export const SessionProgressHovercard = defineSolidBridge<
   SessionProgressHovercardProps,

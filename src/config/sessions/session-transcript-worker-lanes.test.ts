@@ -41,9 +41,9 @@ function input() {
     ...request,
     read: (lane?: Parameters<typeof withSessionHistoryWorkerDatabase>[2]) =>
       withSessionHistoryWorkerDatabase(database, (owner) => owner.readEntryPresence(scope), lane),
-    search: (status: Parameters<SessionHistoryWorkerDatabase["searchTranscripts"]>[1]) =>
+    search: (authorize: Parameters<SessionHistoryWorkerDatabase["searchTranscripts"]>[1]) =>
       withSessionHistoryWorkerDatabase(database, (owner) =>
-        owner.searchTranscripts({ agentId: "main", query: "needle" }, status),
+        owner.searchTranscripts({ agentId: "main", query: "needle" }, authorize),
       ),
     candidates: [{ path: database.path, physicalPath: database.path }],
     target: {
@@ -246,10 +246,10 @@ it("keeps cold reads progressing while history searches await the same writer", 
   const releaseWriter = createDeferredCore();
   const writerEntered = createDeferredCore();
   const searchesEntered = createDeferredCore();
-  const allowStatus = createDeferredCore();
-  const releaseOnFailure = createDeferredCore<boolean>();
+  const allowRequest = createDeferredCore();
+  const releaseOnFailure = createDeferredCore<boolean[]>();
   const coldQueued = createDeferredCore<boolean>();
-  const statuses: Promise<boolean>[] = [];
+  const replies: Promise<boolean[]>[] = [];
   let entered = 0;
   observed.run.mockImplementation(async (work, options) => {
     assert(isRecord(work));
@@ -259,9 +259,9 @@ it("keeps cold reads progressing while history searches await the same writer", 
     if (++entered === SESSION_TRANSCRIPT_FOREGROUND_WORKERS) {
       searchesEntered.resolve();
     }
-    await allowStatus.promise;
+    await allowRequest.promise;
     assert(options.onRequest);
-    await options.onRequest("transcript-index-status", {
+    await options.onRequest(["agent:main:needle"], {
       signal: new AbortController().signal,
       yieldSignal: new AbortController().signal,
     });
@@ -274,9 +274,9 @@ it("keeps cold reads progressing while history searches await the same writer", 
   await writerEntered.promise;
   const searches = Array.from({ length: SESSION_TRANSCRIPT_FOREGROUND_WORKERS }, () =>
     request.search(() => {
-      const status = runOpenClawAgentWriteAdmission(request.database, () => false);
-      statuses.push(status);
-      return Promise.race([status, releaseOnFailure.promise]);
+      const reply = runOpenClawAgentWriteAdmission(request.database, () => [false]);
+      replies.push(reply);
+      return Promise.race([reply, releaseOnFailure.promise]);
     }),
   );
   let cold: Promise<boolean> | undefined;
@@ -292,52 +292,52 @@ it("keeps cold reads progressing while history searches await the same writer", 
     releaseWriter.resolve();
     await writer;
     expect(await coldQueued.promise).toBe(false);
-    allowStatus.resolve();
+    allowRequest.resolve();
     expect(await cold).toBe(false);
     expect(await Promise.all(searches)).toEqual(searches.map(() => ({ hits: [] })));
-    expect(await Promise.all(statuses)).toEqual(searches.map(() => false));
+    expect(await Promise.all(replies)).toEqual(searches.map(() => [false]));
   } finally {
     releaseWriter.resolve();
-    allowStatus.resolve();
-    releaseOnFailure.resolve(false);
+    allowRequest.resolve();
+    releaseOnFailure.resolve([false]);
     await Promise.allSettled([writer, ...searches, ...(cold ? [cold] : [])]);
-    await Promise.allSettled(statuses);
+    await Promise.allSettled(replies);
   }
 });
 
 it("hands admitted read deadlines to the worker pool", async () => {
   observed.preparedDatabase = false;
   const request = input();
-  const statusStarted = createDeferredCore();
-  const statusReady = createDeferredCore<boolean>();
+  const requestStarted = createDeferredCore();
+  const replyReady = createDeferredCore<boolean[]>();
   let dispatchSignal: AbortSignal | undefined;
   observed.run.mockImplementation(async (_input, options) => {
     dispatchSignal = options.signal;
     assert(dispatchSignal);
     assert(options.onRequest);
-    const response = await options.onRequest("transcript-index-status", {
+    const response = await options.onRequest(["agent:main:needle"], {
       signal: dispatchSignal,
       yieldSignal: new AbortController().signal,
     });
-    expect(response).toMatchObject({ input: false, timeoutMs: 60_000 });
+    expect(response).toMatchObject({ input: [false], timeoutMs: 60_000 });
     return { ok: true, value: { kind: "transcript-search", result: { hits: [] } } };
   });
   const searching = request.search(() => {
-    statusStarted.resolve();
-    return statusReady.promise;
+    requestStarted.resolve();
+    return replyReady.promise;
   });
   try {
     await awaitGateBeforeSettlement(
-      statusStarted.promise,
+      requestStarted.promise,
       searching,
-      "Search finished before requesting its host status",
+      "Search finished before requesting host authorization",
     );
     await vi.advanceTimersByTimeAsync(60_001);
     expect(dispatchSignal?.aborted).toBe(false);
-    statusReady.resolve(false);
+    replyReady.resolve([false]);
     await expect(searching).resolves.toEqual({ hits: [] });
   } finally {
-    statusReady.resolve(false);
+    replyReady.resolve([false]);
     await Promise.allSettled([searching]);
   }
 });
@@ -654,15 +654,15 @@ it.each([historyLane, sessionStoreLane])("joins pending $name reads on eviction"
   }
 });
 
-it("joins pending search status before releasing cancelled reader custody", async () => {
+it("joins pending search authorization before releasing cancelled reader custody", async () => {
   const request = input();
-  const statusStarted = createDeferredCore();
-  const statusFinished = createDeferredCore<boolean>();
+  const requestStarted = createDeferredCore();
+  const replyFinished = createDeferredCore<boolean[]>();
   const cancelled = createDeferredCore();
   const task = new AbortController();
   observed.run.mockImplementation(async (_input, options) => {
     assert(options.onRequest);
-    const exchange = options.onRequest("transcript-index-status", {
+    const exchange = options.onRequest(["agent:main:needle"], {
       signal: task.signal,
       yieldSignal: new AbortController().signal,
     });
@@ -672,13 +672,13 @@ it("joins pending search status before releasing cancelled reader custody", asyn
     throw new Error("reader cancelled");
   });
   const searching = request.search(async () => {
-    statusStarted.resolve();
-    return statusFinished.promise;
+    requestStarted.resolve();
+    return replyFinished.promise;
   });
   const settled = vi.fn();
   void searching.then(settled, settled);
   const rejected = expect(searching).rejects.toThrow("reader cancelled");
-  await statusStarted.promise;
+  await requestStarted.promise;
   const resource = observed.resources.at(-1)!;
   resource.revoke();
   const closing = resource.close();
@@ -690,13 +690,13 @@ it("joins pending search status before releasing cancelled reader custody", asyn
     expect(observed.rotate).toHaveBeenCalled();
     expect(settled).not.toHaveBeenCalled();
     expect(closed).not.toHaveBeenCalled();
-    statusFinished.resolve(false);
+    replyFinished.resolve([false]);
     await Promise.all([rejected, closing]);
     expect(settled).toHaveBeenCalledOnce();
     expect(closed).toHaveBeenCalledOnce();
   } finally {
     cancelled.resolve();
-    statusFinished.resolve(false);
+    replyFinished.resolve([false]);
     await Promise.allSettled([searching, closing]);
   }
 });

@@ -380,6 +380,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         throw new Error("Provide a command to start.");
       }
       await rejectUnsafeExecControlShellCommand(params.command, host);
+      if (host === "gateway") {
+        await defaults?.sandbox?.settleWorkspace?.();
+        signal?.throwIfAborted();
+      }
       let workdir: string | undefined;
       let containerWorkdir = sandbox?.containerWorkdir;
       let discardPreparedSandboxWorkdir: (() => void) | null = null;
@@ -462,6 +466,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           );
         }
         const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;
+        if (startsService && useSecretEgress && params.pty !== true) {
+          warnings.push(
+            secretEgressProxyRestrictsTraffic()
+              ? "This service uses the secret proxy, so a Gateway restart stops it."
+              : "This service uses the secret proxy, so a Gateway restart stops it. If it needs no stored secret, start it with secretProxy=false instead.",
+          );
+        }
         const durable =
           startsService && host === "gateway" && params.pty !== true && !useSecretEgress;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;

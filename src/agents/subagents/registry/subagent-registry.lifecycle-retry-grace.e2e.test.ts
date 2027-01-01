@@ -1,10 +1,21 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { handleSubagentsCommand } from "../../../auto-reply/reply/commands-subagents.js";
+import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { callGateway } from "../../../gateway/call.js";
 import { emitAgentEvent, onAgentEvent } from "../../../infra/agent-events.js";
+import {
+  emitTrustedDiagnosticEvent,
+  onTrustedInternalDiagnosticEvent,
+  runWithSubagentDiagnostics,
+} from "../../../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+} from "../../../infra/diagnostic-trace-context.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { describeWatchdogStop } from "../../../sessions/session-controller.watchdog-error.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
@@ -325,6 +336,15 @@ function getRequesterWakeCalls() {
   );
 }
 
+async function expectSettledInfo(runId: string) {
+  const info = await handleSubagentsCommand(
+    buildCommandTestParams(`/subagents info ${runId}`, getRuntimeConfig()),
+    true,
+  );
+  expect(info?.reply?.text).toContain("Completion handling: settled");
+  expect(info?.reply?.text).not.toContain("User-facing reply:");
+}
+
 it("delivers a yielded visible child exactly once", async () => {
   const requesterTurnRunId = "run-requester-visible-yield";
   const runId = "run-visible-yield";
@@ -382,6 +402,7 @@ it("delivers a yielded visible child exactly once", async () => {
     sessionKey: REQUESTER,
     message: expect.stringContaining("visible final answer"),
   });
+  await expectSettledInfo(runId);
 
   emitLifecycleEvent(runId, terminalResult, { sessionKey: childSessionKey });
   await advanceAndFlush(30_000);
@@ -406,6 +427,7 @@ it("does not replay a final delivered before requester yield", async () => {
     requesterTurnRunId,
     batchRunIds: [runId],
   });
+  await expectSettledInfo(runId);
   expect(getAgentCalls()).toHaveLength(1);
   expect(await markYielded(requesterTurnRunId)).toBe(1);
   await settleYieldedTurn(requesterTurnRunId, [
@@ -477,6 +499,8 @@ it("settles a yielded batch after racing sibling deliveries", async () => {
 
   await waitForDeliveredCleanup(runId);
   await waitForDeliveredCleanup("run-yield-beta");
+  await expectSettledInfo(runId);
+  await expectSettledInfo("run-yield-beta");
 
   expect(getRequesterWakeCalls()).toHaveLength(1);
   expect(getRequesterWakeCalls()[0]?.params).toMatchObject({
@@ -546,11 +570,36 @@ it.each(["transient-error", "terminal-error"] as const)(
     const retried = kind === "transient-error";
     const text = retried ? "Final answer transient" : "fatal summary";
     const { runId } = await prepareRun(kind, text);
-    emitLifecycleEvent(runId, {
-      phase: "error",
-      error: retried ? "rate limit" : "fatal failure",
-      endedAt: Date.now(),
+    const trace = createDiagnosticTraceContext();
+    const dispatch = callGatewayMock.getMockImplementation()!;
+    const observed = vi.fn();
+    callGatewayMock.mockImplementation(async (request) => {
+      if (request.method === "agent") {
+        observed(getActiveDiagnosticTraceContext());
+      }
+      return dispatch(request);
     });
+    onTestFinished(() => {
+      callGatewayMock.mockImplementation(dispatch);
+    });
+    onTestFinished(onTrustedInternalDiagnosticEvent(noop));
+    runWithSubagentDiagnostics(
+      (id) => id === runId,
+      () => {
+        emitTrustedDiagnosticEvent({
+          type: "run.completed",
+          runId,
+          trace,
+          outcome: "error",
+          durationMs: 1,
+        });
+        emitLifecycleEvent(runId, {
+          phase: "error",
+          error: retried ? "rate limit" : "fatal failure",
+          endedAt: Date.now(),
+        });
+      },
+    );
     await flushAsync();
     expect(getAgentCalls()).toHaveLength(0);
     if (retried) {
@@ -578,6 +627,7 @@ it.each(["transient-error", "terminal-error"] as const)(
     }
     await waitForCalls(1);
     expect(firstOutcome()?.status).toBe(retried ? "ok" : "error");
+    expect(observed).toHaveBeenCalledExactlyOnceWith(retried ? undefined : trace);
     if (!retried) {
       expect(firstOutcome()?.statusLabel).toContain("fatal failure");
     }

@@ -15,6 +15,7 @@ import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../../lib/keyboard-shortcut-contract.ts";
+import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionRenamePatch, resolveSessionRenameValue } from "../../lib/session-rename.ts";
 import {
@@ -41,6 +42,10 @@ const loadHeaderActions = () => import("./chat-pane-session-menu-actions.ts");
 export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   resolveHeaderSessionTitle(row: GatewaySessionRow | undefined): string {
     const state = this.state;
+    const confirmed = this.confirmedReconnectTitleRow();
+    if (confirmed) {
+      return resolveSessionDisplayName(confirmed.key, confirmed);
+    }
     const hydration = state && chatHistoryRequests(state).initialSnapshotHydration;
     const session = row ?? this.resourceSessionObservation()?.row ?? undefined;
     const created = this.context.chatSubmissions.readAcceptedCreate();

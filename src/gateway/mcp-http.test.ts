@@ -1073,6 +1073,40 @@ describe("mcp loopback server", () => {
     beforeToolCall: runBeforeToolCallHookMock,
   });
 
+  it("sets a deadline on the Antigravity grant's tool call only", async () => {
+    await startLoopbackServerForTest();
+    const readDeadline = vi.fn(() => getGatewayToolCallerIdentity()?.collectorWaitDeadlineMs);
+    resolveGatewayScopedToolsMock.mockResolvedValue({
+      agentId: "main",
+      workspaceDir: "/tmp/openclaw-workspace",
+      tools: [
+        makeMessageTool({
+          label: "Message",
+          execute: async () => {
+            readDeadline();
+            return { content: [{ type: "text", text: "ok" }] };
+          },
+        }),
+      ],
+    });
+    const antigravity = await createCliGrant("antigravity-wait", {
+      context: { modelProvider: "acp-antigravity" },
+    });
+    const other = await createCliGrant("native-wait", {
+      context: { modelProvider: "acp-claude" },
+    });
+    const call = async (scope: typeof antigravity.scope) =>
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...scope, name: "message" }));
+
+    const beforeCall = performance.now();
+    expectMcpResultText(await call(antigravity.scope), "ok");
+    const deadline = expectDefined(readDeadline.mock.results[0]?.value, "collector wait deadline");
+    expect(deadline).toBeGreaterThanOrEqual(beforeCall + 150_000);
+    expect(deadline).toBeLessThanOrEqual(performance.now() + 150_000);
+    expectMcpResultText(await call(other.scope), "ok");
+    expect(readDeadline.mock.results[1]?.value).toBeUndefined();
+  });
+
   it("binds a CLI grant's complete context and ignores spoofed scope headers", async () => {
     const { port } = await startLoopbackServerForTest();
     const admittedRunContext = await activeAdmission("run-bound");
@@ -1231,6 +1265,45 @@ describe("mcp loopback server", () => {
       turnSourceAccountId: boundContext.accountId,
       turnSourceThreadId: boundContext.currentThreadTs,
     });
+  });
+
+  it("allows discovery while a candidate native session cannot execute tools", async () => {
+    getRuntimeConfigMock.mockReturnValue({ session: { mainKey: "main" } });
+    const execute = vi.fn(async () => ({ content: [{ type: "text", text: "delivered" }] }));
+    resolveGatewayScopedToolsMock.mockResolvedValue({
+      agentId: "main",
+      tools: [makeMessageTool({ execute })],
+    });
+    await startLoopbackServerForTest();
+    const grant = await createCliGrant("run-native-setup");
+    let ready = false;
+    expect(
+      activateMcpLoopbackClientGrantCapture({
+        ...grant.captureParams,
+        toolCallsAllowed: () => ready,
+      }),
+    ).toBeTruthy();
+    expectMcpToolNames(await readOkMcpPayload(await sendLoopbackToolsList(grant.scope)), [
+      "message",
+    ]);
+    const blocked = await sendLoopbackToolCall({ ...grant.scope, name: "message" });
+    expect(await blocked.json()).toMatchObject({
+      error: { code: -32000, message: "Native session setup is still in progress." },
+    });
+    expect(execute).not.toHaveBeenCalled();
+    ready = true;
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...grant.scope, name: "message" })),
+      "delivered",
+    );
+    expect(execute).toHaveBeenCalledOnce();
+    ready = false;
+    expect(activateMcpLoopbackClientGrantCapture(grant.captureParams)).toBeTruthy();
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...grant.scope, name: "message" })),
+      "delivered",
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 
   it("allows native discovery but denies calls until the current turn observes its tools", async () => {

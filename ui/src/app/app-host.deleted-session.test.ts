@@ -41,6 +41,7 @@ import type { ShellNavigationOwner } from "./app-shell-navigation.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import type { ApplicationContext } from "./context.ts";
+import { savedOutboxPrefix } from "./plugin-recovery-storage.ts";
 
 type DeletedSessionShell = Omit<ReturnType<typeof createShellOwner>, "runtime"> & {
   runtime: { context: ApplicationContext };
@@ -548,6 +549,10 @@ describe("OpenClaw shell deleted-session recovery", () => {
     vi.stubGlobal("sessionStorage", storage);
     const drafts = outbox(storage);
     drafts.write("retire me");
+    const closedTab = `${savedOutboxPrefix(gatewayUrl, recoveryOwner.recoveryScope)}tab:${storageTargetForGateway(gatewayUrl, recoveryOwner.recoveryScope).key}`;
+    const local = createStorageMock();
+    vi.stubGlobal("localStorage", local);
+    local.setItem(closedTab, JSON.stringify({ [scopeKey]: { queue: [], updatedAt: 1 } }));
     const { shell, publishSessions } = recoveryShell({
       sessionKeys: [],
       deletedSessionKeys: [deletedKey],
@@ -570,6 +575,7 @@ describe("OpenClaw shell deleted-session recovery", () => {
         storage.getItem(`openclaw.control.chatComposer.v2:${encodeURIComponent(gatewayUrl)}`),
       ).toBeNull();
       drafts.expectRetired(state.deletedSessions[0]!.retireBeforeRevision);
+      expect(local.getItem(closedTab)).toBe("{}");
       expect(toast.textContent).toContain(cleanupWarning);
     });
     expect(toast.querySelectorAll(".app-toast")).toHaveLength(1);

@@ -11,6 +11,7 @@ import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-trunca
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { PATCH_TOOL_NAMES } from "../../../lib/chat/tool-call-input.ts";
+import { resolveSessionSendState } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { byOutcome, toolOperationLabel } from "./chat-tool-row-presentation.ts";
@@ -32,30 +33,7 @@ export function secondaryToolOperationLabel(
     return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
   }
   if (name === "sessions_send") {
-    const result = {
-      ...asNullableRecord(card.details),
-      ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
-    };
-    let action = outcome === "running" ? "sending" : "send";
-    if (
-      (outcome === "failed" || outcome === "succeeded") &&
-      result.sentBeforeError === true &&
-      (result.status === "timeout" || result.status === "error")
-    ) {
-      action = result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
-    } else if (outcome === "succeeded") {
-      action = "unconfirmed";
-      if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
-        action = "sent";
-      } else if (result.status === "queued") {
-        action = "queued";
-      } else if (
-        result.status === "started" &&
-        asNullableRecord(result.retained)?.acceptance === "not_accepted"
-      ) {
-        action = "deferred";
-      }
-    }
+    const action = resolveSessionSendState(card, outcome);
     const targetName =
       addressed?.name ?? (typeof args?.label === "string" ? args.label.trim() : undefined);
     return t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
@@ -134,12 +112,16 @@ export function defaultAutomationLabel() {
   return t("chat.toolCards.operationLabels.automations.default.action");
 }
 
-function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+function readToolReceipt(card: ToolCard): Record<string, unknown> {
   const details = asNullableRecord(card.details);
-  const receipt = {
+  return {
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
     ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
   };
+}
+
+function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+  const receipt = readToolReceipt(card);
   if (receipt.status === "review_pending" && receipt.delivered === false) {
     return receipt;
   }
@@ -428,6 +410,9 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
+  if (name === "dismiss_task" && phase === "done" && readToolReceipt(card).dismissed !== true) {
+    phase = "action";
+  }
   if (name === "session_project" && operation === "move" && phase === "done") {
     const status =
       asNullableRecord(card.details)?.status ?? safeParseJsonRecord(card.outputText ?? "")?.status;

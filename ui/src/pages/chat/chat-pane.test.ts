@@ -948,7 +948,7 @@ describe("chat pane history pagination intent", () => {
     const fixture = createPaneWithRequest(vi.fn());
     const { pane, state } = fixture;
     state.handleChatScroll = vi.fn();
-    pane.transcriptScrollTop = 100;
+    pane.transcriptEndDistance = 400;
     const thread = document.createElement("div");
     Object.defineProperties(thread, {
       scrollHeight: { value: 1000 },

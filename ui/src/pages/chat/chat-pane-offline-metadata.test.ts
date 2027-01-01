@@ -301,6 +301,31 @@ it("keeps the observed current title when startup precedes a bounded reconnect l
   expect(selectedChatSessionRow(h.state)?.label).toBe("Original title");
 });
 
+it("shows a remote rename and clear after reconnect with the session drawer closed", async () => {
+  const h = await setup();
+  const session = selectedChatSessionRow(h.state);
+  assert(session);
+  const revision = h.sessions.canonicalListRevision;
+  h.sessions.setNavigationRosterVisible(false);
+  h.disconnect();
+  h.reconnect();
+  await loadChatHistory(h.state, { startup: true });
+  const change = (reason: string, label: string | null, updatedAt: number) => {
+    const row = { ...session, label, displayName: label, derivedTitle: "Trip plan", updatedAt };
+    h.current().testOptions.onEvent?.({
+      type: "event",
+      event: "sessions.changed",
+      payload: { reason, session: row, ancestorSessions: [] },
+    });
+    h.draw();
+  };
+  change("send", "New name", 2);
+  expect(h.header.textContent).toContain("New name");
+  change("patch", null, 3);
+  expect(h.header.textContent).toContain("Trip plan");
+  expect(h.sessions.canonicalListRevision).toBe(revision);
+});
+
 it("queues a header rename and rendered reaction through the shared outbox", async () => {
   const h = await setup();
   h.disconnect();

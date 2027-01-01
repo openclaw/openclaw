@@ -432,8 +432,17 @@ describe("CI check failure collection", () => {
       BASE_SHA: "base",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(8);
-    expect(result.stdout).toContain("scripts/check-protocol-since.mts");
+    expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
+      "CHECK check:lint-disables",
+      "CHECK check:env-var-count --base base",
+      "CHECK check:assertion-safety --base base",
+      "CHECK check:source-comments --base base",
+      "CHECK check:database-worker-ratchet --base base",
+      "CHECK check:database-dialect-ratchet --base base",
+      "CHECK check:test-timeout-race-ratchet --base base",
+      "CHECK check:test-mock-exports --base base",
+      "CHECK node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
+    ]);
   });
   it("runs both main-push regressions under both runtimes after a test failure", () => {
     const result = runChecks(
@@ -904,7 +913,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     ["ios-build", "Build iOS app", "ios-swift-tools", "tests"],
     ["ios-build", "Boot iOS simulator", "ios-app-build", "tests"],
     ["ios-build", "Boot iOS simulator", "ios-simulator", "tests"],
-    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-simulator-boot", "tests"],
+    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-simulator-boot", "smoke"],
     ["ios-build", "Run focused iOS lifecycle simulator tests", "ios-simulator-boot", "tests"],
   ])("%s / %s ignores unrelated failure but requires %s", (job, name, producer, phase) => {
     const setup = Object.fromEntries(
@@ -935,6 +944,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
       preflightOutputs: {
         run_openclawkit_tests: "true",
         run_mlx_native_proof: phase === "mlx-settings" ? "true" : "false",
+        run_ios_voice_cleanup_tests: "true",
         validation_tier: "full",
       },
       steps: { ...setup, "macos-node-tooling": { outputs: {}, outcome: "skipped" as const } },
