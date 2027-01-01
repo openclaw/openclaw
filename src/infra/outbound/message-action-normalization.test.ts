@@ -62,6 +62,31 @@ describe("normalizeMessageActionInput", () => {
     },
   );
 
+  it("keeps a delivery parser's explicit root distinct from an absent selection", () => {
+    const args = { target: "C1", threadId: "stale" };
+    expect(
+      normalizeArgs({
+        action: "send",
+        args,
+        threading: { deliveryThreadIds: { send: () => null } },
+      }).threadId,
+    ).toBeNull();
+    expect(
+      normalizeArgs({
+        action: "send",
+        args,
+        threading: { deliveryThreadIds: { send: () => undefined } },
+      }).threadId,
+    ).toBe("stale");
+    expect(
+      normalizeArgs({
+        action: "thread-close",
+        args,
+        threading: { deliveryThreadIds: { "thread-close": () => null } },
+      }).threadId,
+    ).toBe("stale");
+  });
+
   it("defers scoped IDs only for a projected recipient in to mode", () => {
     const select = vi.fn(() => "77");
     const deliveryThreadIds = { send: () => select, "channel-info": () => select };

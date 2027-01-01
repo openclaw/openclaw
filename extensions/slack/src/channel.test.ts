@@ -110,6 +110,23 @@ function callRecord(mock: ReturnType<typeof vi.fn>, argIndex = 0, callIndex = 0)
 }
 
 describe("slackPlugin actions", () => {
+  it("prepares a Slack broadcast using the reply timestamp when its fallback is invalid", async () => {
+    const to = "channel:C123";
+    const params = {
+      to,
+      replyBroadcast: true,
+      replyTo: "1712345678.000100",
+      threadId: "msg-internal-1",
+    };
+    expect(
+      await slackPlugin.actions?.prepareSendPayload?.({
+        ctx: { action: "send", params, cfg: {}, channel: "slack" },
+        to,
+        payload: { text: "hello" },
+      }),
+    ).toBeNull();
+  });
+
   it.each([
     { to: "channel:C123", provider: "slack", workspaceAware: true },
     { to: "team:T123:channel:C123", provider: undefined, workspaceAware: false },
@@ -587,6 +604,58 @@ describe("slackPlugin outbound", () => {
         },
       }),
     ).toBe(THREAD_TS);
+  });
+
+  it("keeps an internal reply identifier out of the Slack session key", async () => {
+    const target = "channel:C123";
+    const room = await route({ target, replyToId: "msg-internal-1" });
+    expect(room?.sessionKey).toBe("agent:main:slack:channel:c123");
+    expect(room?.threadId).toBeUndefined();
+    const root = await route({ target, replyToId: "msg-internal-1", threadId: THREAD_TS });
+    expect(root?.threadId).toBe(THREAD_TS);
+    expect(
+      (await route({ target, currentSessionKey: "agent:main:slack:channel:c123:thread:internal" }))
+        ?.threadId,
+    ).toBeUndefined();
+    expect(
+      (await route({ target, currentSessionKey: root?.sessionKey, threadId: null }))?.threadId,
+    ).toBeUndefined();
+  });
+
+  it.each(["channel:C123", "team:T123:channel:C123", "user:U123"])(
+    "preserves the full Slack destination and thread timestamp for %s",
+    async (target) => {
+      const reply = threading.operations?.reply;
+      const threadId = "1712345678.000100";
+      expect(reply?.action).toBe("send");
+      for (const args of [{ threadId }, { replyTo: threadId }, { threadId, replyTo: threadId }]) {
+        const resolved = reply?.resolveTarget({ target, ...args });
+        expect(resolved).toEqual({ target, threadId });
+        expect(
+          slackPlugin.actions?.extractToolSend?.({
+            args: { action: "send", to: resolved?.target, threadId: resolved?.threadId },
+          }),
+        ).toMatchObject({ threadId });
+      }
+      if (target.includes("channel:")) {
+        expect(await route({ target, threadId })).toMatchObject({
+          to: target,
+          threadId,
+          sessionKey: expect.stringContaining(`:thread:${threadId}`),
+        });
+      }
+    },
+  );
+
+  it.each([
+    {},
+    { threadId: "internal" },
+    { threadId: "1234" },
+    { threadId: THREAD_TS, replyTo: "111.222" },
+  ])("refuses an ambiguous or missing parent for an explicit thread reply (%o)", (args) => {
+    expect(() =>
+      threading.operations?.reply?.resolveTarget({ target: "channel:C123", ...args }),
+    ).toThrow(/timestamp/);
   });
 
   it("does not stringify numeric thread ids in tool context", () => {

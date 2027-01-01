@@ -13,6 +13,7 @@ import {
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { readPositiveIntegerParam, readStringParam } from "openclaw/plugin-sdk/param-readers";
 import {
+  asOptionalRecord,
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -21,7 +22,7 @@ import type { SlackActionContext } from "./action-context.js";
 import type { SlackBlock } from "./blocks-render.js";
 import { normalizeSlackOutboundText } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
-import { extractSlackToolSend } from "./message-actions.js";
+import { extractSlackToolSend, resolveSlackActionThreadTs } from "./message-actions.js";
 import { describeSlackMessageTool } from "./message-tool-api.js";
 import { renderSlackMessagePresentationFallbackText } from "./presentation-fallback.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
@@ -31,7 +32,7 @@ import {
   type SlackReplyDeliveryMessage,
 } from "./reply-blocks.js";
 import { formatSlackTarget, parseSlackTarget, resolveSlackChannelId } from "./target-parsing.js";
-import { resolveSlackThreadTsValue } from "./thread-ts.js";
+import { normalizeSlackThreadTsCandidate } from "./thread-ts.js";
 import { countSlackTextUtf8Bytes } from "./truncate.js";
 
 type SlackActionInvoke = (
@@ -152,6 +153,12 @@ export function createSlackActions(
     ],
     describeMessageTool: describeSlackMessageTool,
     extractToolSend: ({ args }) => extractSlackToolSend(args),
+    extractToolSendResult: ({ result, send }) => {
+      const details = asOptionalRecord(asOptionalRecord(result)?.details);
+      const receipt = asOptionalRecord(asOptionalRecord(details?.result)?.receipt);
+      const threadId = normalizeSlackThreadTsCandidate(normalizeOptionalString(receipt?.threadId));
+      return threadId ? { to: send.to, threadId } : null;
+    },
     isToolDeliveryAction: ({ args }) =>
       typeof args.action === "string" && SLACK_TOOL_DELIVERY_ACTIONS.has(args.action),
     prepareSendPayload: ({ ctx, to, payload }) => {
@@ -239,10 +246,7 @@ export function createSlackActions(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const threadId = readStringParam(actionParams, "threadId");
-        const replyTo = readStringParam(actionParams, "replyTo");
-        const topLevel =
-          readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
+        const threadTs = resolveSlackActionThreadTs(action, actionParams);
         const toolContext =
           preparedMessages.length > 0
             ? {
@@ -257,8 +261,8 @@ export function createSlackActions(
             content: content ?? "",
             mediaUrl,
             ...(readSlackForceDocument(actionParams) ? { forceDocument: true } : {}),
-            threadTs: resolveSlackThreadTsValue({ replyToId: replyTo, threadId }),
-            ...(topLevel ? { topLevel: true } : {}),
+            threadTs: threadTs ?? undefined,
+            ...(threadTs === null ? { topLevel: true } : {}),
             ...(replyBroadcast ? { replyBroadcast } : {}),
           },
           toolContext,
@@ -428,10 +432,7 @@ export function createSlackActions(
         if (!filePath) {
           throw new Error("upload-file requires filePath, path, or media");
         }
-        const threadId =
-          readStringParam(actionParams, "threadId") ?? readStringParam(actionParams, "replyTo");
-        const topLevel =
-          readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
+        const threadTs = resolveSlackActionThreadTs(action, actionParams);
         return await invokeSlackAction({
           action: "uploadFile",
           to,
@@ -443,9 +444,9 @@ export function createSlackActions(
             "",
           filename: readStringParam(actionParams, "filename"),
           title: readStringParam(actionParams, "title"),
-          threadTs: threadId,
+          threadTs: threadTs ?? undefined,
           ...(readSlackForceDocument(actionParams) ? { forceDocument: true } : {}),
-          ...(topLevel ? { topLevel: true } : {}),
+          ...(threadTs === null ? { topLevel: true } : {}),
         });
       }
 

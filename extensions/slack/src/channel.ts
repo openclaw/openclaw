@@ -63,6 +63,7 @@ import { shouldSuppressLocalSlackExecApprovalPrompt } from "./exec-approvals.js"
 import { resolveSlackGroupRequireMention, resolveSlackGroupToolPolicy } from "./group-policy.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import { slackMentionAdapter } from "./mention-adapter.js";
+import { resolveSlackActionThreadTs } from "./message-actions.js";
 import { SLACK_PRESENTATION_CAPABILITIES } from "./presentation.js";
 import type { SlackProbe } from "./probe.js";
 import { normalizeSlackReplyPayload, resolveSlackReplyBlocks } from "./reply-blocks.js";
@@ -86,6 +87,7 @@ import {
 import { slackContextTargetsMatch } from "./targets.js";
 import {
   normalizeSlackThreadTsCandidate,
+  requireSlackThreadTs,
   resolveSlackReplyThreadTs,
   resolveSlackThreadTsValue,
 } from "./thread-ts.js";
@@ -442,11 +444,12 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
                 ? `user:${peerId}`
                 : `channel:${peerId}`,
           },
-          replyToId: params.replyToId,
-          threadId: params.threadId,
+          threadId: resolveSlackThreadTsValue(params),
           currentSessionKey: params.currentSessionKey,
-          canRecoverCurrentThread: () =>
-            peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
+          canRecoverCurrentThread: ({ currentThreadId }) =>
+            params.threadId !== null &&
+            normalizeSlackThreadTsCandidate(currentThreadId) !== undefined &&
+            (peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main"),
         });
       },
       hasStructuredReplyPayload: ({ payload }) => {
@@ -687,6 +690,24 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
   security: slackSecurityAdapter,
   threading: {
     threadAddressing: "message",
+    deliveryThreadIds: {
+      send: (args) => resolveSlackActionThreadTs("send", args),
+      "upload-file": (args) => resolveSlackActionThreadTs("upload-file", args),
+    },
+    operations: {
+      reply: {
+        action: "send",
+        resolveTarget({ target, threadId, replyTo }) {
+          const ts = requireSlackThreadTs(threadId ?? replyTo);
+          if (replyTo && replyTo !== ts) {
+            throw new Error(
+              "Slack thread replies accept one parent message timestamp. Use --thread-id alone.",
+            );
+          }
+          return { target, threadId: ts };
+        },
+      },
+    },
     matchesToolContextTarget: ({ target, toolContext }) =>
       slackContextTargetsMatch(target, toolContext),
     scopedAccountReplyToMode: {
