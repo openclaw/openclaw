@@ -147,6 +147,39 @@ it("reuses an ordinary copy while admitting and rechecking a packaged sibling", 
   expect(writes).not.toContain("copy-batch");
 });
 
+it.skipIf(process.platform === "win32")(
+  "keeps ordinary skills available when staging refuses a writable ancestor",
+  async () => {
+    const f = await createFixture();
+    await writeSkillFixture(
+      path.join(f.workspace, "skills", "ordinary"),
+      "ordinary",
+      "Plain helper",
+    );
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const originalMode = (await fs.stat(f.target)).mode & 0o777;
+    try {
+      await fs.chmod(f.target, 0o775);
+      const first = await f.sync();
+      expect(first.map((entry) => entry.skillName)).toEqual(["ordinary"]);
+      expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("file access"), "demo");
+      expect(await fs.readFile(first[0]!.readPath, "utf8")).toContain("Plain helper");
+    } finally {
+      await fs.chmod(f.target, originalMode);
+    }
+    f.pending.mockClear();
+    const restored = await f.sync();
+    expect(restored.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
+    expect(f.pending).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps ordinary copies and previously published generations usable without native moves", async () => {
   const f = await createFixture();
   await writeSkillFixture(path.join(f.workspace, "skills", "ordinary"), "ordinary", "Plain helper");

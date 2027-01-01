@@ -289,13 +289,13 @@ export async function runSkillsSyncFilesystem(
       break;
     case "generation": {
       const mismatch = new Error("Staged sandbox skill does not match its admitted generation.");
-      let cleanupPending = false;
+      let stage: "unopened" | "active" | "removed" = "unopened";
       try {
         const { staging, publish, cleanup } = await createSandboxSkillStage(
           target,
           assertMutationCurrent,
         );
-        cleanupPending = true;
+        stage = "active";
         await settleWithCleanup(
           (async () => {
             assertMutationCurrent();
@@ -317,7 +317,7 @@ export async function runSkillsSyncFilesystem(
           })(),
           async () => {
             await cleanup();
-            cleanupPending = false;
+            stage = "removed";
           },
           "Sandbox skill publication and retirement both failed.",
         );
@@ -328,11 +328,18 @@ export async function runSkillsSyncFilesystem(
           request.target.directory + path.sep + ".",
           request.target.identity,
         );
-        if (cleanupPending || generationAuthorityRefused) {
+        if (stage === "active" || generationAuthorityRefused) {
           throw error;
         }
         if (error === mismatch) {
           return { generation: err("content-mismatch") };
+        }
+        if (
+          stage === "unopened" &&
+          error instanceof FsSafeError &&
+          error.code === "insecure-permissions"
+        ) {
+          return { generation: err("write-failed") };
         }
         if (
           error instanceof FsSafeError &&
