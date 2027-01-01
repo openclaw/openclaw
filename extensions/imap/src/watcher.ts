@@ -7,6 +7,7 @@ import type {
   PluginServiceSchedulerV1,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { truncateUtf8Prefix, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ImapAccountConfig } from "./config.js";
 import { evaluateImapSender } from "./sender-gate.js";
 import {
@@ -101,7 +102,9 @@ export class ImapAccountWatcher {
       auth: { user: account.user, pass: account.password },
       logger: false,
       maxIdleTime: 4 * 60_000,
-      socketTimeout: 3 * 60_000,
+      connectionTimeout: resolveTimeoutMs("plugin.imap.connect", 90_000),
+      greetingTimeout: resolveTimeoutMs("plugin.imap.greeting", 16_000),
+      socketTimeout: resolveTimeoutMs("plugin.imap.socket-idle", 3 * 60_000),
       missingIdleCommand: "NOOP",
       maxLiteralSize: MAX_SOURCE_BYTES + 8_192,
       maxResponseSize: MAX_SOURCE_BYTES + 32_768,

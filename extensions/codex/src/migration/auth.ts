@@ -152,6 +152,7 @@ async function readCodexAuthCredentials(
   source: CodexAuthSource,
   options: {
     credentialKind?: CodexAuthCredential["kind"];
+    config?: OpenClawConfig;
     includeConfigPatch: boolean;
     allowKeychainPrompt: boolean;
     signal?: AbortSignal;
@@ -159,6 +160,7 @@ async function readCodexAuthCredentials(
 ): Promise<CodexAuthCredential[]> {
   const credentials = await readCodexCliCredentialsAsync({
     codexHome: source.codexHome,
+    config: options.config,
     credentialKind: options.credentialKind,
     allowKeychainPrompt: options.allowKeychainPrompt,
     ...(options.signal ? { signal: options.signal } : {}),
@@ -321,6 +323,7 @@ export async function buildCodexAuthItems(params: {
   const configPatchMode = resolveCodexConfigPatchMode(params.ctx);
   const allowKeychainPrompt = allowCodexKeychainPrompt(params.ctx);
   const credentials = await readCodexAuthCredentials(params.source, {
+    config: params.ctx.config,
     credentialKind: resolveRequestedCredentialKind(params.ctx),
     includeConfigPatch: configPatchMode !== "none",
     allowKeychainPrompt,
@@ -433,6 +436,7 @@ export function createCodexAuthItemApplier(
   let snapshot: Promise<CodexAuthCredential[]> | undefined;
   const readCredentials = () =>
     (snapshot ??= readCodexAuthCredentials(context.source, {
+      config: context.ctx.config,
       credentialKind:
         selectedKind === "oauth" || selectedKind === "api_key" ? selectedKind : undefined,
       includeConfigPatch: resolveCodexConfigPatchMode(context.ctx) !== "none",

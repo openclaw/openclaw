@@ -3,6 +3,7 @@ import { WorkerProviderError, type WorkerProvider } from "openclaw/plugin-sdk/pl
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { withSetupSecretEgress } from "openclaw/plugin-sdk/secret-egress-runtime";
 import type { SecretRef } from "openclaw/plugin-sdk/secret-ref-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import type { LeaseCommandContext } from "./crabbox-worker-command.js";
 import { assertCrabboxLeaseId, parseCrabboxProfile } from "./crabbox-worker-profile.js";
@@ -138,7 +139,7 @@ ${params.createScript(remoteEnv)}
           maxOutputBytes: 64 * 1024,
           killProcessTree: true,
           requireProcessTreeExtinction: true,
-          killGraceMs: 75_000,
+          killGraceMs: resolveTimeoutMs("plugin.crabbox.setup-egress-kill-grace", 75_000),
           signal: processAbort.signal,
         },
       );

@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { ModelProviderConfig } from "../../config/types.models.js";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { resolveModelContextWindowProfile } from "../model-context-window.js";
+import {
+  getModelProviderLocalService,
+  resolveConfiguredProviderLocalServiceTarget,
+} from "../provider-local-service.js";
 import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
 import { createProviderRuntimeTestMock } from "./model.provider-runtime.test-support.js";
 import { makeModel } from "./model.test-harness.js";
@@ -26,6 +31,60 @@ const catalogModel: ProviderRuntimeModel = {
   api: "anthropic-messages",
   baseUrl: "https://api.anthropic.com",
 };
+
+it.each([
+  ["llama-cpp", undefined, undefined, 120_000],
+  ["llama-cpp", 45_000, undefined, 45_000],
+  ["llama-cpp", 180_000, undefined, 180_000],
+  ["llama-cpp", 75_000, 30_000, 30_000],
+  ["llama-cpp", 75_000, 57_000, 57_000],
+  ["other", 45_000, undefined, undefined],
+] as const)(
+  "uses the %s startup budget for configured services and chat (root %s, provider %s)",
+  async (provider, root, explicit, expected) => {
+    const baseUrl = "http://127.0.0.1:19432/v1";
+    const service = {
+      command: "/path/to/llama-server",
+      args: ["--host", "127.0.0.1", "--port", "19432", "--models-preset", "/path/to/models.ini"],
+      healthUrl: "http://127.0.0.1:19432/health",
+      ...(explicit === undefined ? {} : { readyTimeoutMs: explicit }),
+    };
+    const providerConfig: ModelProviderConfig = {
+      baseUrl,
+      api: "openai-completions",
+      models: [],
+      localService: service,
+    };
+    const cfg = {
+      models: { providers: { [provider]: providerConfig } },
+      ...(root === undefined ? {} : { timeouts: { "plugin.llama-cpp.server-ready": root } }),
+    };
+    const target = await resolveConfiguredProviderLocalServiceTarget(cfg, {
+      providerId: provider,
+      baseUrl,
+    });
+    expect(target?.service?.readyTimeoutMs).toBe(expected);
+    const model = applyConfiguredProviderOverrides({
+      provider,
+      cfg,
+      providerConfig,
+      modelId: "local",
+      discoveredModel: {
+        ...catalogModel,
+        id: "local",
+        provider,
+        api: "openai-completions",
+        baseUrl,
+      },
+      manifestAlias: { provider },
+      providerMetadataOwners,
+      runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+    });
+    expect(model).toBeDefined();
+    expect(getModelProviderLocalService(model!)?.readyTimeoutMs).toBe(expected);
+    expect(providerConfig.localService?.readyTimeoutMs).toBe(explicit);
+  },
+);
 
 function resolveRoute(baseUrl: string) {
   return applyConfiguredProviderOverrides({

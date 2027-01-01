@@ -10,6 +10,7 @@ import {
   type SessionCatalogTranscriptItem,
 } from "openclaw/plugin-sdk/session-catalog";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseSessionSharePage, parseSessionShareTranscriptPage } from "./wire.js";
 
 type Identity = NonNullable<NonNullable<SessionCatalogSession["createdActor"]>["identity"]>;
@@ -153,7 +154,11 @@ export function createSessionShareGatewayCatalog(api: OpenClawPluginApi): Sessio
               scopes: ["operator.session-share.read"],
               clientDisplayName: "Session Share",
               mode: "backend",
-              requestTimeoutMs: 30_000,
+              requestTimeoutMs: resolveTimeoutMs(
+                "plugin.session-share.gateway-request",
+                30_000,
+                config,
+              ),
               assertConnectionCurrent: () => {
                 assertConfigured();
                 if (sources.get(hostId) !== source) {

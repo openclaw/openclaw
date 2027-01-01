@@ -27,6 +27,7 @@ import { LMSTUDIO_PROVIDER_ID } from "./defaults.js";
 import {
   LmstudioModelLoadError,
   prepareLmstudioModelForInference,
+  resolveLmstudioModelLoadTimeoutMs,
   type LmstudioPreparedModel,
 } from "./models.fetch.js";
 import { normalizeLmstudioModelKey, resolveLmstudioInferenceBase } from "./models.js";
@@ -106,12 +107,13 @@ export function wrapLmstudioInferencePreload(ctx: ProviderWrapStreamFnContext): 
           finiteSecondsToTimerSafeMilliseconds(providerConfig?.timeoutSeconds);
         const providerHeaders = { ...providerConfig?.headers, ...model.headers };
         const runtimeApiKey = options?.apiKey?.trim();
-        const timeoutMs = requestedTimeoutMs ?? 120_000;
+        const timeoutMs = requestedTimeoutMs ?? resolveLmstudioModelLoadTimeoutMs(ctx.config);
         const headers = await resolveLmstudioProviderHeaders({
           config: ctx.config,
           headers: providerHeaders,
         });
         return {
+          config: ctx.config,
           baseUrl: resolvedBaseUrl,
           apiKey:
             runtimeApiKey && !isNonSecretApiKeyMarker(runtimeApiKey)

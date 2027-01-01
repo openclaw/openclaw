@@ -7,6 +7,7 @@ import type {
   RealtimeVoiceCloseDisposition,
   RealtimeVoiceCloseOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
@@ -215,7 +216,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     reserveOpenAIQuicksilverSession(this);
     const connectSignal = AbortSignal.any([
       this.abortController.signal,
-      AbortSignal.timeout(this.config.connectTimeoutMs ?? QUICKSILVER_CONNECT_TIMEOUT_MS),
+      AbortSignal.timeout(
+        this.config.connectTimeoutMs ??
+          resolveTimeoutMs("plugin.openai.quicksilver-connect", QUICKSILVER_CONNECT_TIMEOUT_MS),
+      ),
     ]);
     let auth: OpenAIQuicksilverAuth;
     try {

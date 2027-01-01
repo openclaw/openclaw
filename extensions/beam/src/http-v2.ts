@@ -200,7 +200,7 @@ export function createBeamV2Handler(options: {
           let body: unknown;
           const raw = await readRequestBodyWithLimit(req, {
             maxBytes: 1024,
-            timeoutMs: 10_000,
+            timeoutMs: limits.bodyReadTimeoutMs,
             destroyOnLimit: false,
           });
           try {
@@ -309,7 +309,7 @@ export function createBeamV2Handler(options: {
                   6 * BEAM_MAX_BODY_BYTES +
                   4096
                 : BEAM_MAX_BODY_BYTES,
-              timeoutMs: 10_000,
+              timeoutMs: limits.bodyReadTimeoutMs,
               encoding: "latin1",
               destroyOnLimit: false,
             }),

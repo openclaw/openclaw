@@ -8,6 +8,7 @@ import {
   type ConfiguredModelEgress,
 } from "openclaw/plugin-sdk/secret-egress-runtime";
 import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCrabboxBinary } from "./crabbox-binary.js";
 import { ensureManagedCrabboxBinary } from "./crabbox-managed-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
@@ -65,7 +66,7 @@ export function registerCrabboxModelRunCommand({
     .requiredOption("--model <provider/model>", "Configured OpenAI-compatible API-key model")
     .option("--provider <provider>", "Crabbox backend override; otherwise use the lease's provider")
     .option("--binary <path>", "Preferred Crabbox binary (managed release used if outdated)")
-    .option("--timeout <seconds>", "Total command and setup deadline in seconds", "600")
+    .option("--timeout <seconds>", "Total command and setup deadline in seconds (default: 600)")
     .argument("<command...>", "Remote executable and arguments, following --")
     .action(
       async (
@@ -75,10 +76,13 @@ export function registerCrabboxModelRunCommand({
           model: string;
           provider?: string;
           binary?: string;
-          timeout: string;
+          timeout?: string;
         },
       ) => {
-        const seconds = parseStrictPositiveInteger(options.timeout);
+        const seconds =
+          options.timeout === undefined
+            ? Math.min(86_400, resolveTimeoutSeconds("plugin.crabbox.model-run", 600, config))
+            : parseStrictPositiveInteger(options.timeout);
         if (seconds === undefined || seconds > 86_400) {
           throw new Error("--timeout must be an integer between 1 and 86400 seconds");
         }
@@ -101,6 +105,7 @@ export function registerCrabboxModelRunCommand({
           const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), controller.signal]);
           const { binary } = await ensureManagedCrabboxBinary({
             binary: preferredBinary,
+            cfg: config,
             cwd,
             signal,
           });
@@ -114,7 +119,7 @@ export function registerCrabboxModelRunCommand({
               maxOutputBytes: MAX_OUTPUT_BYTES,
               killProcessTree: true,
               requireProcessTreeExtinction: true,
-              killGraceMs: 75_000,
+              killGraceMs: resolveTimeoutMs("plugin.crabbox.model-run.kill-grace", 75_000, config),
               signal,
               ...commandOptions,
               env: {

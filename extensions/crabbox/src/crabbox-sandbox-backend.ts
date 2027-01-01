@@ -10,13 +10,13 @@ import {
   type SandboxBackendManager,
 } from "openclaw/plugin-sdk/sandbox";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCrabboxBinary } from "./crabbox-binary.js";
 import { ensureManagedCrabboxBinary } from "./crabbox-managed-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import type { ResolvedCrabboxSandboxConfig } from "./crabbox-sandbox-config.js";
 import { CRABBOX_SANDBOX_LEASE_ID_PATTERN } from "./crabbox-sandbox-lease.js";
 import { isUnrecognizedLease } from "./crabbox-worker-command.js";
-import { CRABBOX_LIFECYCLE_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 export const CRABBOX_SANDBOX_BACKEND_ID = "crabbox";
 const CRABBOX_SANDBOX_SLUG = "openclaw-sandbox";
@@ -25,11 +25,13 @@ const READY_STATES = new Set(["started", "running", "ready"]);
 type CrabboxSandboxBackendDependencies = {
   openclawRoot: string;
   pluginConfig: ResolvedCrabboxSandboxConfig;
+  cfg?: Parameters<typeof resolveTimeoutMs>[2];
 };
 
 type CrabboxSandboxClient = {
   binary: string;
   pluginConfig: ResolvedCrabboxSandboxConfig;
+  cfg?: Parameters<typeof resolveTimeoutMs>[2];
   acquisition?: Promise<void>;
   execSupport?: Promise<void>;
 };
@@ -45,6 +47,7 @@ function createClient(dependencies: CrabboxSandboxBackendDependencies): CrabboxS
       openclawRoot: dependencies.openclawRoot,
     }),
     pluginConfig: dependencies.pluginConfig,
+    cfg: dependencies.cfg,
   };
 }
 
@@ -55,7 +58,7 @@ async function runCrabbox(
   cwd: string | undefined,
   timeoutMs: number,
 ): Promise<SpawnResult> {
-  client.acquisition ??= ensureManagedCrabboxBinary({ binary: client.binary, cwd })
+  client.acquisition ??= ensureManagedCrabboxBinary({ binary: client.binary, cwd, cfg: client.cfg })
     .then(({ binary }) => {
       client.binary = binary;
     })
@@ -98,7 +101,7 @@ async function requireExecSupport(client: CrabboxSandboxClient, cwd: string): Pr
       ...(client.pluginConfig.provider ? ["--provider", client.pluginConfig.provider] : []),
     ],
     cwd,
-    10_000,
+    resolveTimeoutMs("plugin.crabbox.sandbox.exec-capability", 10_000, client.cfg),
   )
     .then((result) => {
       assertCrabboxSuccess("exec capability", result);
@@ -127,7 +130,7 @@ function inspectLease(client: CrabboxSandboxClient, leaseId: string, cwd?: strin
     "inspect",
     ["inspect", "--id", leaseId, "--json"],
     cwd,
-    CRABBOX_LIFECYCLE_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.crabbox.sandbox.inspect", 120_000, client.cfg),
   );
 }
 
@@ -165,7 +168,7 @@ async function ensureLease(client: CrabboxSandboxClient, leaseId: string, cwd: s
       ...(config.idleTimeout ? ["--idle-timeout", config.idleTimeout] : []),
     ],
     cwd,
-    10 * 60_000,
+    resolveTimeoutMs("plugin.crabbox.sandbox.warmup", 10 * 60_000, client.cfg),
   );
   assertCrabboxSuccess("warmup", result);
   const lease = parseLeaseInspection(await inspectLease(client, leaseId, cwd), leaseId);
@@ -180,7 +183,7 @@ async function stopLease(client: CrabboxSandboxClient, leaseId: string, cwd?: st
     "stop",
     ["stop", "--current-repo", "--id", leaseId],
     cwd,
-    5 * 60_000,
+    resolveTimeoutMs("plugin.crabbox.sandbox.stop", 5 * 60_000, client.cfg),
   );
   assertCrabboxSuccess("stop", result);
 }

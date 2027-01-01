@@ -25,6 +25,24 @@ it.each([
   },
 );
 
+it.each([
+  [750, undefined, 750],
+  [20_000, undefined, 20_000],
+  [20_000, 8_000, 8_000],
+  [0, undefined, 10_000],
+] as const)(
+  "applies the startup budget %s within turn limit %s",
+  (setting, turnLimit, expected) => {
+    expect(
+      startupBudget({
+        config: { timeouts: { "plugin.codex.app-server.startup": setting } },
+        requestTimeoutMs: 1_000,
+        timeoutMs: turnLimit,
+      }),
+    ).toBe(expected);
+  },
+);
+
 it.each(["operation", "cleanup", "never"])(
   "settles startup after abort during %s",
   async (abortDuring) => {

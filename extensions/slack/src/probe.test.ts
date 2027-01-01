@@ -27,35 +27,47 @@ describe("probeSlack", () => {
     });
   });
 
-  it("maps Slack auth metadata on success", async () => {
-    vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValueOnce(145);
-    authTestMock.mockResolvedValue({
-      ok: true,
-      user_id: "U123",
-      bot_id: "B123",
-      user: "openclaw-bot",
-      team_id: "T123",
-      team: "OpenClaw",
-    });
+  it.each([
+    [undefined, undefined, 2500],
+    [7500, undefined, 7500],
+    [7500, 125, 125],
+  ] as const)(
+    "maps Slack auth metadata using a shared budget (setting %s, call %s)",
+    async (configured, call, expected) => {
+      vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValueOnce(145);
+      authTestMock.mockResolvedValue({
+        ok: true,
+        user_id: "U123",
+        bot_id: "B123",
+        user: "openclaw-bot",
+        team_id: "T123",
+        team: "OpenClaw",
+      });
 
-    await expect(probeSlack("xoxb-test", 2500)).resolves.toEqual({
-      ok: true,
-      status: 200,
-      elapsedMs: 45,
-      bot: { id: "U123", name: "openclaw-bot" },
-      team: { id: "T123", name: "OpenClaw" },
-    });
-    expect(createSlackReadClientMock).toHaveBeenCalledWith(
-      "xoxb-test",
-      {
-        rejectRateLimitedCalls: true,
-        retryConfig: { retries: 0 },
-        timeout: 2500,
-      },
-      probeDispatcher,
-    );
-    expect(probeDispatcher.destroy).toHaveBeenCalledOnce();
-  });
+      await expect(
+        probeSlack("xoxb-test", call, {
+          cfg: { timeouts: configured === undefined ? {} : { "plugin.slack.probe": configured } },
+        }),
+      ).resolves.toEqual({
+        ok: true,
+        status: 200,
+        elapsedMs: 45,
+        bot: { id: "U123", name: "openclaw-bot" },
+        team: { id: "T123", name: "OpenClaw" },
+      });
+      expect(createSlackReadClientMock).toHaveBeenCalledWith(
+        "xoxb-test",
+        {
+          rejectRateLimitedCalls: true,
+          retryConfig: { retries: 0 },
+          timeout: expected,
+        },
+        probeDispatcher,
+      );
+      expect(createSlackProbeDispatcherMock).toHaveBeenCalledWith(expected);
+      expect(probeDispatcher.destroy).toHaveBeenCalledOnce();
+    },
+  );
 
   it("warns when auth.test looks like a user token in the bot token slot", async () => {
     vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValueOnce(145);

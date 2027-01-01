@@ -38,6 +38,8 @@ import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
+import type { SlackMediaPreparation } from "../media-types.js";
+import * as mediaRuntime from "../media.runtime.js";
 import { resolveSlackMessageContent } from "./prepare-content.js";
 import { resolveSlackRoutingContext } from "./prepare-routing.js";
 import { prepareSlackMessage } from "./prepare.js";
@@ -234,6 +236,50 @@ describe("slack prepareSlackMessage inbound contract", () => {
   ) {
     return createInboundSlackTestContext({ cfg: slackConfig(), ...params });
   }
+
+  it.each(["direct file", "forwarded file", "forwarded image"] as const)(
+    "stops the %s download when Slack withdraws the turn",
+    async (kind) => {
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { timeouts: { "plugin.slack.media.download": 180_000 } }),
+      });
+      const file = slackFile("withdrawn.png", "image/png", { id: "F123" });
+      const message =
+        kind === "direct file"
+          ? { files: [file] }
+          : {
+              attachments: [
+                {
+                  is_share: true,
+                  ...(kind === "forwarded file"
+                    ? { files: [file] }
+                    : { image_url: file.url_private_download }),
+                },
+              ],
+            };
+      const held = createDeferred<never>();
+      const save = vi.spyOn(mediaRuntime, "saveRemoteMedia").mockReturnValue(held.promise);
+      const controller = new AbortController();
+      const reason = new Error("Slack batch withdrawn");
+      const preparedMedia: SlackMediaPreparation = new Map();
+      const pending = prepareInbound(ctx, message, createSlackAccount(), {
+        source: "message",
+        abortSignal: controller.signal,
+        preparedMedia,
+      });
+      try {
+        await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+        controller.abort(reason);
+        expect(save.mock.calls[0]?.[0].requestInit?.signal?.aborted).toBe(true);
+        await expect(pending).rejects.toBe(reason);
+        expect(preparedMedia.size).toBe(0);
+      } finally {
+        held.reject(reason);
+        await pending.catch(() => undefined);
+        save.mockRestore();
+      }
+    },
+  );
 
   function createLookupApp(
     fetch: NonNullable<WebClientOptions["fetch"]>,
@@ -1873,8 +1919,26 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["when the queued opener lookup fails", false, false, 718, "queued"],
     ["after reply edit and profile recovery", true, false, 722, undefined, "recover"],
     ["after a bounded history stall", true, false, 723, undefined, "stall"],
+    [
+      "after a shorter configured history stall",
+      true,
+      false,
+      727,
+      undefined,
+      "stall",
+      { readTimeoutMs: 5_000 },
+    ],
+    [
+      "after a longer configured history stall",
+      true,
+      false,
+      728,
+      undefined,
+      "stall",
+      { readTimeoutMs: 75_000 },
+    ],
     ["without a lookup token after profile recovery", true, false, 724, undefined, "no-token"],
-    ["after reply deletion", true, false, 725, undefined, undefined, true],
+    ["after reply deletion", true, false, 725, undefined, undefined, { replyDeleted: true }],
     [
       "after a later reply gains text at the history limit",
       true,
@@ -1882,8 +1946,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       726,
       undefined,
       undefined,
-      false,
-      true,
+      { historyWindowChanged: true },
     ],
   ] as const)(
     "refreshes selected DM history %s",
@@ -1894,9 +1957,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       threadNumber,
       lookupFailure,
       profileRecovery?: "recover" | "stall" | "no-token",
-      replyDeleted?: boolean,
-      historyWindowChanged?: boolean,
+      options?: { readTimeoutMs?: number; replyDeleted?: boolean; historyWindowChanged?: boolean },
     ) => {
+      const { readTimeoutMs, replyDeleted, historyWindowChanged } = options ?? {};
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       const target = {
@@ -2048,12 +2111,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       const ctx = createInboundSlackCtx({
         cfg: slackConfig(historyWindowChanged ? { thread: { initialHistoryLimit: 1 } } : {}, {
           session: { store: storePath },
+          ...(readTimeoutMs ? { timeouts: { "plugin.slack.web-api.read": readTimeoutMs } } : {}),
         }),
         ...(profileRecovery === "no-token"
           ? { appClient: createSlackLookupClient("", { fetch }) }
           : { app: createLookupApp(fetch, { retryConfig: { retries: 0 } }) }),
       });
-      setRuntimeConfigSnapshot(ctx.cfg);
+      setRuntimeConfigSnapshot(readTimeoutMs ? { ...ctx.cfg, timeouts: undefined } : ctx.cfg);
       const prepared = await prepareInbound(
         ctx,
         { text: "which port?", ts: replyTs, thread_ts: root.ts },
@@ -2121,7 +2185,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         );
         assert(read);
         if (profileRecovery === "stall") {
-          const budget = resolveSlackLookupClientOptions().timeout;
+          const budget = readTimeoutMs ?? resolveSlackLookupClientOptions().timeout;
           assert(typeof budget === "number" && budget > 2_000);
           const answeredFilter = vi
             .spyOn(

@@ -374,6 +374,64 @@ it("selects browser nodes by their catalog names and preserves exact ids", async
 });
 
 it.each([
+  { timeouts: {}, expected: 20_000 },
+  { timeouts: {}, timeoutMs: 126_250, timeoutSource: "inferred", expected: 126_250 },
+  {
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    timeoutMs: 186_250,
+    timeoutSource: "inferred",
+    expected: 30_000,
+  },
+  {
+    timeouts: { "plugin.browser.proxy.request": 220_000 },
+    timeoutMs: 186_250,
+    timeoutSource: "inferred",
+    expected: 220_000,
+  },
+  { timeouts: { "plugin.browser.proxy.request": 30_000 }, timeoutMs: 90_000, expected: 90_000 },
+  { timeouts: { "plugin.browser.evaluate": 180_000 }, expected: 20_000 },
+  {
+    timeouts: {
+      "plugin.browser.existing-session.wait-min": 5_000,
+      "plugin.browser.interaction.min": 500,
+    },
+    expected: 20_000,
+  },
+  { timeouts: { "plugin.browser.existing-session.wait": 180_000 }, expected: 366_250 },
+  { timeouts: { "plugin.browser.existing-session.wait-min": 180_000 }, expected: 366_250 },
+  { timeouts: { "plugin.browser.interaction.min": 90_000 }, expected: 126_250 },
+  {
+    timeouts: {
+      "plugin.browser.existing-session.wait": 180_000,
+      "plugin.browser.proxy.request": 30_000,
+    },
+    expected: 30_000,
+  },
+  {
+    timeouts: { "plugin.browser.existing-session.wait": 180_000 },
+    timeoutMs: 5_000,
+    expected: 5_000,
+  },
+])(
+  "keeps explicit node request limits separate from action defaults: %j",
+  async ({ timeouts, timeoutMs, timeoutSource, expected }) => {
+    m.config.mockReturnValue({ timeouts });
+    const body = { kind: "wait", text: "Ready" };
+    const { respond, nodeRegistry } = await runRequest("/act", {
+      ...click,
+      body,
+      timeoutMs,
+      timeoutSource,
+    });
+    expect(reply(respond)[0]).toBe(true);
+    expect(nodeInvocation(nodeRegistry)).toMatchObject({
+      timeoutMs: expected + 125_000,
+      params: { timeoutMs: expected, body },
+    });
+  },
+);
+
+it.each([
   ["missing", 0, "No connected browser-capable nodes"],
   ["disabled", 0, "Node browser proxy is disabled"],
   ["denied", 0, "node command not allowed"],
@@ -404,6 +462,27 @@ it.each([
   if (explicit) {
     expectNoCalls(nodeRegistry.invoke);
   }
+});
+
+it.each([undefined, 5_000])(
+  "preserves the node action error with request timeout %s",
+  async (timeoutMs) => {
+    const body = { error: "evaluate requires fn", code: "ACT_INVALID_REQUEST" };
+    const { respond, nodeRegistry } = await runRequest(
+      "/act",
+      { ...click, body: { kind: "evaluate" }, timeoutMs },
+      { ok: true, payload: { error: { status: 400, body } } },
+    );
+    expectFailure(respond, { code: "INVALID_REQUEST", message: body.error, details: body });
+    expect(nodeRegistry.invoke).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not infer a Playwright batch timeout from a Chrome condition minimum", async () => {
+  m.config.mockReturnValue({ timeouts: { "plugin.browser.existing-session.wait-min": 180_000 } });
+  const body = { kind: "batch", actions: [{ kind: "wait", text: "Ready" }] };
+  const { nodeRegistry } = await runRequest("/act", { ...click, body });
+  expect(nodeInvocation(nodeRegistry).params).toMatchObject({ timeoutMs: 20_000, body });
 });
 
 const errorBody = {

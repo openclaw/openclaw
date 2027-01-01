@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { CodexThread } from "./app-server/protocol.js";
 import { memoryCatalogState } from "./session-catalog-index.test-support.js";
 import { lookupNodeCodexCatalogRecord } from "./session-catalog-node-lookup.js";
-import { NODE_INVOKE_TIMEOUT_MS } from "./session-catalog-parsing.js";
 import * as resident from "./session-catalog-resident.test-support.js";
 import * as catalog from "./session-catalog.test-helpers.js";
 
@@ -99,16 +98,33 @@ it("finds a paired-node thread after more than 100 catalog pages", async () => {
   expect(invoke).toHaveBeenCalledTimes(125);
 });
 
-it("keeps one node lookup deadline across advancing pages", async () => {
-  let elapsed = 0;
-  vi.spyOn(performance, "now").mockImplementation(() => elapsed);
-  const invoke = vi.fn(async () => {
-    elapsed += NODE_INVOKE_TIMEOUT_MS / 2 + 1;
-    return { payloadJSON: JSON.stringify({ sessions: [], nextCursor: String(elapsed) }) };
-  });
-  const { runtime } = catalog.createRuntime({ invoke });
-  await expect(
-    lookupNodeCodexCatalogRecord({ agentId: "main", runtime, nodeId: "node", threadId: "older" }),
-  ).rejects.toThrow("eligibility could not be verified");
-  expect(invoke).toHaveBeenCalledTimes(2);
-});
+it.each([undefined, 1_500, 90_000])(
+  "keeps one node lookup deadline across advancing pages (configured: %s)",
+  async (configured) => {
+    const budget = configured ?? 65_000;
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const invoke = vi.fn<catalog.PluginRuntime["nodes"]["invoke"]>(async () => {
+      elapsed += budget / 2 + 1;
+      return { payloadJSON: JSON.stringify({ sessions: [], nextCursor: String(elapsed) }) };
+    });
+    const { runtime } = catalog.createRuntime({ invoke });
+    await expect(
+      lookupNodeCodexCatalogRecord({
+        agentId: "main",
+        runtime,
+        nodeId: "node",
+        threadId: "older",
+        config:
+          configured === undefined
+            ? undefined
+            : { timeouts: { "plugin.codex.catalog.node-invoke": configured } },
+      }),
+    ).rejects.toThrow("eligibility could not be verified");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+      budget,
+      budget / 2 - 1,
+    ]);
+  },
+);

@@ -3,6 +3,7 @@ import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveActPhaseTimeoutMs } from "./act-policy.js";
 import { BrowserActionError, BrowserError } from "./errors.js";
 import { parseRoleRef } from "./pw-role-snapshot.js";
 
@@ -36,8 +37,10 @@ export function requireRef(value: unknown): string {
 }
 
 export function normalizeTimeoutMs(timeoutMs: number | undefined, fallback: number): number {
-  const parsed = parseFiniteNumber(timeoutMs);
-  return Math.max(500, Math.min(120_000, Math.floor(parsed ?? fallback)));
+  return resolveActPhaseTimeoutMs("wait", {
+    timeoutMs: parseFiniteNumber(timeoutMs),
+    defaultTimeoutMs: fallback,
+  });
 }
 
 export function toAIFriendlyError(error: unknown, selector: string): Error {

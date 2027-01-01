@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isAgentsApiTerminalTurn,
   type AgentsApiClient,
@@ -7,6 +9,7 @@ import {
 } from "./agentsapi-client.js";
 
 export function createAgentsApiSessionHistory(options: {
+  config?: OpenClawConfig;
   sessionId: string;
   cleanupClient: AgentsApiClient;
   getBaselineTurnId: () => string | undefined;
@@ -73,10 +76,16 @@ export function createAgentsApiSessionHistory(options: {
       readSignal.throwIfAborted();
     }
   };
-  const reconcilePriorHistory = async (readClient: AgentsApiClient, readSignal: AbortSignal) => {
+  const reconcilePriorHistory = async (readClient: AgentsApiClient, signal: AbortSignal) => {
     if (!options.getBaselineTurnId() || !options.callbacks.onReconcileHistory) {
       return;
     }
+    const readSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(
+        resolveTimeoutMs("plugin.agentsapi.prior-history", 30_000, options.config),
+      ),
+    ]);
     const turns = await readClient.turns(sessionId, readSignal);
     readSignal.throwIfAborted();
     const baselineIndex = turns.findIndex((turn) => turn.id === options.getBaselineTurnId());
@@ -98,19 +107,29 @@ export function createAgentsApiSessionHistory(options: {
     );
     readSignal.throwIfAborted();
   };
-  const readUsageTurns = async () => {
-    const usageSignal = AbortSignal.timeout(5_000);
-    let turns: Turn[] = [];
+  const readUsageTurns = async (signal: AbortSignal) => {
+    const usageSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(resolveTimeoutMs("plugin.agentsapi.usage-read", 5_000, options.config)),
+    ]);
+    const turns = new Map<string, Turn>();
     try {
       while (true) {
-        turns = await cleanupClient.turns(sessionId, usageSignal, options.getBaselineTurnId());
-        const recordedIds = new Set(turns.map((turn) => turn.id));
+        const saved = await racePromiseWithAbortSignal(
+          () => cleanupClient.turns(sessionId, usageSignal, options.getBaselineTurnId()),
+          usageSignal,
+        );
+        for (const turn of saved) {
+          if (turn.usage || !turns.get(turn.id)?.usage) {
+            turns.set(turn.id, turn);
+          }
+        }
         if (
-          turns.length > 0 &&
-          [...coordinatorTurnIds].every((id) => recordedIds.has(id)) &&
-          turns.every((turn) => turn.usage !== null)
+          turns.size &&
+          [...coordinatorTurnIds].every((id) => turns.has(id)) &&
+          [...turns.values()].every((turn) => turn.usage !== null)
         ) {
-          return turns;
+          break;
         }
         await delay(500, undefined, { signal: usageSignal });
       }
@@ -118,8 +137,8 @@ export function createAgentsApiSessionHistory(options: {
       if (!usageSignal.aborted) {
         options.callbacks.onUsageError?.(error);
       }
-      return turns;
     }
+    return [...turns.values()];
   };
 
   return {

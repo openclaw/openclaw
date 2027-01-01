@@ -78,6 +78,14 @@ Multi-account config (advanced):
    - Copy the **Client ID** to `clientId` property
 2. Start the gateway
 
+## Operation timeouts
+
+Set these keys in the top-level `timeouts` object. Values are positive milliseconds.
+
+- `plugin.twitch.connect`: wait for chat authentication, including retries (15,000).
+- `plugin.twitch.helix-user-lookup`: resolve one user, including initial token validation (10,000).
+- `plugin.twitch.oauth-refresh`: exchange a refresh token and read its response (30,000). This does not change when the token expires.
+
 ## Full documentation
 
 See https://docs.openclaw.ai/channels/twitch for:

@@ -270,8 +270,7 @@
           "enabled": { "type": "boolean" },
           "timeoutMs": {
             "type": "number",
-            "minimum": 1,
-            "default": 10000
+            "minimum": 1
           }
         }
       },
@@ -618,7 +617,7 @@
     },
     "discovery.timeoutMs": {
       "label": "Discovery Timeout",
-      "help": "Maximum time to wait for Codex app-server model discovery. The default allows Codex to finish its remote catalog refresh or native fallback; a timeout leaves native models unavailable until discovery succeeds.",
+      "help": "Time in milliseconds for Codex model discovery, excluding shared app-server startup. Defaults to plugin.codex.model-discovery or 10000. A timeout leaves native models unavailable until discovery succeeds.",
       "advanced": true
     },
     "computerUse": {

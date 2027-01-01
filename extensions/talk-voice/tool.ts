@@ -1,11 +1,14 @@
 import { callGatewayTool } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { readStringParam } from "openclaw/plugin-sdk/param-readers";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 
 export async function executeTalkVoiceTool(
   sessionKey: string | undefined,
+  cfg: OpenClawConfig | undefined,
   ...toolArgs: Parameters<AnyAgentTool["execute"]>
 ) {
   const [, args, signal] = toolArgs;
@@ -29,9 +32,14 @@ export async function executeTalkVoiceTool(
     request.sessionKey = sessionKey;
   }
   return jsonResult(
-    await callGatewayTool(method, { timeoutMs: 65_000 }, request, {
-      requireAgentRuntimeIdentity: true,
-      signal,
-    }),
+    await callGatewayTool(
+      method,
+      { timeoutMs: resolveTimeoutMs("plugin.talk-voice.gateway-request", 65_000, cfg) },
+      request,
+      {
+        requireAgentRuntimeIdentity: true,
+        signal,
+      },
+    ),
   );
 }

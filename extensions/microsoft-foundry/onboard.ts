@@ -8,6 +8,7 @@ import {
   normalizeStringifiedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   azLoginDeviceCodeWithOptions,
   execAz,
@@ -515,7 +516,7 @@ export async function testFoundryConnection(params: {
         },
         body: JSON.stringify(requestBody),
       },
-      timeoutMs: 15_000,
+      timeoutMs: resolveTimeoutMs("plugin.microsoft-foundry.deployment-probe", 15_000),
     });
     try {
       if (!res.ok) {

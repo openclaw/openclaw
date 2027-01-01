@@ -96,6 +96,7 @@ it.each([
   "cancelled",
   "prior-unsafe",
   "model-revoked",
+  "interrupted-publish",
   "host-revoked",
 ])(
   "reports an incomplete native view without rewriting completion (%s)",
@@ -104,7 +105,8 @@ it.each([
     const events: Array<{ stream: string; data: Record<string, unknown> }> = [];
     const warnings: string[] = [];
     const order: string[] = [];
-    const revoked = mode === "model-revoked" || mode === "host-revoked";
+    const modelRevoked = mode === "model-revoked" || mode === "interrupted-publish";
+    const revoked = modelRevoked || mode === "host-revoked";
     harness = createMuseAgentHarness({
       binaryPath: process.versions.bun ? "node" : process.execPath,
       sessionStore: {
@@ -170,7 +172,7 @@ it.each([
       },
     };
     let host: Awaited<ReturnType<typeof createAgentHarnessHostCapabilitiesForTest>> | undefined;
-    if (mode === "model-revoked") {
+    if (modelRevoked) {
       const model = new AbortController();
       params.hostCapabilities = {
         ...params.hostCapabilities,
@@ -180,7 +182,12 @@ it.each([
           release: () => undefined,
         }),
       };
-      writes.saved.mockImplementation(async () => model.abort());
+      writes.saved.mockImplementation(async () => {
+        model.abort();
+        if (mode === "interrupted-publish") {
+          model.signal.throwIfAborted();
+        }
+      });
     } else if (mode === "host-revoked") {
       host = await createAgentHarnessHostCapabilitiesForTest({ attempt: params, pluginId: "muse" });
       params.hostCapabilities = host.capabilities;
@@ -257,7 +264,10 @@ it.each([
         result.messagesSnapshot.filter((message) => message.role === "toolResult"),
       ).toHaveLength(recovered ? 1 : 0);
       expect(writes.append).toHaveBeenCalledTimes(recovered ? 2 : 1);
-      expect(result.assistantTexts).toEqual(["The synthetic task finished."]);
+      expect(writes.saved).toHaveBeenCalledTimes(recovered ? 2 : 1);
+      expect(result.assistantTexts).toEqual(
+        mode === "interrupted-publish" ? [] : ["The synthetic task finished."],
+      );
       expect(result.replayMetadata).toEqual({
         replaySafe: noTool && mode !== "prior-unsafe",
         hadPotentialSideEffects: !noTool || mode === "prior-unsafe",
@@ -268,7 +278,7 @@ it.each([
       expect(result.terminal.kind).toBe(
         mode === "failed" || mode === "host-revoked"
           ? "failed"
-          : mode === "cancelled" || mode === "model-revoked"
+          : mode === "cancelled" || modelRevoked
             ? "aborted"
             : "ok",
       );

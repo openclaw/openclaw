@@ -1,6 +1,8 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { readProviderTextResponse } from "openclaw/plugin-sdk/provider-http";
 import { ssrfPolicyFromPrivateNetworkOptIn } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export async function releaseNextcloudTalkGuardedResponse(params: {
   response: Response;
@@ -14,12 +16,13 @@ export async function releaseNextcloudTalkGuardedResponse(params: {
 
 export async function readNextcloudTalkErrorBody(
   response: Response,
+  cfg: Pick<OpenClawConfig, "timeouts"> | undefined,
   ...credentials: string[]
 ): Promise<string> {
   try {
     let body = await readProviderTextResponse(response, "Nextcloud Talk error", {
       maxBytes: 8 * 1024,
-      chunkTimeoutMs: 10_000,
+      chunkTimeoutMs: resolveTimeoutMs("plugin.nextcloud-talk.error-body-idle", 10_000, cfg),
     });
     for (const credential of credentials) {
       body = body.replaceAll(credential, "***");

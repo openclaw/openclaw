@@ -88,20 +88,28 @@ it.each([
   }
 });
 
-it("rejects a cancelled caller without retiring the shared probe", async () => {
+it("keeps a shared probe through cancellation and expiry until it settles", async () => {
+  vi.useFakeTimers();
   const input = capture();
   const cancelled = new AbortController();
   const reason = new Error("native preparation retired");
   const probe = Promise.withResolvers<{ status: string }>();
-  probeClaudeCliAuthStatus.mockReturnValueOnce(probe.promise);
+  probeClaudeCliAuthStatus
+    .mockReturnValueOnce(probe.promise)
+    .mockResolvedValue({ status: "missing" });
   const retired = prepare({ ...input, signal: cancelled.signal });
   const rejection = expect(retired).rejects.toBe(reason);
   const survivor = prepare({ ...input, signal: new AbortController().signal });
   cancelled.abort(reason);
+  await vi.advanceTimersByTimeAsync(60_000);
+  const late = prepare({ ...input, signal: new AbortController().signal });
   probe.resolve({ status: "available" });
   await rejection;
   await expect(survivor).resolves.toMatchObject({ mode: "oauth" });
+  await expect(late).resolves.toMatchObject({ mode: "oauth" });
   expect(probeClaudeCliAuthStatus).toHaveBeenCalledOnce();
+  expect(await prepare(input)).toBeUndefined();
+  expect(probeClaudeCliAuthStatus).toHaveBeenCalledTimes(2);
 });
 
 it("publishes the native menu once per discovery generation, never static membership", async () => {

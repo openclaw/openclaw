@@ -15,6 +15,7 @@ import {
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const CONSOLE_ORIGIN = "https://opencode.ai";
 const CONSOLE_URL = `${CONSOLE_ORIGIN}/console`;
@@ -49,7 +50,7 @@ async function postConsoleJson(
     },
     signal,
     beforeRequest,
-    timeoutMs: REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.opencode-go.console-oauth-request", REQUEST_TIMEOUT_MS),
     requireHttps: true,
     policy: { hostnameAllowlist: ["opencode.ai"] },
     auditContext: `opencode-go.console-oauth.${endpoint}`,

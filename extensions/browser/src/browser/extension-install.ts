@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   assertCurrentNativeHostLaunchContext,
   assertExpectedNativeHostProfile,
@@ -59,22 +60,39 @@ export type BrowserExtensionStatus = {
   issues: string[];
 };
 
-export function normalizeExtensionInstallWaitMs(value: unknown): number {
+export function normalizeExtensionInstallWaitMs(
+  value: unknown,
+  cfg?: Parameters<typeof resolveTimeoutMs>[2],
+): number {
+  const installMs = resolveTimeoutMs(
+    "plugin.browser.extension.install-discovery",
+    BROWSER_EXTENSION_INSTALL_WAIT_DEFAULT_MS,
+    cfg,
+  );
   if (value === undefined) {
-    return BROWSER_EXTENSION_INSTALL_WAIT_DEFAULT_MS;
+    return installMs;
   }
+  const setupMs = resolveTimeoutMs(
+    "plugin.browser.extension.setup-discovery",
+    BROWSER_EXTENSION_INSTALL_WAIT_MIN_MS,
+    cfg,
+  );
+  const minMs = resolveTimeoutMs(
+    "plugin.browser.extension.discovery-min",
+    Math.min(BROWSER_EXTENSION_INSTALL_WAIT_MIN_MS, installMs, setupMs),
+    cfg,
+  );
+  const maxMs = resolveTimeoutMs(
+    "plugin.browser.extension.discovery-max",
+    Math.max(BROWSER_EXTENSION_INSTALL_WAIT_MAX_MS, installMs, setupMs),
+    cfg,
+  );
   const parsed =
     typeof value === "number" || (typeof value === "string" && /^\d+$/u.test(value))
       ? Number(value)
       : Number.NaN;
-  if (
-    !Number.isInteger(parsed) ||
-    parsed < BROWSER_EXTENSION_INSTALL_WAIT_MIN_MS ||
-    parsed > BROWSER_EXTENSION_INSTALL_WAIT_MAX_MS
-  ) {
-    throw new Error(
-      `--wait-ms must be an integer from ${BROWSER_EXTENSION_INSTALL_WAIT_MIN_MS} to ${BROWSER_EXTENSION_INSTALL_WAIT_MAX_MS}`,
-    );
+  if (!Number.isInteger(parsed) || parsed < minMs || parsed > maxMs) {
+    throw new Error(`--wait-ms must be an integer from ${minMs} to ${maxMs}`);
   }
   return parsed;
 }
@@ -83,6 +101,8 @@ export async function installChromeExtensionBootstrap(params: {
   bundledDir: string;
   pluginRoot: string;
   waitMs?: number;
+  cfg?: Parameters<typeof resolveTimeoutMs>[2];
+  windowsManagementTimeoutMs?: number;
   requestStoreInstall?: boolean;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
@@ -120,6 +140,7 @@ export async function installChromeExtensionBootstrap(params: {
     const { installWindowsNativeHost } = await import("./extension-windows-host.js");
     const windows = await installWindowsNativeHost({
       ...params,
+      timeoutMs: params.windowsManagementTimeoutMs,
       executable: params.nativeHostExecutable,
       extensionIds: predictedIds,
     });
@@ -184,7 +205,7 @@ export async function installChromeExtensionBootstrap(params: {
       "No native host was pre-registered. Resolve any pre-registration refusals above; if Chrome has not been launched yet, launch it first. Then run install again before loading the extension.",
     );
   }
-  const waitMs = normalizeExtensionInstallWaitMs(params.waitMs);
+  const waitMs = normalizeExtensionInstallWaitMs(params.waitMs, params.cfg);
   const deadline = performance.now() + waitMs;
   let discovery = await discoverChromeExtensionIds({
     approvedDirs: approvedPaths,
@@ -224,6 +245,7 @@ export async function browserExtensionStatus(params: {
   nativeHostExecutable?: string;
   browserProfile?: string;
   signal?: AbortSignal;
+  windowsManagementTimeoutMs?: number;
   windowsObservation?: import("./extension-windows-host.js").WindowsHostProjection;
   requireCurrentLaunchContext?: boolean;
 }): Promise<BrowserExtensionStatus> {
@@ -252,6 +274,7 @@ export async function browserExtensionStatus(params: {
         ).inspectWindowsNativeHosts({
           pluginRoot: params.pluginRoot,
           executable: params.nativeHostExecutable,
+          timeoutMs: params.windowsManagementTimeoutMs,
           extensionIds: predictedIds,
           browserProfile: params.browserProfile,
           signal: params.signal,

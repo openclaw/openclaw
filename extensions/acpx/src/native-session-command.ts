@@ -9,8 +9,14 @@ import {
   escapeChatDisplayText,
   sanitizeChatDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
-import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
+import { resolveAcpxOperationTimeoutMs } from "./config.js";
+import type {
+  AcpNativeSessionBudget,
+  AcpNativeSessionChat,
+  createAcpNativeSessionControls,
+} from "./harness.js";
 
 const COMMAND = "acpx";
 const LIST_LIMIT = 10;
@@ -37,6 +43,15 @@ export function createAcpxNativeSessionCommand(params: {
   api: OpenClawPluginApi;
   agents: ReadonlyMap<string, AcpxSessionAgent>;
 }): OpenClawPluginCommandDefinition {
+  function commandBudget(ctx: PluginCommandContext): AcpNativeSessionBudget {
+    return {
+      commandSignal: AbortSignal.timeout(
+        resolveTimeoutMs("plugin.acpx.native-session-command", 120_000, ctx.config),
+      ),
+      requestTimeoutMs: resolveAcpxOperationTimeoutMs(params.api.pluginConfig, ctx.config),
+    };
+  }
+
   async function resolveChat(ctx: PluginCommandContext, args: string[]) {
     const flag = args.indexOf("--agent");
     const requested = flag < 0 ? undefined : (args[flag + 1] ?? "");
@@ -91,7 +106,7 @@ export function createAcpxNativeSessionCommand(params: {
       return resolved;
     }
     const { agent, chat, rest, agentFlag } = resolved;
-    const signal = AbortSignal.timeout(120_000);
+    const budget = commandBudget(ctx);
     const needle = rest.join(" ").trim().toLowerCase();
     const sessions: AcpAgentSessionInfo[] = [];
     let cursor: string | undefined;
@@ -99,8 +114,8 @@ export function createAcpxNativeSessionCommand(params: {
     do {
       let page: AcpAgentSessionPage;
       try {
-        signal.throwIfAborted();
-        page = await agent.controls.list(chat, signal, cursor);
+        budget.commandSignal.throwIfAborted();
+        page = await agent.controls.list(chat, budget, cursor);
       } catch (error) {
         if (sessions.length === 0) {
           throw error;
@@ -176,7 +191,7 @@ export function createAcpxNativeSessionCommand(params: {
         assertCurrent?.();
       }
       const sessionId = fork
-        ? (await agent.controls.fork(chat, target, AbortSignal.timeout(120_000))).sessionId
+        ? (await agent.controls.fork(chat, target, commandBudget(ctx))).sessionId
         : target;
       try {
         assertCurrent?.();

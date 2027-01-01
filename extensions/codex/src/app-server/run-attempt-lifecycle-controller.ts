@@ -255,6 +255,8 @@ export function createCodexAttemptLifecycleController(
             resourceState.thread.threadId,
             params.oneShotCliRun === true,
             waitForNativeItems,
+            undefined,
+            params.config,
           );
         })
         .then(refreshDrain.resolve, refreshDrain.reject)

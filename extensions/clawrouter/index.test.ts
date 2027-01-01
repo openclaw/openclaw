@@ -521,6 +521,63 @@ describe("ClawRouter plugin", () => {
     });
   });
 
+  it.each([
+    { timeoutSeconds: undefined, latency: 6_000, selected: false },
+    { timeoutSeconds: 1, latency: 2_000, selected: false },
+    { timeoutSeconds: 9, latency: 6_000, selected: true },
+  ])(
+    "uses the configured provider timeout in Quick start ($timeoutSeconds seconds)",
+    async ({ timeoutSeconds, latency, selected }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const started = Promise.withResolvers<void>();
+      const fetchCatalog = vi.fn(async (_url: string, init: RequestInit) => {
+        started.resolve();
+        return new Promise<Response>((resolve, reject) => {
+          const reply = setTimeout(() => resolve(Response.json(LIVE_CATALOG)), latency);
+          init.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(reply);
+              reject(new Error("Catalog request timed out"));
+            },
+            { once: true },
+          );
+        });
+      });
+      vi.stubGlobal("fetch", fetchCatalog);
+      const { prompter, progress } = createQueuedWizardPrompter();
+      const clawrouter = { baseUrl: "https://127.0.0.1:18443/v1", models: [], timeoutSeconds };
+      try {
+        const run = provider.auth[0]!.run({
+          config: { models: { providers: { clawrouter } } },
+          env: {},
+          opts: { clawrouterApiKey: "test-proxy-key" },
+          selectSetupModel: true,
+          prompter,
+          runtime: createRuntimeEnv(),
+          isRemote: false,
+          openUrl: vi.fn(),
+          oauth: { createVpsAwareHandlers: vi.fn() },
+        });
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(latency);
+        const result = await run;
+        expect(fetchCatalog).toHaveBeenCalledOnce();
+        expect(progress.mock.results[0]?.value.stop).toHaveBeenCalledOnce();
+        if (selected) {
+          expect(result.defaultModel).toBe("clawrouter/openai/gpt-5.5");
+        } else {
+          expect(result).toMatchObject({
+            profiles: [],
+            setupError: expect.stringContaining("retry"),
+          });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("returns the granted chat model to Quick start after key confirmation", async () => {
     const fetchMock = mockCatalogAuth();
     const { prompter, progress } = createQueuedWizardPrompter();

@@ -1,4 +1,5 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { getBrowserControlState } from "./browser-control-state.js";
 import { type BrowserLoginRequest, browserLoginForSession } from "./browser-runtime-state.js";
@@ -234,7 +235,10 @@ export async function browserLoginForm(
       ...policy,
       action: async () => {
         const navigation = page
-          .waitForNavigation({ waitUntil: "load", timeout: 12000 })
+          .waitForNavigation({
+            waitUntil: "load",
+            timeout: resolveTimeoutMs("plugin.browser.login-navigation", 12000),
+          })
           .catch(() => null);
         let interrupted = false;
         const dismiss = () => {

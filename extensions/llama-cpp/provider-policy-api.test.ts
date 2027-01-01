@@ -26,6 +26,8 @@ describe("llama.cpp embedding setup policy", () => {
       },
     });
     const config: OpenClawConfig = { models: { providers: { "llama-cpp": provider } } };
+    expect(provider).not.toHaveProperty("timeoutSeconds");
+    expect(provider.localService).not.toHaveProperty("readyTimeoutMs");
     const configBefore = JSON.stringify(config);
 
     expect(

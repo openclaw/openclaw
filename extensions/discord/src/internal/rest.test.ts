@@ -197,27 +197,43 @@ describe("RequestClient", () => {
     },
   );
 
-  it("aborts stalled REST response bodies after the idle timeout", async () => {
-    let cancelReason: unknown;
-    const response = new Response(
-      new ReadableStream({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode("partial payload"));
-        },
-        cancel(reason) {
-          cancelReason = reason;
-        },
-      }),
-    );
-    const client = requestClient(async () => response, { queueRequests: false, timeout: 50 });
-    await expect(client.get(messagePath)).rejects.toThrow(
-      "Discord REST response stalled: no data received for 50ms",
-    );
-    expect(cancelReason).toBeInstanceOf(Error);
-    expect(cancelReason).toMatchObject({
-      message: "Discord REST response stalled: no data received for 50ms",
-    });
-  });
+  it.each([
+    { configured: 75, explicit: undefined, expected: 75 },
+    { configured: 42_000, explicit: undefined, expected: 42_000 },
+    { configured: 42_000, explicit: 50, expected: 50 },
+  ])(
+    "aborts stalled REST response bodies at $expected ms",
+    async ({ configured, explicit, expected }) => {
+      vi.useFakeTimers();
+      let cancelReason: unknown;
+      const response = new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("partial payload"));
+          },
+          cancel(reason) {
+            cancelReason = reason;
+          },
+        }),
+      );
+      const client = requestClient(async () => response, {
+        queueRequests: false,
+        timeout: explicit,
+        timeoutConfig: { timeouts: { "plugin.discord.rest-request": configured } },
+      });
+      const rejection = expect(client.get(messagePath)).rejects.toThrow(
+        `Discord REST response stalled: no data received for ${expected}ms`,
+      );
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(cancelReason).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await rejection;
+      expect(cancelReason).toBeInstanceOf(Error);
+      expect(cancelReason).toMatchObject({
+        message: `Discord REST response stalled: no data received for ${expected}ms`,
+      });
+    },
+  );
 
   it("serializes form multipart uploads for sticker-style endpoints", () => {
     const headers = new Headers();

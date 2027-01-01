@@ -164,6 +164,64 @@ describe("deepinfra video generation provider", () => {
     }
   });
 
+  it.each([
+    {
+      label: "longer HTTP fallback",
+      http: 150_000,
+      whole: 0,
+      perCall: undefined,
+      expected: 150_000,
+    },
+    {
+      label: "short whole-job deadline",
+      http: 150_000,
+      whole: 10_000,
+      perCall: undefined,
+      expected: 10_000,
+    },
+    {
+      label: "explicit whole-job override",
+      http: 3000,
+      whole: 10_000,
+      perCall: 180_000,
+      expected: 180_000,
+    },
+    {
+      label: "explicit zero leaves the job unbounded",
+      http: 3000,
+      whole: 10_000,
+      perCall: 0,
+      expected: 3000,
+    },
+  ])(
+    "passes the $label through submission and status reads",
+    async ({ http, whole, perCall, expected }) => {
+      vi.useFakeTimers();
+      try {
+        mockSubmit({ id: "job", status: "queued" });
+        fetchWithTimeoutMock.mockResolvedValueOnce(
+          Response.json({ status: "succeeded", data: [{ url: "/video.mp4" }] }),
+        );
+        await buildDeepInfraVideoGenerationProvider().generateVideo({
+          ...deepInfraVideoRequest,
+          cfg: {
+            timeouts: {
+              "plugin.deepinfra.video-http": http,
+              "plugin.deepinfra.video-generation": whole,
+            },
+          },
+          timeoutMs: perCall,
+        });
+        expect(
+          requireFirstPostJsonRequest(postJsonRequestMock, "DeepInfra video submit request"),
+        ).toMatchObject({ timeoutMs: expected });
+        expect(fetchWithTimeoutMock.mock.calls[0]?.[2]).toBe(expected);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("returns immediately without polling when the submit response already succeeded", async () => {
     mockSubmit({
       id: "videos_fast",

@@ -140,6 +140,7 @@ export async function assertExistingSessionPostInteractionNavigationAllowed(
 
 export async function waitForExistingSessionCondition(
   params: ChromeMcpTargetOperation & {
+    timeoutMs: number;
     timeMs?: number;
     text?: string;
     textGone?: string;
@@ -187,9 +188,8 @@ export async function waitForExistingSessionCondition(
   if (!predicate && !params.url) {
     return;
   }
-  const timeoutMs = Math.max(250, params.timeoutMs ?? 10_000);
   const timeoutError = new Error("Timed out waiting for condition");
-  const deadline = createExistingSessionDeadline(timeoutMs, params.signal, timeoutError);
+  const deadline = createExistingSessionDeadline(params.timeoutMs, params.signal, timeoutError);
   const { signal } = deadline;
   try {
     while (deadline.remainingMs() > 0) {

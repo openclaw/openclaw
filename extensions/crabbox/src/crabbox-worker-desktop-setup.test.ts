@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCrabboxWorkerDesktopSetup } from "./crabbox-worker-desktop-setup.js";
 
 const browserClosures: Promise<unknown>[] = [];
@@ -251,6 +251,60 @@ function expectRetainedRenderer(events: string[]) {
   expect(events.filter((event) => /^(kill:|launch$|settle$)/u.test(event))).toEqual([]);
   expect(events.at(-1)).toBe("reload");
 }
+
+describe.skipIf(process.platform === "win32")("generated browser readiness wait", () => {
+  it.each([
+    { target: "linux", readyMs: 1_250, probeMs: 2_000 },
+    { target: "linux", readyMs: 1_250, probeMs: 1_000 },
+    { target: "macos", readyMs: 21_250, probeMs: 12_000 },
+  ] as const)("bounds slow probes and sleeps on $target", ({ target, readyMs, probeMs }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.crabbox.desktop-browser-ready": readyMs,
+        "plugin.crabbox.desktop-browser-cdp-probe": probeMs,
+      }),
+    );
+    try {
+      const setup = createCrabboxWorkerDesktopSetup("cbx_fixture", "Zg==", target, "fixture");
+      const start = setup.indexOf("cdp_url=");
+      const end = setup.indexOf(
+        target === "linux" ? "\nWORKER_BROWSER_LAUNCHER_EOF" : "\nCRABBOX_BROWSER_LOCKED",
+        start,
+      );
+      expect(start).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(start);
+      const script = setup
+        .slice(start, end)
+        .replaceAll("/proc/uptime", '"$root/uptime"')
+        .replaceAll("/usr/bin/perl", "clock_ms")
+        .replaceAll("/usr/bin/curl", "curl")
+        .replaceAll("/usr/bin/nohup", "nohup");
+      const root = tempDirs.make("crabbox-readiness-clock-");
+      const result = spawnSync("/bin/bash", [], {
+        cwd: root,
+        encoding: "utf8",
+        input: [
+          "set -eu",
+          'root="$PWD"; profile="$root"; browser=fixture; CRABBOX_BROWSER_PROFILE="$root"',
+          'now=0; echo 0 >"$root/clock"; echo "0.000 0" >"$root/uptime"',
+          'clock_ms() { cat "$root/clock"; }',
+          'advance() { now=$(($(cat "$root/clock") + $1)); echo "$now" >"$root/clock"; printf "%d.%03d 0\\n" "$((now / 1000))" "$((now % 1000))" >"$root/uptime"; }',
+          'to_ms() { awk -v t="$1" \'BEGIN { printf "%.0f", 1000*t }\'; }',
+          'curl() { while [[ $1 != --max-time ]]; do shift; done; shift; if [[ -e probed ]]; then advance "$(to_ms "$1")"; else touch probed; fi; return 1; }',
+          'sleep() { advance "$(to_ms "$1")"; }',
+          "nohup() { :; }",
+          script,
+        ].join("\n"),
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("did not become ready");
+      expect(Number(fs.readFileSync(path.join(root, "clock"), "utf8"))).toBe(readyMs);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", () => {
   it("reuses the live browser after releasing only the completed launcher's lock", async ({

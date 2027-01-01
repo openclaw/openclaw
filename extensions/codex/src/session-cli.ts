@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   addGatewayClientOptions,
   callGatewayFromCli,
@@ -14,6 +15,7 @@ import type {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shellEscape, truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   CODEX_LOCAL_SESSION_HOST_ID,
   CODEX_SESSION_CATALOG_MAX_PAGE_LIMIT,
@@ -270,7 +272,7 @@ async function runCodexSessionAction(
   );
 }
 
-export function registerCodexSessionCli(program: Command): void {
+export function registerCodexSessionCli(program: Command, config?: OpenClawConfig): void {
   const codex = program
     .command("codex")
     .description("Inspect and branch from Codex sessions through the Gateway");
@@ -286,7 +288,22 @@ export function registerCodexSessionCli(program: Command): void {
       .option("--cursor <cursor>", "Continue one host page (requires --host)")
       .option("--json", "Print the structured catalog response", false),
     { timeoutMs: CODEX_SESSION_CATALOG_CLI_TIMEOUT_MS },
-  ).action(listCodexSessions);
+  ).action((options: CodexSessionsCliOptions, command: Command) =>
+    listCodexSessions(
+      command.getOptionValueSource("timeout") === "default"
+        ? {
+            ...options,
+            timeout: String(
+              resolveTimeoutMs(
+                "plugin.codex.catalog.cli-list",
+                CODEX_SESSION_CATALOG_CLI_TIMEOUT_MS,
+                config,
+              ),
+            ),
+          }
+        : options,
+    ),
+  );
 
   for (const [action, description] of [
     ["continue", "Continue a Gateway-local Codex thread as an OpenClaw branch"],

@@ -88,7 +88,10 @@ describe("vydra video-generation provider", () => {
         modelOverride: "vydra/veo3",
         prompt: "policy proof",
         durationSeconds: 10,
-        cfg: { models: { providers: { vydra: { baseUrl, models: [], request: policy } } } },
+        cfg: {
+          timeouts: { "plugin.vydra.generation-request": 2_000 },
+          models: { providers: { vydra: { baseUrl, models: [], request: policy } } },
+        },
       },
       { getProvider: () => provider, listProviders: () => [provider] },
     );
@@ -99,8 +102,10 @@ describe("vydra video-generation provider", () => {
     ]);
     expect(result.metadata).toEqual(completed("job-policy", videoUrl));
     const submitRequest = submitSpy.mock.calls[0]?.[0];
+    expect(submitRequest?.timeoutMs).toBe(2_000);
     expect(submitRequest?.dispatcherPolicy).toEqual({ mode: "env-proxy" });
     const pollRequest = pollSpy.mock.calls[0]?.[0];
+    expect(pollRequest?.defaultTimeoutMs).toBe(2_000);
     expect(pollRequest?.dispatcherPolicy).toBe(submitRequest?.dispatcherPolicy);
     expect(downloadSpy.mock.calls.find(([url]) => url === videoUrl)?.[4]).toMatchObject({
       ssrfPolicy: { allowPrivateNetwork: true },

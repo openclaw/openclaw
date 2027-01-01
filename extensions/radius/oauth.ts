@@ -15,10 +15,10 @@ import {
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const OAUTH_BASE_URL = "https://radius.pi.dev/v1/oauth";
 const CLIENT_ID = "pi-gateway";
-const REQUEST_TIMEOUT_MS = 30_000;
 
 class RadiusOAuthError extends Error {
   readonly code: string | undefined;
@@ -51,7 +51,7 @@ async function postOAuthForm(
     },
     signal,
     beforeRequest,
-    timeoutMs: REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.radius.oauth-request", 30_000),
     requireHttps: true,
     policy: { hostnameAllowlist: ["radius.pi.dev"] },
     auditContext: `radius.oauth.${endpoint}`,

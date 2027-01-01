@@ -13,6 +13,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { asNullableRecord, asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { bindFileTransferAudit } from "./audit-context.js";
 import type { FileTransferAuditOp } from "./audit.js";
 import {
@@ -45,7 +46,6 @@ import {
   validateDirFetchEntries,
 } from "./node-invoke-policy-preflight.js";
 import { persistLiteralGrant } from "./policy.js";
-const DIR_FETCH_ARCHIVE_INSPECTION_TIMEOUT_MS = 30_000;
 
 function readMaxBytes(input: {
   value: unknown;
@@ -93,6 +93,7 @@ function readAuditSizeBytes(
 
 async function verifyDirFetchArchive(
   payload: Record<string, unknown> | null,
+  config: OpenClawPluginNodeInvokePolicyContext["config"],
 ): Promise<
   | { ok: true; entries: string[]; sizeBytes: number; sha256: string }
   | { ok: false; code: string; reason: string }
@@ -125,7 +126,7 @@ async function verifyDirFetchArchive(
   try {
     const entries = await inspectDirFetchArchive(
       tarBuffer,
-      DIR_FETCH_ARCHIVE_INSPECTION_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.file-transfer.gateway-archive-inspection", 30_000, config),
     );
     return { ok: true, entries, sizeBytes, sha256 };
   } catch (error) {
@@ -405,7 +406,7 @@ async function handleFileTransferInvoke(
   }
   let verifiedDirFetchArchive: { sizeBytes: number; sha256: string } | undefined;
   if (command === "dir.fetch") {
-    const archiveEntries = await verifyDirFetchArchive(payload);
+    const archiveEntries = await verifyDirFetchArchive(payload, ctx.config);
     if (!archiveEntries.ok) {
       await audit({
         canonicalPath,

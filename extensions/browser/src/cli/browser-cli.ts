@@ -216,7 +216,14 @@ export function registerBrowserCli(
 
   addGatewayClientOptions(browser);
 
-  const parentOpts = () => browser.opts<BrowserParentOpts>();
+  const parentOpts = (cmd: Command): BrowserParentOpts => ({
+    ...browser.opts<BrowserParentOpts>(),
+    timeoutSource:
+      browser.getOptionValueSource("timeout") === "cli" ||
+      cmd.getOptionValueSource("timeout") === "cli"
+        ? "explicit"
+        : "inferred",
+  });
 
   const subcommand = resolveBrowserLazySubcommand(argv);
   registerCommandGroups(browser, browserCommandGroups(browser, parentOpts, pluginRoot), {

@@ -382,7 +382,11 @@ async function runZaiApiKeyAuth(
     missingInputMessage: "Missing Z.AI API key.",
   });
 
-  const detected = await detectZaiEndpoint({ apiKey, ...(endpoint ? { endpoint } : {}) });
+  const detected = await detectZaiEndpoint({
+    config: ctx.config,
+    apiKey,
+    ...(endpoint ? { endpoint } : {}),
+  });
   const modelIdOverride = detected?.modelId;
   const nextEndpoint = detected?.endpoint ?? endpoint ?? (await promptForZaiEndpoint(ctx));
   const preset = {
@@ -421,6 +425,7 @@ async function runZaiApiKeyAuthNonInteractive(
     return null;
   }
   const detected = await detectZaiEndpoint({
+    config: ctx.config,
     apiKey: resolved.key,
     ...(endpoint ? { endpoint } : {}),
   });

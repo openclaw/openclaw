@@ -224,6 +224,7 @@ export async function finalizeCodexAttempt(
       );
     }
     const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
+      config: params.config,
       client: resourceState.client,
       promptError: enrichedPromptError,
       timeoutMs: appServer.requestTimeoutMs,

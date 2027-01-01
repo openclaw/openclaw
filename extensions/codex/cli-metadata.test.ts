@@ -43,15 +43,16 @@ describe("codex CLI metadata entry", () => {
       throw new Error("expected Codex CLI registrar");
     }
     const program = new Command();
+    const config = { timeouts: { "plugin.codex.catalog.cli-list": 250 } };
     await registrar({
       program,
       parentPath: [],
-      config: {},
+      config,
       workspaceDir: undefined,
       logger: api.logger,
     });
 
-    expect(mocks.registerCodexSessionCli).toHaveBeenCalledWith(program);
+    expect(mocks.registerCodexSessionCli).toHaveBeenCalledWith(program, config);
     expect(mocks.moduleLoaded).toBe(true);
   });
 });

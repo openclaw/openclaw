@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/runtime";
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 function formatBonjourError(err: unknown): string {
   if (err instanceof Error) {
@@ -180,7 +181,9 @@ function acceptsLoopbackConnections(port: number): Promise<boolean> {
       socket.destroy();
       resolve(accepted);
     };
-    socket.setTimeout(1_000, () => settle(false));
+    socket.setTimeout(resolveTimeoutMs("plugin.bonjour.loopback-probe", 1_000), () =>
+      settle(false),
+    );
     socket.once("connect", () => settle(true));
     socket.once("error", () => settle(false));
   });

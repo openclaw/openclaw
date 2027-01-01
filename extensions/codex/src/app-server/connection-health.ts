@@ -33,9 +33,11 @@ export function createCodexAppServerConnectionHealthService(
     while (!signal.aborted) {
       let pluginConfig: CodexPluginConfig;
       let runtime: CodexAppServerRuntimeOptions;
+      let config: OpenClawPluginServiceContext["config"];
       try {
         pluginConfig = readCodexPluginConfig(options.getPluginConfig());
-        runtime = resolveCodexAppServerRuntimeOptions({ pluginConfig });
+        config = options.getRuntimeConfig() ?? ctx.config;
+        runtime = resolveCodexAppServerRuntimeOptions({ pluginConfig, config });
       } catch (error) {
         if (!signal.aborted) {
           const message = error instanceof Error ? error.message : String(error);
@@ -60,7 +62,7 @@ export function createCodexAppServerConnectionHealthService(
       try {
         leasedClient = await getLeasedSharedCodexAppServerClient({
           pluginConfig,
-          config: options.getRuntimeConfig() ?? ctx.config,
+          config,
           timeoutMs: runtime.requestTimeoutMs,
           abandonSignal: signal,
         });

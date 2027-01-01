@@ -16,6 +16,7 @@ import {
   sanitizeAssistantVisibleText,
   stripMarkdown,
 } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { normalizeNostrAllowEntry, nostrIngressIdentity } from "./ingress-identity.js";
 import { startNostrBus, type NostrBusHandle } from "./nostr-bus.js";
 import { normalizePubkey } from "./nostr-key-utils.js";
@@ -59,6 +60,10 @@ function resolveAdmissionPubkeys(account: ResolvedNostrAccount): string[] | unde
   return [...new Set(pubkeys)];
 }
 
+export function buildNostrProfileRequestStatus(cfg: OpenClawConfig) {
+  return { profileRequestTimeoutMs: resolveTimeoutMs("plugin.nostr.profile-request", 30_000, cfg) };
+}
+
 export async function startNostrGatewayAccount(
   ctx: ChannelGatewayContext<ResolvedNostrAccount>,
 ): Promise<void> {
@@ -67,6 +72,7 @@ export async function startNostrGatewayAccount(
     accountId: account.accountId,
     publicKey: account.publicKey,
     profile: account.profile,
+    ...buildNostrProfileRequestStatus(ctx.cfg),
     lifecycle: "starting",
   });
   ctx.log?.info?.(`[${account.accountId}] starting Nostr provider (pubkey: ${account.publicKey})`);
@@ -151,6 +157,7 @@ export async function startNostrGatewayAccount(
     abortSignal: ctx.abortSignal,
     start: async () => {
       const bus = await startNostrBus({
+        cfg: ctx.cfg,
         accountId: account.accountId,
         privateKey: account.privateKey,
         relays: account.relays,
@@ -289,7 +296,7 @@ export const nostrPairingTextAdapter = {
     if (!bus) {
       throw new Error(`Nostr bus not running for account ${aid}`);
     }
-    await bus.sendDm(id, message);
+    await bus.sendDm(id, message, { cfg });
   },
 };
 
@@ -323,6 +330,7 @@ export const nostrOutboundAdapter = {
     }
     const normalizedTo = normalizePubkey(to);
     const eventId = await bus.sendDm(normalizedTo, message, {
+      cfg,
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
     });

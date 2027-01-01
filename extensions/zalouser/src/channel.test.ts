@@ -248,6 +248,7 @@ describe("zalouser channel policies", () => {
       });
 
       expect(mockSendReaction).toHaveBeenCalledWith({
+        cfg: config({ enabled: true, profile: "default" }),
         profile: "default",
         threadId,
         isGroup,
@@ -317,7 +318,9 @@ describe("zalouser account adapter routing", () => {
       runtime: createNonExitingRuntimeEnv(),
     });
 
-    expect(listZaloFriendsMatchingMock).toHaveBeenCalledWith("work-profile", "Work User");
+    expect(listZaloFriendsMatchingMock).toHaveBeenCalledWith("work-profile", "Work User", {
+      cfg: workConfig,
+    });
     expect(result).toEqual([
       {
         input: "Work User",
@@ -342,18 +345,24 @@ describe("zalouser account adapter routing", () => {
       displayName: "Work User",
     } as never);
 
+    const cfg = {
+      ...workConfig,
+      timeouts: { "plugin.zalouser.qr-start": 8_500, "plugin.zalouser.qr-wait": 190_000 },
+    };
     await login({
-      cfg: workConfig,
+      cfg,
       runtime: createNonExitingRuntimeEnv(),
     });
 
     expect(startZaloQrLoginMock).toHaveBeenCalledWith({
       profile: "work-profile",
-      timeoutMs: 35_000,
+      cfg,
+      timeoutMs: 8_500,
     });
     expect(waitForZaloQrLoginMock).toHaveBeenCalledWith({
       profile: "work-profile",
-      timeoutMs: 180_000,
+      cfg,
+      timeoutMs: 190_000,
     });
   });
 });
@@ -414,7 +423,7 @@ it.each([
     groupId,
     runtime: createNonExitingRuntimeEnv(),
   });
-  expect(listZaloGroupMembers).toHaveBeenLastCalledWith("default", expectedId);
+  expect(listZaloGroupMembers).toHaveBeenLastCalledWith("default", expectedId, {});
 });
 
 describe("zalouser account resolution", () => {

@@ -34,6 +34,7 @@ import { createMSTeamsIngress } from "./msteams-ingress.js";
 import { createMSTeamsPollStoreState, extractMSTeamsPollVote } from "./polls.js";
 import { resolveMSTeamsPrivateQaRuntime } from "./qa/private-runtime.js";
 import { createMSTeamsReplayContext } from "./replay-context.js";
+import { pickMSTeamsTimeoutSettings } from "./request-timeout.js";
 import {
   keepConfiguredMSTeamsAllowlistActive,
   looksLikeMSTeamsConversationId,
@@ -261,6 +262,7 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
 
   const { app } = await loadMSTeamsSdkWithAuth(creds, {
     ...resolveMSTeamsSdkCloudOptions(msteamsCfg),
+    ...pickMSTeamsTimeoutSettings(cfg),
     httpServerAdapter: await createMSTeamsExpressAdapter(expressApp),
     messagingEndpoint: configuredPath,
     ...(ssoConnectionName ? { oauthDefaultConnectionName: ssoConnectionName } : {}),
@@ -317,6 +319,7 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   const handleActivity = createMSTeamsActivityHandler(handlerDeps);
 
   const ingress = createMSTeamsIngress({
+    cfg,
     accountId: appId,
     runtime,
     dispatch: async (activity, lifecycle, liveContext) => {
@@ -401,10 +404,10 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   });
 
   app.on("file.consent.accept", (ctx) => {
-    void runMSTeamsFileConsentInvokeHandler(adaptSdkContext(ctx, app), log);
+    void runMSTeamsFileConsentInvokeHandler(adaptSdkContext(ctx, app), log, cfg);
   });
   app.on("file.consent.decline", (ctx) => {
-    void runMSTeamsFileConsentInvokeHandler(adaptSdkContext(ctx, app), log);
+    void runMSTeamsFileConsentInvokeHandler(adaptSdkContext(ctx, app), log, cfg);
   });
 
   const processActivity = app.process.bind(app);
@@ -536,7 +539,7 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
     ingress.start();
 
     const unregisterRoutes: Array<() => void> = [];
-    const webhook = createMSTeamsWebhookHandler(expressApp, (message) => log.warn?.(message));
+    const webhook = createMSTeamsWebhookHandler(expressApp, (message) => log.warn?.(message), cfg);
     try {
       unregisterRoutes.push(
         registerPluginHttpRoute({

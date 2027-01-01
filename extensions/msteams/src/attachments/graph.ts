@@ -190,6 +190,7 @@ export async function downloadMSTeamsGraphMedia(params: {
             msgData = await readProviderJsonResponse<typeof msgData>(
               msgRes,
               "MS Teams Graph message",
+              { chunkTimeoutMs: params.deadline?.chunkTimeoutMs },
             );
           } catch (err) {
             logGraphFailure("message parse", err);
@@ -238,6 +239,7 @@ export async function downloadMSTeamsGraphMedia(params: {
             response,
             "MS Teams Graph collection",
             "value",
+            { chunkTimeoutMs: deadline?.chunkTimeoutMs },
           );
           return { status, items };
         } catch {

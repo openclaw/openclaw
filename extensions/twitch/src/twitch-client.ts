@@ -10,6 +10,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { TWITCH_CHAT_MESSAGE_LIMIT } from "./constants.js";
 import { createManagedTwitchAuthProvider } from "./oauth-owner.js";
 import { resolveTwitchToken } from "./token.js";
@@ -142,7 +143,7 @@ export class TwitchClientManager {
 
     this.pendingClient = client;
     try {
-      const connectTimeoutMs = 15000;
+      const connectTimeoutMs = resolveTimeoutMs("plugin.twitch.connect", 15_000, cfg);
       await new Promise<void>((resolve, reject) => {
         let settled = false;
         let authRetryPending = false;

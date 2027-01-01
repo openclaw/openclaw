@@ -137,6 +137,35 @@ describe("dynamic tool execution helpers", () => {
     expect(resolveTimeout("session_status", { timeoutSeconds: -1 })).toBe(90_000);
   });
 
+  it.each([
+    { configuredMs: 75, expectedMs: 75 },
+    { configuredMs: 180_000, expectedMs: 180_000 },
+    { configuredMs: -1, expectedMs: 90_000 },
+  ])(
+    "times out ordinary tool work at the active configured deadline ($configuredMs)",
+    async ({ configuredMs, expectedMs }) => {
+      vi.useFakeTimers();
+      const config = { timeouts: { "plugin.codex.dynamic-tool.default": configuredMs } };
+      const call = toolCall("session_status");
+      const onTimeout = vi.fn();
+      const pending = executeTool({
+        call,
+        toolBridge: { handleToolCall: pendingTool },
+        timeoutMs: resolveDynamicToolCallTimeoutMs({ call, config }),
+        onTimeout,
+      });
+      await vi.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(onTimeout).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({
+        success: false,
+        diagnosticTerminalReason: "timed_out",
+      });
+      expect(onTimeout).toHaveBeenCalledOnce();
+      expect(resolveTimeout("session_status", { timeoutMs: 123 }, config)).toBe(123);
+    },
+  );
+
   it("uses configured image generation timeouts for Codex dynamic tool calls", () => {
     const image = { primary: "openai/gpt-image-1", timeoutMs: 180_000 };
     const config = { agents: { defaults: { mediaModels: { image } } } };

@@ -159,6 +159,40 @@ describe("msteams probe", () => {
     tenantId: "tenant-id",
   });
 
+  it("prefers the caller's probe budget over the configured token request deadline", async () => {
+    hostMockState.stall = "bot";
+    vi.useFakeTimers();
+    const result = probeMSTeams(deadlineConfig, {
+      timeoutMs: 50,
+      timeouts: { "plugin.msteams.request": 90_000 },
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(result).resolves.toMatchObject({
+      ok: false,
+      error: "MS Teams Bot Framework token check timed out after 50ms",
+    });
+  });
+
+  it.each([75, 90_000])(
+    "applies a %i ms request budget to a stalled bot probe",
+    async (timeoutMs) => {
+      hostMockState.stall = "bot";
+      vi.useFakeTimers();
+      const result = probeMSTeams(deadlineConfig, {
+        timeouts: { "plugin.msteams.request": timeoutMs },
+      });
+      const settled = vi.fn();
+      void result.then(settled);
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({
+        ok: false,
+        error: `MS Teams Bot Framework token check timed out after ${timeoutMs}ms`,
+      });
+    },
+  );
+
   it.each([
     {
       stalled: "bot" as const,

@@ -1,4 +1,5 @@
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import { formatMatrixErrorReason } from "../errors.js";
 import type {
   MatrixCryptoBootstrapOptions,
@@ -34,12 +35,12 @@ export type MatrixRoomKeyBackupStatus = {
   keyLoadError: string | null;
 };
 
-export const MATRIX_STATUS_DIAGNOSTIC_TIMEOUT_MS = 10_000;
-const DEFAULT_MATRIX_LOCAL_TIMEOUT_MS = 60_000;
-
-export function resolveMatrixLocalTimeoutMs(raw: number | undefined): number {
+export function resolveMatrixLocalTimeoutMs(
+  raw: number | undefined,
+  cfg?: MatrixTimeoutConfig,
+): number {
   if (typeof raw !== "number" || !Number.isFinite(raw)) {
-    return DEFAULT_MATRIX_LOCAL_TIMEOUT_MS;
+    return resolveTimeoutMs("plugin.matrix.http-request", 60_000, cfg);
   }
   return Math.max(1, Math.floor(raw));
 }

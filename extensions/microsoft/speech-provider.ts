@@ -14,6 +14,7 @@ import {
   normalizeOptionalString as trimToUndefined,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { MICROSOFT_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const EDGE_OUTPUT_FORMATS = {
@@ -127,7 +128,13 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
     listVoices: async (req) => {
       const config = readMicrosoftProviderConfig(req.providerConfig ?? {});
       const timeoutMs =
-        config.timeoutMs ?? req.timeoutMs ?? DEFAULT_MICROSOFT_VOICE_LIST_TIMEOUT_MS;
+        config.timeoutMs ??
+        req.timeoutMs ??
+        resolveTimeoutMs(
+          "plugin.microsoft.voice-list",
+          DEFAULT_MICROSOFT_VOICE_LIST_TIMEOUT_MS,
+          req.cfg,
+        );
       const { assertOkOrThrowProviderError, readProviderJsonResponse } =
         await import("openclaw/plugin-sdk/provider-http");
       const proxyCaptureSdk = await import("openclaw/plugin-sdk/proxy-capture");

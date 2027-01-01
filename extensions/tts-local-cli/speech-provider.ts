@@ -11,6 +11,7 @@ import {
   filterStringRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { TTS_LOCAL_CLI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const VALID_OUTPUT_FORMATS = ["mp3", "opus", "wav"] as const;
@@ -35,7 +36,7 @@ function resolveCliProviderConfig(rawConfig: Record<string, unknown>): SpeechPro
   return asOptionalRecord(providers?.["tts-local-cli"]) ?? asOptionalRecord(providers?.cli) ?? {};
 }
 
-function getConfig(cfg: SpeechProviderConfig, timeoutMs: number = DEFAULT_TIMEOUT_MS) {
+function getConfig(cfg: SpeechProviderConfig, timeoutMs: number) {
   const command = typeof cfg.command === "string" ? cfg.command.trim() : "";
   if (!command) {
     return null;
@@ -321,13 +322,15 @@ async function synthesizeCli(
 
 export function buildCliSpeechProvider(): SpeechProviderPlugin {
   const isConfigured: NonNullable<SpeechProviderPlugin["isConfigured"]> = (ctx) =>
-    getConfig(ctx.providerConfig) !== null;
+    getConfig(ctx.providerConfig, ctx.timeoutMs) !== null;
   return {
     id: "tts-local-cli",
     aliases: ["cli"],
     label: "Local CLI",
     autoSelectOrder: 1000,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    get defaultTimeoutMs() {
+      return resolveTimeoutMs("plugin.tts-local-cli.synthesis", DEFAULT_TIMEOUT_MS);
+    },
 
     resolveConfig(ctx): SpeechProviderConfig {
       return resolveCliProviderConfig(ctx.rawConfig);

@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -22,6 +23,7 @@ import {
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const HUGGINGFACE_MANIFEST_CATALOG = manifest.modelCatalog.providers.huggingface;
@@ -120,15 +122,22 @@ function displayNameFromApiEntry(entry: HFModelEntry): string {
 
 export async function discoverHuggingfaceModels(
   apiKey: string,
-  timeoutMs = HUGGINGFACE_DISCOVERY_TIMEOUT_MS,
-  options: { discoveryMode?: "strict" } = {},
+  timeoutMs?: number,
+  { config, ...options }: { config?: OpenClawConfig; discoveryMode?: "strict" } = {},
 ): Promise<ModelDefinitionConfig[]> {
   const trimmedKey = apiKey?.trim();
   if (!trimmedKey) {
     return HUGGINGFACE_MODEL_CATALOG;
   }
 
-  const requestTimeoutMs = resolveTimerTimeoutMs(timeoutMs, HUGGINGFACE_DISCOVERY_TIMEOUT_MS);
+  const requestTimeoutMs = resolveTimerTimeoutMs(
+    timeoutMs,
+    resolveTimeoutMs(
+      "plugin.huggingface.model-discovery",
+      HUGGINGFACE_DISCOVERY_TIMEOUT_MS,
+      config,
+    ),
+  );
   const providerConfig = await buildLiveModelProviderConfig({
     ...options,
     providerId: "huggingface",

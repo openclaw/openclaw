@@ -19,12 +19,10 @@ import {
 import { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS } from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { resolveRuntimeImageSanitization } from "./browser-tool.runtime.js";
+import { resolveBrowserSnapshotRequestDefaultMs } from "./browser/act-policy.js";
 import type { BrowserClientTarget } from "./browser/client-request.js";
 import { browserSnapshot } from "./browser/client.js";
-import {
-  DEFAULT_AI_SNAPSHOT_MAX_CHARS,
-  DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
-} from "./browser/constants.js";
+import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "./browser/constants.js";
 import { finalizeRoleSnapshot, findRoleSnapshotLineRef } from "./browser/pw-role-snapshot.js";
 import { neutralizeMediaDirectives } from "./browser/vision.js";
 
@@ -189,7 +187,8 @@ export async function executeSnapshotAction(params: {
 }): Promise<AgentToolResult<unknown>> {
   const { input, target, profile } = params;
   const getConfig = params.getConfig ?? getRuntimeConfig;
-  const snapshotDefaults = getConfig().browser?.snapshotDefaults;
+  const cfg = getConfig();
+  const snapshotDefaults = cfg.browser?.snapshotDefaults;
   const format: "ai" | "aria" | undefined =
     input.snapshotFormat === "ai" ? "ai" : input.snapshotFormat === "aria" ? "aria" : undefined;
   const formatExplicit = format !== undefined;
@@ -225,7 +224,7 @@ export async function executeSnapshotAction(params: {
   const snapshotTimeoutMs =
     readPositiveIntegerParam(input, "timeoutMs", {
       message: "timeoutMs must be a positive integer.",
-    }) ?? DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS;
+    }) ?? resolveBrowserSnapshotRequestDefaultMs(cfg);
   const snapshotQuery = {
     ...(format ? { format } : {}),
     targetId,
@@ -247,6 +246,7 @@ export async function executeSnapshotAction(params: {
     await browserSnapshot(target, {
       ...query,
       profile,
+      timeoutSource: input.timeoutMs === undefined ? "inferred" : "explicit",
       signal: params.signal,
     });
   let snapshot: Awaited<ReturnType<typeof browserSnapshot>>;

@@ -22,6 +22,7 @@ import {
   normalizeOptionalString,
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   normalizeVideoGenerationDuration,
   type GeneratedVideoAsset,
@@ -387,9 +388,12 @@ export default definePluginEntry({
           timeoutMs: req.timeoutMs,
           label: "Runway video generation",
         });
+        const defaultTimeoutMs =
+          deadline.timeoutMs ??
+          resolveTimeoutMs("plugin.runway.video-request", DEFAULT_TIMEOUT_MS, req.cfg);
         const timeoutMs = createProviderOperationTimeoutResolver({
           deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs,
         });
         const requestBody = await buildCreateBody(req, endpoint, { http, timeoutMs, fetchFn });
         const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } = http;
@@ -414,11 +418,11 @@ export default definePluginEntry({
           deadline:
             deadline.deadlineAtMs === undefined
               ? createProviderOperationDeadline({
-                  timeoutMs: DEFAULT_TIMEOUT_MS,
+                  timeoutMs: defaultTimeoutMs,
                   label: `Runway video generation task ${taskId}`,
                 })
               : { ...deadline, label: `Runway video generation task ${taskId}` },
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs,
           fetchFn,
           ssrfPolicy: { allowPrivateNetwork },
           dispatcherPolicy,
@@ -443,7 +447,7 @@ export default definePluginEntry({
             await downloadGeneratedVideoAsset({
               url,
               timeoutMs,
-              defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+              defaultTimeoutMs,
               fetchFn,
               provider: "runway",
               taskId,

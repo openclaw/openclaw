@@ -4,6 +4,7 @@ import {
   resolveClosestSize,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -14,6 +15,7 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   VideoGenerationModeCapabilities,
   VideoGenerationProvider,
@@ -23,6 +25,8 @@ import {
   ZAI_CODING_CN_BASE_URL,
   ZAI_CODING_GLOBAL_BASE_URL,
 } from "./model-definitions.js";
+
+const VIDEO_TIMEOUT_KEY = "plugin.zai.video-generation";
 
 const DEFAULT_MODEL = "cogvideox-3";
 const DEFAULT_TIMEOUT_MS = 600_000;
@@ -68,7 +72,6 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
     id: "zai",
     label: "Z.AI",
     defaultModel: DEFAULT_MODEL,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
     models: [DEFAULT_MODEL],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "zai", ...ctx }),
     capabilities: {
@@ -157,13 +160,16 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
           capability: "video",
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
+      const requestTimeoutMs =
+        clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+        resolveTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_TIMEOUT_MS, req.cfg);
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        timeoutMs: requestTimeoutMs,
         label: "Z.AI video generation",
       });
       const timeoutMs = createProviderOperationTimeoutResolver({
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
       });
       const submitted = await postJsonResponse({
         url: `${baseUrl}/videos/generations`,
@@ -188,7 +194,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
         url: `${baseUrl}/async-result/${encodeURIComponent(taskId)}`,
         headers,
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
         fetchFn: fetch,
         ssrfPolicy: { allowPrivateNetwork },
         dispatcherPolicy,
@@ -206,7 +212,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
         timeoutMs,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
         fetchFn: fetch,
         provider: "zai",
         taskId,

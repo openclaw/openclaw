@@ -13,7 +13,7 @@ import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { escapeRegExp, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import { crabboxResourceIdentityArgs } from "./crabbox-worker-resource-receipt.js";
-import { CRABBOX_STOP_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
+import { resolveCrabboxStopTimeoutMs } from "./crabbox-worker-timeouts.js";
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
 const MAX_JSON_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -374,7 +374,7 @@ export async function stopCrabboxLease(params: {
   onCleanupAccepted?: () => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  const deadline = performance.now() + CRABBOX_STOP_TIMEOUT_MS;
+  const deadline = performance.now() + resolveCrabboxStopTimeoutMs();
   if (params.retention && !params.resourceReceipt) {
     throw new Error("Crabbox retained teardown requires the original resource receipt");
   }

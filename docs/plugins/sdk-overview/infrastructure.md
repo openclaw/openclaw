@@ -307,21 +307,29 @@ so package builds emit it.
 ### Webhook body rejection
 
 Use `readWebhookBodyOrReject` or `readJsonWebhookBodyOrReject` from
-`openclaw/plugin-sdk/webhook-request-guards` for bounded body reads. Return when the
-result is `{ ok: false }`; the helper already sent the error.
+`openclaw/plugin-sdk/webhook-request-guards`. Return on `{ ok: false }`; the helper
+already sent the error.
 
-For a custom error after a body read, await
-`sendHttpRequestRejection(req, res, statusCode, body, contentType?)` instead of
-calling `res.end()` and destroying the request. Rejections emit response `close`
-without `finish`, so record healthy activity on `finish` with a success-status check.
+If you omit `timeoutMs`, both readers use the fixed profile default: 5,000 ms for
+`"pre-auth"` or 30,000 ms for `"post-auth"` or no profile. Gateway settings and
+`OPENCLAW_TIMEOUTS` do not change those defaults.
 
-Gateway HTTP requests run in order on each connection; use separate connections for
-concurrency. Call the release hook from `beginWebhookRequestPipelineOrReject` in
-`finally`.
+Use `profile: "pre-auth"` before verification. To opt in to the host's
+[operation timeouts](/gateway/configuration-reference#operation-timeouts), pass
+`timeoutMs: resolveWebhookPreAuthTimeoutMs()` from `openclaw/plugin-sdk/time-runtime`.
+It caps `webhook.body.pre-auth` at 5,000 ms. After verification, you can pass
+`timeoutMs: resolveTimeoutMs("webhook.body.post-auth", 30_000)` instead.
+An explicit positive, finite `timeoutMs` overrides the profile default.
 
-Channels with their own `createServer` should run requests through
-`runHttpConnectionRequest(req, run, res?)` from the same entrypoint. Pass the
-`ServerResponse` unless you write no response.
+For custom errors, await `sendHttpRequestRejection(req, res, statusCode, body, contentType?)`
+instead of calling `res.end()` and destroying the request. Rejections emit `close`
+without `finish`. Record healthy activity on `finish` only for successful responses.
+
+Gateway requests run serially per connection. Use separate connections for concurrency.
+Call the `beginWebhookRequestPipelineOrReject` release hook in `finally`.
+
+With your own `createServer`, use `runHttpConnectionRequest(req, run, res?)` from the
+same entrypoint. Pass `res` unless you write no response.
 
 #### Webhook routes and legacy listeners
 

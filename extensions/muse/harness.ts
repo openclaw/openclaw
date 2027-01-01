@@ -37,6 +37,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
 import { museTurnUsage } from "./src/usage.js";
@@ -193,7 +194,14 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: workspace });
       const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
       // One host per OpenClaw session: a stuck turn's force-close must not end its siblings.
-      const lease = await pool.acquire(workspace, apiKey, readOnly, undefined, params.sessionId);
+      const lease = await pool.acquire(
+        workspace,
+        apiKey,
+        readOnly,
+        undefined,
+        params.sessionId,
+        params.config,
+      );
       const { runtime } = lease;
       const compatibility = JSON.stringify([
         workspace,
@@ -215,7 +223,12 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       const messages: AgentMessage[] = [];
       const tokenUsage: unknown[] = [];
       let text = "";
+      let priorGap: string | undefined;
       let nativeViewIncomplete = false;
+      const hasNewGap = () =>
+        Boolean(
+          turn && session && !session.fold.current && session.fold.pendingGap?.next !== priorGap,
+        );
       let lastToolError: AgentHarnessAttemptResult["lastToolError"];
       let assistantTranscriptOwned = false;
       const lifecycle = createAgentHarnessAttemptLifecycle({
@@ -248,9 +261,12 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           return;
         }
         if (!abortPromise) {
-          forceCloseTimer = setTimeout(() => {
-            void runtime.close();
-          }, 5000);
+          forceCloseTimer = setTimeout(
+            () => {
+              void runtime.close();
+            },
+            resolveTimeoutMs("plugin.muse.turn-interrupt", 5_000, params.config),
+          );
           forceCloseTimer.unref();
           const nativeTurn = turn;
           abortPromise = (async () => {
@@ -447,7 +463,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           })),
         ];
         lifecycle.emitExecutionPhaseOnce("context", { phase: "context_assembled" });
-        const priorGap = session.fold.pendingGap?.next;
+        priorGap = session.fold.pendingGap?.next;
         turn = await session.sendUserTurn({
           input,
           ...(params.thinkLevel
@@ -497,7 +513,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         const result = await consumeTurn(turn, params, recordNativeGroup, session.fold.items);
         text = result.visibleText;
         lastToolError = result.lastToolError;
-        nativeViewIncomplete = !session.fold.current && session.fold.pendingGap?.next !== priorGap;
+        nativeViewIncomplete = hasNewGap();
         await observeMuseViewCompleteness({
           incomplete: nativeViewIncomplete,
           params,
@@ -555,6 +571,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         });
       } finally {
         await abortPromise?.catch(() => undefined);
+        nativeViewIncomplete ||= hasNewGap();
         clearTimeout(timer);
         clearTimeout(forceCloseTimer);
         signal?.removeEventListener("abort", onAbort);
@@ -644,7 +661,10 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       catalogs.delete(params.agentDir);
       const request = catalogReader.read({
         config: params.config,
-        signal: AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30_000)]),
+        signal: AbortSignal.any([
+          catalogAbort.signal,
+          AbortSignal.timeout(resolveTimeoutMs("plugin.muse.model-catalog", 30_000, params.config)),
+        ]),
         assertCurrent: () => {
           if (disposed) {
             throw new Error("Muse harness has been disposed.");

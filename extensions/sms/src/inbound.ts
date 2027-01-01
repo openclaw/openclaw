@@ -85,6 +85,7 @@ export async function dispatchSmsInboundEvent(params: {
         senderIdLine: `Your SMS phone number: ${from}`,
         sendPairingReply: async (text) => {
           await sendSmsTextChunks({
+            cfg: params.cfg,
             account,
             to: from,
             text,
@@ -112,6 +113,7 @@ export async function dispatchSmsInboundEvent(params: {
       ? await (
           await import("./media.js")
         ).materializeSmsInboundMedia({
+          cfg: params.cfg,
           account: params.account,
           msg: params.msg,
           mediaRuntime: params.channelRuntime,
@@ -269,6 +271,7 @@ export async function dispatchSmsInboundEvent(params: {
                   return { visibleReplySent: false };
                 }
                 await sendSmsTextChunks({
+                  cfg: params.cfg,
                   account: params.account,
                   to: from,
                   text,

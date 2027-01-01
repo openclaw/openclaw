@@ -1,5 +1,6 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { closeBrowserLogin } from "../browser-login.js";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
@@ -140,7 +141,9 @@ export function createProfileSelectionOps({
         canResolveSelection(unfilteredTabs) ||
         preservedCanResolveSelection())
     ) {
-      const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
+      const deadline =
+        performance.now() +
+        resolveTimeoutMs("plugin.browser.tab.open-discovery", OPEN_TAB_DISCOVERY_WINDOW_MS);
       while (performance.now() < deadline) {
         await sleepWithAbort(OPEN_TAB_DISCOVERY_POLL_MS, options?.signal);
         listedTabs = await readTabs();
@@ -208,7 +211,9 @@ export function createProfileSelectionOps({
     targetId: string,
     options?: BrowserTabTargetOptions,
   ): Promise<void> => {
-    const deadline = performance.now() + CLOSE_TAB_VERIFY_WINDOW_MS;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs("plugin.browser.tab.close-verify", CLOSE_TAB_VERIFY_WINDOW_MS);
     for (;;) {
       let stillOpen: boolean;
       try {

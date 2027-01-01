@@ -1,6 +1,8 @@
 import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
+import { resolveBrowserSnapshotCaptureMs } from "./act-policy.js";
 import {
   assertBrowserFramesAllowed,
   type BrowserNavigationPolicyOptions,
@@ -10,7 +12,8 @@ import { getPageForTargetId, assertPageNavigationCompletedSafely } from "./pw-se
 import type { SnapshotUrlEntry } from "./snapshot-urls.js";
 
 export function resolveSnapshotTimeoutMs(timeoutMs: number | undefined): number {
-  return Math.max(500, Math.min(60_000, Math.floor(parseFiniteNumber(timeoutMs) ?? 5_000)));
+  const captureMs = resolveTimeoutMs("plugin.browser.snapshot", 5_000);
+  return resolveBrowserSnapshotCaptureMs(parseFiniteNumber(timeoutMs), captureMs);
 }
 
 export async function collectSnapshotUrls(
@@ -28,7 +31,9 @@ export async function collectSnapshotUrls(
           .locator(`aria-ref=${ref}`)
           .elementHandle({
             timeout:
-              deadline === undefined ? 1000 : Math.max(1, Math.ceil(deadline - performance.now())),
+              deadline === undefined
+                ? resolveTimeoutMs("plugin.browser.snapshot.element", 1000)
+                : Math.max(1, Math.ceil(deadline - performance.now())),
           })
           .catch(() => null),
       ),

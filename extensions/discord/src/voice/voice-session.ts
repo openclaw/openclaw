@@ -3,6 +3,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { ChannelType, type Client } from "../internal/discord.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
@@ -198,8 +199,13 @@ export class DiscordVoiceSessions {
     const adapterCreator = voicePlugin.getGatewayAdapterCreator(guildId);
     const daveEncryption = voiceConfig?.daveEncryption;
     const decryptionFailureTolerance = voiceConfig?.decryptionFailureTolerance;
-    const connectReadyTimeoutMs = voiceConfig?.connectTimeoutMs ?? VOICE_CONNECT_READY_TIMEOUT_MS;
-    const reconnectGraceMs = voiceConfig?.reconnectGraceMs ?? VOICE_RECONNECT_GRACE_MS;
+    const cfg = this.params.readConfig();
+    const connectReadyTimeoutMs =
+      voiceConfig?.connectTimeoutMs ??
+      resolveTimeoutMs("plugin.discord.voice-connect-ready", VOICE_CONNECT_READY_TIMEOUT_MS, cfg);
+    const reconnectGraceMs =
+      voiceConfig?.reconnectGraceMs ??
+      resolveTimeoutMs("plugin.discord.voice-reconnect-grace", VOICE_RECONNECT_GRACE_MS, cfg);
     logVoiceVerbose(
       `join: DAVE settings encryption=${daveEncryption === false ? "off" : "on"} tolerance=${
         decryptionFailureTolerance ?? "default"
@@ -220,7 +226,10 @@ export class DiscordVoiceSessions {
         decryptionFailureTolerance,
         connectTimeoutMs: connectReadyTimeoutMs,
         reconnectGraceMs,
-        captureSilenceGraceMs: voiceConfig?.captureSilenceGraceMs ?? CAPTURE_FINALIZE_GRACE_MS,
+        captureSilenceGraceMs:
+          voiceConfig?.captureSilenceGraceMs ??
+          resolveTimeoutMs("plugin.discord.voice-capture-silence", CAPTURE_FINALIZE_GRACE_MS, cfg),
+        timeouts: cfg.timeouts,
         realtime: isDiscordRealtimeVoiceMode(voiceMode),
       },
       adapterCreator,

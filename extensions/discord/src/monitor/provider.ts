@@ -35,7 +35,7 @@ import {
   normalizeOptionalString,
   summarizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveDiscordAccount,
   resolveDiscordAccountAllowFrom,
@@ -244,6 +244,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
   }
 
   const allowlistResolved = await resolveDiscordAllowlistConfig({
+    cfg,
     accountId: account.accountId,
     token,
     guildEntries,
@@ -281,7 +282,11 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
   const parsedApplicationId = configuredApplicationId ?? parseApplicationIdFromToken(token);
   const applicationIdProbe = parsedApplicationId
     ? ({ kind: "resolved", applicationId: parsedApplicationId } as const)
-    : await probeDiscordApplicationId(token, 4000, discordRestFetch);
+    : await probeDiscordApplicationId(
+        token,
+        resolveTimeoutMs("plugin.discord.application-id-probe", 4_000, cfg),
+        discordRestFetch,
+      );
   if (applicationIdProbe.kind !== "resolved") {
     const at = Date.now();
     const terminal = applicationIdProbe.kind === "rejected";
@@ -363,7 +368,11 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
                 .catch((error: unknown) => ({ kind: "error" as const, error }));
               const result = await raceWithTimeout(
                 statusPromise,
-                DISCORD_ACP_STATUS_PROBE_TIMEOUT_MS,
+                resolveTimeoutMs(
+                  "plugin.discord.acp-status-probe",
+                  DISCORD_ACP_STATUS_PROBE_TIMEOUT_MS,
+                  cfg,
+                ),
                 () => ({ kind: "timeout" as const }),
                 { ref: false },
               );
@@ -532,6 +541,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       gatewaySupervisor: createdGatewaySupervisor,
       autoPresenceController: createdAutoPresenceController,
     } = await createDiscordMonitorClient({
+      cfg,
       scheduler,
       accountId: account.accountId,
       applicationId,
@@ -657,6 +667,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
 
     lifecycleStarted = true;
     await runDiscordGatewayLifecycle({
+      cfg,
       accountId: account.accountId,
       gateway: lifecycleGateway,
       runtime,

@@ -1,12 +1,15 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   readProviderJsonResponse,
   readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { UrbitHttpError } from "./errors.js";
 import { urbitFetch } from "./fetch.js";
 
 type UrbitChannelDeps = {
+  cfg?: OpenClawConfig;
   baseUrl: string;
   cookie: string;
   ship: string;
@@ -89,7 +92,7 @@ export async function pokeUrbitChannel(
 }
 
 export async function scryUrbitPath(
-  deps: Pick<UrbitChannelDeps, "baseUrl" | "cookie" | "ssrfPolicy"> & {
+  deps: Pick<UrbitChannelDeps, "baseUrl" | "cookie" | "ssrfPolicy" | "cfg"> & {
     beforeRequest?: () => void;
   },
   params: { path: string; auditContext: string },
@@ -104,7 +107,7 @@ export async function scryUrbitPath(
     },
     ssrfPolicy: deps.ssrfPolicy,
     beforeRequest: deps.beforeRequest,
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("plugin.tlon.scry", 30_000, deps.cfg),
     auditContext: params.auditContext,
   });
 
@@ -125,7 +128,10 @@ async function openUrbitChannelStep(
   deps: UrbitChannelDeps,
   params: { body: unknown; auditContext: string; operation: string; beforeRequest?: () => void },
 ): Promise<void> {
-  const { response, release } = await putUrbitChannel(deps, { ...params, timeoutMs: 30_000 });
+  const { response, release } = await putUrbitChannel(deps, {
+    ...params,
+    timeoutMs: resolveTimeoutMs("plugin.tlon.channel-open", 30_000, deps.cfg),
+  });
 
   try {
     if (!response.ok && response.status !== 204) {

@@ -16,7 +16,7 @@ import {
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { cleanBeamCandidate, type BeamCleanCandidate } from "./cleaner.js";
 import {
   beamMirrorId,
@@ -41,7 +41,6 @@ const MIRROR_READ_LIMIT = 50;
 const MIRROR_MAX_SESSIONS = 32;
 const MIRROR_RETRY_CAP = 2 * BEAM_MAX_SESSIONS;
 const MIRROR_WARN_INTERVAL_MS = 5 * 60_000;
-const MIRROR_UPLOAD_TIMEOUT_MS = 15_000;
 
 function resolveMirrorAgentId(config: ReturnType<PluginRuntime["config"]["current"]>): string {
   return resolveSessionAgentIdsStrict({ config: config as OpenClawConfig }).defaultAgentId;
@@ -125,12 +124,13 @@ export function createBeamMirrorRunner(params: {
     }
     catalog.assertCurrent(candidate);
     const token = current.token;
+    const timeoutMs = resolveTimeoutMs("plugin.beam.mirror-request", 15_000, config);
 
     let guarded: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
     try {
       guarded = await fetchWithSsrFGuard({
         url: endpoint,
-        timeoutMs: MIRROR_UPLOAD_TIMEOUT_MS,
+        timeoutMs,
         signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(endpoint),
         auditContext: "beam.mirror_upload",
@@ -164,7 +164,7 @@ export function createBeamMirrorRunner(params: {
           (
             await readResponseWithLimit(response, 4096, {
               signal,
-              timeoutMs: MIRROR_UPLOAD_TIMEOUT_MS,
+              timeoutMs,
             })
           ).toString("utf8"),
         );

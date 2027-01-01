@@ -137,6 +137,21 @@ describe("xai tts", () => {
     it.each([undefined, "xai-image-test-key"])("resolves image credentials %s", async (apiKey) => {
       expect(await provider.isConfiguredAsync?.({ cfg: config({ apiKey }) })).toBe(Boolean(apiKey));
     });
+    it.each([
+      [15_000, undefined, 15_000],
+      [720_000, undefined, 720_000],
+      [720_000, 32_123, 32_123],
+    ] as const)(
+      "uses the image request budget %i with explicit override %s",
+      async (configured, timeoutMs, expected) => {
+        const timers = vi.spyOn(globalThis, "setTimeout");
+        await generate({
+          cfg: { timeouts: { "plugin.xai.image-generation": configured } },
+          timeoutMs,
+        });
+        expect(timers.mock.calls.map(([, delay]) => delay)).toContain(expected);
+      },
+    );
     it("preserves an arbitrary image model in the request and result", async () => {
       const model = "grok-imagine-image-future";
       const timers = vi.spyOn(globalThis, "setTimeout");

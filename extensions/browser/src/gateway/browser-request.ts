@@ -41,7 +41,10 @@ import {
   parseBrowserProxyRoute,
   type BrowserProxyEnvelope,
 } from "../browser-proxy-envelope.js";
-import { resolveBrowserProxyTimeouts } from "../browser-proxy-timeouts.js";
+import {
+  type BrowserRequestTimeoutSource,
+  resolveBrowserProxyTimeouts,
+} from "../browser-proxy-timeouts.js";
 import {
   isBrowserProxyUploadRequest,
   prepareBrowserProxyUploadRequest,
@@ -54,6 +57,7 @@ import {
 } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
+import { resolveOptionalBrowserActRequestTimeoutMs } from "../browser/act-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
 import {
   BROWSER_RELAY_DESCRIPTOR_PATH,
@@ -67,6 +71,7 @@ import {
   resolveRequestedBrowserProfile,
 } from "../browser/request-policy.js";
 import { withBrowserRequestScope } from "../browser/request-scope.js";
+import { normalizeActRequest } from "../browser/routes/agent.act.normalize.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
 import * as registry from "../browser/session-tab-registry.js";
@@ -114,6 +119,7 @@ type BrowserRequestParams = {
   query?: Record<string, unknown>;
   body?: unknown;
   timeoutMs?: number;
+  timeoutSource?: BrowserRequestTimeoutSource;
   dashboard?: unknown;
   tabScope?: unknown;
 };
@@ -709,7 +715,20 @@ export async function handleBrowserGatewayRequest({
       return;
     }
 
-    const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(timeoutMs);
+    let requestTimeoutMs = timeoutMs;
+    if (requestTimeoutMs === undefined && methodRaw === "POST" && path === "/act") {
+      try {
+        const action = normalizeActRequest(asNullableRecord(body) ?? {});
+        requestTimeoutMs = resolveOptionalBrowserActRequestTimeoutMs(action, cfg);
+      } catch {
+        requestTimeoutMs = undefined;
+      }
+    }
+    const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(
+      requestTimeoutMs,
+      cfg,
+      timeoutMs === undefined ? "inferred" : typed.timeoutSource,
+    );
     const invokeProxy = async (
       proxyRequest: Record<string, unknown>,
       command = BROWSER_PROXY_COMMAND,

@@ -153,7 +153,7 @@ export const reefSetupWizard = {
       );
       return await generateAndStoreKeys(runtime);
     });
-    const client = new ReefTransportClient(relayUrl, handle, keys);
+    const client = new ReefTransportClient(relayUrl, handle, keys, { config: cfg });
     let token: string | undefined;
     if (!setupSession) {
       const started = await client.authStart(email);
@@ -254,6 +254,7 @@ export const reefSetupWizard = {
       message: "Guard policy version",
       initialValue: "reef-v1",
     });
+    const timeoutMs = cfg.channels?.reef?.guard?.timeoutMs;
     const guard =
       authMode === "oauth"
         ? {
@@ -262,9 +263,9 @@ export const reefSetupWizard = {
             authProfileId,
             pinnedModel,
             policyVersion,
-            timeoutMs: 120_000,
+            timeoutMs: timeoutMs ?? 120_000,
           }
-        : { provider, pinnedModel, apiKeyEnv, policyVersion, timeoutMs: 30_000 };
+        : { provider, pinnedModel, apiKeyEnv, policyVersion, timeoutMs: timeoutMs ?? 30_000 };
     const reef: ReefChannelConfig = ReefChannelConfigSchema.parse({
       relayUrl,
       handle,

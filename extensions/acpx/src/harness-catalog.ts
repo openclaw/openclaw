@@ -5,6 +5,7 @@ import {
 } from "acpx/runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
+import { resolveAcpxOperationTimeoutMs } from "./config.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 
 export async function inspectNativeModelCatalog(
@@ -13,12 +14,18 @@ export async function inspectNativeModelCatalog(
   normalizeLevel: OpenClawPluginApi["runtime"]["agent"]["normalizeThinkingLevel"],
 ): Promise<ModelCatalogEntry[]> {
   const provider = `acp-${agent}`;
-  const { agentCommand, signal: generation, timeoutMs = 120_000, ...environment } = options;
+  const {
+    agentCommand,
+    signal: generation,
+    timeoutMs = resolveAcpxOperationTimeoutMs(undefined),
+    ...environment
+  } = options;
   const signal = AbortSignal.any([generation, AbortSignal.timeout(timeoutMs)]);
   signal.throwIfAborted();
   const records = new Map<string, AcpSessionRecord>();
   const runtime = createAcpRuntime({
     ...environment,
+    timeoutMs,
     agentRegistry: { resolve: () => agentCommand, list: () => [agent] },
     sessionStore: {
       load: async (key) => records.get(key),

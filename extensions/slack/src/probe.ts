@@ -1,5 +1,7 @@
 import type { BaseProbeResult } from "openclaw/plugin-sdk/channel-contract";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createSlackProbeDispatcher } from "./client-options.js";
 import { createSlackReadClient } from "./client.js";
 import { formatSlackError } from "./errors.js";
@@ -16,9 +18,10 @@ export type SlackProbe = BaseProbeResult & {
 
 export async function probeSlack(
   token: string,
-  timeoutMs = 2500,
-  opts?: { accountId?: string | null; identity?: "bot" | "user" },
+  requestedTimeoutMs?: number,
+  opts?: { cfg?: OpenClawConfig; accountId?: string | null; identity?: "bot" | "user" },
 ): Promise<SlackProbe> {
+  const timeoutMs = requestedTimeoutMs ?? resolveTimeoutMs("plugin.slack.probe", 2500, opts?.cfg);
   const dispatcher = createSlackProbeDispatcher(timeoutMs);
   const client = createSlackReadClient(
     token,

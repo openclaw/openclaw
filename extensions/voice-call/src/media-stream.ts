@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice";
 import { calculateMulawRms } from "openclaw/plugin-sdk/realtime-voice-playback";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, WebSocketServer, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { canonicalizeVoiceCallMediaBase64 } from "./media-base64.js";
@@ -64,7 +65,6 @@ type PendingConnection = {
 const MAX_INBOUND_MESSAGE_BYTES = 64 * 1024;
 const MAX_WS_BUFFERED_BYTES = 1024 * 1024;
 const MAX_PENDING_TTS_OPERATIONS_PER_STREAM = 8;
-const PLAYBACK_MARK_TIMEOUT_GRACE_MS = 2_000;
 const CLOSE_REASON_LOG_MAX_CHARS = 120;
 
 function sanitizeLogText(value: string, maxChars: number): string {
@@ -616,7 +616,14 @@ export class MediaStreamHandler {
           console.warn(`[MediaStream] Playback mark timed out; continuing stream=${streamSid}`);
           pending();
         },
-        Math.max(1, audioDurationMs + PLAYBACK_MARK_TIMEOUT_GRACE_MS),
+        Math.max(
+          1,
+          Math.min(
+            MAX_TIMER_TIMEOUT_MS,
+            audioDurationMs +
+              resolveTimeoutMs("plugin.voice-call.playback-mark-grace", 2_000, this.config.cfg),
+          ),
+        ),
       ).unref();
       const onAbort = () => {
         const reason =

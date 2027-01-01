@@ -2,6 +2,7 @@ import { addAbortListener } from "node:events";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
@@ -49,7 +50,7 @@ export async function discoverClaudeCliModels(
   const deadline = new AbortController();
   const timeout = setTimeout(
     () => deadline.abort(new Error("Claude CLI model discovery timed out.")),
-    INITIALIZE_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.anthropic.cli-model-discovery", INITIALIZE_TIMEOUT_MS),
   );
   timeout.unref();
   const signal = params.signal

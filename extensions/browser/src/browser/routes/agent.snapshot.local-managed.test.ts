@@ -1,5 +1,6 @@
 import "./agent.snapshot-mocks.test-support.js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { browserSnapshot } from "../client.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { expectResponse, expectResponseContaining, runRoute } from "./agent-route.test-support.js";
 import {
@@ -201,6 +202,45 @@ describe("local-managed browser snapshot routes", () => {
     });
     expect(cdp.snapshotRoleViaCdp).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { driver: "Playwright", timeoutMs: undefined, expected: 40_000 },
+    {
+      driver: "Playwright",
+      timeoutMs: 20_000,
+      timeoutSource: "inferred" as const,
+      expected: 40_000,
+    },
+    { driver: "Playwright", timeoutMs: 20_000, expected: 20_000 },
+    { driver: "CDP", timeoutMs: undefined, expected: 20_000 },
+    { driver: "CDP", timeoutMs: 20_000, expected: 20_000 },
+  ])(
+    "keeps the snapshot floor on $driver with timeout $timeoutMs and source $timeoutSource",
+    async ({ driver, timeoutMs, timeoutSource, expected }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.snapshot.min": 40_000 }));
+      onTestFinished(() => void vi.unstubAllEnvs());
+      const pw = createPwModule();
+      let transport: number | undefined;
+      await browserSnapshot(
+        async (req) => {
+          transport = req.timeoutMs;
+          const response = await snapshot(req.query ?? {});
+          expect(response.statusCode).toBe(200);
+          return response.body;
+        },
+        {
+          format: "ai",
+          interactive: true,
+          refs: driver === "CDP" ? "role" : "aria",
+          timeoutMs,
+          timeoutSource,
+        },
+      );
+      const captured = driver === "CDP" ? cdp.snapshotRoleViaCdp : pw.snapshotRoleViaPlaywright;
+      expect(captured).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: expected }));
+      expect(transport).toBe(20_000);
+    },
+  );
 
   it("uses CDP first for unscoped managed role snapshots and publishes its refs", async () => {
     const pw = createPwModule();

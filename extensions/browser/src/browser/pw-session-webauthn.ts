@@ -1,6 +1,6 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 import { redactCdpErrorText } from "./cdp.helpers.js";
 import { processCommandUsesHeadlessChrome } from "./chrome.executables.js";
@@ -8,7 +8,8 @@ import { PASSKEY_DISMISSAL_MESSAGE } from "./errors.js";
 
 const log = createSubsystemLogger("browser").child("webauthn");
 
-const HEADLESS_PASSKEY_GUARD_TIMEOUT_MS = 5_000;
+const headlessGuardTimeoutMs = () =>
+  resolveTimeoutMs("plugin.browser.headless-passkey-guard", 5_000);
 
 const contextGuards = new WeakMap<BrowserContext, Promise<void>>();
 export async function isHeadlessChromium(browser: Browser): Promise<boolean> {
@@ -34,8 +35,8 @@ export async function isHeadlessChromium(browser: Browser): Promise<boolean> {
         const { commandLine } = await session.send("SystemInfo.getInfo");
         return processCommandUsesHeadlessChrome({ argv: null, text: commandLine });
       },
-      HEADLESS_PASSKEY_GUARD_TIMEOUT_MS,
-      () => unknown(`no answer within ${HEADLESS_PASSKEY_GUARD_TIMEOUT_MS} ms`),
+      headlessGuardTimeoutMs(),
+      () => unknown(`no answer within ${headlessGuardTimeoutMs()} ms`),
       { ref: false },
     );
   } catch (err) {
@@ -96,7 +97,7 @@ export function refuseHeadlessPasskeyDialogs(context: BrowserContext): Promise<v
   );
   const ready = raceWithTimeout(
     install,
-    HEADLESS_PASSKEY_GUARD_TIMEOUT_MS,
+    headlessGuardTimeoutMs(),
     () => {
       log.warn(
         "Passkey guard registration is still waiting on an open page after 5000 ms; continuing while it finishes.",

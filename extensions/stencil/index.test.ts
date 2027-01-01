@@ -8,7 +8,7 @@ import { resolveAgentModelPrimaryValue } from "openclaw/plugin-sdk/provider-onbo
 import { expect, it, vi } from "vitest";
 import { runSingleProviderCatalog } from "../test-support/provider-model-test-helpers.js";
 import plugin from "./index.js";
-import { buildStencilProvider, STENCIL_MODEL_DISCOVERY_OPTIONS } from "./models.js";
+import { buildStencilProvider, buildStencilModelDiscoveryOptions } from "./models.js";
 
 const provider = await registerSingleProviderPlugin(plugin);
 const defaultModel = "stencil/deepseek/deepseek-v4.1-flash";
@@ -45,7 +45,7 @@ it("registers API-key onboarding with the default model and connection", async (
 });
 
 it("lists the account's models on each vendor's native wire, default first", () => {
-  const models = STENCIL_MODEL_DISCOVERY_OPTIONS.projectRows(
+  const models = buildStencilModelDiscoveryOptions().projectRows(
     [
       {
         id: "anthropic/claude-opus-5-5",

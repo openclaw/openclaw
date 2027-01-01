@@ -13,6 +13,7 @@ import {
   normalizeTrimmedStringList,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW,
   DEFAULT_ACTIVE_MEMORY_TOOLS_ALLOW,
@@ -193,7 +194,7 @@ export function normalizePluginConfig(
     timeoutMsIsDefault: raw.timeoutMs === undefined || raw.timeoutMs === null,
     setupGraceTimeoutMs: resolveIntegerOption(
       raw.setupGraceTimeoutMs,
-      DEFAULT_SETUP_GRACE_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.active-memory.setup-grace", DEFAULT_SETUP_GRACE_TIMEOUT_MS, cfg),
       {
         min: 0,
         max: MAX_SETUP_GRACE_TIMEOUT_MS,
@@ -263,11 +264,15 @@ export function normalizeActiveMemoryFastMode(fastMode: unknown): ActiveMemoryFa
 export function applyCliRuntimeRecallTimeoutDefault(
   config: ResolvedActiveRecallPluginConfig,
   cliDispatchEligible: boolean,
+  configuredRecallMs?: number,
 ): ResolvedActiveRecallPluginConfig {
-  if (!config.timeoutMsIsDefault || config.timeoutMs >= DEFAULT_CLI_RUNTIME_RECALL_TIMEOUT_MS) {
+  if (!config.timeoutMsIsDefault) {
     return config;
   }
-  return cliDispatchEligible
-    ? { ...config, timeoutMs: DEFAULT_CLI_RUNTIME_RECALL_TIMEOUT_MS }
-    : config;
+  const timeoutMs =
+    configuredRecallMs ||
+    (cliDispatchEligible
+      ? Math.max(config.timeoutMs, DEFAULT_CLI_RUNTIME_RECALL_TIMEOUT_MS)
+      : config.timeoutMs);
+  return timeoutMs === config.timeoutMs ? config : { ...config, timeoutMs };
 }

@@ -207,6 +207,7 @@ export async function startOrResumeThread(
         params.mcpOAuthProjection?.preserveForResume(threadId);
       }
       const released = await releaseCodexBoundLiveThread({
+        config: params.params.config,
         client: params.client,
         clientId,
         ownerClientId,
@@ -397,6 +398,7 @@ export async function startOrResumeThread(
         });
       } else if (
         await shouldRotateCodexMultiAgentBinding({
+          config: params.params.config,
           client: params.client,
           signal: params.signal,
           binding,

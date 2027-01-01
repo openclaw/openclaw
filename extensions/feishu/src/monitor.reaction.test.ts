@@ -1,4 +1,4 @@
-import { EventDispatcher } from "@larksuiteoapi/node-sdk";
+import { defaultHttpInstance, EventDispatcher } from "@larksuiteoapi/node-sdk";
 import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
@@ -28,8 +28,6 @@ const handleFeishuMessageMock = vi.hoisted(() =>
   vi.fn(async (_params: Parameters<typeof import("./bot.js").handleFeishuMessage>[0]) => {}),
 );
 const createEventDispatcherMock = vi.hoisted(() => vi.fn());
-const messageGetMock = vi.hoisted(() => vi.fn());
-const chatGetMock = vi.hoisted(() => vi.fn());
 const monitorWebSocketMock = vi.hoisted(() => vi.fn(async () => {}));
 const monitorWebhookMock = vi.hoisted(() => vi.fn(async () => {}));
 const createFeishuThreadBindingManagerMock = vi.hoisted(() => vi.fn(() => ({ stop: vi.fn() })));
@@ -38,9 +36,6 @@ let stopDebounceMonitor: (() => Promise<void>) | undefined;
 vi.mock("./client.js", async () => ({
   ...(await vi.importActual<typeof import("./client.js")>("./client.js")),
   createEventDispatcher: createEventDispatcherMock,
-  createFeishuClient: () => ({
-    im: { message: { get: messageGetMock }, chat: { get: chatGetMock } },
-  }),
 }));
 vi.mock("./bot.js", async () => ({
   ...(await vi.importActual<typeof import("./bot.js")>("./bot.js")),
@@ -92,6 +87,24 @@ function makeReactionEvent(
     ...overrides,
   };
 }
+function mockReactionApi(lookup: (path: string, timeoutMs: number) => Promise<unknown>) {
+  const { defaults } = defaultHttpInstance;
+  const original = defaults.adapter;
+  defaults.adapter = async (config) => {
+    const path = new URL(config.url!).pathname;
+    const data =
+      path === "/open-apis/auth/v3/tenant_access_token/internal"
+        ? { code: 0, tenant_access_token: "fixture-token", expire: 7200 }
+        : await lookup(path, config.timeout!);
+    return { config, data, headers: {}, status: 200, statusText: "OK" };
+  };
+  return {
+    [Symbol.dispose]: () => {
+      defaults.adapter = original;
+    },
+  };
+}
+
 function fetchedMessage(overrides: Partial<FeishuMessageInfo> = {}): FeishuMessageInfo {
   return {
     messageId: "om_msg1",
@@ -155,7 +168,7 @@ function installRuntime() {
     },
   } as unknown as PluginRuntime);
 }
-async function setupDebounceMonitor() {
+async function setupDebounceMonitor(params = monitorParams()) {
   const started = createDeferred<void>();
   const finish = createDeferred<void>();
   const dispatcher = new EventDispatcher({});
@@ -165,7 +178,7 @@ async function setupDebounceMonitor() {
     await finish.promise;
   });
   const monitor = monitorSingleAccount({
-    ...monitorParams(),
+    ...params,
     fireAndForget: false,
     channelRuntime: { runtimeContexts: {} } as unknown as PluginRuntime["channel"],
   });
@@ -310,7 +323,7 @@ describe("resolveReactionSyntheticEvent", () => {
     "drops reactions with %s chat metadata",
     async (kind) => {
       vi.useFakeTimers();
-      chatGetMock.mockImplementation(async () => {
+      const lookup = vi.fn(async () => {
         if (kind === "failed") {
           throw new Error("chat lookup failed");
         }
@@ -319,11 +332,14 @@ describe("resolveReactionSyntheticEvent", () => {
         }
         return { code: 0, data: { chat_type: "private" } };
       });
+      using _ = mockReactionApi(lookup);
       const pending = resolveReaction({
+        cfg: monitorParams().cfg,
         fetchMessage: async () => fetchedMessage({ chatType: undefined }),
       });
       await vi.advanceTimersByTimeAsync(1_500);
       expect(await pending).toBeNull();
+      expect(lookup).toHaveBeenCalledOnce();
     },
   );
 
@@ -350,40 +366,102 @@ describe("Feishu inbound debounce regressions", () => {
     installRuntime();
   });
 
-  it.each(["p2p", "group"] as const)(
-    "dispatches a %s reaction without payload chat types",
-    async (chatMode) => {
-      messageGetMock.mockResolvedValue({
-        code: 0,
-        data: {
-          items: [
-            {
-              message_id: "om_msg1",
-              chat_id: "oc_reacted",
-              sender: { id: "ou_bot", id_type: "open_id", sender_type: "app" },
-              body: { content: "hello" },
-              msg_type: "text",
-            },
-          ],
-        },
+  it.each([
+    ["slow message", "group", 500, {}, 900, 0, 0, [500]],
+    ["slow fallback chat", "group", 500, {}, 0, 900, 0, [500, 500]],
+    ["verified reaction", "group", 500, {}, 400, 400, 1, [500, 500]],
+    ["direct chat in its own verification window", "p2p", 1_000, {}, 900, 900, 1, [1_000, 1_000]],
+    [
+      "short verification window",
+      "group",
+      500,
+      { "plugin.feishu.reaction-verify": 300 },
+      400,
+      0,
+      0,
+      [300],
+    ],
+    [
+      "long verification window",
+      "group",
+      undefined,
+      { "plugin.feishu.reaction-verify": 2_400, "plugin.feishu.http": 2_000 },
+      1_700,
+      0,
+      1,
+      [2_000, 2_000],
+    ],
+  ] as const)(
+    "honors the account HTTP limit before reaction dispatch: %s",
+    async (
+      _name,
+      chatMode,
+      httpTimeoutMs,
+      timeouts,
+      messageDelay,
+      chatDelay,
+      dispatches,
+      budgets,
+    ) => {
+      const params = monitorParams();
+      params.cfg.timeouts = timeouts;
+      params.cfg.channels!.feishu = FeishuConfigSchema.parse({
+        appId: "cli_reaction",
+        appSecret: "fixture-placeholder", // pragma: allowlist secret
+        domain: "https://example.test",
+        accounts: { default: { httpTimeoutMs } },
       });
-      chatGetMock.mockResolvedValue({
-        code: 0,
-        data: { chat_mode: chatMode, chat_type: "private" },
+      const dispatcher = await setupDebounceMonitor(params);
+      const received = createDeferred<void>();
+      const observed: number[] = [];
+      using _ = mockReactionApi(async (path, timeout) => {
+        const isMessage = path === "/open-apis/im/v1/messages/om_msg1";
+        if (!isMessage && path !== "/open-apis/im/v1/chats/oc_reacted") {
+          throw new Error(`Unexpected API path: ${path}`);
+        }
+        const delay = isMessage ? messageDelay : chatDelay;
+        observed.push(timeout);
+        received.resolve();
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, Math.min(delay, timeout));
+        });
+        if (delay > timeout) {
+          throw new Error("HTTP timeout");
+        }
+        return isMessage
+          ? {
+              code: 0,
+              data: {
+                items: [
+                  {
+                    message_id: "om_msg1",
+                    chat_id: "oc_reacted",
+                    msg_type: "text",
+                    sender: { id: "ou_bot", id_type: "open_id", sender_type: "app" },
+                    body: { content: '{"text":"hello"}' },
+                  },
+                ],
+              },
+            }
+          : { code: 0, data: { chat_mode: chatMode, chat_type: "private" } };
       });
-      const dispatcher = await setupDebounceMonitor();
-      await dispatcher.invoke({
+      const handling = dispatcher.invoke({
         schema: "2.0",
         header: { event_type: "im.message.reaction.created_v1" },
         event: makeReactionEvent(),
       });
-      expect(handleFeishuMessageMock).toHaveBeenCalledTimes(1);
-      expect(dispatchedMessage().event.message).toMatchObject({
-        chat_id: "oc_reacted",
-        chat_type: chatMode,
-        content: JSON.stringify({ text: "[reacted with THUMBSUP to message om_msg1]" }),
-      });
-      expect(chatGetMock).toHaveBeenLastCalledWith({ path: { chat_id: "oc_reacted" } });
+      await Promise.race([received.promise, handling]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await handling;
+      expect(handleFeishuMessageMock).toHaveBeenCalledTimes(dispatches);
+      expect(observed).toEqual(budgets);
+      if (dispatches) {
+        expect(dispatchedMessage().event.message).toMatchObject({
+          chat_id: "oc_reacted",
+          chat_type: chatMode,
+          content: JSON.stringify({ text: "[reacted with THUMBSUP to message om_msg1]" }),
+        });
+      }
     },
   );
 

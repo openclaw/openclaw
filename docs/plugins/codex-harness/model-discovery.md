@@ -20,10 +20,10 @@ To refresh the full list, use **Refresh** on the Models page, or call `models.li
 
 ### Settings
 
-| `plugins.entries.codex.config` field | Default | Meaning                                                                                                                                        |
-| ------------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `discovery.enabled`                  | `true`  | `false` skips native model and account checks completely.                                                                                      |
-| `discovery.timeoutMs`                | `10000` | Total time for discovery. Codex needs up to five seconds for its own refresh or fallback; a shorter limit can leave native models unavailable. |
+| `plugins.entries.codex.config` field | Default | Meaning                                                                                                    |
+| ------------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------- |
+| `discovery.enabled`                  | `true`  | `false` skips native model and account checks completely.                                                  |
+| `discovery.timeoutMs`                | `10000` | Time in milliseconds for account checks and all catalog pages after sign-in and shared app-server startup. |
 
 ```json5
 {
@@ -37,6 +37,12 @@ To refresh the full list, use **Refresh** on the Models page, or call `models.li
   },
 }
 ```
+
+If you omit `discovery.timeoutMs`, OpenClaw uses `timeouts["plugin.codex.model-discovery"]`, then 10 seconds. An explicit value takes precedence, even if it is 10 seconds. Codex can need five seconds to refresh its list or fall back.
+
+When you switch models, Codex checks whether the new model needs a new thread. This check allows 10 seconds per page, independent of catalog discovery. Set `timeouts["plugin.codex.thread.model-switch-page"]` in milliseconds to change that limit. If a page times out, OpenClaw skips the version comparison.
+
+The local login check has its own 3-second timeout (`timeouts["plugin.codex.native-auth.probe"]`). It and [shared startup](/plugins/codex-harness/timeouts) do not use up the catalog timeout.
 
 ### A model fails or is missing
 

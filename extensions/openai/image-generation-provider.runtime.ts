@@ -8,7 +8,11 @@ import type {
 } from "openclaw/plugin-sdk/image-generation";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
 import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
-import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+  resolveIntegerOption,
+} from "openclaw/plugin-sdk/number-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -18,6 +22,7 @@ import {
 import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { isPrivateNetworkOptInEnabled } from "openclaw/plugin-sdk/ssrf-policy";
 import { filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   canonicalizeCodexResponsesBaseUrl,
   isOpenAICodexBaseUrl,
@@ -62,13 +67,22 @@ const AZURE_HOSTNAME_SUFFIXES = [
 
 const DEFAULT_AZURE_OPENAI_API_VERSION = "2024-12-01-preview";
 
+const IMAGE_TIMEOUT_KEY = "plugin.openai.image-generation";
+const AZURE_IMAGE_TIMEOUT_KEY = "plugin.openai.azure-image-generation";
+
 function resolveOpenAIImageTimeoutMs(
   timeoutMs: number | undefined,
-  options?: { isAzure?: boolean },
+  options?: { isAzure?: boolean; cfg?: ImageGenerationRequest["cfg"] },
 ): number {
   return (
     timeoutMs ??
-    (options?.isAzure ? DEFAULT_AZURE_OPENAI_IMAGE_TIMEOUT_MS : DEFAULT_OPENAI_IMAGE_TIMEOUT_MS)
+    asSafeIntegerInRange(
+      options?.cfg?.timeouts?.[options?.isAzure ? AZURE_IMAGE_TIMEOUT_KEY : IMAGE_TIMEOUT_KEY],
+      { min: 1, max: MAX_TIMER_TIMEOUT_MS },
+    ) ??
+    (options?.isAzure
+      ? resolveTimeoutMs(AZURE_IMAGE_TIMEOUT_KEY, DEFAULT_AZURE_OPENAI_IMAGE_TIMEOUT_MS)
+      : resolveTimeoutMs(IMAGE_TIMEOUT_KEY, DEFAULT_OPENAI_IMAGE_TIMEOUT_MS))
   );
 }
 
@@ -351,7 +365,7 @@ async function generateOpenAICodexImage(params: {
   authMode?: unknown;
 }): Promise<ImageGenerationResult> {
   const { req, apiKey } = params;
-  const timeoutMs = resolveOpenAIImageTimeoutMs(req.timeoutMs);
+  const timeoutMs = resolveOpenAIImageTimeoutMs(req.timeoutMs, { cfg: req.cfg });
   const { createSubsystemLogger: createLogger } = await import("openclaw/plugin-sdk/logging-core");
   const model = resolveOpenAIImageRequestModel(req, {
     allowTransparentDefaultReroute: true,
@@ -640,7 +654,7 @@ export function buildOpenAIImageGenerationRuntime(
         allowTransparentDefaultReroute: publicOpenAIBaseUrl,
       });
       const count = resolveIntegerOption(req.count, 1, { min: 1, max: OPENAI_MAX_IMAGE_RESULTS });
-      const timeoutMs = resolveOpenAIImageTimeoutMs(req.timeoutMs, { isAzure });
+      const timeoutMs = resolveOpenAIImageTimeoutMs(req.timeoutMs, { isAzure, cfg: req.cfg });
       const operation = isEdit ? "OpenAI image edit" : "OpenAI image generation";
       const deadline = createProviderOperationDeadline({ timeoutMs, label: operation });
       const sizeResolution = isValidFlexibleOpenAIImageSize(model, req.size)

@@ -6,6 +6,7 @@ import {
   type AgentHarnessUserInputQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexElicitationResponse } from "./elicitation-response.js";
@@ -54,6 +55,14 @@ export function createCodexUserInputBridge(params: {
     response: JsonValue;
   }) => void;
 }) {
+  const blockingTimeoutMs = () => {
+    const run = params.paramsForRun;
+    const budget = run.timeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS;
+    return Math.min(
+      run.timeoutMs ?? Infinity,
+      resolveTimeoutMs("plugin.codex.user-input.blocking", budget, run.config),
+    );
+  };
   const cleanup = new AbortController();
   const bridgeSignal = params.signal
     ? AbortSignal.any([params.signal, cleanup.signal])
@@ -124,8 +133,12 @@ export function createCodexUserInputBridge(params: {
         return emptyAgentHarnessUserInputAnswers();
       }
       const timeoutMs = requestParams.isBlocking
-        ? (params.paramsForRun.timeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS)
-        : NONBLOCKING_USER_INPUT_TIMEOUT_MS;
+        ? blockingTimeoutMs()
+        : resolveTimeoutMs(
+            "plugin.codex.user-input.nonblocking",
+            NONBLOCKING_USER_INPUT_TIMEOUT_MS,
+            params.paramsForRun.config,
+          );
       const input = structuredInput.compileQuestions({
         questions: requestParams.questions,
         intro: "Codex needs input:",
@@ -179,7 +192,7 @@ export function createCodexUserInputBridge(params: {
         return undefined;
       }
       const cancelValue = createCodexElicitationResponse("cancel");
-      const timeoutMs = params.paramsForRun.timeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS;
+      const timeoutMs = blockingTimeoutMs();
       return await enqueue(
         {
           cancelValue,

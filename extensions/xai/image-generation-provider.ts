@@ -9,15 +9,23 @@ import {
   resolveImageSourceUrl,
 } from "openclaw/plugin-sdk/image-generation";
 import {
+  asSafeIntegerInRange,
+  clampPositiveTimerTimeoutMs,
+  MAX_TIMER_TIMEOUT_MS,
+} from "openclaw/plugin-sdk/number-runtime";
+import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
-  XAI_IMAGE_DEFAULT_TIMEOUT_MS,
   XAI_SUPPORTED_IMAGE_ASPECT_RATIOS,
   createXaiImageGenerationProviderMetadata,
 } from "./capability-provider-metadata-factory.js";
 import { XAI_BASE_URL } from "./model-definitions.js";
+
+const IMAGE_TIMEOUT_KEY = "plugin.xai.image-generation";
+const XAI_IMAGE_DEFAULT_TIMEOUT_MS = 600_000;
 
 function resolveImageForEdit(
   input: (ImageGenerationSourceImage & { url?: string }) | undefined,
@@ -66,13 +74,11 @@ function buildRequest(
 }
 
 export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
-  const metadata = createXaiImageGenerationProviderMetadata();
-  return createOpenAiCompatibleImageGenerationProvider({
-    ...metadata,
+  const provider = createOpenAiCompatibleImageGenerationProvider({
+    ...createXaiImageGenerationProviderMetadata(),
     defaultBaseUrl: XAI_BASE_URL,
     resolveAllowPrivateNetwork: ({ providerConfig }) =>
       providerConfig?.request?.allowPrivateNetwork === true,
-    defaultTimeoutMs: XAI_IMAGE_DEFAULT_TIMEOUT_MS,
     response: { sniffMimeType: true },
     buildGenerateRequest: buildRequest,
     buildEditRequest: buildRequest,
@@ -82,4 +88,18 @@ export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
       edit: "xAI image edit failed",
     },
   });
+  return {
+    ...provider,
+    generateImage: (req) =>
+      provider.generateImage({
+        ...req,
+        timeoutMs:
+          clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+          asSafeIntegerInRange(req.cfg?.timeouts?.[IMAGE_TIMEOUT_KEY], {
+            min: 1,
+            max: MAX_TIMER_TIMEOUT_MS,
+          }) ??
+          resolveTimeoutMs(IMAGE_TIMEOUT_KEY, XAI_IMAGE_DEFAULT_TIMEOUT_MS),
+      }),
+  };
 }

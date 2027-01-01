@@ -42,7 +42,8 @@ describe("probeZalouser", () => {
     vi.useFakeTimers();
     mockGetUserInfo.mockReturnValueOnce(new Promise(() => {}));
 
-    const pending = probeZalouser("default", 10);
+    const cfg = { timeouts: { "plugin.zalouser.session-restore": 7_500 } };
+    const pending = probeZalouser("default", 10, cfg);
     await vi.advanceTimersByTimeAsync(1000);
 
     await expect(pending).resolves.toEqual({
@@ -50,6 +51,7 @@ describe("probeZalouser", () => {
       error: "timeout",
       elapsedMs: expect.any(Number),
     });
+    expect(mockGetUserInfo).toHaveBeenCalledExactlyOnceWith("default", { cfg });
   });
 
   it("clears the probe timeout after auth resolves", async () => {

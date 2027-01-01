@@ -2,6 +2,7 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import {
   getGoogleAuthTransport,
@@ -14,25 +15,36 @@ const CHAT_ISSUER = "chat@system.gserviceaccount.com";
 const ADDON_ISSUER_PATTERN = /^service-\d+@gcp-sa-gsuiteaddons\.iam\.gserviceaccount\.com$/;
 const CHAT_CERTS_URL =
   "https://www.googleapis.com/service_accounts/v1/metadata/x509/chat@system.gserviceaccount.com";
-const GOOGLECHAT_CERT_FETCH_TIMEOUT_MS = 30_000;
+type TimeoutConfig = ResolvedGoogleChatAccount["timeoutConfig"];
 
 const MAX_AUTH_CACHE_SIZE = 32;
 type GoogleAuthRuntime = Awaited<ReturnType<typeof loadGoogleAuthRuntime>>;
 type GoogleAuthInstance = InstanceType<GoogleAuthRuntime["GoogleAuth"]>;
 type OAuth2ClientInstance = InstanceType<GoogleAuthRuntime["OAuth2Client"]>;
 
-const authCache = new Map<string, { key: string; auth: GoogleAuthInstance }>();
+const authCache = new Map<
+  string,
+  { key: string; timeoutMs: number; auth: Promise<GoogleAuthInstance> }
+>();
 
 let cachedCerts: { fetchedAt: number; certs: Record<string, string> } | null = null;
 let verifyClientPromise: Promise<OAuth2ClientInstance> | null = null;
 
-async function getVerifyClient(): Promise<OAuth2ClientInstance> {
+let verifyTimeoutMs: number | undefined;
+
+async function getVerifyClient(timeoutMs: number): Promise<OAuth2ClientInstance> {
+  if (verifyTimeoutMs !== timeoutMs) {
+    verifyClientPromise = null;
+    verifyTimeoutMs = timeoutMs;
+  }
   verifyClientPromise ??= (async () => {
     const { OAuth2Client } = await loadGoogleAuthRuntime();
-    const transporter = await getGoogleAuthTransport();
+    const transporter = await getGoogleAuthTransport(timeoutMs);
     return new OAuth2Client({ transporter });
   })().catch((error: unknown) => {
-    verifyClientPromise = null;
+    if (verifyTimeoutMs === timeoutMs) {
+      verifyClientPromise = null;
+    }
     throw error;
   });
   return await verifyClientPromise;
@@ -48,24 +60,38 @@ function buildAuthKey(account: ResolvedGoogleChatAccount): string {
   return "none";
 }
 
-async function getAuthInstance(account: ResolvedGoogleChatAccount): Promise<GoogleAuthInstance> {
-  const key = buildAuthKey(account);
-  const cached = authCache.get(account.accountId);
-  if (cached && cached.key === key) {
-    return cached.auth;
-  }
+async function createAuthInstance(account: ResolvedGoogleChatAccount, timeoutMs: number) {
   const [{ GoogleAuth }, transporter, credentials] = await Promise.all([
     loadGoogleAuthRuntime(),
-    getGoogleAuthTransport(),
+    getGoogleAuthTransport(timeoutMs),
     resolveValidatedGoogleChatCredentials(account),
   ]);
-
-  const auth = new GoogleAuth({
+  return new GoogleAuth({
     ...(credentials ? { credentials } : {}),
     clientOptions: { transporter },
     scopes: [CHAT_SCOPE],
   });
-  authCache.set(account.accountId, { key, auth });
+}
+
+function getAuthInstance(account: ResolvedGoogleChatAccount): Promise<GoogleAuthInstance> {
+  const { accountId } = account;
+  const key = buildAuthKey(account);
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.googlechat.auth-request",
+    30_000,
+    account.timeoutConfig,
+  );
+  const cached = authCache.get(accountId);
+  if (cached?.key === key && cached.timeoutMs === timeoutMs) {
+    return cached.auth;
+  }
+  const auth = createAuthInstance(account, timeoutMs).catch((error: unknown) => {
+    if (authCache.get(accountId)?.auth === auth) {
+      authCache.delete(accountId);
+    }
+    throw error;
+  });
+  authCache.set(accountId, { key, timeoutMs, auth });
   pruneMapToMaxSize(authCache, MAX_AUTH_CACHE_SIZE);
   return auth;
 }
@@ -83,15 +109,16 @@ export async function getGoogleChatAccessToken(
   return token;
 }
 
-async function fetchChatCerts(): Promise<Record<string, string>> {
+async function fetchChatCerts(cfg: TimeoutConfig): Promise<Record<string, string>> {
   const now = Date.now();
   if (cachedCerts && now - cachedCerts.fetchedAt < 10 * 60 * 1000) {
     return cachedCerts.certs;
   }
+  const timeoutMs = resolveTimeoutMs("plugin.googlechat.cert-fetch", 30_000, cfg);
   const { response, release } = await fetchWithSsrFGuard({
     url: CHAT_CERTS_URL,
     auditContext: "googlechat.auth.certs",
-    timeoutMs: GOOGLECHAT_CERT_FETCH_TIMEOUT_MS,
+    timeoutMs,
   });
   try {
     if (!response.ok) {
@@ -100,6 +127,7 @@ async function fetchChatCerts(): Promise<Record<string, string>> {
     const certs = await readProviderJsonResponse<Record<string, string>>(
       response,
       "Google Chat cert fetch failed",
+      { chunkTimeoutMs: timeoutMs },
     );
     cachedCerts = { fetchedAt: now, certs };
     return certs;
@@ -111,6 +139,7 @@ async function fetchChatCerts(): Promise<Record<string, string>> {
 export type GoogleChatAudienceType = "app-url" | "project-number";
 
 export async function verifyGoogleChatRequest(params: {
+  cfg?: TimeoutConfig;
   bearer?: string | null;
   audienceType?: GoogleChatAudienceType | null;
   audience?: string | null;
@@ -130,7 +159,9 @@ export async function verifyGoogleChatRequest(params: {
     return { ok: false, reason: "unsupported audience type" };
   }
   try {
-    const verifyClient = await getVerifyClient();
+    const verifyClient = await getVerifyClient(
+      resolveTimeoutMs("plugin.googlechat.auth-request", 30_000, params.cfg),
+    );
     if (audienceType === "app-url") {
       const ticket = await verifyClient.verifyIdToken({
         idToken: bearer,
@@ -162,7 +193,7 @@ export async function verifyGoogleChatRequest(params: {
       }
       return { ok: true };
     }
-    const certs = await fetchChatCerts();
+    const certs = await fetchChatCerts(params.cfg);
     await verifyClient.verifySignedJwtWithCertsAsync(bearer, certs, audience, [CHAT_ISSUER]);
     return { ok: true };
   } catch (err) {

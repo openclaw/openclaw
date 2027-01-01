@@ -32,10 +32,11 @@ vi.mock("./auth-profile.js", async () => {
 });
 
 const rpc = vi.hoisted(() => ({ request: vi.fn(), retire: vi.fn(), epoch: 0, client: {} }));
-vi.mock("./request.js", () => ({
+vi.mock("./request.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./request.js")>()),
   withCodexAppServerJsonClient: vi.fn(
-    (_options: unknown, run: (request: unknown, client: unknown) => unknown) =>
-      run(rpc.request, rpc.client),
+    (_options: unknown, run: (request: unknown, client: unknown, scope: unknown) => unknown) =>
+      run(rpc.request, rpc.client, { assertCurrent: vi.fn(), abort: vi.fn() }),
   ),
 }));
 // mock-isolation: Keep physical clients and shared lease state outside catalog projection tests.
@@ -748,14 +749,24 @@ describe("Codex app-server model catalog", () => {
     expect(read({ modelId: "synthetic-configured" })).toBeUndefined();
   });
 
-  it("bounds the live call with the configured discovery timeout", async () => {
-    listModelsMock.mockResolvedValue({ models: [] });
-    await loadCodexAppServerModelCatalog(catalogParams, { discovery: { timeoutMs: 750 } });
-    expect(withCodexAppServerJsonClient).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ timeoutMs: 750 }),
-      expect.any(Function),
-    );
-  });
+  it.each([0, 200, 750, 900])(
+    "keeps the full catalog allowance after %i ms of native login",
+    async (probeMs) => {
+      using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      listModelsMock.mockResolvedValue(opaqueCatalog());
+      vi.mocked(probeCodexNativeAuth).mockImplementationOnce(async () => {
+        clock.mockReturnValue(probeMs);
+        return { apiKey: "native-presence", source: "native login", mode: "api-key" };
+      });
+      const configured = { ...nativePluginConfig, discovery: { timeoutMs: 750 } };
+      await owner.load(catalogParams, configured);
+      expect(withCodexAppServerJsonClient).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: 750 }),
+        expect.any(Function),
+      );
+      expect(read({}, configured)).toEqual({ accountType: "apiKey", authMode: "api_key" });
+    },
+  );
   it.each([
     {
       account: { type: "apiKey" },

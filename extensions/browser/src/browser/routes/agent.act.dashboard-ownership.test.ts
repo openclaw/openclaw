@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useBrowserDashboardTestHarness } from "../../browser-dashboard.test-harness.js";
+import { createBrowserTool } from "../../browser-tool.js";
+import { browserAct, browserNavigate } from "../client-actions.js";
 import type { BrowserActRequest } from "../client-actions.types.js";
 import type { BrowserTab } from "../client.types.js";
 import { gotoPageWithNavigationGuard as gotoPageWithNavigationGuardReal } from "../pw-session-navigation.js";
@@ -12,8 +14,9 @@ import {
   setPwToolsCoreDownloadCapture,
 } from "../pw-tools-core.test-harness.js";
 import { createProfileSelectionOps } from "../server-context.selection.js";
-import { atBarrier, gate as createGate, startRoute } from "./agent-route.test-support.js";
+import { atBarrier, gate as createGate, runRoute, startRoute } from "./agent-route.test-support.js";
 import { createDashboardRouteContext } from "./dashboard-ownership.test-support.js";
+import type { BrowserDispatchRequest } from "./dispatcher.js";
 import { createBrowserRouteApp } from "./test-helpers.js";
 
 const browser = vi.hoisted(() => ({
@@ -202,6 +205,66 @@ function dashboardRoute(
   return postHandlers.get(route)!;
 }
 
+vi.mock("../local-dispatch.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../local-dispatch.runtime.js")>()),
+  dispatchBrowserControlRequest: async (req: BrowserDispatchRequest) => {
+    const tab = { targetId: "t1", type: "page", title: "Test", url: "https://example.test/" };
+    const response = await runRoute(dashboardRoute(tab), req);
+    return { status: response.statusCode, body: response.body };
+  },
+}));
+
+it.each([
+  { entry: "standalone", timeout: 60_000 },
+  { entry: "direct", timeout: 8_000 },
+  { entry: "nested batch", timeout: 8_000 },
+])(
+  "uses the $entry click deadline for a target ready after 9 seconds",
+  async ({ entry, timeout }) => {
+    suite.mode = "actions";
+    const url = () => "https://example.test/";
+    setPwToolsCoreCurrentPage({ url, mainFrame: () => ({ url }) });
+    const ready = createGate();
+    const effect = vi.fn();
+    const click = vi.fn(async ({ timeout: limit }: { timeout: number }) => {
+      ready.enter();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.min(9_000, limit));
+      });
+      if (limit < 9_000) {
+        throw new Error("Target not ready");
+      }
+      effect();
+    });
+    setPwToolsCoreCurrentRefLocator({ click });
+    const action = { kind: "click", ref: "1" } as const;
+    const act = entry === "nested batch" ? batch([batch([action])]) : action;
+    vi.useFakeTimers();
+    try {
+      const pending =
+        entry === "direct"
+          ? browserAct(undefined, act)
+          : createBrowserTool(undefined, () => ({}))
+              .execute("click", { action: "act", target: "host", request: act })
+              .then((result) => result.details);
+      const result =
+        entry === "direct"
+          ? expect(pending).rejects.toThrow("Target not ready")
+          : expect(pending).resolves.toMatchObject(
+              entry === "nested batch"
+                ? { results: [{ ok: false, error: "Target not ready" }] }
+                : { ok: true },
+            );
+      await atBarrier(ready.entered, pending, "locator click");
+      await Promise.all([result, vi.advanceTimersByTimeAsync(9_000)]);
+      expect(click).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeout }));
+      expect(effect).toHaveBeenCalledTimes(entry === "standalone" ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 describe("dashboard action ownership", () => {
   beforeEach(() => {
     suite.mode = "actions";
@@ -265,7 +328,23 @@ describe("dashboard action ownership", () => {
     { revoke: "none", retry: false },
     { revoke: "replacement", retry: true },
     { revoke: "none", retry: true },
-  ])("revalidates navigation after $revoke (retry=$retry)", async ({ revoke, retry }) => {
+    { revoke: "none", retry: false, timeoutMs: 1_500, expected: 1_500 },
+    { revoke: "none", retry: false, timeoutMs: 150, expected: 150, reload: true },
+    { revoke: "none", retry: false, timeoutMs: undefined, expected: 22_000, remote: true },
+    { revoke: "none", retry: false, timeoutMs: 20_000, expected: 20_000, remote: true },
+    { revoke: "none", retry: false, timeoutMs: undefined, expected: 5_000 },
+  ])("revalidates navigation after $revoke (retry=$retry, ms=$expected)", async (row) => {
+    const { revoke, retry } = row;
+    if ("expected" in row) {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.navigation": 2_000,
+          "plugin.browser.navigation.min": "reload" in row ? 100 : 5_000,
+        }),
+      );
+      onTestFinished(() => void vi.unstubAllEnvs());
+    }
     const { dashboard, targetId, tab, assertCurrent } = await dashboardTarget();
     const { ready, closing, complete } = heldOperation(targetId);
     const requestedUrl = "https://93.184.216.34/next";
@@ -327,14 +406,43 @@ describe("dashboard action ownership", () => {
       .mocked(pwSession.gotoPageWithNavigationGuard)
       .mockImplementation(gotoPageWithNavigationGuardReal);
     browser.closeOwned.mockImplementation(closing.block);
-    const running = startRoute(dashboardRoute(tab, "/navigate"), {
-      body: { targetId, url: requestedUrl },
-      assertCurrent,
-    });
+    const reload =
+      "reload" in row
+        ? async () => {
+            vi.stubEnv(
+              "OPENCLAW_TIMEOUTS",
+              JSON.stringify({ "plugin.browser.navigation.min": 5_000 }),
+            );
+          }
+        : undefined;
+    let body: unknown = {
+      targetId,
+      url: requestedUrl,
+      ...("timeoutMs" in row && { timeoutMs: row.timeoutMs }),
+    };
+    if ("remote" in row) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", "{}");
+      await browserNavigate(
+        async (navigation) => {
+          expect(navigation.timeoutMs).toBe(25_000);
+          body = navigation.body;
+          return { ok: true };
+        },
+        { url: requestedUrl, targetId, timeoutMs: row.timeoutMs },
+      );
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.navigation.min": 22_000 }));
+    }
+    const running = startRoute(dashboardRoute(tab, "/navigate", reload), { body, assertCurrent });
     const { response } = running;
     await complete(running, revoke, async () => {
       if (revoke === "none") {
         expect(goto).toHaveBeenCalledTimes(retry ? 2 : 1);
+        if ("expected" in row) {
+          expect(goto).toHaveBeenCalledWith(
+            requestedUrl,
+            expect.objectContaining({ timeout: row.expected }),
+          );
+        }
         expect(response.statusCode).toBe(200);
         expect(response.body).toMatchObject({ ok: true, targetId, url: requestedUrl });
         expect(page.url()).toBe(requestedUrl);

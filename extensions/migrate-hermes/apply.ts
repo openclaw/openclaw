@@ -23,6 +23,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { applyAuthItem } from "./auth.js";
 import { appendItem } from "./helpers.js";
 import {
@@ -78,7 +79,9 @@ async function archiveHermesItem(item: MigrationItem, reportDir: string): Promis
         const snapshotPath = path.join(tempDir, path.basename(sourcePath));
         const source = openNodeSqliteDatabase(sourcePath, { readOnly: true });
         try {
-          source.exec("PRAGMA busy_timeout = 30000;");
+          source.exec(
+            `PRAGMA busy_timeout = ${resolveTimeoutMs("plugin.migrate-hermes.snapshot-lock", 30_000)};`,
+          );
           source.prepare("VACUUM INTO ?").run(snapshotPath);
         } finally {
           source.close();

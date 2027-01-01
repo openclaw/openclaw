@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { resolveCodexChatgptUserId } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rememberCodexAccessProgramCatalog } from "./access-program.js";
 import {
   resolveCodexAppServerAuthProfileId,
@@ -227,7 +228,10 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       if (discovery?.enabled === false) {
         return { entries: [] };
       }
-      const options = resolveCodexAppServerRuntimeOptions({ pluginConfig: configured });
+      const options = resolveCodexAppServerRuntimeOptions({
+        pluginConfig: configured,
+        config: params.config,
+      });
       const ownsLocalProcess = ownsCodexAppServerProcess(options.start);
       const authProfileStore =
         options.start.homeScope === "agent"
@@ -251,26 +255,33 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       }
       const usesNativeHome = ownsLocalProcess && options.start.homeScope === "user";
       const native = usesNativeHome
-        ? await probeCodexNativeAuth({ pluginConfig: configured })
+        ? await probeCodexNativeAuth({ pluginConfig: configured, config: params.config })
         : undefined;
       if ((usesNativeHome && !native) || disposed || observations.get(key) !== observation) {
         return { entries: [] };
       }
       const { start } = options;
-      const timeoutMs = discovery?.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS;
+      let deadline: number | undefined;
       const result = await withCodexAppServerJsonClient(
         {
           startOptions: start,
           pluginConfig: configured,
           config: params.config,
           agentDir: params.agentDir,
-          timeoutMs,
+          timeoutMs:
+            discovery?.timeoutMs ??
+            resolveTimeoutMs(
+              "plugin.codex.model-discovery",
+              DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+              params.config,
+            ),
           ...(authProfileStore ? { authProfileStore, authProfileId } : {}),
           ...(ownsLocalProcess && start.homeScope === "agent" && !authProfileId
             ? { authRequirement: "environment-api-key" as const }
             : {}),
         },
-        async (request, client): Promise<Discovery> => {
+        async (request, client, requestScope): Promise<Discovery> => {
+          deadline = requestScope.deadline;
           try {
             const startupIsCurrent = captureSharedCodexAppServerCatalogLifetime(client);
             let current = await request<CodexGetAccountResponse>({
@@ -290,6 +301,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               reusable.isCurrent() &&
               performance.now() - reusable.listedAt < CODEX_MODEL_CACHE_TTL_MS
             ) {
+              requestScope.assertCurrent();
               return reusable;
             }
             const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
@@ -315,6 +327,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
                 : undefined
               : undefined;
             const sameAccount = account === JSON.stringify(settled);
+            requestScope.assertCurrent();
             return {
               models: listed.models,
               scope,
@@ -335,6 +348,9 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           }
         },
       );
+      if (deadline !== undefined && performance.now() >= deadline) {
+        throw new Error("codex app-server request timed out");
+      }
       if (disposed || observations.get(key) !== observation || !result.isCurrent()) {
         return { entries: [] };
       }

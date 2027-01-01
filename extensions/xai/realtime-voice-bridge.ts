@@ -11,6 +11,7 @@ import {
   RealtimeVoiceWebSocketTransport,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX,
   XAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR,
@@ -103,7 +104,10 @@ export class XaiRealtimeVoiceBridge
       reconnectBlocked: () => this.reconnectBlockReason(),
       maxReconnectAttempts: XAI_REALTIME_MAX_RECONNECT_ATTEMPTS,
       reconnectDelayMs: XAI_REALTIME_BASE_RECONNECT_DELAY_MS,
-      connectTimeoutMs: XAI_REALTIME_CONNECT_TIMEOUT_MS,
+      connectTimeoutMs: resolveTimeoutMs(
+        "plugin.xai.voice-connect",
+        XAI_REALTIME_CONNECT_TIMEOUT_MS,
+      ),
     });
   }
 

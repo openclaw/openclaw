@@ -5,7 +5,11 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "playwright-core";
-import { ACT_MAX_VIEWPORT_DIMENSION, resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import {
+  ACT_MAX_VIEWPORT_DIMENSION,
+  resolveBrowserNavigationTimeoutMs,
+  type BrowserNavigationTiming,
+} from "./act-policy.js";
 import { type AriaSnapshotNode, formatAriaSnapshot, type RawAXNode } from "./cdp.js";
 import type { BrowserDownloadResult } from "./download-types.js";
 import { BrowserTabNotFoundError } from "./errors.js";
@@ -222,9 +226,9 @@ export async function navigateViaPlaywright(
     resolveOperationTarget?: () => string | undefined | Promise<string | undefined>;
     relayReference?: RelayOperationReference;
     url: string;
-    timeoutMs?: number;
     signal?: AbortSignal;
-  } & BrowserNavigationPolicyOptions,
+  } & BrowserNavigationPolicyOptions &
+    BrowserNavigationTiming,
 ): Promise<{ url: string; targetId?: string; download?: BrowserDownloadResult }> {
   const isRetryableNavigateError = (err: unknown): boolean => {
     const msg =
@@ -252,7 +256,7 @@ export async function navigateViaPlaywright(
     ...navigationPolicy,
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
-  const timeout = resolveBrowserNavigationTimeoutMs(opts.timeoutMs);
+  const timeout = resolveBrowserNavigationTimeoutMs(opts);
   let currentTargetId = opts.targetId;
   let page = await getPageForTargetId(opts);
   let pageState = ensurePageState(page);

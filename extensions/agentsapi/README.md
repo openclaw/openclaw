@@ -16,12 +16,14 @@ creating key to continue the same session.
 Model, environment, effective HTTP MCP configuration, and native web-search policy
 changes still require a session reset.
 
-Native startup has a 120-second first-event deadline, in addition to any shorter
+Native startup defaults to a 120-second first-event deadline, in addition to any shorter
 attempt deadline. It covers session creation or reasoning updates, saved-state
-reads, stream connection, and the first native event. HTTP acknowledgments and
-stream keepalives do not satisfy it. Once native events arrive, the existing turn
-progress and execution deadlines govern the attempt. Admitted work still goes
-through bounded cancellation and reconciliation before the attempt returns.
+reads, stream connection, and the first sign of current work. HTTP acknowledgments,
+stream keepalives, and updates about an earlier turn do not satisfy it. On a resumed
+session, OpenClaw looks for a new turn, new input on the active turn, or a recovered
+answer. The existing turn progress and execution deadlines then govern the attempt.
+Admitted work still goes through bounded cancellation and reconciliation before the
+attempt returns.
 
 When startup stalls, the error directs the operator to inspect the native session
 or use `/reset`. The saved binding is retained: automatically replacing it could
@@ -30,6 +32,31 @@ Existing bindings need no migration. They can continue if the native service
 recovers; otherwise reset must settle the original work before clearing the binding.
 If reset cannot settle it, resolve the native service failure and retry reset.
 Attempt-start and binding logs include the native session ID for diagnosis.
+
+### Request and cleanup timeouts
+
+Set a millisecond value in the top-level `timeouts` map, for example
+`"timeouts": { "plugin.agentsapi.startup": 180000 }`. Prefix each key below
+with `plugin.agentsapi.`. Shorter parent deadlines and cancellation still apply
+to active work. After input is admitted, its acknowledgement and native cleanup
+have independent budgets so that stopping the attempt does not abandon remote work.
+
+| Key               | Default | What it limits                                                                                                                                            |
+| ----------------- | ------: | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startup`         | 120,000 | Wait for native progress on the current request                                                                                                           |
+| `http-request`    | 600,000 | OpenAI SDK HTTP request; when set, also applies to direct connection setup and stream inactivity rather than the total lifetime of a healthy event stream |
+| `submission`      |  60,000 | Acknowledgement of an admitted message or tool result                                                                                                     |
+| `cancellation`    |  30,000 | Native cancellation request and wait for idle                                                                                                             |
+| `settlement`      |  30,000 | Attempt settlement, including final reconciliation and transcript drain                                                                                   |
+| `drain`           |  95,000 | Wait for an active run to drain on reset, deletion or harness shutdown                                                                                    |
+| `prior-history`   |  30,000 | Read earlier turns and their items when resuming a session. If the read times out, the current turn continues.                                            |
+| `usage-read`      |   5,000 | Wait for settled turns to report usage                                                                                                                    |
+| `isolated-create` |  60,000 | Isolated session creation within the overall completion deadline                                                                                          |
+| `isolated-delete` |  30,000 | Deletion of a settled isolated session                                                                                                                    |
+| `binding-access`  |  30,000 | Check remote session access when migrating a legacy binding                                                                                               |
+| `binding-wait`    |  70,000 | Wait for a busy binding, not its lease lifetime                                                                                                           |
+| `cleanup-auth`    |  30,000 | Resolve authentication for unprepared reset or deletion cleanup                                                                                           |
+| `binding-cleanup` |  30,000 | Read and settle the remote session before clearing a binding                                                                                              |
 
 ### Upgrading saved sessions
 
@@ -391,12 +418,15 @@ content retains usage without publishing another reply.
 Run results and completion hooks also retain usage reported for interrupted or
 failed work after native cleanup settles. Historical session usage is derived
 from transcript messages, so other interrupted work without an assistant message
-is not included in that historical report. A bounded five-second settlement window
-waits for late turn records and usage. Counts are not refreshed after that
-snapshot. Accounting read failures retain the last available snapshot and log a
-warning; they do not discard a completed reply or replace cancellation. Missing
-native usage remains unavailable; native counts can change as
-upstream accounting arrives. See the
+is not included in that historical report. OpenClaw collects the reply and files
+while it checks for late usage. Stopping the attempt cancels reply and file
+collection. It does not restart or cancel accounting for settled turns. The
+usage wait defaults to five seconds and cannot extend the remaining settlement
+deadline. OpenClaw reserves time to save the reply and keeps the latest counters
+received for each turn before the cutoff. It does not refresh them after the
+attempt returns. A failed usage read does not discard a completed reply
+or replace cancellation. Missing usage remains unavailable. Native counts can
+change as upstream accounting arrives. See the
 [official usage guide](https://developers.openai.com/api/docs/guides/agents-api/observability).
 
 Native turn billing can sum multiple model calls. It does not establish the

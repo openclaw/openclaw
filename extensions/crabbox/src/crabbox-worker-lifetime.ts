@@ -11,9 +11,9 @@ import { parseCrabboxLeaseLifetime, type ParsedInspect } from "./crabbox-worker-
 import { parseCrabboxDurationMs, type parseCrabboxProfile } from "./crabbox-worker-profile.js";
 import { inspectWithContext, isNonRunnableState } from "./crabbox-worker-provision-commands.js";
 import {
-  resolveCrabboxCheckpointCaptureTimeoutMs,
+  crabboxCaptureExtensionReserveMs,
+  requiredCrabboxCaptureSourceWindowMs,
   resolveCrabboxLifecycleTimeoutMs,
-  WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS,
 } from "./crabbox-worker-timeouts.js";
 
 type CaptureContext = LeaseCommandContext & {
@@ -54,10 +54,10 @@ export async function prepareCrabboxCaptureLifetime(
     dependencies.observe(observed);
     return observed;
   };
-  const windowMs =
-    context.sourcePreparationTimeoutMs +
-    WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS +
-    resolveCrabboxCheckpointCaptureTimeoutMs(context.provider);
+  const windowMs = requiredCrabboxCaptureSourceWindowMs(
+    context.provider,
+    context.sourcePreparationTimeoutMs,
+  );
   const failure = (reason: string, observed: ParsedInspect): never => {
     const expiry = observed.lifetime?.expiresAtMs;
     throw new Error(
@@ -138,7 +138,7 @@ export async function prepareCrabboxCaptureLifetime(
     return failure("cannot establish the remaining total lifetime", observed);
   }
   const requestedMs = parseCrabboxDurationMs(context.profile.ttl)!;
-  const settlementMs = 4 * resolveCrabboxLifecycleTimeoutMs(context.provider);
+  const settlementMs = crabboxCaptureExtensionReserveMs(context.provider);
   const desiredMs =
     Math.ceil((Date.now() + windowMs + settlementMs - lifetime.createdAtMs) / 1000) * 1000;
   if (

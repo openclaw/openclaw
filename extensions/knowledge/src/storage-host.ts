@@ -285,6 +285,7 @@ export function serve(
         createHostGit((channel) =>
           port.postMessage(channel satisfies WorkerMessage, [channel.port]),
         ),
+        init.config,
       ),
     ),
     live = new LiveState(init.config.root, () =>

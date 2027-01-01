@@ -151,7 +151,7 @@ export async function assertBrowserNavigationAllowed(
 }
 
 export async function assertChromeMcpNavigationAllowed(
-  opts: { url: string } & BrowserNavigationPolicyOptions,
+  opts: { url: string; signal?: AbortSignal } & BrowserNavigationPolicyOptions,
 ): Promise<void> {
   await assertBrowserNavigationAllowed(opts);
   if (requiresInspectableBrowserNavigationRedirectsForUrl(opts.url, opts.ssrfPolicy)) {

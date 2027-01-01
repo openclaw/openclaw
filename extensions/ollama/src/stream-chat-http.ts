@@ -1,10 +1,13 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export async function openOllamaChatResponse(params: {
+  config?: OpenClawConfig;
   request: Parameters<typeof fetchWithSsrFGuard>[0];
   body: string;
   errorHeaders?: HeadersInit;
@@ -27,7 +30,11 @@ export async function openOllamaChatResponse(params: {
       }
       const { text, truncated } = await readResponseTextPrefix(response, 8 * 1024, {
         signal: params.request.signal,
-        chunkTimeoutMs: 10_000,
+        chunkTimeoutMs: resolveTimeoutMs(
+          "plugin.ollama.chat-error-body-idle",
+          10_000,
+          params.config,
+        ),
       }).catch(() => ({ text: "unknown error", truncated: false }));
       const error =
         response.status === 404 && shortcut && !truncated ? safeParseJson<unknown>(text) : null;

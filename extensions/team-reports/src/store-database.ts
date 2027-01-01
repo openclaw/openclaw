@@ -22,6 +22,7 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { teamReportsEngineSchema } from "./store-engine-schema.js";
 import { TEAM_REPORTS_SCHEMA_SQL, TEAM_REPORTS_SCHEMA_VERSION } from "./store-schema.js";
 
@@ -95,7 +96,7 @@ export function openTeamReportsConnection(dbPath: string, input?: DatabaseEngine
         },
         prepareAnchor: () => {
           maintenance = configureSqliteConnectionPragmas(anchor, {
-            busyTimeoutMs: 5000,
+            busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", 5000),
             checkpointIntervalMs: 0,
             databaseLabel: "team-reports database",
             databasePath: dbPath,

@@ -17,7 +17,10 @@ import {
   type BrowserProxyEnvelope,
   type BrowserProxyRoute,
 } from "./browser-proxy-envelope.js";
-import { resolveBrowserProxyTimeouts } from "./browser-proxy-timeouts.js";
+import {
+  type BrowserRequestTimeoutSource,
+  resolveBrowserProxyTimeouts,
+} from "./browser-proxy-timeouts.js";
 import {
   isBrowserProxyUploadRequest,
   prepareBrowserProxyUploadRequest,
@@ -44,6 +47,7 @@ export type BrowserProxyRequest = ((params: {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
   timeoutMs?: number;
+  timeoutSource?: BrowserRequestTimeoutSource;
   profile?: string;
   signal?: AbortSignal;
 }) => Promise<unknown>) & {
@@ -53,7 +57,8 @@ export type BrowserProxyRequest = ((params: {
 
 async function callLocalBrowserControl(params: Parameters<BrowserProxyRequest>[0]) {
   const url = new URL(params.path, "http://localhost");
-  for (const [key, value] of Object.entries(params.query ?? {})) {
+  const { timeoutSource, ...query } = params.query ?? {};
+  for (const [key, value] of Object.entries(query)) {
     if (value !== undefined) {
       url.searchParams.set(key, String(value));
     }
@@ -65,12 +70,15 @@ async function callLocalBrowserControl(params: Parameters<BrowserProxyRequest>[0
     method: params.method,
     body: params.body === undefined ? undefined : JSON.stringify(params.body),
     timeoutMs: params.timeoutMs,
+    ...(timeoutSource === "inferred" && { timeoutSource }),
     signal: params.signal,
   });
 }
 
 export function createBrowserNodeProxyRequest(params: {
   nodeTarget: BrowserNodeTarget;
+  timeoutSource?: BrowserRequestTimeoutSource;
+  cfg?: Parameters<typeof resolveBrowserProxyTimeouts>[1];
   allowAutomaticHostFallback: boolean;
   signal?: AbortSignal;
 }): BrowserProxyRequest {
@@ -95,6 +103,8 @@ export function createBrowserNodeProxyRequest(params: {
       };
       const { proxyTimeoutMs, nodeInvokeTimeoutMs, gatewayTimeoutMs } = resolveBrowserProxyTimeouts(
         proxyParams.timeoutMs,
+        params.cfg,
+        proxyParams.timeoutSource ?? params.timeoutSource,
       );
       if (
         isBrowserProxyUploadRequest(proxyParams) &&

@@ -394,6 +394,8 @@ describe("opencode provider plugin", () => {
       outcomes: [{ provider: "opencode", profileId: auth.profileId, status: "ready" }],
     });
     expect(liveCatalog).toHaveBeenCalledExactlyOnceWith({
+      config: { timeouts: undefined },
+      signal: undefined,
       apiKey: auth.apiKey ?? auth.discoveryApiKey,
       discoveryApiKey: auth.discoveryApiKey,
     });
@@ -427,6 +429,8 @@ describe("opencode provider plugin", () => {
     const marker = resolveProviderAuth.mock.results[0]?.value.apiKey;
     expect(marker).toBe("oauth:opencode");
     expect(liveCatalog).toHaveBeenCalledExactlyOnceWith({
+      config: { timeouts: undefined },
+      signal: undefined,
       apiKey: marker,
       discoveryApiKey: "console-access",
     });
@@ -457,6 +461,38 @@ describe("opencode provider plugin", () => {
       );
     },
   );
+
+  it.each(["catalog", "dynamic"])("uses the %s caller's metadata timeout", async (path) => {
+    const { catalog, prepareDynamicModel } = await registerFixture();
+    const id = "metadata-timeout-fixture";
+    const config = {
+      timeouts: { "plugin-sdk.provider-catalog-live-acquisition-internal": 30_000 },
+    };
+    const guard = vi
+      .spyOn(ssrfRuntime, "fetchWithSsrFGuard")
+      .mockImplementation(
+        createCatalogFetchGuard({ metadata: [{ id, name: "Enriched" }], advertised: [id] }),
+      );
+    vi.useFakeTimers();
+    try {
+      if (path === "catalog") {
+        await expect(
+          catalog({
+            config,
+            resolveProviderApiKey: () => ({ apiKey: "test", discoveryApiKey: "test" }),
+            resolveProviderAuth: noAuth,
+          }),
+        ).resolves.toMatchObject({ provider: { models: [{ id, name: "Enriched" }] } });
+      } else {
+        await expect(
+          prepareDynamicModel(id, { config, providerConfig: { models: [] } }),
+        ).resolves.toMatchObject({ id, name: "Enriched" });
+      }
+      expect(guard.mock.calls[0]?.[0]).toMatchObject({ url: METADATA_URL, timeoutMs: 30_000 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("discovers listed chat models with metadata enrichment or the native default route", async () => {
     const fetchGuard = createCatalogFetchGuard({

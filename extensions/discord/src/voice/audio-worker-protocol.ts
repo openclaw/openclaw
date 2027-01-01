@@ -9,6 +9,7 @@ export type DiscordAudioWorkerOptions = Omit<
   JoinVoiceChannelOptions & CreateVoiceConnectionOptions,
   "adapterCreator"
 > & {
+  timeouts?: Record<string, number>;
   connectTimeoutMs: number;
   reconnectGraceMs: number;
   captureSilenceGraceMs: number;

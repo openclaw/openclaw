@@ -4,6 +4,7 @@ import type {
   PluginServiceSchedulerV1,
   PluginServiceSessionWorkV1,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { actions, consoleTools, describeAction, docsFor, fieldsFor } from "./catalog.js";
 import { createConsoleRunner, previewCoordinator, type PinnedTransport } from "./coordinator.js";
 import { leaseView, record } from "./lease.js";
@@ -39,6 +40,7 @@ export type Execution = Caller & {
   assertCurrent: () => void;
 };
 type Dependencies = {
+  cfg?: Parameters<typeof resolveTimeoutSeconds>[2];
   run?: typeof runCli;
   scheduler?: PluginServiceSchedulerV1;
   work?: PluginServiceSessionWorkV1;
@@ -212,7 +214,14 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     }
     const result = await run(
       config,
-      { ...spec, action: "cleanup preview", argv: spec.cleanupPreview, timeoutSeconds: 12 },
+      {
+        ...spec,
+        action: "cleanup preview",
+        argv: spec.cleanupPreview,
+        timeoutSeconds:
+          spec.timeoutSeconds ??
+          resolveTimeoutSeconds("plugin.crabbox.console.cleanup-preview", 12, deps.cfg),
+      },
       abort,
     );
     const evidence = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
@@ -460,7 +469,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       cleanup: false,
       preview: false,
       background: false,
-      timeoutSeconds: 10,
+      timeoutSeconds: resolveTimeoutSeconds("plugin.crabbox.console.help", 10, deps.cfg),
     };
     const result = await bounded(() => invokeFor(who, spec, combine(who.signal)));
     if (result.state === "handed_off") {
@@ -551,7 +560,14 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
   }
   async function probeRead(spec: Plan, abort: AbortSignal) {
     try {
-      const res = await run(config, { ...spec, timeoutSeconds: 10 }, abort);
+      const res = await run(
+        config,
+        {
+          ...spec,
+          timeoutSeconds: resolveTimeoutSeconds("plugin.crabbox.console.probe", 10, deps.cfg),
+        },
+        abort,
+      );
       return res.ok && !res.droppedBytes ? parseData(res.stdout) : undefined;
     } catch (error) {
       if (abort.aborted || (error instanceof Error && error.name === "AbortError")) {
@@ -571,7 +587,14 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     const failedProvider = parseFailedProvider(primary.stderr || primary.stdout);
     const probeWhoami = async () => {
       try {
-        const res = await run(config, { ...plan({ action: "whoami" }), timeoutSeconds: 10 }, abort);
+        const res = await run(
+          config,
+          {
+            ...plan({ action: "whoami" }),
+            timeoutSeconds: resolveTimeoutSeconds("plugin.crabbox.console.probe", 10, deps.cfg),
+          },
+          abort,
+        );
         return res.ok;
       } catch (error) {
         if (abort.aborted || (error instanceof Error && error.name === "AbortError")) {
@@ -652,7 +675,10 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     if (config.requireDoctor && spec.access === "review") {
       const doctor = await run(
         config,
-        { ...plan({ action: "doctor", provider: spec.provider }), timeoutSeconds: 30 },
+        {
+          ...plan({ action: "doctor", provider: spec.provider }),
+          timeoutSeconds: resolveTimeoutSeconds("plugin.crabbox.console.doctor", 30, deps.cfg),
+        },
         current,
       );
       const data = parseData(doctor.stdout);

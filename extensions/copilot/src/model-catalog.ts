@@ -6,7 +6,7 @@ import type {
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCopilotAuth } from "./auth-bridge.js";
 import type { CopilotClientPool, PooledClient } from "./runtime.js";
 
@@ -66,7 +66,7 @@ export async function loadCopilotModelCatalog(
   runtime: string,
 ): Promise<ModelCatalogResult> {
   const timeout = buildTimeoutAbortSignal({
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("plugin.copilot.model-discovery", 30_000, params.config),
     operation: "Copilot model discovery",
   });
   let handle: PooledClient | undefined;

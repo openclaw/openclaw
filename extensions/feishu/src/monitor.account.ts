@@ -7,6 +7,7 @@ import {
   normalizeOptionalString,
   readStringValue as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClawdbotConfig, PluginRuntime, RuntimeEnv, HistoryEntry } from "../runtime-api.js";
 import { raceWithTimeoutAndAbort } from "./async.js";
 import { handleFeishuMessage } from "./bot.js";
@@ -20,7 +21,7 @@ import {
 } from "./card-ux-shared.js";
 import { resolveFeishuChatType } from "./chat-type.js";
 import { getChatInfo } from "./chat.js";
-import { createEventDispatcher, createFeishuClient } from "./client.js";
+import { createEventDispatcher, createFeishuClient, withFeishuHttpDeadline } from "./client.js";
 import {
   claimUnprocessedFeishuMessage,
   hasProcessedFeishuMessage,
@@ -46,8 +47,6 @@ import { normalizeFeishuEventChatType, type ResolvedFeishuAccount } from "./type
 const FEISHU_QUICK_ACTION_CARD_TTL_MS = 10 * 60_000;
 
 const QUICK_ACTION_MENU_KEYS = new Set(["quick-actions", "quick_actions", "launcher"]);
-
-const FEISHU_REACTION_VERIFY_TIMEOUT_MS = 1_500;
 
 export type FeishuReactionCreatedEvent = {
   message_id: string;
@@ -101,12 +100,12 @@ export async function resolveReactionSyntheticEvent(
     return null;
   }
 
-  const reactedMsg = await raceWithTimeoutAndAbort(
-    getMessageFeishu({ cfg, messageId, accountId }),
-    { timeoutMs: FEISHU_REACTION_VERIFY_TIMEOUT_MS },
-  )
-    .then((result) => (result.status === "resolved" ? result.value : null))
-    .catch(() => null);
+  const timeoutMs = resolveTimeoutMs("plugin.feishu.reaction-verify", 1_500, cfg);
+  const verify = <T>(lookup: () => Promise<T>) =>
+    withFeishuHttpDeadline(timeoutMs, () => raceWithTimeoutAndAbort(lookup(), { timeoutMs }))
+      .then((result) => (result.status === "resolved" ? result.value : null))
+      .catch(() => null);
+  const reactedMsg = await verify(() => getMessageFeishu({ cfg, messageId, accountId }));
   const isBotMessage = reactedMsg?.senderType === "app" || reactedMsg?.senderOpenId === botOpenId;
   if (!reactedMsg || (reactionNotifications === "own" && !isBotMessage)) {
     logger?.(
@@ -119,12 +118,10 @@ export async function resolveReactionSyntheticEvent(
   const syntheticChatIdRaw = event.chat_id?.trim() || reactedMsg.chatId?.trim();
   let resolvedChatType = normalizeFeishuEventChatType(event.chat_type) ?? reactedMsg.chatType;
   if (!resolvedChatType && syntheticChatIdRaw) {
-    const chatInfo = await raceWithTimeoutAndAbort(
+    const chatInfo = await verify(() =>
       getChatInfo(createFeishuClient(account), syntheticChatIdRaw),
-      { timeoutMs: FEISHU_REACTION_VERIFY_TIMEOUT_MS },
-    ).catch(() => null);
-    resolvedChatType =
-      chatInfo?.status === "resolved" ? resolveFeishuChatType(chatInfo.value) : undefined;
+    );
+    resolvedChatType = chatInfo ? resolveFeishuChatType(chatInfo) : undefined;
   }
   if (!resolvedChatType) {
     logger?.(

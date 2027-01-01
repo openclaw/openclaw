@@ -59,6 +59,10 @@ function jsonActError(
   res.status(status).json({ error: message, code });
 }
 
+function invalidActRequest(res: BrowserResponse, err: unknown) {
+  return jsonActError(res, 400, BROWSER_ACT_ERROR_CODES.invalidRequest, formatErrorMessage(err));
+}
+
 function browserEvaluateDisabledMessage(action: "wait" | "evaluate"): string {
   return [
     action === "wait"
@@ -82,15 +86,11 @@ export function registerBrowserAgentActRoutes(
     try {
       action = normalizeActRequest(body);
     } catch (err) {
-      return jsonActError(
-        res,
-        400,
-        BROWSER_ACT_ERROR_CODES.invalidRequest,
-        formatErrorMessage(err),
-      );
+      return invalidActRequest(res, err);
     }
     const targetId = normalizeOptionalString(body.targetId);
-    if (Object.hasOwn(body, "selector") && !BROWSER_ACT_KIND_FACTS[kind].selector) {
+    const facts = BROWSER_ACT_KIND_FACTS[kind];
+    if (Object.hasOwn(body, "selector") && !facts.selector) {
       return jsonActError(
         res,
         400,
@@ -116,7 +116,25 @@ export function registerBrowserAgentActRoutes(
       return;
     }
     const isExistingSession = getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp;
-    const existingSessionTimeouts = resolveExistingSessionActTimeouts(action);
+    let defaultTimeoutMs: number | undefined;
+    if (
+      facts.timeout === "default" &&
+      (!isExistingSession || facts.existingSessionTimeout) &&
+      !("timeoutMs" in action)
+    ) {
+      try {
+        defaultTimeoutMs = readRouteTimerTimeoutMs(body.defaultTimeoutMs, {
+          fieldName: "defaultTimeoutMs",
+        });
+      } catch (err) {
+        return invalidActRequest(res, err);
+      }
+    }
+    const existingSessionTimeouts = resolveExistingSessionActTimeouts(
+      action,
+      undefined,
+      defaultTimeoutMs,
+    );
     const requestDeadline = isExistingSession
       ? createExistingSessionDeadline(
           existingSessionTimeouts.requestTimeoutMs,
@@ -374,6 +392,7 @@ export function registerBrowserAgentActRoutes(
                   case "wait":
                     return await waitForExistingSessionCondition({
                       ...target,
+                      timeoutMs: existingSessionTimeouts.timeoutMs,
                       timeMs: admittedAction.timeMs,
                       text: admittedAction.text,
                       textGone: admittedAction.textGone,
@@ -419,10 +438,12 @@ export function registerBrowserAgentActRoutes(
             if (assertCurrent) {
               await assertCurrent();
             }
+            const managedAction =
+              defaultTimeoutMs === undefined ? action : { ...action, defaultTimeoutMs };
             const result = await pw.executeActViaPlaywright({
               cdpUrl,
               cdpPolicy,
-              action,
+              action: managedAction,
               targetId: tab.targetId,
               evaluateEnabled,
               ...navigationPolicy,

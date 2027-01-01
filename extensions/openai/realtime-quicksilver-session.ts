@@ -11,6 +11,7 @@ import type {
   RealtimeVoiceProviderCapabilities,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { RealtimeVoiceAgentConsultTranscriptEntry } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { readRequestBodyWithLimit } from "openclaw/plugin-sdk/webhook-request-guards";
 import { type RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
@@ -285,7 +286,8 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
     res: ServerResponse,
     hostContext: OpenAIRealtimeHost = context,
   ): Promise<boolean> => {
-    const corsAllowed = applyRealtimeOfferCorsHeaders(req, res, params.getConfig());
+    const cfg = params.getConfig();
+    const corsAllowed = applyRealtimeOfferCorsHeaders(req, res, cfg);
     if (!corsAllowed) {
       respondRealtimeOffer(res, 403, "Origin not allowed");
       return true;
@@ -375,7 +377,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       const offerStartedAt = Date.now();
       const sdp = await readRequestBodyWithLimit(req, {
         maxBytes: OPENAI_QUICKSILVER_MAX_SDP_BYTES,
-        timeoutMs: 15_000,
+        timeoutMs: resolveTimeoutMs("plugin.openai.quicksilver.sdp-read", 15_000),
         destroyOnLimit: false,
       });
       try {
@@ -393,7 +395,13 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       }
       const upstreamSignal = AbortSignal.any([
         lifecycleSignal,
-        AbortSignal.timeout(OPENAI_QUICKSILVER_UPSTREAM_TIMEOUT_MS),
+        AbortSignal.timeout(
+          resolveTimeoutMs(
+            "plugin.openai.quicksilver-upstream",
+            OPENAI_QUICKSILVER_UPSTREAM_TIMEOUT_MS,
+            cfg,
+          ),
+        ),
       ]);
       const sessionConfig = isOpenAIGptLiveModel(offer.request.model)
         ? buildOpenAIQuicksilverSession({
@@ -419,7 +427,13 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
               {
                 apiKey: offer.auth.token,
                 callId,
-                signal: AbortSignal.timeout(OPENAI_QUICKSILVER_UPSTREAM_TIMEOUT_MS),
+                signal: AbortSignal.timeout(
+                  resolveTimeoutMs(
+                    "plugin.openai.quicksilver-upstream",
+                    OPENAI_QUICKSILVER_UPSTREAM_TIMEOUT_MS,
+                    cfg,
+                  ),
+                ),
                 fetchImpl: params.fetchImpl,
               },
               hostContext,

@@ -4,7 +4,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { generateImage } from "openclaw/plugin-sdk/image-generation-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildOpenAIImageGenerationProvider } from "./image-generation-provider.js";
 import {
   codexImageFallbackConfig,
@@ -822,6 +826,21 @@ describe("openai image generation provider", () => {
       });
       expect(jsonRequestCall().url).toBe("https://api.openai.com/v1/images/generations");
       expect(jsonRequestCall().headers?.get("X-Test-OpenAI")).toBe("direct");
+    },
+  );
+
+  it.each([
+    ["https://api.openai.com/v1", "plugin.openai.image-generation"],
+    ["https://example.openai.azure.com/openai/v1", "plugin.openai.azure-image-generation"],
+  ])(
+    "retains the installed image deadline for unrelated request settings at %s",
+    async (baseUrl, key) => {
+      setRuntimeConfigSnapshot({ timeouts: { [key]: 42_000 } });
+      onTestFinished(clearRuntimeConfigSnapshot);
+      await generateOpenAIImage("draw it", {
+        cfg: { ...openAIImageConfig({ baseUrl }), timeouts: { "plugin.unrelated": 1_000 } },
+      });
+      expect(jsonRequestCall()).toMatchObject({ timeoutMs: 42_000 });
     },
   );
 

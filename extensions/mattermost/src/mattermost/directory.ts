@@ -28,6 +28,7 @@ function buildClients(params: MattermostDirectoryParams): MattermostClient[] {
     }
     const allowPrivateNetwork = account.config.network?.dangerouslyAllowPrivateNetwork === true;
     const client = createMattermostClient({
+      cfg: params.cfg,
       baseUrl: account.baseUrl,
       botToken: account.botToken,
       allowPrivateNetwork,

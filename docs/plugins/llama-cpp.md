@@ -71,18 +71,22 @@ Without it, `baseUrl` identifies an existing endpoint.
 
 ## Managed local server
 
-Choose **Managed local server** when OpenClaw should install, start, and stop the
-server. The model runs on the **Gateway host**, not on the computer running your
-browser. The server needs no API key.
+OpenClaw installs, starts, and stops the server on the **Gateway host**. No API key
+is needed. Confirm the host, backend, model, and download size. Setup tests a
+reply and a tool call (90 seconds each by default). Failure or cancellation keeps
+your previous default and completed downloads.
 
-Review the host, backend, model, and download size, then confirm. Setup checks a
-reply and a tool call before it saves the new default. Each check has a 90-second
-deadline. If setup is cancelled or fails, your previous default model stays
-selected and finished downloads are kept.
+Managed chat allows 600 seconds for the first event, then uses the agent’s idle
+limit. Set `plugin.llama-cpp.inference` in [operation timeouts](/gateway/configuration-reference#operation-timeouts)
+to override both in milliseconds, within the run limit. Saved
+`models.providers.llama-cpp.timeoutSeconds` takes precedence, including `600`
+from older setups.
 
-If the managed server executable goes missing, OpenClaw restores it. For a custom
-server path or an installation from an older release, repair it yourself or run
-setup again.
+Startup (`plugin.llama-cpp.server-ready`) defaults to 120000 ms, or 30000 ms for
+media setup verification. Saved `localService.readyTimeoutMs` takes precedence.
+
+OpenClaw restores missing managed executables. For custom paths or older
+installations, repair the executable or rerun setup.
 
 Managed local models use structured [Tool Search](/tools/tool-search) unless you
 configured it. On CPU-only hosts, the first reply can take several minutes.
@@ -143,8 +147,7 @@ preset's embedding section, `[*]`, or the service's arguments or environment tak
 precedence. If you change the slot count, size the context too, because llama.cpp
 can divide it across slots.
 
-Running setup again keeps your comments and extra options for configured models, but
-removes preset sections for models that are no longer configured.
+Setup preserves comments and options for configured models and removes unused preset sections.
 
 `memory.search.outputDimensionality` shortens local embedding vectors. Use a GGUF
 model that supports dimensionality reduction. If the index still holds full-size
@@ -152,9 +155,8 @@ vectors, rebuild it with `openclaw memory index --force --agent <id>`.
 
 ### Set up only local embeddings
 
-Use this when no chat model fits or you do not want one. It installs only the
-managed server and the configured embedding model (about 0.3 GB by default) after
-you agree, and does not change your chat model:
+With your consent, install just the managed server and embedding model (about
+0.3 GB by default), leaving chat unchanged:
 
 ```bash
 openclaw config set memory.search.provider local
@@ -310,8 +312,7 @@ embedding models, so switching tasks can add loading time.
 
 ### Choose the image task
 
-The `local_image` tool accepts a local path or `media://` reference and a task.
-Omitting `task` selects vision:
+`local_image`: local path or `media://` reference, default `task: "vision"`. Managed `tools.media.image.timeoutSeconds` defaults to 600:
 
 ```json
 { "path": "./receipt.png", "task": "ocr" }

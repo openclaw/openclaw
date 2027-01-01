@@ -14,6 +14,7 @@ import {
   type SandboxContext,
   resolveReadOnlyWorkspaceSkillMounts,
 } from "openclaw/plugin-sdk/sandbox";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveMxcBinaryPath } from "./binary-resolver.js";
 import type { MxcConfig } from "./config.js";
 import { MxcFsBridge } from "./fs-bridge.js";
@@ -508,10 +509,14 @@ export function createMxcSandboxBackendHandle(params: {
     async runShellCommand(
       cmdParams: SandboxBackendCommandParams,
     ): Promise<SandboxBackendCommandResult> {
+      const shellTimeoutMs = Math.min(
+        30_000,
+        resolveTimeoutMs("plugin.mxc.restricted-shell", 30_000),
+      );
       const restrictiveConfig: MxcConfig = {
         ...params.config,
         network: "none",
-        timeoutSeconds: 30,
+        timeoutSeconds: Math.ceil(shellTimeoutMs / 1000),
         timeoutSecondsConfigured: true,
       };
       const effectiveWorkdir = path.resolve(params.workdir);
@@ -561,7 +566,7 @@ export function createMxcSandboxBackendHandle(params: {
             input: execInput,
             maxOutputBytes: { stdout: 10 * 1024 * 1024, stderr: 10 * 1024 * 1024 },
             signal: cmdParams.signal,
-            timeoutMs: 30_000,
+            timeoutMs: shellTimeoutMs,
           });
           if (cmdParams.signal?.aborted) {
             throw cmdParams.signal.reason instanceof Error

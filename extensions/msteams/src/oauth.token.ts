@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   MSTEAMS_DEFAULT_DELEGATED_SCOPES,
   MSTEAMS_DEFAULT_TOKEN_FETCH_TIMEOUT_MS,
@@ -17,6 +18,7 @@ import {
   buildMSTeamsTokenEndpoint,
   type MSTeamsDelegatedTokens,
 } from "./oauth.shared.js";
+import type { MSTeamsTimeoutSettings } from "./request-timeout.js";
 
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 
@@ -54,12 +56,20 @@ function parseMSTeamsTokenResponse(data: unknown, failureLabel: string): MSTeams
 }
 
 async function fetchMSTeamsTokens(params: {
+  cfg?: MSTeamsTimeoutSettings;
   tokenUrl: string;
   body: URLSearchParams;
   auditContext: string;
   failureLabel: string;
   refresh: boolean;
 }): Promise<MSTeamsTokenResponse> {
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.msteams.oauth-token",
+    MSTEAMS_DEFAULT_TOKEN_FETCH_TIMEOUT_MS,
+    params.cfg,
+  );
+  const chunkTimeoutMs =
+    timeoutMs !== MSTEAMS_DEFAULT_TOKEN_FETCH_TIMEOUT_MS ? timeoutMs : undefined;
   let dispatched = false;
   const { response, release } = await fetchWithSsrFGuard({
     beforeRequest: () => {
@@ -73,8 +83,9 @@ async function fetchMSTeamsTokens(params: {
         Accept: "application/json",
       },
       body: params.body,
-      signal: AbortSignal.timeout(MSTEAMS_DEFAULT_TOKEN_FETCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     },
+    streamTimeoutMs: chunkTimeoutMs,
     auditContext: params.auditContext,
   }).catch((cause: unknown) => {
     if (!params.refresh) {
@@ -108,6 +119,7 @@ async function fetchMSTeamsTokens(params: {
       data = await readProviderJsonResponse<unknown>(
         response,
         `MSTeams ${params.failureLabel} failed`,
+        { chunkTimeoutMs },
       );
     } catch (cause) {
       if (!params.refresh) {
@@ -163,6 +175,7 @@ async function fetchMSTeamsTokens(params: {
 }
 
 async function requestMSTeamsDelegatedTokens(params: {
+  cfg?: MSTeamsTimeoutSettings;
   tenantId: string;
   clientId: string;
   clientSecret: string;
@@ -182,6 +195,7 @@ async function requestMSTeamsDelegatedTokens(params: {
     ...params.values,
   });
   const data = await fetchMSTeamsTokens({
+    cfg: params.cfg,
     tokenUrl: buildMSTeamsTokenEndpoint(params.tenantId),
     body,
     auditContext: params.auditContext,
@@ -198,6 +212,7 @@ async function requestMSTeamsDelegatedTokens(params: {
 }
 
 export async function exchangeMSTeamsCodeForTokens(params: {
+  cfg?: MSTeamsTimeoutSettings;
   tenantId: string;
   clientId: string;
   clientSecret: string;
@@ -205,6 +220,7 @@ export async function exchangeMSTeamsCodeForTokens(params: {
   verifier: string;
 }): Promise<MSTeamsDelegatedTokens> {
   return await requestMSTeamsDelegatedTokens({
+    cfg: params.cfg,
     tenantId: params.tenantId,
     clientId: params.clientId,
     clientSecret: params.clientSecret,
@@ -226,6 +242,7 @@ export async function exchangeMSTeamsCodeForTokens(params: {
 }
 
 export async function refreshMSTeamsDelegatedTokens(params: {
+  cfg?: MSTeamsTimeoutSettings;
   tenantId: string;
   clientId: string;
   clientSecret: string;
@@ -233,6 +250,7 @@ export async function refreshMSTeamsDelegatedTokens(params: {
   scopes?: readonly string[];
 }): Promise<MSTeamsDelegatedTokens> {
   return await requestMSTeamsDelegatedTokens({
+    cfg: params.cfg,
     tenantId: params.tenantId,
     clientId: params.clientId,
     clientSecret: params.clientSecret,

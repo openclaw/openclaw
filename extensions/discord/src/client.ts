@@ -78,6 +78,7 @@ export function createDiscordRestClient(opts: DiscordClientOpts) {
   return {
     token,
     rest: new RequestClient(token, {
+      timeoutConfig: { timeouts: resolvedCfg.timeouts },
       ...(proxyFetch ? { fetch: proxyFetch } : {}),
       ...(signal ? { signal } : {}),
       ...(callerSignal ? { callerSignal } : {}),

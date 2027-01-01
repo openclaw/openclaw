@@ -11,9 +11,10 @@ import {
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
+  type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   attemptMemoryCorpus,
   composeMemoryCorpusMetadata,
@@ -34,7 +35,7 @@ import {
   type MemoryToolOptions,
 } from "./memory-tool-contract.js";
 import {
-  DEFAULT_MEMORY_SEARCH_TIMEOUT_MS,
+  resolveMemoryCorpusTimeoutMs,
   resolveMemorySearchAbortError,
 } from "./memory/search-deadline.js";
 import {
@@ -113,6 +114,7 @@ export const testing = {
 
 async function closeMemoryManagersWithBoundedWait(
   managers: Iterable<ActiveMemoryManagerContext["manager"]>,
+  cfg: OpenClawConfig,
   parentSignal?: AbortSignal,
 ): Promise<void> {
   const pending = Array.from(managers, async (manager) => await manager.close?.());
@@ -124,7 +126,7 @@ async function closeMemoryManagersWithBoundedWait(
   }
   await raceWithTimeout(
     Promise.allSettled(pending),
-    DEFAULT_MEMORY_SEARCH_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.memory-core.search-manager-close", 30_000, cfg),
     () => undefined,
     {
       ref: false,
@@ -239,6 +241,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
         const cooldown =
           requestedCorpus === "wiki" ? undefined : readMemorySearchToolCooldown(agentId);
         const toolStartedAt = Date.now();
+        const timeoutMs = resolveMemoryCorpusTimeoutMs(cfg);
         const searchesMemory = requestedCorpus !== "wiki";
         const searchesWiki = requestedCorpus === "wiki" || requestedCorpus === "all";
         const memoryManagerPurpose = options.oneShotCliRun ? "cli" : undefined;
@@ -258,7 +261,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
           });
           if (memoryManagerPurpose === "cli" && "manager" in context) {
             if (cleanupStarted) {
-              void closeMemoryManagersWithBoundedWait([context.manager]);
+              void closeMemoryManagersWithBoundedWait([context.manager], cfg);
             } else {
               memoryManagersToClose.add(context.manager);
             }
@@ -388,6 +391,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
         try {
           return await runMemoryCorpusDeadline({
             operation: "memory_search",
+            timeoutMs,
             parentSignal: callerSignal,
             run: async (signal, deadlineControl) => {
               searchSignal = signal;
@@ -396,6 +400,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 searchesWiki
                   ? runMemoryCorpusDeadline({
                       operation: "memory_search",
+                      timeoutMs,
                       parentSignal: callerSignal,
                       run: (wikiSignal) =>
                         searchMemoryCorpusSupplements({
@@ -416,7 +421,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     buildMemorySearchUnavailableResult(memory.error, {
                       warning: readRebuildWarning(),
                       agentId,
-                      deadline: memory.deadline,
+                      deadlineTimeoutMs: memory.deadline ? timeoutMs : undefined,
                       code: memory.code,
                       billingInactive: memory.billingInactive,
                     }),
@@ -451,7 +456,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
               ];
               const staleness = memoryValue?.staleness;
               const recovery = memoryValue?.unavailableResult;
-              const metadata = composeMemoryCorpusMetadata(attempts, [
+              const metadata = composeMemoryCorpusMetadata(attempts, timeoutMs, [
                 ...(memoryValue?.automaticRebuildWarning
                   ? [memoryValue.automaticRebuildWarning]
                   : []),
@@ -509,7 +514,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
             buildMemorySearchUnavailableResult(failed.error, {
               warning: readRebuildWarning(),
               agentId,
-              deadline: failed.deadline,
+              deadlineTimeoutMs: failed.deadline ? timeoutMs : undefined,
               code: failed.code,
               billingInactive: failed.billingInactive,
             }),
@@ -517,9 +522,9 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
         } finally {
           cleanupStarted = true;
           if (searchSignal?.aborted) {
-            void closeMemoryManagersWithBoundedWait(memoryManagersToClose);
+            void closeMemoryManagersWithBoundedWait(memoryManagersToClose, cfg);
           } else {
-            await closeMemoryManagersWithBoundedWait(memoryManagersToClose, callerSignal);
+            await closeMemoryManagersWithBoundedWait(memoryManagersToClose, cfg, callerSignal);
           }
         }
       },
@@ -547,6 +552,7 @@ export function createMemoryGetTool(options: MemoryToolOptions) {
           agentSessionKey: options.agentSessionKey,
           sandboxed: options.sandboxed,
           requestedCorpus,
+          timeoutMs: resolveMemoryCorpusTimeoutMs(cfg),
           signal: callerSignal,
           read: async () =>
             await readAgentMemoryFile({

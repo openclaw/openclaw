@@ -11,6 +11,7 @@ import {
   type ProjectedUpstreamProviderCatalogModel as OpencodeGoModelDefinition,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { isOpencodeGoKimiNoReasoningModelId } from "./provider-policy-api.js";
 
@@ -83,7 +84,8 @@ const opencodeGoCatalog = createUpstreamProviderCatalog({
   metadataEndpoint: OPENCODE_UPSTREAM_CATALOG_ENDPOINT,
   modelsEndpoint: OPENCODE_GO_MODELS_ENDPOINT,
   anthropicBaseUrl: OPENCODE_GO_ANTHROPIC_BASE_URL,
-  timeoutMs: OPENCODE_GO_MODELS_TIMEOUT_MS,
+  timeoutMs: (config) =>
+    resolveTimeoutMs("plugin.opencode-go.model-discovery", OPENCODE_GO_MODELS_TIMEOUT_MS, config),
   ttlMs: OPENCODE_GO_MODELS_CACHE_TTL_MS,
   auditContext: "opencode-go-model-discovery",
   starterModelAuditContext: "opencode-go-onboarding-model-discovery",

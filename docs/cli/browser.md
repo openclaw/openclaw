@@ -27,7 +27,7 @@ openclaw browser --browser-profile openclaw snapshot
 | `--browser-profile <name>` | `browser.defaultProfile` or `openclaw` | Browser profile.                                                                         |
 | `--url <gatewayWsUrl>`     | from config                            | Gateway WebSocket URL.                                                                   |
 | `--token <token>`          | from config                            | Gateway token.                                                                           |
-| `--timeout <ms>`           | `30000`                                | Request timeout.                                                                         |
+| `--timeout <ms>`           | `30000`                                | Request timeout. Some commands use a different default. See [Tabs](#tabs).               |
 | `--expect-final`           | off                                    | Wait for a final Gateway response.                                                       |
 | `--json`                   | off                                    | JSON output. Put it before the subcommand, for example `openclaw browser --json status`. |
 
@@ -181,6 +181,14 @@ openclaw browser open https://docs.openclaw.ai --label docs
 openclaw browser focus docs
 openclaw browser close t1
 ```
+
+For [Chrome MCP](/tools/browser/existing-session) profiles, set `timeouts["plugin.browser.client.open-tab"]` in milliseconds to limit the whole `open` or `tab new` operation, including connection and page listing. Without it, each phase keeps its own timeout.
+
+The CLI allows 45 seconds for either request, or the configured tab budget plus `plugin.browser.transport-grace` (5 seconds by default), whichever is longer. For example, a 90-second tab budget gives the request 95 seconds. The tab budget respects `plugin.browser.navigation.max`.
+
+For tab commands, `--timeout` takes precedence over `timeouts["plugin.browser.cli.management"]`. Either sets the request limit, even on a node with a different `plugin.browser.proxy.request` setting. Without either override, the node proxy setting replaces the CLI estimate. For a remote browser, configure the tab budget on both the CLI machine and the browser host.
+
+For `navigate`, the CLI allows at least 30 seconds, or the navigation budget plus transport grace if longer. For example, with `plugin.browser.navigation` set to `90000`, the CLI allows 95 seconds by default. A node proxy limit or an explicit `--timeout` can still end the request sooner.
 
 In scripts, store `suggestedTargetId` from `tabs`, or give the tab a label, and pass that to later commands. A raw `targetId` can change when the page navigates. In commands that take `targetId`, you can use a label, a tab ID such as `t1`, or a raw ID.
 

@@ -201,11 +201,13 @@ export const tlonPlugin = createChatChannelPlugin<
           url: s.url ?? null,
         };
       },
-      probeAccount: async ({ account, timeoutMs }) => {
+      probeAccount: async ({ account, timeoutMs, cfg }) => {
         if (!account.configured || !account.ship || !account.url || !account.code) {
           return { ok: false, error: "Not configured" };
         }
-        return await (await loadTlonChannelRuntime()).probeTlonAccount(account as never, timeoutMs);
+        return await (
+          await loadTlonChannelRuntime()
+        ).probeTlonAccount(account as never, timeoutMs, cfg);
       },
       resolveAccountSnapshot: ({ account }) => ({
         accountId: account.accountId,

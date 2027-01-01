@@ -79,7 +79,7 @@ export function setupGoogleMeetPlugin(
 ) {
   const methods = new Map<string, unknown>();
   const tools: AnyAgentTool[] = [];
-  const cliRegistrations: unknown[] = [];
+  const cliRegistrations: Parameters<OpenClawPluginApi["registerCli"]>[0][] = [];
   const nodeHostCommands: unknown[] = [];
   const nodeInvokePolicies: unknown[] = [];
   const services: GoogleMeetTestPluginService[] = [];
@@ -192,7 +192,7 @@ export function setupGoogleMeetPlugin(
         tools.push(...(Array.isArray(registered) ? registered : [registered]));
       }
     },
-    registerCli: (_registrar: unknown, opts: unknown) => cliRegistrations.push(opts),
+    registerCli: (registrar) => cliRegistrations.push(registrar),
     registerNodeHostCommand: (command: unknown) => nodeHostCommands.push(command),
     registerNodeInvokePolicy: (policy: unknown) => nodeInvokePolicies.push(policy),
     registerService: (service: GoogleMeetTestPluginService) => services.push(service),

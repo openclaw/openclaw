@@ -1,7 +1,9 @@
 import { access } from "node:fs/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const SYSTEMCTL_TIMEOUT_MS = 5_000;
 const WSL_CUDA_MARKERS = [
@@ -23,12 +25,15 @@ function parseSystemctlShowProperties(stdout: string): Map<string, string> {
   return properties;
 }
 
-async function isOllamaEnabledWithRestartAlways(): Promise<boolean> {
+async function isOllamaEnabledWithRestartAlways(config?: OpenClawConfig): Promise<boolean> {
   try {
     const { stdout } = await runExec(
       "systemctl",
       ["show", "ollama.service", "--property=UnitFileState,Restart", "--no-pager"],
-      { logOutput: false, timeoutMs: SYSTEMCTL_TIMEOUT_MS },
+      {
+        logOutput: false,
+        timeoutMs: resolveTimeoutMs("plugin.ollama.systemctl-status", SYSTEMCTL_TIMEOUT_MS, config),
+      },
     );
     const properties = parseSystemctlShowProperties(stdout);
     return properties.get("UnitFileState") === "enabled" && properties.get("Restart") === "always";
@@ -47,12 +52,15 @@ async function hasWslCuda(): Promise<boolean> {
   return false;
 }
 
-export async function checkWsl2CrashLoopRisk(logger: PluginLogger): Promise<void> {
+export async function checkWsl2CrashLoopRisk(
+  logger: PluginLogger,
+  config?: OpenClawConfig,
+): Promise<void> {
   try {
     if (!isWSL2Sync()) {
       return;
     }
-    if (!(await isOllamaEnabledWithRestartAlways())) {
+    if (!(await isOllamaEnabledWithRestartAlways(config))) {
       return;
     }
     if (!(await hasWslCuda())) {

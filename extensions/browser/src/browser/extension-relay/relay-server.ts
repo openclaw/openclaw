@@ -4,11 +4,11 @@ import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveWebhookPreAuthTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   rawDataToString,
   readRequestBodyWithLimit,
   resolveRequestClientIp,
-  WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
@@ -146,8 +146,8 @@ function rejectHttp(res: ServerResponse, status: number, message: string): void 
 async function readAuthBody(req: IncomingMessage): Promise<string | null> {
   try {
     return await readRequestBodyWithLimit(req, {
-      ...WEBHOOK_BODY_READ_DEFAULTS.preAuth,
       maxBytes: MAX_AUTH_BODY_BYTES,
+      timeoutMs: resolveWebhookPreAuthTimeoutMs(),
       destroyOnLimit: false,
     });
   } catch {

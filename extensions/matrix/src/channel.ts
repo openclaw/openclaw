@@ -45,6 +45,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { matrixMessageActions } from "./actions.js";
 import { matrixApprovalCapability } from "./approval-native.js";
 import { resolveMatrixRoomToolPolicyProjection } from "./channel-policy-state.js";
@@ -577,7 +578,7 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
               accessToken: auth.accessToken,
               userId: auth.userId,
               deviceId: auth.deviceId,
-              timeoutMs: timeoutMs ?? 5_000,
+              timeoutMs: timeoutMs ?? resolveTimeoutMs("plugin.matrix.account-probe", 5_000, cfg),
               accountId: account.accountId,
               allowPrivateNetwork: auth.allowPrivateNetwork,
               ssrfPolicy: auth.ssrfPolicy,

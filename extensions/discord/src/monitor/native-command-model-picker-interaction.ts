@@ -13,6 +13,7 @@ import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   BaseMessageInteractiveComponent,
   BaseComponentInteraction,
@@ -503,7 +504,7 @@ async function handleDiscordModelPickerInteraction(
             dispatchReplyFromConfig: ctx.dispatchReplyFromConfig,
             pluginCommandDispatch: { kind: "non-plugin" },
           }),
-          12000,
+          resolveTimeoutMs("plugin.discord.model-picker-dispatch", 12_000, cfg),
         );
         if (!dispatchResult.accepted) {
           return failureNotice;

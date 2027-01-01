@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_UPLOAD_DIR } from "./paths.js";
 import {
   awaitStarted,
@@ -149,23 +149,67 @@ describe("pw-tools-core", () => {
       await Promise.all([fs.rm(firstPath, { force: true }), fs.rm(secondPath, { force: true })]);
     }
   });
-  it("arms the next dialog with the default timeout", async () => {
-    const page = {};
-    harness.setPwToolsCoreCurrentPage(page);
-
-    const response = { accept: true, promptText: "x" };
-    await mod.armDialogViaPlaywright({ ...target, ...response });
-    expect(session.respondToObservedDialogOnPage).toHaveBeenCalledWith({
-      page,
-      ...response,
-      closedBy: "agent",
-    });
-    expect(session.armObservedDialogResponseOnPage).toHaveBeenCalledWith({
-      page,
-      ...response,
-      timeoutMs: 120_000,
-    });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
+
+  it.each([
+    [undefined, undefined, undefined, 120_000],
+    [3_000, undefined, undefined, 3_000],
+    [1_000, 90_000, undefined, 1_000],
+    [1_000, 90_000, 10_000, 1_000],
+    [undefined, 90_000, 10_000, 10_000],
+  ] as const)(
+    "keeps a chooser armed for the upload limit %s with floor %s and maximum %s",
+    async (timeoutMs, minMs, maxMs, expected) => {
+      vi.useFakeTimers();
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.download": 1_000,
+          "plugin.browser.interaction.min": minMs,
+          "plugin.browser.wait.max": maxMs,
+        }),
+      );
+      const { currentPage, waitForEvent, listenerCount } = fileChooserPage();
+      harness.setPwToolsCoreCurrentPage(currentPage);
+      await mod.armFileUploadViaPlaywright({ ...target, timeoutMs });
+      const signal = waitForEvent.mock.calls[0]![1].signal;
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(signal.aborted).toBe(false);
+      expect(listenerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      expect(listenerCount()).toBe(0);
+    },
+  );
+
+  it.each([
+    [undefined, undefined, 120_000],
+    [1_000, undefined, 120_000],
+    [180_000, 7_000, 7_000],
+  ] as const)(
+    "arms the next dialog with download limit %s and dialog limit %s",
+    async (downloadMs, timeoutMs, expected) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.download": downloadMs }));
+      const page = {};
+      harness.setPwToolsCoreCurrentPage(page);
+
+      const response = { accept: true, promptText: "x" };
+      await mod.armDialogViaPlaywright({ ...target, ...response, timeoutMs });
+      expect(session.respondToObservedDialogOnPage).toHaveBeenCalledWith({
+        page,
+        ...response,
+        closedBy: "agent",
+      });
+      expect(session.armObservedDialogResponseOnPage).toHaveBeenCalledWith({
+        page,
+        ...response,
+        timeoutMs: expected,
+      });
+    },
+  );
   it("waits for selector, url, load state, and function", async () => {
     const resultHandle = { dispose: vi.fn(async () => {}) };
     const waits = {

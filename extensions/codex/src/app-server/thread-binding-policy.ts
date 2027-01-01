@@ -2,14 +2,12 @@ import {
   createExactToolMatcher,
   type ToolGrantOptions,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
-import {
-  DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
-  listCodexThreadModels,
-  type CodexAppServerModel,
-} from "./models.js";
+import { listCodexThreadModels, type CodexAppServerModel } from "./models.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import type {
@@ -39,14 +37,13 @@ const multiAgentVersionSnapshots = new WeakMap<
 async function loadCodexMultiAgentVersions(
   client: CodexAppServerClient,
   signal: AbortSignal | undefined,
+  config?: OpenClawConfig,
 ): Promise<CodexMultiAgentVersions> {
+  const timeoutMs = resolveTimeoutMs("plugin.codex.thread.model-switch-page", 10_000, config);
   const { models } = await listCodexThreadModels(
     client,
     <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-      client.request<T>(method, requestParams, {
-        signal,
-        timeoutMs: DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
-      }),
+      client.request<T>(method, requestParams, { signal, timeoutMs }),
     signal,
   );
   const versions = new Map<string, CodexMultiAgentVersion>();
@@ -62,10 +59,11 @@ async function loadCodexMultiAgentVersions(
 async function readCodexMultiAgentVersions(
   client: CodexAppServerClient,
   signal: AbortSignal | undefined,
+  config?: OpenClawConfig,
 ): Promise<CodexMultiAgentVersions> {
   let lookup = multiAgentVersionSnapshots.get(client);
   if (!lookup) {
-    lookup = loadCodexMultiAgentVersions(client, signal);
+    lookup = loadCodexMultiAgentVersions(client, signal, config);
     multiAgentVersionSnapshots.set(client, lookup);
   }
   try {
@@ -97,6 +95,7 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   signal: AbortSignal | undefined;
   binding: CodexAppServerThreadBinding;
   requestedModel: string;
+  config?: OpenClawConfig;
   observeModels?: undefined;
 }): Promise<boolean> {
   const bindingModel = params.binding.model;
@@ -107,7 +106,7 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   ) {
     return false;
   }
-  const versions = await readCodexMultiAgentVersions(params.client, params.signal);
+  const versions = await readCodexMultiAgentVersions(params.client, params.signal, params.config);
   const bindingVersion = resolveCodexMultiAgentVersion(versions, bindingModel);
   const requestedVersion = resolveCodexMultiAgentVersion(versions, params.requestedModel);
   return Boolean(bindingVersion && requestedVersion && bindingVersion !== requestedVersion);

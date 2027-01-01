@@ -148,11 +148,12 @@ it("replies to a channel with only the text after the last tool call", async () 
 });
 
 it("splits an answer that continues after a steer without repeating it", async () => {
-  await harness.run(async ({ send, steer }) => {
+  const result = await harness.run(async ({ send, steer }) => {
     await send(say("FIRST HALF"));
     await steer("STEER");
     await send(say(" SECOND HALF"));
   });
+  expect(result.lastAssistant?.content).toEqual([{ type: "text", text: "FIRST HALF SECOND HALF" }]);
   expect((await harness.rows()).map((row) => row.replace(/: +/u, ":"))).toEqual([
     "user:PROMPT",
     "assistant:FIRST HALF",

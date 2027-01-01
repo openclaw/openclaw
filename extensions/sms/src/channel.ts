@@ -197,6 +197,7 @@ async function sendSmsText(ctx: {
     throw new Error(`Invalid SMS target: ${ctx.to}`);
   }
   const results = await sendSmsTextChunks({
+    cfg: ctx.cfg,
     account,
     to,
     text: ctx.text,
@@ -283,6 +284,7 @@ async function sendPreparedSmsAttachment(ctx: SmsAttachmentContext) {
   }
   const prepared = await preparation;
   const results = await sendPreparedSmsMediaAttempt({
+    cfg: ctx.cfg,
     ...prepared,
     onPlatformSendDispatch: async () => {
       await ctx.onPlatformSendDispatch?.();
@@ -467,6 +469,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
       notify: async ({ cfg, id, message, accountId }) => {
         const account = resolveSmsAccount(cfg, accountId);
         await sendSmsTextChunks({
+          cfg,
           account,
           to: normalizeSmsPhoneNumber(id),
           text: message,

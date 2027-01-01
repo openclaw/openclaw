@@ -74,7 +74,7 @@ export async function handleBeamSendRequest(params: {
     } else {
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: BEAM_MAX_BODY_BYTES,
-        timeoutMs: 10_000,
+        timeoutMs: params.limits.bodyReadTimeoutMs,
         destroyOnLimit: false,
         encoding: "latin1",
       });

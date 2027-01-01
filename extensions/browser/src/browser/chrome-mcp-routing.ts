@@ -3,6 +3,7 @@ import { SdkError } from "@modelcontextprotocol/client";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   CHROME_ATTACH_UNAVAILABLE_RE,
   CHROME_MCP_SESSION_TARGET_PREFIX,
@@ -129,7 +130,15 @@ export function resolveChromeMcpSnapshotRef(
 
 type RoutedCallOptions = ChromeMcpCallOptions & { preserveSessionOnTimeout?: true };
 
-export class ChromeMcpInspectionTimeout extends Error {}
+export class ChromeMcpRequestTimeout extends Error {}
+
+export class ChromeMcpInspectionTimeout extends ChromeMcpRequestTimeout {}
+
+async function resetFailedSession(lease: ChromeMcpSessionLease) {
+  if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
+    await lease.owner.close(lease.session);
+  }
+}
 
 async function callTool(
   profileName: string,
@@ -137,10 +146,17 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
   options: RoutedCallOptions,
-  lease: ChromeMcpSessionLease,
+  lease: {
+    session: ChromeMcpSession;
+    requestCapMs?: number;
+    requestReset: () => Promise<void>;
+  },
 ): Promise<ChromeMcpToolResult> {
-  const timeoutMs = options.timeoutMs;
-  const signal = options.signal;
+  const { timeoutMs: phaseMs, signal } = options;
+  const timeoutMs =
+    phaseMs !== undefined && phaseMs > 0
+      ? Math.min(phaseMs, lease.requestCapMs ?? phaseMs)
+      : lease.requestCapMs;
   if (signal?.aborted) {
     throw signal.reason ?? new Error("aborted");
   }
@@ -163,21 +179,24 @@ async function callTool(
       !signal?.aborted &&
       lease.session.transport.pid !== null
     ) {
+      if (name === "new_page") {
+        await lease.requestReset();
+      }
       throw new ChromeMcpInspectionTimeout(
-        "Browser document inspection timed out. Retry the request.",
+        name === "new_page"
+          ? "Chrome MCP tab creation timed out."
+          : "Browser document inspection timed out. Retry the request.",
         {
           cause: err,
         },
       );
     }
-    if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
-      await lease.owner.close(lease.session);
-    }
+    await lease.requestReset();
     if (signal?.aborted) {
       throw toErrorObject(signal.reason ?? err, "Non-Error abort reason");
     }
     if (timedOut && timeoutMs) {
-      throw new Error(
+      throw new ChromeMcpRequestTimeout(
         `Chrome MCP "${name}" timed out after ${timeoutMs}ms. Session reset for reconnect.`,
         { cause: err },
       );
@@ -187,9 +206,7 @@ async function callTool(
   const message = extractChromeMcpToolError(result, name, args);
   if (message) {
     if (name === "list_pages" && message.includes(STALE_SELECTED_PAGE_ERROR)) {
-      if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
-        await lease.owner.close(lease.session);
-      }
+      await lease.requestReset();
       throw new ChromeMcpReconnectRequiredError(message);
     }
     const formatted = formatChromeMcpToolErrorMessage({
@@ -218,6 +235,7 @@ export async function callTargetTool(
 
 type ChromeMcpOperation = {
   session: ChromeMcpSession;
+  requestCapMs?: number;
   profileOptions: NormalizedChromeMcpProfileOptions;
   callTool: (
     name: string,
@@ -238,7 +256,7 @@ export type ChromeMcpPinnedTarget = ChromeMcpOperation & {
 export async function withChromeMcpLease<T>(
   profileName: string,
   profileOptions: ChromeMcpOptionsInput | undefined,
-  options: ChromeMcpCallOptions,
+  options: ChromeMcpCallOptions & { allowPageCleanup?: true },
   operation: (operation: ChromeMcpOperation) => Promise<T>,
 ): Promise<T> {
   const normalizedProfileOptions = normalizeChromeMcpOptions(profileOptions);
@@ -251,7 +269,8 @@ export async function withChromeMcpLease<T>(
     if (signal?.aborted) {
       throw signal.reason ?? new Error("aborted");
     }
-    const timeoutMs = options.timeoutMs;
+    const requestCapMs = resolveTimeoutMs("plugin.browser.mcp.request", 0) || undefined;
+    const timeoutMs = options.timeoutMs ?? requestCapMs;
     const release = await getChromeMcpRoutingState(lease.session).operationPermits.acquire({
       signal,
       deadlineAtMs: timeoutMs !== undefined && timeoutMs > 0 ? Date.now() + timeoutMs : undefined,
@@ -267,6 +286,7 @@ export async function withChromeMcpLease<T>(
         `Chrome MCP operation timed out after ${timeoutMs}ms while waiting for another operation.`,
       );
     }
+    let resetAfterCleanup = false;
     try {
       if (signal?.aborted) {
         throw signal.reason ?? new Error("aborted");
@@ -279,10 +299,19 @@ export async function withChromeMcpLease<T>(
           `Chrome MCP session for profile "${redactChromeMcpProfileLabelForDiagnostic(profileName)}" changed before the operation could start. Run the browser command again to reconnect.`,
         );
       }
+      const requestReset = async () => {
+        if (options.allowPageCleanup) {
+          resetAfterCleanup = true;
+        } else {
+          await resetFailedSession(lease);
+        }
+      };
+      const routedLease = { session: lease.session, requestCapMs, requestReset };
       const call: ChromeMcpOperation["callTool"] = (name, args, callOptions = options) =>
-        callTool(profileName, normalizedProfileOptions, name, args, callOptions, lease);
+        callTool(profileName, normalizedProfileOptions, name, args, callOptions, routedLease);
       return await operation({
         session: lease.session,
+        requestCapMs,
         profileOptions: normalizedProfileOptions,
         callTool: call,
         listTargets: async (callOptions = options) =>
@@ -292,7 +321,13 @@ export async function withChromeMcpLease<T>(
           ),
       });
     } finally {
-      release();
+      try {
+        if (resetAfterCleanup) {
+          await resetFailedSession(lease);
+        }
+      } finally {
+        release();
+      }
     }
   } finally {
     await lease.release();

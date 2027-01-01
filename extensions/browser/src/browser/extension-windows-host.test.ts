@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { expect, it, vi } from "vitest";
+import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
+import { expect, it, onTestFinished, vi } from "vitest";
 import * as host from "./extension-install-fixture.test-support.js";
+import * as installer from "./extension-install.js";
 import { useExtensionInstallFixture } from "./extension-install.test-support.js";
+import { runBrowserExtensionSetup } from "./extension-setup.js";
 import {
+  managementRequestSchema,
   WINDOWS_OFFICIAL_ORIGIN,
   type WindowsManagementRequest,
 } from "./extension-windows-contract.js";
@@ -47,6 +51,66 @@ it("delegates real controller install once, explicitly native, and never exposes
   expect(result.registrations.map((r) => r.state)).toEqual(["owned", "owned", "owned"]);
   expect(JSON.stringify(result)).not.toContain(f.identity.localAppData);
 });
+it.each([
+  { action: "inspect", configured: undefined, expected: 60_000 },
+  { action: "inspect", configured: 12_000, expected: 12_000 },
+  { action: "install", configured: 90_000, expected: 90_000 },
+] as const)(
+  "runs the Windows $action subprocess with the setup budget of $expected ms",
+  async ({ action, configured, expected }) => {
+    const f = windowsFixture();
+    const local = await localFixture();
+    const run = vi
+      .spyOn(processRuntime, "runCommandBuffered")
+      .mockImplementation(async (_argv, opts) => {
+        const request = managementRequestSchema.parse(JSON.parse(String(opts?.input)));
+        assert(request.context);
+        f.prepare(request.context, request.expectedOrigins);
+        return {
+          stdout: Buffer.from(JSON.stringify(f.response) + "\n"),
+          stderr: Buffer.alloc(0),
+          code: 0,
+          signal: null,
+          killed: false,
+          termination: "exit",
+        };
+      });
+    onTestFinished(() => run.mockRestore());
+    const deps = {
+      ...local.deps,
+      platform: "win32" as const,
+      windowsNative: { platform: f.ops, context: f.context, executable: f.executable },
+    };
+    const entry =
+      action === "inspect"
+        ? vi
+            .spyOn(installer, "browserExtensionStatus")
+            .mockImplementationOnce((params) => host.browserExtensionStatus({ ...params, deps }))
+        : vi
+            .spyOn(installer, "installChromeExtensionBootstrap")
+            .mockImplementationOnce((params) =>
+              host.installChromeExtensionBootstrap({ ...params, deps }),
+            );
+    onTestFinished(() => entry.mockRestore());
+    const result = await runBrowserExtensionSetup({
+      action,
+      bundledDir: local.bundledDir,
+      pluginRoot: local.pluginRoot,
+      signal: new AbortController().signal,
+      profile: "chrome",
+      cfg:
+        configured === undefined
+          ? {}
+          : { timeouts: { "plugin.browser.extension.windows-management": configured } },
+    });
+    expect(result.installation.nativeHostRegistered).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+    const [argv, options] = run.mock.calls[0]!;
+    expect(argv).toEqual([f.executable, "--manage"]);
+    expect(options?.signal).toBeInstanceOf(AbortSignal);
+    expect(options?.timeoutMs).toBe(expected);
+  },
+);
 it("retains a partial Store refusal as owned registration, never all-or-nothing success", async () => {
   const f = setup();
   f.manage.mockResolvedValue({ ...f.response, ok: false, code: "browser_control_disabled" });

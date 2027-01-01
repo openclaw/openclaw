@@ -15,6 +15,7 @@ import {
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { buildBasetenDecisionProvider } from "./decision-provider.js";
 import { BASETEN_DEEPSEEK_V41_FLASH_DEFAULT_THINKING_LEVEL } from "./model-profiles/deepseek-v4-1-flash.generated.js";
 import {
@@ -150,7 +151,7 @@ export default defineSingleProviderPluginEntry({
           profileId,
           signal: ctx.signal,
           modelDiscovery: {
-            timeoutMs: 10_000,
+            timeoutMs: resolveTimeoutMs("plugin.baseten.model-discovery", 10_000, ctx.config),
             ttlMs: 5 * 60 * 1000,
             projectRows: projectBasetenLiveModels,
           },

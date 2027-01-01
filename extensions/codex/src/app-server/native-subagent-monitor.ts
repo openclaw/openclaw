@@ -5,7 +5,7 @@ import {
   normalizeOptionalString,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
+import { resolveCodexInterruptTimeoutMs } from "./attempt-client-cleanup.js";
 import {
   CodexNativeSubagentAdmissionCustody,
   releaseCompletionCustody,
@@ -873,7 +873,8 @@ class Monitor {
         }
         consumed = true;
         reservation.accepted = true;
-        const deadline = performance.now() + CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS;
+        const deadline =
+          performance.now() + resolveCodexInterruptTimeoutMs(this.client.timeoutConfig);
         const registrations = states.flatMap((state) =>
           [...(state.pendingRegistrations ?? [])].filter(matchesOwner),
         );

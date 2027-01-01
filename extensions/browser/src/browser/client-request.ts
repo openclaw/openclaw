@@ -1,4 +1,5 @@
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { BrowserRequestTimeoutSource } from "../browser-proxy-timeouts.js";
 import { fetchBrowserJson } from "./client-fetch.js";
 
 type BrowserClientRequest = {
@@ -8,6 +9,7 @@ type BrowserClientRequest = {
   body?: unknown;
   profile?: string;
   timeoutMs?: number;
+  timeoutSource?: BrowserRequestTimeoutSource;
   signal?: AbortSignal;
 };
 

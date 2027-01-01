@@ -8,6 +8,7 @@ import {
   resolvePinnedHostnameWithPolicy,
 } from "openclaw/plugin-sdk/security-runtime";
 import { fetchWithSsrFGuard, isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { getHeadersWithAuth, stripCdpUrlCredentials } from "./cdp-auth.js";
 import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import { CDP_HTTP_REQUEST_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -404,7 +405,7 @@ type CdpFetchResult = {
 
 export async function fetchJson<T>(
   url: string,
-  timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.cdp.http-request", CDP_HTTP_REQUEST_TIMEOUT_MS),
   init?: RequestInit,
   ssrfPolicy?: SsrFPolicy,
 ): Promise<T> {
@@ -418,7 +419,7 @@ export async function fetchJson<T>(
 
 export async function fetchCdpChecked(
   url: string,
-  timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.cdp.http-request", CDP_HTTP_REQUEST_TIMEOUT_MS),
   init?: RequestInit,
   ssrfPolicy: SsrFPolicy = {},
 ): Promise<CdpFetchResult> {
@@ -489,7 +490,7 @@ export async function fetchCdpChecked(
 
 export async function fetchOk(
   url: string,
-  timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.cdp.http-request", CDP_HTTP_REQUEST_TIMEOUT_MS),
   init?: RequestInit,
   ssrfPolicy?: SsrFPolicy,
 ): Promise<void> {

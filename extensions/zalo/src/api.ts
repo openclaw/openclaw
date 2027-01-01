@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -6,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import { resolvePinnedHostnameWithPolicy, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import type { z } from "zod";
 import type { webhookMessageSchema, webhookUpdateSchema } from "./message-schema.js";
 import { ZALO_DEFAULT_REQUEST_TIMEOUT_MS, ZALO_SEND_PHOTO_REQUEST_TIMEOUT_MS } from "./timeouts.js";
@@ -82,6 +84,7 @@ export async function callZaloApi<T = unknown>(
   token: string,
   body?: Record<string, unknown>,
   options?: {
+    cfg?: OpenClawConfig;
     timeoutMs?: number;
     signal?: AbortSignal;
     fetch?: ZaloFetch;
@@ -92,7 +95,7 @@ export async function callZaloApi<T = unknown>(
   const controller = new AbortController();
   const requestTimeoutMs = resolveTimerTimeoutMs(
     options?.timeoutMs,
-    ZALO_DEFAULT_REQUEST_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.zalo.api-request", ZALO_DEFAULT_REQUEST_TIMEOUT_MS, options?.cfg),
   );
   const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
   const fetcher = options?.fetch ?? fetch;
@@ -146,9 +149,11 @@ export async function sendMessage(
   },
   fetcher?: ZaloFetch,
   assertDirectAdapterHandoff?: () => void,
+  cfg?: OpenClawConfig,
 ): Promise<ZaloApiResponse<ZaloMessage>> {
   return callZaloApi<ZaloMessage>("sendMessage", token, params, {
     fetch: fetcher,
+    cfg,
     assertDirectAdapterHandoff,
   });
 }
@@ -162,6 +167,7 @@ export async function sendPhoto(
   },
   fetcher?: ZaloFetch,
   assertDirectAdapterHandoff?: () => void,
+  cfg?: OpenClawConfig,
 ): Promise<ZaloApiResponse<ZaloMessage>> {
   const photoUrl = params.photo.trim();
   let parsedPhotoUrl: URL;
@@ -188,7 +194,11 @@ export async function sendPhoto(
       caption: params.caption === undefined ? undefined : truncateUtf16Safe(params.caption, 2000),
     },
     {
-      timeoutMs: ZALO_SEND_PHOTO_REQUEST_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.zalo.send-photo",
+        ZALO_SEND_PHOTO_REQUEST_TIMEOUT_MS,
+        cfg,
+      ),
       fetch: fetcher,
       assertDirectAdapterHandoff,
     },
@@ -215,11 +225,14 @@ export async function getUpdates(
   params?: {
     signal?: AbortSignal;
     timeout?: number;
+    cfg?: OpenClawConfig;
   },
   fetcher?: ZaloFetch,
 ): Promise<ZaloApiResponse<ZaloUpdate>> {
-  const pollTimeoutSec = params?.timeout ?? 30;
-  const timeoutMs = (pollTimeoutSec + 5) * 1000;
+  const pollTimeoutSec =
+    params?.timeout ?? resolveTimeoutSeconds("plugin.zalo.long-poll", 30, params?.cfg);
+  const timeoutMs =
+    pollTimeoutSec * 1000 + resolveTimeoutMs("plugin.zalo.long-poll-grace", 5_000, params?.cfg);
   const body = { timeout: String(pollTimeoutSec) };
   return callZaloApi<ZaloUpdate>("getUpdates", token, body, {
     timeoutMs,
@@ -235,16 +248,19 @@ export async function setWebhook(
     secret_token: string;
   },
   fetcher?: ZaloFetch,
+  cfg?: OpenClawConfig,
 ): Promise<ZaloApiResponse<ZaloWebhookInfo>> {
-  return callZaloApi<ZaloWebhookInfo>("setWebhook", token, params, { fetch: fetcher });
+  return callZaloApi<ZaloWebhookInfo>("setWebhook", token, params, { cfg, fetch: fetcher });
 }
 
 export async function deleteWebhook(
   token: string,
   fetcher?: ZaloFetch,
   timeoutMs?: number,
+  cfg?: OpenClawConfig,
 ): Promise<ZaloApiResponse<ZaloWebhookInfo>> {
   return callZaloApi<ZaloWebhookInfo>("deleteWebhook", token, undefined, {
+    cfg,
     timeoutMs,
     fetch: fetcher,
   });
@@ -253,6 +269,7 @@ export async function deleteWebhook(
 export async function getWebhookInfo(
   token: string,
   fetcher?: ZaloFetch,
+  cfg?: OpenClawConfig,
 ): Promise<ZaloApiResponse<ZaloWebhookInfo>> {
-  return callZaloApi<ZaloWebhookInfo>("getWebhookInfo", token, undefined, { fetch: fetcher });
+  return callZaloApi<ZaloWebhookInfo>("getWebhookInfo", token, undefined, { cfg, fetch: fetcher });
 }

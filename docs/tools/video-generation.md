@@ -181,9 +181,21 @@ looping clip.
 <ParamField path="filename" type="string">Output filename hint.</ParamField>
 <ParamField path="timeoutMs" type="number">
   Provider operation timeout in milliseconds. Defaults to
-  `agents.defaults.mediaModels.video.timeoutMs`, then the provider default. For Runway and
-  Together, an explicit timeout covers submission, polling, and download together; by default,
+  `agents.defaults.mediaModels.video.timeoutMs`, then the provider default.
+  For Alibaba and Qwen Wan, `timeouts["media.video.generation"]` sets the default job
+  timeout and the limit for each HTTP request (120000 ms). A saved or explicit
+  job timeout can extend the job, not individual requests. Each request also
+  stops when the job runs out of time. Wan checks the job status at most 120 times,
+  waiting 2.5 seconds after each pending result. A longer timeout allows slower
+  responses, not more status checks.
+  For Runway and Together, an explicit timeout covers submission, polling, and download together; by default,
   polling allows 120 seconds for Runway and 20 minutes for Together.
+  For `xai` and `pixverse`, `video_generate` uses one budget per job (10 and 5 minutes
+  respectively). Set `timeouts["plugin.xai.video-generation"]` or
+  `timeouts["plugin.pixverse.video-generation"]` in milliseconds to change that
+  default. A saved video timeout or an explicit request takes precedence.
+  The tool uses the configuration it started with. Changing a timeout during
+  provider setup applies to the next request, not the one already in progress.
 </ParamField>
 <ParamField path="providerOptions" type="object">
   Provider-specific options as a JSON object (e.g. `{"seed": 42, "draft": true}`).

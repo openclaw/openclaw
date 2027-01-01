@@ -21,6 +21,7 @@ import {
   runSqliteImmediateTransactionSync,
   type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Check } from "typebox/value";
 import { syncKnowledgeDirectory } from "./directory-sync.js";
 import { registerIdentity, SqliteIdentityStore } from "./identity-store.js";
@@ -94,7 +95,7 @@ export class StoreRegistry {
       throw new RegistryRecoveryRequired("Missing Knowledge registry or identity.");
     }
     this.db = openNodeSqliteDatabase(registry, {
-      timeout: BUSY_TIMEOUT_MS,
+      timeout: resolveTimeoutMs("database.sqlite.busy", BUSY_TIMEOUT_MS),
       readOnly: options.readOnly ?? false,
     });
     try {

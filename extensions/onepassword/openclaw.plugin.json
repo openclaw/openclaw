@@ -50,6 +50,7 @@
         "OPENCLAW_HOME",
         "OPENCLAW_PROFILE",
         "OPENCLAW_STATE_DIR",
+        "OPENCLAW_TIMEOUTS",
         "PATH",
         "CLAW_1PASSWORD_OP",
         "SYSTEMROOT",

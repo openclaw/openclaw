@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
@@ -5,13 +6,17 @@ import {
   readLiveModelCatalogStringField,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
-import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import type {
+  ModelDefinitionConfig,
+  ModelProviderConfig,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { ssrfPolicyFromHttpBaseUrlAllowedHostname } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asPositiveSafeInteger,
   isRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const KILOCODE_MANIFEST_CATALOG = manifest.modelCatalog.providers.kilocode;
@@ -123,13 +128,20 @@ function asGatewayModelEntry(value: unknown): GatewayModelEntry {
 export async function discoverKilocodeModels(
   options: { discoveryMode?: "strict" } = {},
 ): Promise<ModelDefinitionConfig[]> {
-  const provider = await buildLiveModelProviderConfig({
+  return (await buildLiveKilocodeProvider(options)).models;
+}
+
+export function buildLiveKilocodeProvider(
+  options: { discoveryMode?: "strict" },
+  config?: Pick<OpenClawConfig, "timeouts">,
+): Promise<ModelProviderConfig> {
+  return buildLiveModelProviderConfig({
     ...options,
     providerId: "kilocode",
     endpoint: KILOCODE_MODELS_URL,
     providerConfig: { baseUrl: KILOCODE_BASE_URL, api: "openai-completions" },
     models: buildStaticCatalog(),
-    timeoutMs: DISCOVERY_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.kilocode.model-discovery", DISCOVERY_TIMEOUT_MS, config),
     ttlMs: 0,
     readRows(body: unknown): readonly unknown[] {
       const data = (body as { data?: unknown } | undefined)?.data;
@@ -202,7 +214,6 @@ export async function discoverKilocodeModels(
       return models;
     },
   });
-  return provider.models;
 }
 
 export function buildKilocodeModelDefinition(): ModelDefinitionConfig {

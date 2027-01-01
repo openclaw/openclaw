@@ -6,6 +6,7 @@ import {
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
 import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
@@ -38,7 +39,7 @@ export async function listXaiTtsVoices(params: {
         ...xaiUserAgentHeaderFor(baseUrl),
       },
     },
-    timeoutMs: XAI_TTS_VOICE_LIST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.xai.voice-list", XAI_TTS_VOICE_LIST_TIMEOUT_MS),
     policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
     auditContext: "xai tts voices",
   });

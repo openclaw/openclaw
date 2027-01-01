@@ -8,6 +8,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { RealtimeVoiceAudioOutputPort } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import type {
   OpenAIQuicksilverAudioPeerCallbacks,
@@ -164,7 +165,10 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       request.reject(error);
     }
     this.requests.clear();
-    this.closeTimer = setTimeout(() => void this.worker.terminate(), 2_000);
+    this.closeTimer = setTimeout(
+      () => void this.worker.terminate(),
+      resolveTimeoutMs("plugin.openai.quicksilver-peer-close", 2_000),
+    );
     this.closeTimer.unref();
     this.post({ type: "close" });
     this.worker.unref();

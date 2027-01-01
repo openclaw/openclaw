@@ -1,3 +1,4 @@
+import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSessionStub,
@@ -59,7 +60,9 @@ type FakePage = {
 const existingPage = { id: 1, nativeTargetId: "NATIVE-EXISTING", url: "about:blank" };
 const cdpProfile = { cdpUrl: "http://127.0.0.1:9222" };
 
-function createMarkerSession(options: { existingPage?: boolean; navigateError?: Error } = {}) {
+function createMarkerSession(
+  options: { existingPage?: boolean; navigateError?: Error; createError?: Error } = {},
+) {
   const pages: FakePage[] = options.existingPage === false ? [] : [{ ...existingPage }];
   const events: string[] = [];
   const readUrl = (value: unknown) => (typeof value === "string" ? value : "");
@@ -73,6 +76,9 @@ function createMarkerSession(options: { existingPage?: boolean; navigateError?: 
       };
       pages.push(page);
       events.push(`new:${url}`);
+      if (options.createError) {
+        throw options.createError;
+      }
       return pagesResult([{ id: page.id, url: page.url, selected: true }]);
     }
     if (call.name === "navigate_page") {
@@ -103,7 +109,7 @@ function createMarkerSession(options: { existingPage?: boolean; navigateError?: 
   });
   const session = createSessionStub(callTool, 123);
   setChromeMcpSessionFactoryForTest(() => session);
-  return { callTool, pages, events };
+  return { callTool, pages, events, session };
 }
 
 function mockMarkerLookup(
@@ -217,6 +223,136 @@ describe("Chrome MCP durable tab ownership", () => {
       expect(events.at(-1)).toMatch(/^close:about:blank#openclaw-/);
     }
   });
+
+  it.each([false, true])(
+    "closes only a unique marker when the creation receipt is lost (duplicate: %s)",
+    async (duplicate) => {
+      const createError = new Error("new_page transport timeout");
+      const { pages } = createMarkerSession({ createError });
+      mockMarkerLookup(pages);
+      if (duplicate) {
+        fetchJsonMock.mockImplementationOnce(() => [
+          { id: "NATIVE-2", url: pages[1]?.url },
+          { id: "UNRELATED", url: pages[1]?.url },
+        ]);
+      }
+      mockNativeClose(pages);
+      await expect(
+        openChromeMcpTab("chrome-live", "about:blank", cdpProfile, { cdpPolicy: {} }),
+      ).rejects.toBe(createError);
+      if (duplicate) {
+        expect(fetchOkMock).not.toHaveBeenCalled();
+      } else {
+        expect(pages).toEqual([existingPage]);
+      }
+    },
+  );
+
+  it.for([
+    { budget: "open", duplicate: false },
+    { budget: "open", duplicate: true },
+    { budget: "request", duplicate: false },
+    { budget: "request", duplicate: true },
+  ])(
+    "recovers only a unique auto-connected marker after $budget timeout (duplicate: $duplicate)",
+    async ({ budget, duplicate }, { onTestFinished }) => {
+      if (budget === "request") {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.mcp.request": 750 }));
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
+      const { pages, events, callTool } = createMarkerSession({
+        createError: new SdkError(SdkErrorCode.RequestTimeout, "Request timed out"),
+      });
+      const handle = callTool.getMockImplementation();
+      if (!handle) {
+        throw new Error("Expected MCP fixture");
+      }
+      callTool.mockImplementation(async (call) => {
+        if (duplicate && call.name === "list_pages" && pages.length > 1) {
+          pages.push({ id: 3, nativeTargetId: "UNRELATED", url: pages[1]!.url });
+        }
+        return handle(call);
+      });
+      await expect(
+        openChromeMcpTab("chrome-live", "https://example.test/", undefined, {
+          timeoutMs: budget === "open" ? 750 : undefined,
+          cdpPolicy: {},
+        }),
+      ).rejects.toThrow(/timed out/i);
+      expect(events[0]).toMatch(/^new:about:blank#openclaw-/);
+      expect(events.filter((event) => event.startsWith("close:"))).toHaveLength(duplicate ? 0 : 1);
+      expect(pages).toHaveLength(duplicate ? 3 : 1);
+      expect(pages[0]).toEqual(existingPage);
+      expect(fetchOkMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.for([
+    { tabMs: 750, requestMs: undefined, expected: 750 },
+    { tabMs: 30_000, requestMs: 1_000, expected: 1_000 },
+  ])(
+    "reports the timeout at $expected ms while marker recovery holds the lease",
+    async ({ tabMs, requestMs, expected }, { onTestFinished }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.mcp.request": requestMs }));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      vi.useFakeTimers();
+      const { pages, callTool, session } = createMarkerSession({
+        createError: new SdkError(SdkErrorCode.RequestTimeout, "Request timed out"),
+      });
+      const retire = vi.spyOn(session, "closeTransport");
+      const receipt = Promise.withResolvers<void>();
+      const list = Promise.withResolvers<void>();
+      const handle = callTool.getMockImplementation();
+      if (!handle) {
+        throw new Error("Expected MCP fixture");
+      }
+      callTool.mockImplementation(async (call) => {
+        if (call.name === "new_page") {
+          await receipt.promise;
+        }
+        if (call.name === "list_pages" && pages.length > 1) {
+          await list.promise;
+        }
+        return handle(call);
+      });
+      const settled = vi.fn();
+      const result = openChromeMcpTab("chrome-live", "https://example.test/", undefined, {
+        timeoutMs: tabMs,
+        cdpPolicy: {},
+      }).catch(settled);
+      try {
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        receipt.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pages).toHaveLength(2);
+        expect(retire).not.toHaveBeenCalled();
+        expect(settled).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
+        );
+      } finally {
+        receipt.resolve();
+        list.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        await result;
+        vi.useRealTimers();
+      }
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(callTool.mock.calls.map(([call]) => call.name)).toEqual([
+        "list_pages",
+        "new_page",
+        "list_pages",
+        "close_page",
+      ]);
+      expect(pages).toEqual([existingPage]);
+    },
+  );
 
   it("rejects an empty auto-connected browser before creating a page", async () => {
     const { callTool, pages } = createMarkerSession({ existingPage: false });

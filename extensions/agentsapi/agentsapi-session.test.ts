@@ -30,7 +30,7 @@ let savedItems: AgentsApiItem[];
 let savedSession: AgentSession;
 let inputTypes: string[];
 let post: (type: string, request: GuardedRequest) => Response | Promise<Response>;
-let read: (url: string) => Response | Promise<Response>;
+let read: (url: string, signal?: AbortSignal) => Response | Promise<Response>;
 
 beforeEach(() => {
   fetchWithSsrFGuardMock.mockReset();
@@ -56,7 +56,7 @@ beforeEach(() => {
     } else if (new Headers(request.init?.headers).get("accept") === "text/event-stream") {
       response = stream.response(request.signal);
     } else {
-      response = await read(request.url);
+      response = await read(request.url, request.signal);
     }
     return { response, finalUrl: request.url, release: async () => {} };
   });
@@ -348,6 +348,850 @@ describe("Agents API native session receipts", () => {
         await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
       }
       await session.close();
+    },
+  );
+
+  it("acknowledges a recovered answer before prior history finishes without resubmitting", async () => {
+    completeSavedState();
+    savedTurns.unshift(createTurn({ id: "earlier" }));
+    savedItems.push(createSavedMessage("answer", "assistant", "Finished"));
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    const observed: string[] = [];
+    const connected = stream.nextSubscription().then(() => observed.push("connected"));
+    const { session, result } = startSession(
+      createSession({
+        countUndeliveredInputs: async () => 1,
+        onFirstEvent: () => {
+          observed.push("progress");
+        },
+        onReconcileHistory: async () => {
+          reading.resolve();
+          await release.promise;
+          observed.push("history");
+        },
+        onReconcile: async (turn) => {
+          observed.push(turn.id);
+        },
+      }),
+    );
+    try {
+      await Promise.all([connected, reading.promise]);
+      expect(observed).toEqual(["connected", "progress"]);
+      release.resolve();
+      await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+      expect(observed).toEqual(["connected", "progress", "history", "turn-fixture"]);
+      expect(inputTypes).toEqual([]);
+    } finally {
+      release.resolve();
+      await abortSession(session, result);
+    }
+  });
+
+  it.each([
+    { configured: undefined, expected: 30_000 },
+    { configured: 0, expected: 30_000 },
+    { configured: 250, expected: 250 },
+    { configured: 75_000, expected: 75_000 },
+    { configured: 75_000, expected: 75_000, cancel: true },
+  ])(
+    "bounds prior history at $expected ms without replay (configured=$configured, cancel=$cancel)",
+    async ({ configured, expected, cancel }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const deadline = new AbortController();
+        setTimeout(() => deadline.abort(), ms);
+        return deadline.signal;
+      });
+      const prior = createTurn({ id: "previous" });
+      savedTurns = [prior];
+      const waiting = deferred<AbortSignal>();
+      read = (url, signal) => {
+        const { pathname, searchParams } = new URL(url);
+        if (
+          pathname.endsWith("/turns") &&
+          searchParams.get("order") === "asc" &&
+          !searchParams.has("after")
+        ) {
+          if (!signal) {
+            throw new Error("Expected a cancellable history request");
+          }
+          waiting.resolve(signal);
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("History read stopped")), {
+              once: true,
+            });
+          });
+        }
+        return savedStateResponse(url);
+      };
+      const onPriorHistoryError = vi.fn();
+      const { session, result } = startSession(
+        createSession({
+          config:
+            configured === undefined
+              ? {}
+              : { timeouts: { "plugin.agentsapi.prior-history": configured } },
+          onReconcileHistory: async () => {},
+          onPriorHistoryError,
+        }),
+      );
+      try {
+        const [signal] = await Promise.all([waiting.promise, submitted.promise]);
+        completeSavedState();
+        savedTurns.unshift(prior);
+        await vi.advanceTimersByTimeAsync(cancel ? 1 : expected - 1);
+        expect(signal.aborted).toBe(false);
+        if (cancel) {
+          const reason = new Error("Stop the attempt");
+          controller.abort(reason);
+          await expect(result).rejects.toBe(reason);
+          await session.close();
+          expect(onPriorHistoryError).not.toHaveBeenCalled();
+          expect(inputTypes).toEqual(["agent.session.input.message", "agent.session.input.cancel"]);
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+          expect(signal.aborted).toBe(true);
+          await stream.send({ type: "agent.session.idle" });
+          await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+          expect(onPriorHistoryError).toHaveBeenCalledOnce();
+          expect(inputTypes).toEqual(["agent.session.input.message"]);
+        }
+        expect(signal.aborted).toBe(true);
+      } finally {
+        timeout.mockRestore();
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each(
+    ["release", "abort"].flatMap((action) => [false, true].map((delayed) => ({ action, delayed }))),
+  )(
+    "orders terminal reconciliation after pending prior history on stream failure ($action, delayed receipt: $delayed)",
+    async ({ action, delayed }) => {
+      const prior = createTurn({ id: "previous" });
+      savedTurns = [prior];
+      const reading = deferred<void>();
+      const release = deferred<void>();
+      const projected: string[] = [];
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      if (delayed) {
+        post = (type) => {
+          if (type === "agent.session.input.message") {
+            posted.resolve();
+            return receipt.promise;
+          }
+          return Response.json({});
+        };
+      }
+      const { session, result } = startSession(
+        createSession({
+          onReconcileHistory: async (entries) => {
+            reading.resolve();
+            await release.promise;
+            projected.push(...entries.map(({ turn }) => turn.id));
+          },
+          onReconcile: async (turn) => {
+            projected.push(turn.id);
+          },
+        }),
+      );
+      const cleanup = new AbortController();
+      try {
+        await Promise.all([reading.promise, delayed ? posted.promise : submitted.promise]);
+        completeSavedState();
+        savedTurns.unshift(prior);
+        if (delayed) {
+          void stream.send({ type: "agent.session.in_progress", session_id: "other" });
+          await expect(result).rejects.toThrow("outside the requested session");
+        } else {
+          void stream.send({ type: "agent.session.turn.completed", turn: prior, turn_id: "other" });
+          await expect(result).rejects.toThrow("different turn identities");
+        }
+        const closing = session.close();
+        if (delayed) {
+          expect(inputTypes).toEqual(["agent.session.input.message"]);
+          receipt.resolve(Response.json({}));
+        }
+        await closing;
+        expect(inputTypes).toEqual(["agent.session.input.message", "agent.session.input.cancel"]);
+        const reconciled = session.reconcileAfterClose(cleanup.signal);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        if (action === "abort") {
+          cleanup.abort();
+          await expect(reconciled).rejects.toMatchObject({ name: "AbortError" });
+          expect(projected).toEqual([]);
+        } else {
+          release.resolve();
+          await reconciled;
+          expect(projected).toEqual([prior.id, "turn-fixture"]);
+        }
+      } finally {
+        receipt.resolve(Response.json({}));
+        release.resolve();
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each(
+    ["idle", "in_progress", "requires_action"].flatMap((status) =>
+      [false, true].flatMap((immediate) =>
+        [false, true].map((acknowledged) => ({ status, immediate, acknowledged })),
+      ),
+    ),
+  )(
+    "does not count queued $status as progress on a pending message (immediate persistence: $immediate, acknowledged: $acknowledged)",
+    async ({ status, immediate, acknowledged }) => {
+      const previous = createTurn({ id: "prior" });
+      savedTurns = [previous];
+      const persist = deferred<void>();
+      const persisted = deferred<void>();
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      post = (type) => {
+        if (type === "agent.session.input.message") {
+          posted.resolve();
+          return receipt.promise;
+        }
+        return Response.json({});
+      };
+      const onFirstEvent = vi.fn();
+      const history = deferred<void>();
+      const session = createSession({ onFirstEvent, onReconcileHistory: () => history.promise });
+      const result = session.run(
+        "Continue",
+        async () => {
+          persist.resolve();
+          await persisted.promise;
+        },
+        () => submitted.resolve(),
+      );
+      void result.catch(() => {});
+      try {
+        await persist.promise;
+        void stream.send({ type: "agent.session.turn.completed", turn: previous });
+        void stream.send({ type: "agent.session." + status });
+        if (!immediate) {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+        }
+        persisted.resolve();
+        await posted.promise;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        if (acknowledged) {
+          receipt.resolve(Response.json({}));
+          await submitted.promise;
+          await flushEvents();
+          expect(onFirstEvent).not.toHaveBeenCalled();
+        }
+        completeSavedState();
+        savedTurns.unshift(previous);
+        void stream.send({ type: "agent.session.turn.in_progress", turn_id: "turn-fixture" });
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        history.resolve();
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        history.resolve();
+        persisted.resolve();
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  function flushEvents() {
+    return new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+
+  async function startPendingMessage(onReconcileHistory?: () => Promise<void>) {
+    const posted = deferred<void>();
+    const receipt = deferred<Response>();
+    post = (type) => {
+      if (type === "agent.session.input.message") {
+        posted.resolve();
+        return receipt.promise;
+      }
+      return Response.json({});
+    };
+    const onFirstEvent = vi.fn();
+    const observed: string[] = [];
+    const { session, result } = startSession(
+      createSession({ onFirstEvent, onReconcileHistory }, (event) => {
+        observed.push(event.type);
+        stream.observe(event);
+      }),
+    );
+    await posted.promise;
+    return { session, result, receipt, onFirstEvent, observed };
+  }
+
+  it("coalesces repeated item checks without losing a successor behind a held lookup", async () => {
+    const previous = createTurn({ id: "previous" });
+    savedTurns = [previous];
+    savedItems = [{ ...createSavedMessage("old", "assistant", "Earlier"), turn_id: previous.id }];
+    const history = deferred<void>();
+    const reading = deferred<void>();
+    const checking = deferred<void>();
+    const release = deferred<void>();
+    const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(() => {
+      reading.resolve();
+      return history.promise;
+    });
+    try {
+      await reading.promise;
+      receipt.resolve(Response.json({}));
+      await submitted.promise;
+      let scans = 0;
+      read = async (url) => {
+        const response = savedStateResponse(url);
+        if (new URL(url).pathname.endsWith("/items") && ++scans === 1) {
+          checking.resolve();
+          await release.promise;
+        }
+        return response;
+      };
+      const event = {
+        type: "agent.session.turn.output_text.done",
+        item_id: "old",
+        text: "Earlier",
+      };
+      void stream.send(event);
+      await checking.promise;
+      for (let i = 0; i < 5; i++) {
+        void stream.send(event);
+      }
+      await flushEvents();
+      expect(onFirstEvent).not.toHaveBeenCalled();
+      const current = createTurn();
+      savedTurns.push(current);
+      savedItems.push(
+        createInput("new", current.id),
+        createSavedMessage("answer", "assistant", "Done"),
+      );
+      void stream.send({ ...event, item_id: "answer", text: "Done" });
+      await flushEvents();
+      release.resolve();
+      await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+      expect(scans).toBeLessThanOrEqual(3);
+      expect(observed).toEqual([]);
+      read = savedStateResponse;
+      savedSession = createHostedSession("idle");
+      history.resolve();
+      void stream.send({ type: "agent.session.idle" });
+      await expect(result).resolves.toMatchObject({ turn: { id: current.id } });
+      expect(observed).toEqual([event.type, "agent.session.idle"]);
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+    } finally {
+      read = savedStateResponse;
+      release.resolve();
+      history.resolve();
+      receipt.resolve(Response.json({}));
+      await abortSession(session, result);
+    }
+  });
+
+  it.each(
+    (["session", "turn", "prior input", "idle"] as const).flatMap((source) =>
+      [false, true].map((buffered) => ({ source, buffered })),
+    ),
+  )(
+    "requires current input while prior history is held after a joined receipt: $source (buffered=$buffered)",
+    async ({ source, buffered }) => {
+      const prior = createTurn({ id: "previous" });
+      const joined = createTurn({ status: "in_progress", completed_at: null });
+      const oldInput = createInput("old", joined.id);
+      const input = createInput("new", joined.id);
+      savedTurns = [prior, joined];
+      savedItems = [oldInput];
+      const history = deferred<void>();
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(
+        () => history.promise,
+      );
+      try {
+        const activity = {
+          session: { type: "agent.session.in_progress" },
+          turn: { type: "agent.session.turn.in_progress", turn_id: joined.id },
+          "prior input": { type: "agent.session.turn.item.done", item: oldInput },
+          idle: { type: "agent.session.idle" },
+        }[source];
+        if (buffered) {
+          void stream.send(activity);
+          await flushEvents();
+          expect(onFirstEvent).not.toHaveBeenCalled();
+        }
+        if (source === "idle") {
+          savedItems.push(input);
+        }
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        if (!buffered) {
+          void stream.send(activity);
+        }
+        if (source !== "idle") {
+          await flushEvents();
+          expect(onFirstEvent).not.toHaveBeenCalled();
+          void stream.send({ type: "agent.session.turn.item.added", item: input });
+        }
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(observed).toEqual([]);
+        savedItems = [oldInput, input];
+        savedTurns = [prior, createTurn()];
+        savedSession = createHostedSession("idle");
+        history.resolve();
+        await expect(result).resolves.toMatchObject({ turn: { id: joined.id } });
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+      } finally {
+        receipt.resolve(Response.json({}));
+        history.resolve();
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it("recognizes joined input from a replacement stream while prior history is pending", async () => {
+    const prior = createTurn({ id: "previous" });
+    const joined = createTurn({ status: "in_progress", completed_at: null });
+    savedTurns = [prior, joined];
+    savedItems = [createInput("old", joined.id)];
+    const history = deferred<void>();
+    const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(
+      () => history.promise,
+    );
+    try {
+      receipt.resolve(Response.json({}));
+      await submitted.promise;
+      const connected = vi.fn();
+      void stream.nextSubscription().then(connected);
+      stream.disconnect();
+      await vi.waitFor(() => expect(connected).toHaveBeenCalledOnce());
+      expect(onFirstEvent).not.toHaveBeenCalled();
+      const input = createInput("new", joined.id);
+      void stream.send({ type: "agent.session.turn.item.added", item: input });
+      await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+      expect(observed).toEqual([]);
+      savedItems.push(input);
+      savedTurns = [prior, createTurn()];
+      savedSession = createHostedSession("idle");
+      history.resolve();
+      await expect(result).resolves.toMatchObject({ turn: { id: joined.id } });
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+      expect(onFirstEvent).toHaveBeenCalledOnce();
+    } finally {
+      history.resolve();
+      await abortSession(session, result);
+    }
+  });
+
+  it.each([false, true])(
+    "uses the admitted successor for progress without a second lookup (buffered=%s)",
+    async (buffered) => {
+      const prior = createTurn({ id: "previous" });
+      const joined = createTurn({ status: "in_progress", completed_at: null });
+      const next = createTurn({ id: "successor", status: "in_progress", completed_at: null });
+      savedTurns = [prior, joined];
+      savedItems = [createInput("old", joined.id)];
+      const history = deferred<void>();
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(
+        () => history.promise,
+      );
+      try {
+        const event = { type: "agent.session.turn.in_progress", turn_id: next.id };
+        if (buffered) {
+          void stream.send(event);
+          await flushEvents();
+        }
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        await flushEvents();
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        if (!buffered) {
+          history.resolve();
+          await flushEvents();
+        }
+        savedTurns.push(next);
+        let lookups = 0;
+        read = (url) => {
+          if (new URL(url).pathname.endsWith("/turns") && ++lookups > 1) {
+            return Response.json({ error: { message: "redundant lookup" } }, { status: 400 });
+          }
+          return savedStateResponse(url);
+        };
+        if (buffered) {
+          history.resolve();
+        } else {
+          void stream.send(event);
+        }
+        await vi.waitFor(() => expect(observed).toEqual([event.type]));
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(lookups).toBe(1);
+        read = savedStateResponse;
+        savedItems.push(createInput("new", next.id));
+        savedTurns = [prior, createTurn(), createTurn({ id: next.id })];
+        savedSession = createHostedSession("idle");
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: next.id } });
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+      } finally {
+        read = savedStateResponse;
+        history.resolve();
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each(["turn", "item", "prior input", "session", "settled root"] as const)(
+    "requires new input for %s progress on a joined turn before the receipt",
+    async (source) => {
+      const previous = createTurn({ id: "previous" });
+      const joined = createTurn({ status: "in_progress", completed_at: null });
+      const priorInput = createInput("prior-input", joined.id);
+      const command: AgentsApiItem = {
+        type: "command_execution",
+        id: "prior-command",
+        turn_id: joined.id,
+      };
+      savedTurns = [previous, joined];
+      savedItems = [priorInput, command];
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage();
+      try {
+        if (source === "settled root") {
+          savedTurns = [previous, createTurn()];
+        }
+        const activity = {
+          turn: { type: "agent.session.turn.in_progress", turn_id: joined.id },
+          item: {
+            type: "agent.output.command_execution_output.delta",
+            item_id: command.id,
+            delta: "old",
+          },
+          "prior input": { type: "agent.session.turn.item.done", item: priorInput },
+          session: { type: "agent.session.in_progress" },
+          "settled root": { type: "agent.session.turn.completed", turn: createTurn() },
+        }[source];
+        void stream.send(activity);
+        await flushEvents();
+        expect(session.isAvailable()).toBe(true);
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        savedItems.push(createInput("new-input", joined.id));
+        void stream.send(activity);
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(observed).toEqual([]);
+        savedTurns = [previous, createTurn()];
+        savedSession = createHostedSession("idle");
+        receipt.resolve(Response.json({}));
+        await expect(result).resolves.toMatchObject({ turn: { id: joined.id } });
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+      } finally {
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each(
+    ["turns", "items"].flatMap((resource) =>
+      [true, false].map((recovers) => ({ resource, recovers })),
+    ),
+  )(
+    "rechecks a tagged event after a preliminary $resource failure (recovers: $recovers)",
+    async ({ resource, recovers }) => {
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage();
+      try {
+        const current = createTurn({ status: "in_progress", completed_at: null });
+        savedTurns = [current];
+        const input = createInput("new-input", current.id);
+        const reply = createSavedMessage("reply", "assistant", "reply");
+        savedItems = [input, reply];
+        const failed = deferred<void>();
+        let attempts = 0;
+        read = (url) => {
+          if (new URL(url).pathname.endsWith("/" + resource)) {
+            attempts++;
+            failed.resolve();
+            if (attempts === 1 || !recovers) {
+              return Response.json(
+                {
+                  error: {
+                    message: attempts === 1 ? "preliminary failure" : "authoritative failure",
+                  },
+                },
+                { status: 503 },
+              );
+            }
+          }
+          return savedStateResponse(url);
+        };
+        const event =
+          resource === "turns"
+            ? { type: "agent.session.turn.in_progress", turn_id: current.id }
+            : { type: "agent.session.turn.output_text.done", item_id: reply.id, text: "reply" };
+        const delivered = stream.send(event);
+        await failed.promise;
+        await flushEvents();
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        expect(observed).toEqual([]);
+        receipt.resolve(Response.json({}));
+        if (!recovers) {
+          await expect(result).rejects.toThrow("authoritative failure");
+          expect(observed).toEqual([]);
+          expect(inputTypes).toEqual(["agent.session.input.message"]);
+          return;
+        }
+        await Promise.race([result, delivered]);
+        expect(attempts).toBe(2);
+        expect(observed).toEqual([event.type]);
+        savedTurns = [createTurn()];
+        savedSession = createHostedSession("idle");
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: current.id } });
+        expect(observed).toEqual([event.type, "agent.session.idle"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        read = savedStateResponse;
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each([
+    ["turn", "joined input"],
+    ["turn", "successor input"],
+    ["turn", "successor status"],
+    ["item", "joined input"],
+    ["item", "turn"],
+    ["item", "session"],
+  ] as const)("recognizes progress during a blocked %s lookup: %s", async (source, later) => {
+    const current = createTurn({ status: "in_progress", completed_at: null });
+    const successor = later === "successor input" || later === "successor status";
+    const joined = successor
+      ? createTurn({ id: "joined", status: "in_progress", completed_at: null })
+      : current;
+    const priorTurns = source === "turn" ? [] : [createTurn({ id: "previous" })];
+    savedTurns =
+      source === "turn" || later === "joined input" ? [...priorTurns, joined] : priorTurns;
+    const input = createInput("current-input", current.id);
+    const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage();
+    const checking = deferred<AbortSignal>();
+    try {
+      read = (url, signal) => {
+        if (new URL(url).pathname.endsWith("/items") && signal) {
+          checking.resolve(signal);
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("Lookup cancelled")), {
+              once: true,
+            });
+          });
+        }
+        return savedStateResponse(url);
+      };
+      const activity = { type: "agent.session.turn.in_progress", turn_id: current.id };
+      void stream.send(
+        source === "turn"
+          ? { ...activity, turn_id: joined.id }
+          : {
+              type: "agent.session.turn.item.added",
+              item: { ...input, turn_id: undefined },
+            },
+      );
+      await flushEvents();
+      expect(onFirstEvent).not.toHaveBeenCalled();
+      const lookup = await checking.promise;
+      if (successor) {
+        priorTurns.push(createTurn({ id: joined.id }));
+      }
+      savedTurns = [...priorTurns, current];
+      void stream.send(
+        {
+          "joined input": { type: "agent.session.turn.item.added", item: input },
+          "successor input": { type: "agent.session.turn.item.added", item: input },
+          "successor status": activity,
+          turn: activity,
+          session: { type: "agent.session.in_progress" },
+        }[later],
+      );
+      await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+      expect(lookup.aborted).toBe(true);
+      expect(observed).toEqual([]);
+      read = savedStateResponse;
+      savedTurns = [...priorTurns, createTurn()];
+      savedItems = [input];
+      savedSession = createHostedSession("idle");
+      receipt.resolve(Response.json({}));
+      if (later !== "joined input") {
+        void stream.send({ type: "agent.session.idle" });
+      }
+      await expect(result).resolves.toMatchObject({ turn: { id: current.id } });
+      expect(onFirstEvent).toHaveBeenCalledOnce();
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+    } finally {
+      read = savedStateResponse;
+      receipt.resolve(Response.json({}));
+      await abortSession(session, result);
+    }
+  });
+
+  it.each(["tagged progress", "action request"])(
+    "observes %s while a submission receipt is pending without publishing it",
+    async (mode) => {
+      const previous = createTurn({ id: "previous" });
+      const current = createTurn({ status: "in_progress", completed_at: null });
+      savedTurns = mode === "tagged progress" ? [previous, current] : [previous];
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      const checking = deferred<AbortSignal>();
+      post = (type) => {
+        if (type === "agent.session.input.message") {
+          posted.resolve();
+          return receipt.promise;
+        }
+        return Response.json({});
+      };
+      const onFirstEvent = vi.fn();
+      const onEvent = vi.fn();
+      const { session, result } = startSession(createSession({ onFirstEvent }, onEvent));
+      try {
+        await posted.promise;
+        savedTurns = [previous, current];
+        let lookup: AbortSignal | undefined;
+        if (mode === "tagged progress") {
+          read = (url, signal) => {
+            if (new URL(url).pathname.endsWith("/items") && signal) {
+              checking.resolve(signal);
+              return new Promise<never>((_, reject) => {
+                signal.addEventListener("abort", () => reject(new Error("Lookup cancelled")), {
+                  once: true,
+                });
+              });
+            }
+            return savedStateResponse(url);
+          };
+          void stream.send({ type: "agent.session.in_progress" });
+          lookup = await checking.promise;
+          void stream.send({
+            type: "agent.session.turn.item.added",
+            item: createInput("current-input", current.id),
+          });
+        } else {
+          void stream.send({ type: "agent.session.requires_action" });
+        }
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(onEvent).not.toHaveBeenCalled();
+        if (lookup) {
+          expect(lookup.aborted).toBe(true);
+        }
+        read = savedStateResponse;
+        completeSavedState();
+        savedTurns.unshift(previous);
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: current.id } });
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        read = savedStateResponse;
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
+  it.each(["later status", "blocked turn lookup"])(
+    "recognizes new input during a pending activity check with a %s",
+    async (mode) => {
+      const previous = createTurn({ id: "prior" });
+      savedTurns = [previous];
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      post = (type) => {
+        if (type === "agent.session.input.message") {
+          posted.resolve();
+          return receipt.promise;
+        }
+        return Response.json({});
+      };
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const blocked = deferred<void>();
+      const resume = deferred<void>();
+      const onFirstEvent = vi.fn();
+      const onEvent = vi.fn();
+      const { session, result } = startSession(createSession({ onFirstEvent }, onEvent));
+      try {
+        await posted.promise;
+        let checks = 0;
+        read = async (url) => {
+          const reply = savedStateResponse(url);
+          if (new URL(url).pathname.endsWith("/turns")) {
+            if (++checks === 1) {
+              started.resolve();
+              await release.promise;
+            } else if (mode === "blocked turn lookup") {
+              blocked.resolve();
+              await resume.promise;
+            }
+          }
+          return reply;
+        };
+        const turn = createTurn({ status: "in_progress", completed_at: null });
+        if (mode === "blocked turn lookup") {
+          savedTurns.push(turn);
+        }
+        void stream.send({ type: "agent.session.requires_action" });
+        await started.promise;
+        if (mode === "later status") {
+          savedTurns.push(turn);
+          void stream.send({ type: "agent.session.in_progress" });
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+        } else {
+          void stream.send({ type: "agent.session.turn.in_progress", turn_id: turn.id });
+          await blocked.promise;
+        }
+        release.resolve();
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(checks).toBe(2);
+        expect(onEvent).not.toHaveBeenCalled();
+        read = savedStateResponse;
+        completeSavedState();
+        savedTurns.unshift(previous);
+        resume.resolve();
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: turn.id } });
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        read = savedStateResponse;
+        release.resolve();
+        resume.resolve();
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
     },
   );
 

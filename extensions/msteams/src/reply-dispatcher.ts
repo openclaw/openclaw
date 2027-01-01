@@ -255,6 +255,7 @@ export function createMSTeamsReplyDispatcher(params: {
       for (const msg of toSend) {
         try {
           const msgIds = await sendMSTeamsMessages({
+            cfg: params.cfg,
             accountId: params.accountId,
             replyStyle: params.replyStyle,
             app: params.app,

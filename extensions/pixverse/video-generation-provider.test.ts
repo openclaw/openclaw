@@ -107,7 +107,11 @@ describe("pixverse video generation provider", () => {
     );
   });
 
-  it("names the submitted task when generation times out", async () => {
+  it.each([
+    { timeoutMs: 7_000 },
+    { cfg: { timeouts: { "plugin.pixverse.video-generation": 7_000 } } },
+    { timeoutMs: 7_000, cfg: { timeouts: { "plugin.pixverse.video-generation": 500_000 } } },
+  ])("names the submitted task when generation times out (%j)", async (options) => {
     let monotonicMs = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
     onTestFinished(() => clock.mockRestore());
@@ -117,11 +121,61 @@ describe("pixverse video generation provider", () => {
       return successfulResponse({ id: 123, status: 5 });
     });
 
-    await expect(generateVideo({ timeoutMs: 7_000 })).rejects.toThrow(
+    await expect(generateVideo(options)).rejects.toThrow(
       "PixVerse video generation task 123 timed out after 7000ms",
     );
   });
 
+  it.each(["direct", "registered", "configured"] as const)(
+    "preserves the %s poll window after five minutes",
+    async (route) => {
+      const { generateVideo: dispatch } =
+        await import("openclaw/plugin-sdk/video-generation-runtime");
+      const provider = buildPixVerseVideoGenerationProvider();
+      vi.useFakeTimers({ now: 0 });
+      vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+      try {
+        post.mockResolvedValue(releasedResponse(successfulResponse({ video_id: 123 })));
+        poll.mockImplementation(async () =>
+          successfulResponse(
+            Date.now() >= 310000 ? { id: 123, status: 1, url: videoUrl } : { id: 123, status: 5 },
+          ),
+        );
+        const params = {
+          prompt: "a lighthouse",
+          cfg: { agents: { defaults: { mediaModels: { video: { primary: "pixverse/v6" } } } } },
+        };
+        const operation =
+          route === "registered"
+            ? dispatch(params, {
+                getProvider: () => provider,
+                listProviders: () => [provider],
+                getProviderEnvVars: () => [],
+              })
+            : generateVideo(
+                route === "direct"
+                  ? {}
+                  : { cfg: { timeouts: { "plugin.pixverse.video-generation": 300000 } } },
+              );
+        const result = operation.catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(311000);
+        if (route === "direct") {
+          expect(await result).toMatchObject({ videos: [{ url: videoUrl }] });
+        } else {
+          expect(await result).toMatchObject({
+            message: expect.stringContaining(
+              "PixVerse video generation task 123 timed out after 300000ms",
+            ),
+          });
+        }
+        expect(post).toHaveBeenCalledOnce();
+        expect(poll).toHaveBeenCalledTimes(route === "direct" ? 63 : 60);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
   it.each([503, 401, "connection"] as const)(
     "keeps the submitted task ID and error details after %s poll failures",
     async (failure) => {

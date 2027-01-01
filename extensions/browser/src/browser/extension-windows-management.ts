@@ -1,4 +1,5 @@
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   parseWindowsManagementResponse,
   WINDOWS_MANAGEMENT_LIMIT,
@@ -18,7 +19,7 @@ export class WindowsManagementTransportError extends Error {
 export async function runWindowsManagement(
   executable: string,
   request: WindowsManagementRequest,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<WindowsManagementResponse> {
   const input = JSON.stringify(request);
   if (Buffer.byteLength(input) > WINDOWS_MANAGEMENT_LIMIT) {
@@ -31,7 +32,8 @@ export async function runWindowsManagement(
   const result = await runCommandBuffered([executable, "--manage"], {
     baseEnv: env,
     input,
-    timeoutMs: 60000,
+    timeoutMs:
+      options.timeoutMs ?? resolveTimeoutMs("plugin.browser.extension.windows-management", 60_000),
     signal: options.signal,
     maxOutputBytes: { stdout: WINDOWS_MANAGEMENT_LIMIT, stderr: 1 },
     maxCombinedOutputBytes: WINDOWS_MANAGEMENT_LIMIT,

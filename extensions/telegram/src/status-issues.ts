@@ -1,3 +1,4 @@
+import { resolveChannelTransportAllowance } from "openclaw/plugin-sdk/channel-activity-runtime";
 import type {
   ChannelAccountSnapshot,
   ChannelStatusIssue,
@@ -18,6 +19,10 @@ const TELEGRAM_ACCOUNT_STATUS_FIELDS = [
   "mode",
   "lastStartAt",
   "lastTransportActivityAt",
+  "activeTransportRequest",
+  "lifecycle",
+  "lastConnectedAt",
+  "lastDisconnect",
   "lastError",
   "allowUnmentionedGroups",
   "probe",
@@ -59,15 +64,30 @@ export function collectTelegramStatusIssues(
       };
 
       const mode = normalizeOptionalString(account.mode);
-      if (account.running === true && (mode === "polling" || mode === "webhook")) {
+      const pollingAllowance =
+        mode === "polling" &&
+        account.lifecycle !== "blocked" &&
+        account.lifecycle !== "stopped" &&
+        resolveChannelTransportAllowance(account, {
+          now,
+          channelConnectGraceMs: TELEGRAM_CONNECT_GRACE_MS,
+          staleEventThresholdMs: TELEGRAM_POLLING_STALE_TRANSPORT_MS,
+        });
+      if (
+        account.running === true &&
+        (mode === "webhook" || (mode === "polling" && !pollingAllowance))
+      ) {
         const lastStartAt = asFiniteNumber(account.lastStartAt) ?? null;
         const fix =
           mode === "polling"
             ? `Run: ${formatCliCommand("openclaw channels status --probe")} (or restart the gateway). Check the bot token, proxy/network settings, and logs if it persists.`
             : `Run: ${formatCliCommand("openclaw channels status --probe")} (or restart the gateway). Check the webhook URL, secret, TLS/proxy reachability, and Telegram setWebhook logs if it persists.`;
         if (account.connected === false) {
+          const lastConnectedAt = asFiniteNumber(account.lastConnectedAt);
           const withinStartupGrace =
-            lastStartAt != null && now - lastStartAt < TELEGRAM_CONNECT_GRACE_MS;
+            lastStartAt != null &&
+            (mode === "webhook" || lastConnectedAt == null || lastConnectedAt < lastStartAt) &&
+            now - lastStartAt < TELEGRAM_CONNECT_GRACE_MS;
           if (!withinStartupGrace) {
             const message =
               mode === "webhook"

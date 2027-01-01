@@ -1,5 +1,6 @@
 import type { DocumentExtractorPlugin } from "openclaw/plugin-sdk/document-extractor";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { documentExtractorWorkerEntrypoint } from "./document-extractor-worker-entrypoint.js";
 import type {
   DocumentExtractorWorkerReply,
@@ -20,7 +21,7 @@ export function createPdfDocumentExtractor(): DocumentExtractorPlugin {
     autoDetectOrder: 10,
     extract: async ({ signal, onImageExtractionError, ...request }) => {
       const reply = await pool.run(request, {
-        timeoutMs: 180_000,
+        timeoutMs: resolveTimeoutMs("plugin.document-extract.pdf-worker", 180_000),
         signal,
         inputBytes: request.buffer.byteLength,
       });

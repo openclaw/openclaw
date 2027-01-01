@@ -10,6 +10,7 @@ import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { codexBuildSymbol } from "../build-state.js";
 import { observeCodexCatalogClient } from "../session-catalog-events.js";
 import {
@@ -45,7 +46,6 @@ import { CodexAppServerClient, isUnsupportedCodexAppServerVersionError } from ".
 import { reconcileCodexComputerUseStartArtifacts } from "./computer-use-artifacts.js";
 import type { CodexAppServerStartOptions, CodexPluginConfig } from "./config-contracts.js";
 import {
-  resolveCodexAppServerRequestTimeoutMs,
   resolveCodexAppServerRuntimeOptions,
   resolveCodexAppServerStartOptionsForAgent,
 } from "./config-runtime.js";
@@ -67,6 +67,7 @@ import {
   resolveManagedFallbackStartOptions,
 } from "./managed-fallback.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
+import { resolveCodexControlRequestTimeoutMs } from "./request-timeout.js";
 import { createCodexResponsesOAuth, isCodexResponsesOAuth } from "./responses-oauth.js";
 import { createSharedCodexAppServerClientKeyResolver } from "./shared-client-key.js";
 import {
@@ -318,6 +319,7 @@ async function resolveCodexAppServerClientStartContext(
   });
   const remainingMs = resolveRemainingAcquireTimeout(options?.timeoutMs ?? 0, startedAt);
   const managedStartOptions = await resolveManagedCodexAppServerStartOptions(agentStartOptions, {
+    config: options?.config,
     selectionTimeoutMs: remainingMs > 0 ? remainingMs / 2 : undefined,
   });
   const startOptions = await codexStartup.prepareClientStartOptions({
@@ -409,7 +411,9 @@ export async function withCodexAppServerClientRequestScope<T>(params: {
   if (!client) {
     throw new Error("Codex app-server request scope requires an active client lease");
   }
-  const timeoutMs = params.options?.timeoutMs ?? 60_000;
+  const timeoutMs =
+    params.options?.timeoutMs ??
+    resolveCodexControlRequestTimeoutMs(params.options?.pluginConfig, params.options?.config);
   const deadline = performance.now() + timeoutMs;
   const signal = params.signal ?? params.options?.abandonSignal;
   const assertCurrent = params.options?.assertCurrent;
@@ -543,7 +547,11 @@ async function acquireSharedCodexAppServerClient(
       runtimeArtifactMode,
       expectedRuntimeArtifact: options?.expectedRuntimeArtifact,
       timeoutMs: resolveCodexStartupTimeoutMs({
-        requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(options?.pluginConfig),
+        config: options?.config,
+        requestTimeoutMs: resolveCodexControlRequestTimeoutMs(
+          options?.pluginConfig,
+          options?.config,
+        ),
       }),
       config: options?.config,
       privateWorkspace: privateWorkspaceScope !== undefined,
@@ -828,6 +836,7 @@ async function startInitializedCodexAppServerClientOnce(
     try {
       await waitForStartup(() =>
         reconcileCodexComputerUseStartArtifacts({
+          config: params.config,
           startOptions,
           agentDir: params.agentDir,
           pluginConfig: params.pluginConfig,
@@ -886,6 +895,7 @@ async function startInitializedCodexAppServerClientOnce(
         starting = CodexAppServerClient.start(
           {
             ...startOptions,
+            ...(params.config ? { timeoutConfig: { timeouts: params.config.timeouts } } : {}),
             launchReason: index === 0 ? launchReason : `${launchReason}/managed-fallback`,
           },
           async () => {
@@ -940,7 +950,11 @@ async function startInitializedCodexAppServerClientOnce(
           startOptions.commandSource === "resolved-managed" &&
             index + 1 < startOptionsCandidates.length &&
             readInstalledCodexAppServerStatus(startOptions.command) !== undefined
-            ? INSTALLED_CODEX_START_TIMEOUT_MS
+            ? resolveTimeoutMs(
+                "plugin.codex.installed.start",
+                INSTALLED_CODEX_START_TIMEOUT_MS,
+                params.config,
+              )
             : undefined,
         );
         if (startOptions.commandSource === "resolved-managed") {

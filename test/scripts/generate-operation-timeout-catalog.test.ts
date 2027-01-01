@@ -47,6 +47,84 @@ describe("operation timeout catalog", () => {
     });
   });
 
+  it("publishes one capped pre-auth webhook deadline for custom and SDK readers", () => {
+    const files = [
+      "src/infra/http-body.ts",
+      "src/infra/webhook-body-timeout.ts",
+      "src/plugin-sdk/webhook-request-guards.ts",
+      "extensions/discord/src/activities/register.ts",
+      "extensions/browser/src/browser/extension-relay/relay-server.ts",
+      "extensions/voice-call/src/webhook.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    );
+    expect(rows.filter(({ key }) => key === "webhook.body.pre-auth")).toEqual([
+      {
+        surface: "operation",
+        key: "webhook.body.pre-auth",
+        unit: "ms",
+        fallback: 5_000,
+        maximum: 5_000,
+        locations: [expect.any(String)],
+      },
+    ]);
+  });
+
+  it("retains registered video defaults when the direct adapter allows separate stages", () => {
+    const files = [
+      "extensions/xai/video-generation-provider.ts",
+      "extensions/xai/capability-provider-metadata-factory.ts",
+      "extensions/pixverse/video-generation-provider.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    );
+    expect(rows.filter(({ key }) => key.endsWith(".video-generation"))).toMatchObject([
+      {
+        surface: "operation",
+        key: "plugin.pixverse.video-generation",
+        unit: "ms",
+        fallback: 300_000,
+      },
+      { surface: "operation", key: "plugin.xai.video-generation", unit: "ms", fallback: 600_000 },
+    ]);
+  });
+
+  it("publishes operation defaults instead of injecting them into the config or CLI", () => {
+    const files = [
+      "extensions/acpx/src/config-schema.ts",
+      "extensions/acpx/src/config.ts",
+      "extensions/google-meet/src/cli-shared.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    );
+    expect(
+      rows.filter(
+        ({ key }) =>
+          key === "plugin.acpx.runtime-operation" || key === "plugin.google-meet.oauth.callback",
+      ),
+    ).toMatchObject([
+      { surface: "operation", key: "plugin.acpx.runtime-operation", unit: "ms", fallback: 120_000 },
+      {
+        surface: "operation",
+        key: "plugin.google-meet.oauth.callback",
+        unit: "ms",
+        fallback: 300_000,
+      },
+    ]);
+  });
+
   it("publishes Gateway and QA controls but not live test harness budgets", () => {
     const files = [
       "src/gateway/live-agent-probes.ts",
@@ -112,6 +190,8 @@ describe("operation timeout catalog", () => {
       'function unrelated(budget) { return budget("not.real", 1); }',
       '// budget("comment.only", 2);',
       'const message = \x27budget("string.only", 3)\x27;',
+      'Math.min(budget("rpc.reply", 1000), 2000);',
+      'function shadow(Math) { return Math.min(budget("rpc.reply", 1000), 5); }',
     ].join("\n");
     const files = [
       { file: "src/rpc/lifecycle.ts", text },
@@ -128,7 +208,15 @@ describe("operation timeout catalog", () => {
         key: "rpc.reply",
         unit: "ms",
         fallback: 1000,
-        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:5"],
+        maximum: 2000,
+        locations: ["src/rpc/lifecycle.ts:10"],
+      },
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "ms",
+        fallback: 1000,
+        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:11", "src/rpc/lifecycle.ts:5"],
       },
       {
         surface: "operation",
@@ -164,6 +252,22 @@ describe("operation timeout catalog", () => {
     },
   );
 
+  it("reports the enforced maximum as well as the default for Beam body reads", () => {
+    const files = [
+      "extensions/beam/src/http.ts",
+      "extensions/beam/src/http-v2.ts",
+      "extensions/beam/src/http-v2-conversation.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    ).filter(({ key }) => key === "plugin.beam.webhook-read");
+    expect(rows).toMatchObject([
+      { surface: "operation", unit: "ms", fallback: 10_000, maximum: 10_000 },
+    ]);
+  });
   it("resolves numeric imports and re-exports from the selected sources without running them", () => {
     const files = [
       { file: "src/rpc/constants.ts", text: "export const WAIT_MS = 3 * 1000;" },

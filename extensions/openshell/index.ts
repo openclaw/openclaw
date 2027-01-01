@@ -32,7 +32,7 @@ export default definePluginEntry({
     if (api.registrationMode !== "full") {
       return;
     }
-    const pluginConfig = resolveOpenShellPluginConfig(api.pluginConfig);
+    const pluginConfig = resolveOpenShellPluginConfig(api.pluginConfig, api.config);
     const getPublicationStore = () =>
       api.runtime.state.openKeyedStoreV2<OpenShellSkillsWorkspacePublication>({
         namespace: "skills-publication",

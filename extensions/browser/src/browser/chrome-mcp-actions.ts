@@ -8,7 +8,8 @@ import {
   withTempDownloadPath,
   withTempWorkspace,
 } from "openclaw/plugin-sdk/temp-path";
-import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveBrowserNavigationTimeoutMs, type BrowserNavigationTiming } from "./act-policy.js";
 import {
   rethrowChromeMcpDocumentError,
   ChromeMcpDocumentUnavailableError,
@@ -51,7 +52,10 @@ async function redactChromeMcpSensitiveFieldValues(
 ): Promise<void> {
   const { targetId, signal, timeoutMs } = params;
   const deadline =
-    performance.now() + (timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MSEC);
+    performance.now() +
+    (timeoutMs && timeoutMs > 0
+      ? timeoutMs
+      : resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC));
   let retries = 32;
   const anchors = new Set<ChromeMcpSnapshotNode>();
   const fieldsToMask: ChromeMcpSnapshotNode[] = [];
@@ -216,9 +220,9 @@ export async function closeChromeMcpTab(
 }
 
 export async function navigateChromeMcpPage(
-  params: ChromeMcpTargetOperation & { url: string },
+  params: ChromeMcpTargetOperation & BrowserNavigationTiming & { url: string },
 ): Promise<{ url: string }> {
-  const resolvedTimeoutMs = resolveBrowserNavigationTimeoutMs(params.timeoutMs);
+  const resolvedTimeoutMs = resolveBrowserNavigationTimeoutMs(params);
   const callTimeoutMs = resolveChromeMcpNavigateCallTimeoutMs(resolvedTimeoutMs);
   return await withChromeMcpTarget({ ...params, timeoutMs: callTimeoutMs }, async (target) => {
     const page = await navigateChromeMcpPageOnTarget(
@@ -241,7 +245,12 @@ export async function navigateChromeMcpPageOnTarget(
   };
   await target.callTool(
     "navigate_page",
-    { pageId: target.pageId, type: "url", url: params.url, timeout: params.timeoutMs },
+    {
+      pageId: target.pageId,
+      type: "url",
+      url: params.url,
+      timeout: Math.min(params.timeoutMs, target.requestCapMs ?? params.timeoutMs),
+    },
     options,
   );
   const page = (await target.listTargets(options)).find(
@@ -254,7 +263,10 @@ export async function navigateChromeMcpPageOnTarget(
 }
 
 export function resolveChromeMcpNavigateCallTimeoutMs(timeoutMs: number): number {
-  return addTimerTimeoutGraceMs(timeoutMs) ?? 1;
+  return (
+    addTimerTimeoutGraceMs(timeoutMs, resolveTimeoutMs("plugin.browser.transport-grace", 5_000)) ??
+    1
+  );
 }
 
 export async function takeChromeMcpSnapshot(
@@ -521,7 +533,7 @@ export async function uploadChromeMcpFile(
           transferTimeoutMs:
             params.timeoutMs && params.timeoutMs > 0
               ? params.timeoutMs
-              : DEFAULT_REQUEST_TIMEOUT_MSEC,
+              : resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
         });
       },
     );

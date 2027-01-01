@@ -1,10 +1,12 @@
 import type { APIGatewayBotInfo } from "discord-api-types/v10";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { captureHttpExchangeAsync } from "openclaw/plugin-sdk/proxy-capture";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Type } from "typebox";
 import { Check, Errors } from "typebox/value";
 import { isDiscordRateLimitResponseBody, summarizeDiscordResponseBody } from "../error-body.js";
@@ -47,12 +49,18 @@ const discordGatewayBotInfoSchema = Type.Object({
 
 const gatewayMetadataFallbackLogLastAt = new WeakMap<RuntimeEnv, number>();
 
-export function resolveDiscordGatewayInfoTimeoutMs(params?: { env?: NodeJS.ProcessEnv }): number {
-  return Math.min(
-    parseStrictPositiveInteger(params?.env?.[DISCORD_GATEWAY_INFO_TIMEOUT_ENV]) ??
-      DEFAULT_DISCORD_GATEWAY_INFO_TIMEOUT_MS,
-    MAX_DISCORD_GATEWAY_INFO_TIMEOUT_MS,
-  );
+function resolveDiscordGatewayInfoTimeoutMs(params?: {
+  env?: NodeJS.ProcessEnv;
+  cfg?: OpenClawConfig;
+}): number {
+  const envTimeout = parseStrictPositiveInteger(params?.env?.[DISCORD_GATEWAY_INFO_TIMEOUT_ENV]);
+  return envTimeout !== undefined
+    ? Math.min(envTimeout, MAX_DISCORD_GATEWAY_INFO_TIMEOUT_MS)
+    : resolveTimeoutMs(
+        "plugin.discord.gateway-metadata",
+        DEFAULT_DISCORD_GATEWAY_INFO_TIMEOUT_MS,
+        params?.cfg,
+      );
 }
 
 function isTransientDiscordGatewayResponse(status: number, body: string): boolean {
@@ -110,8 +118,10 @@ export async function fetchDiscordGatewayInfoWithTimeout(params: {
   gatewayBotUrl?: string;
   fetchImpl: DiscordGatewayFetch;
   timeoutMs?: number;
+  cfg?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
 }): Promise<APIGatewayBotInfo> {
-  const timeoutMs = Math.max(1, params.timeoutMs ?? DEFAULT_DISCORD_GATEWAY_INFO_TIMEOUT_MS);
+  const timeoutMs = Math.max(1, params.timeoutMs ?? resolveDiscordGatewayInfoTimeoutMs(params));
   return await withAbortTimeout({
     timeoutMs,
     createTimeoutError: () =>

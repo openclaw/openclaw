@@ -8,6 +8,7 @@ import {
   normalizeStringifiedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { requestBodyErrorToText } from "openclaw/plugin-sdk/webhook-request-guards";
 import { resolveCallbackHost } from "./callback-host.js";
 import { updateMattermostPost, type MattermostClient, type MattermostPost } from "./client.js";
@@ -334,7 +335,10 @@ export function createMattermostInteractionHandler<TAdmitted = undefined>(params
     try {
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: INTERACTION_MAX_BODY_BYTES,
-        timeoutMs: INTERACTION_BODY_TIMEOUT_MS,
+        timeoutMs: Math.min(
+          INTERACTION_BODY_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.mattermost.interaction-read", INTERACTION_BODY_TIMEOUT_MS),
+        ),
         destroyOnLimit: false,
       });
       payload = parseInteractionPayload(raw);

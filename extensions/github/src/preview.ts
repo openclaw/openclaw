@@ -5,7 +5,7 @@ import {
   isRecord,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   ControlUiGitHubError,
   discardResponse,
@@ -29,7 +29,6 @@ import { parseGitHubTarget, type GitHubTarget } from "./targets.js";
 
 const GITHUB_AVATAR_HOST = "avatars.githubusercontent.com";
 const GITHUB_AVATAR_MAX_BYTES = 256 * 1024;
-const GITHUB_PREVIEW_TIMEOUT_MS = 2_000;
 const GITHUB_COMMITS_PAGE_SIZE = 100;
 const GITHUB_COMMITS_MAX_BYTES = 1024 * 1024;
 const CO_AUTHOR_FACE_LIMIT = 3;
@@ -216,6 +215,7 @@ export async function fetchAvatarDataUrl(
   rawUrl: string | undefined,
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
+  timeoutMs = resolveTimeoutMs("plugin.github.preview", 2_000),
 ): Promise<string | undefined> {
   const url = safeAvatarUrl(rawUrl);
   if (!url) {
@@ -232,11 +232,11 @@ export async function fetchAvatarDataUrl(
       avatarCaches.set(fetchImpl, cache);
     }
     const { value } = await racePromiseWithAbortSignal(
-      cache.read(url.href, async () => {
+      cache.read(`${timeoutMs}:${url.href}`, async () => {
         const response = await fetchImpl(url, {
           headers: { Accept: "image/webp,image/png,image/jpeg,image/gif" },
           redirect: "error",
-          signal: AbortSignal.timeout(GITHUB_PREVIEW_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
         if (
@@ -409,7 +409,7 @@ export async function loadControlUiGitHubPreview(
   const result = await previewCache.read(
     key,
     () => {
-      const signal = AbortSignal.timeout(GITHUB_PREVIEW_TIMEOUT_MS);
+      const signal = AbortSignal.timeout(resolveTimeoutMs("plugin.github.preview", 2_000));
       return identity && !identity.optionalAuth
         ? fetchPreview(target, fetchImpl, signal, token, identity)
         : withOptionalGitHubAuth(token, (requestToken) =>
@@ -440,7 +440,7 @@ export async function loadSessionGitHubPreview(
 ): Promise<ControlUiGitHubPreview> {
   assertSessionGitHubTarget(target, identity);
   await identity.revalidate();
-  const timeout = AbortSignal.timeout(GITHUB_PREVIEW_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(resolveTimeoutMs("plugin.github.preview", 2_000));
   const signal = identity.signal ? AbortSignal.any([timeout, identity.signal]) : timeout;
   const result = await fetchPreview(target, fetchImpl, signal, identity.token, identity, identity);
   await identity.revalidate();

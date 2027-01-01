@@ -42,6 +42,7 @@ import {
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createComfyTimeoutError,
   readJsonResponse,
@@ -421,7 +422,7 @@ export async function runComfyWorkflow(params: {
   );
   const timeoutMs = resolvePositiveTimerTimeoutMs(
     params.timeoutMs ?? readConfigInteger(capabilityConfig, "timeoutMs"),
-    DEFAULT_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.comfy.workflow", DEFAULT_TIMEOUT_MS, params.cfg),
   );
   const providerModel = normalizeOptionalString(params.model) || DEFAULT_COMFY_MODEL;
 

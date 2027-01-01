@@ -10,6 +10,7 @@ import {
   parseStrictNonNegativeInteger,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -284,7 +285,9 @@ export async function fetchGitHubApi(
   const cooldowns = transportCooldowns.get(fetchImpl) ?? new Map<string, ControlUiGitHubError>();
   transportCooldowns.set(fetchImpl, cooldowns);
 
-  const timeout = AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(
+    resolveTimeoutMs("plugin.github.api-request", GITHUB_REQUEST_TIMEOUT_MS),
+  );
   const signal = AbortSignal.any(
     [timeout, callerSignal, identity?.signal].filter(
       (candidate): candidate is AbortSignal => candidate !== undefined,

@@ -6,7 +6,7 @@ import {
   type OwnedStdioProcess,
 } from "openclaw/plugin-sdk/process-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 type ClaudeCliSpawnOptions = Pick<
   CliBackendExecuteContextV2,
@@ -106,7 +106,7 @@ export function createClaudeCliProcessOwner(
       if (child && exited) {
         await raceWithTimeout(
           child.wait().catch(() => undefined),
-          STDERR_DRAIN_GRACE_MS,
+          resolveTimeoutMs("plugin.anthropic.cli-stderr-drain", STDERR_DRAIN_GRACE_MS),
           () => undefined,
         );
       }

@@ -8,7 +8,6 @@ import * as cdpActions from "./cdp.js";
 import type { ChromeCdpDiagnostic } from "./chrome.diagnostics.js";
 import type { RunningChrome } from "./chrome.js";
 import * as chromeModule from "./chrome.js";
-import { BROWSER_STARTUP_TIMEOUT_MS } from "./constants.js";
 import { BROWSER_ERROR_REASONS, BrowserProfileUnavailableError } from "./errors.js";
 import { createBrowserRouteDispatcher } from "./routes/dispatcher.js";
 import { createProfileAvailability } from "./server-context.availability.js";
@@ -676,11 +675,13 @@ describe("attachOnly CDP cold start", () => {
       onEnsureAttachTarget: () => new Promise<void>(() => {}),
     });
 
-    const rejected = expect(ctx.forProfile().ensureBrowserAvailable()).rejects.toThrow(
-      "did not finish",
-    );
-    await vi.advanceTimersByTimeAsync(BROWSER_STARTUP_TIMEOUT_MS);
-
+    const pending = ctx.forProfile().ensureBrowserAvailable();
+    const settled = vi.fn();
+    void pending.catch(settled);
+    const rejected = expect(pending).rejects.toThrow("did not finish within 120000ms");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     await rejected;
     expectNoProcessChanges();
   });

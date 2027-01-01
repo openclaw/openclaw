@@ -11,6 +11,7 @@ import {
   type RealtimeVoiceSessionConnection,
   type RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import { OpenAILiveDelegationQueue } from "./realtime-live-delegation-queue.js";
@@ -187,7 +188,10 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
       onAbort: () => {},
       onTimeout: () => failStartup("session-start timeout"),
       timeoutError: () => new Error(projectOpenAIQuicksilverErrorMessage("transport")),
-      timeoutMs: OPENAI_QUICKSILVER_READY_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.openai.quicksilver-ready",
+        OPENAI_QUICKSILVER_READY_TIMEOUT_MS,
+      ),
       ref: false,
     });
     const settleReady = () => ready.resolve(true);

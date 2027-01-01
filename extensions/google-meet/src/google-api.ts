@@ -1,5 +1,6 @@
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const REAUTH_HINT = "Re-run `openclaw googlemeet auth login` and store the refreshed oauth block.";
 const GOOGLE_API_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
@@ -64,7 +65,7 @@ export async function requestGoogleApi<T>(
     },
     policy: { allowedHostnames: [params.allowedHostname] },
     auditContext: params.auditContext,
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("plugin.google-meet.api.request", 30_000),
   });
   try {
     if (!response.ok) {

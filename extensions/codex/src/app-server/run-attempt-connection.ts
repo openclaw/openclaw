@@ -88,7 +88,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       : undefined;
   const pluginConfig = readCodexPluginConfig(options.pluginConfig);
   const requirementsToml = readCodexRequirementsToml({});
-  const computerUseConfig = resolveCodexComputerUseConfig({ pluginConfig });
+  const computerUseConfig = resolveCodexComputerUseConfig({ pluginConfig, config: params.config });
   const { sessionAgentId } = resolveSessionAgentIdsStrict({
     sessionKey: params.sessionKey,
     config: params.config,

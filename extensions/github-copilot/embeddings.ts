@@ -18,6 +18,7 @@ import {
   asOptionalObjectRecord,
   filterStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveFirstGithubToken } from "./auth.js";
 import { resolveGithubCopilotDomain } from "./domain.js";
 import { COPILOT_MODELS_LIST_DEFAULT_TIMEOUT_MS } from "./models.js";
@@ -168,7 +169,11 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
         url,
         init: { method: "GET", headers: discoveryHeaders },
         policy: ssrfPolicy,
-        timeoutMs: COPILOT_MODELS_LIST_DEFAULT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.github-copilot.model-discovery",
+          COPILOT_MODELS_LIST_DEFAULT_TIMEOUT_MS,
+          options.config,
+        ),
         auditContext: "memory-remote",
       });
       try {

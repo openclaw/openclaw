@@ -59,11 +59,13 @@ describe("nextcloud talk channel core", () => {
       recipientSessionExact: false,
     });
     expect(resolveRoomKind).not.toHaveBeenCalled();
-    await expect(resolveExactRoute()).resolves.toMatchObject({
+    const cfg = { ...exactRouteConfig, timeouts: { "plugin.nextcloud-talk.room-info": 1_200 } };
+    await expect(resolveExactRoute(cfg)).resolves.toMatchObject({
       sessionKey: "agent:main:nextcloud-talk:group:room1234",
       recipientSessionExact: true,
     });
-    expect(resolveRoomKind).toHaveBeenCalledWith({
+    expect(resolveRoomKind).toHaveBeenCalledExactlyOnceWith({
+      cfg,
       account: expect.objectContaining({ accountId: "work" }),
       roomToken: "room1234",
       verifyGroupRoom: true,

@@ -228,7 +228,7 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     const delivery = await options.final({ text: "reply" });
     await options.onIdle?.();
     await delivery?.finalization;
-    expect(stream(0).credentials).toMatchObject({ httpTimeoutMs: 45_000 });
+    expect(stream(0).credentials).toMatchObject({ config: { httpTimeoutMs: 45_000 } });
     expect(stream(0).closeWithResult).toHaveBeenCalledWith("reply", {
       note: "Agent: agent | Model: gpt-5.6-luna | Provider: openai",
     });

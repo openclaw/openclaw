@@ -15,7 +15,6 @@ import {
   CODEX_CLI_SESSION_SOURCE_CAPABILITY,
   CODEX_CLI_SESSION_SOURCE_UPGRADE_MESSAGE,
 } from "./node-cli-sessions.js";
-import { CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS } from "./session-catalog-limits.js";
 import {
   createOrReuseNodeAdoptedSession,
   finalizeNodeAdoptedSession,
@@ -38,11 +37,14 @@ import {
   isInteractiveThreadSource,
   boundedCatalogString,
   MAX_TRANSCRIPT_PAGE_LIMIT,
-  NODE_INVOKE_TIMEOUT_MS,
   parseCatalogPage,
   parseTranscriptPage,
   unwrapNodeInvokePayload,
 } from "./session-catalog-parsing.js";
+import {
+  codexCatalogHostResponseTimeoutMs,
+  codexCatalogNodeInvokeTimeoutMs,
+} from "./session-catalog-timeouts.js";
 import type {
   CodexSessionCatalogHost,
   CodexSessionCatalogParams,
@@ -86,6 +88,7 @@ function canContinueCodexOnNode(node: CatalogNode): boolean {
 }
 
 export async function listPairedNode(params: {
+  config?: OpenClawConfig;
   agentId: string;
   runtime: PluginRuntime;
   node: CatalogNode;
@@ -136,7 +139,7 @@ export async function listPairedNode(params: {
           limit: params.query.limitPerHost,
           searchTerm: params.query.search,
         },
-        timeoutMs: NODE_INVOKE_TIMEOUT_MS,
+        timeoutMs: codexCatalogNodeInvokeTimeoutMs(params.config),
         scopes: ["operator.write"],
         signal: params.signal,
       });
@@ -159,7 +162,7 @@ export async function listPairedNode(params: {
   publishSessionCatalogHost(params, eventualHost);
   return await withTimeout(
     eventualHost,
-    CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS,
+    codexCatalogHostResponseTimeoutMs(params.config),
     "paired node Codex session catalog timed out",
   ).catch(failedHost);
 }
@@ -198,6 +201,7 @@ function requireContinuableNodeRecord(record: CodexSessionCatalogSession): void 
 }
 
 async function readNodeCodexHistory(params: {
+  config?: OpenClawConfig;
   agentId: string;
   runtime: PluginRuntime;
   nodeId: string;
@@ -213,7 +217,7 @@ async function readNodeCodexHistory(params: {
       threadId: params.record.threadId,
       limit: MAX_TRANSCRIPT_PAGE_LIMIT,
     },
-    timeoutMs: NODE_INVOKE_TIMEOUT_MS,
+    timeoutMs: codexCatalogNodeInvokeTimeoutMs(params.config),
     scopes: ["operator.write"],
   });
   const page = parseTranscriptPage(unwrapNodeInvokePayload(raw));
@@ -248,6 +252,7 @@ async function continueNodeCodexSessionInner(params: {
     nodeId,
   });
   const lookup = await lookupNodeCodexCatalogRecord({
+    config: params.config,
     agentId: params.agentId,
     runtime: params.api.runtime,
     nodeId,

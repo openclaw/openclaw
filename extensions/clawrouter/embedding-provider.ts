@@ -19,6 +19,7 @@ import {
 import { fetchWithRuntimeDispatcherOrMockedGlobal } from "openclaw/plugin-sdk/runtime-fetch";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import { mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { normalizeClawRouterApiBaseUrl } from "./base-url.js";
 import {
   fetchClawRouterCapabilityOffers,
@@ -92,7 +93,8 @@ export const clawrouterEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
       if (!inputs.length) {
         return [];
       }
-      const expiresAt = Date.now() + 30_000;
+      const budgetMs = resolveTimeoutMs("plugin.clawrouter.embedding", 30_000, options.config);
+      const expiresAt = Date.now() + budgetMs;
       const timeoutMs = () => {
         const remaining = expiresAt - Date.now();
         if (remaining <= 0) {
@@ -101,7 +103,7 @@ export const clawrouterEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
         return remaining;
       };
       const signal = AbortSignal.any([
-        AbortSignal.timeout(30_000),
+        AbortSignal.timeout(budgetMs),
         ...(call?.signal ? [call.signal] : []),
       ]);
       const client = await resolveRemoteEmbeddingClient({
@@ -144,7 +146,8 @@ export const clawrouterEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
       );
       const offers = await fetchClawRouterCapabilityOffers({
         context,
-        timeoutMs,
+        cfg,
+        remainingOperationMs: timeoutMs,
         signal,
         ssrfPolicy: client.ssrfPolicy,
         requireFreshProxyCatalog: isQualifiedClawRouterBedrockEmbeddingModel(model),

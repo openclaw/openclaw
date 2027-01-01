@@ -33,6 +33,7 @@ const SDK_MODULES = [
   "openclaw/plugin-sdk/routing",
   "openclaw/plugin-sdk/sqlite-worker-runtime",
   "openclaw/plugin-sdk/text-utility-runtime",
+  "openclaw/plugin-sdk/time-runtime",
 ];
 export function sdkUrls(): Record<string, string> {
   const urls: Record<string, string> = {},

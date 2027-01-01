@@ -19,6 +19,7 @@ import {
   normalizeOptionalTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   deriveDefaultBrowserCdpPortRange,
   deriveDefaultBrowserControlPort,
@@ -41,6 +42,7 @@ import {
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import type { ManagedBrowserHeadlessSource, ResolvedBrowserProfile } from "./profile.types.js";
+import { resolveBrowserStartupTimeoutMs } from "./startup-timeout.js";
 export type { ResolvedBrowserProfile } from "./profile.types.js";
 export type { ResolvedBrowserTabCleanupConfig } from "openclaw/plugin-sdk/browser-config";
 
@@ -58,6 +60,7 @@ export {
 export { parseBrowserHttpUrl as parseHttpUrl };
 
 export type ResolvedBrowserConfig = Omit<ResolvedBrowserConfigContract, "profiles"> & {
+  startupTimeoutMs?: number;
   headlessSource?: "config" | "default";
   profiles: Record<string, BrowserProfileConfig>;
   ssrfPolicyConfigured?: boolean;
@@ -296,11 +299,32 @@ export function resolveBrowserConfig(
     cdpProtocol: cdpInfo.parsed.protocol === "https:" ? "https" : "http",
     cdpHost: cdpInfo.parsed.hostname,
     cdpIsLoopback: isLoopbackHost(cdpInfo.parsed.hostname),
-    remoteCdpTimeoutMs: DEFAULT_BROWSER_REMOTE_CDP_TIMEOUT_MS,
-    remoteCdpHandshakeTimeoutMs: DEFAULT_BROWSER_REMOTE_CDP_HANDSHAKE_TIMEOUT_MS,
-    localLaunchTimeoutMs: DEFAULT_BROWSER_LOCAL_LAUNCH_TIMEOUT_MS,
-    localCdpReadyTimeoutMs: DEFAULT_BROWSER_LOCAL_CDP_READY_TIMEOUT_MS,
-    actionTimeoutMs: DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+    startupTimeoutMs: resolveBrowserStartupTimeoutMs(rootConfig),
+    remoteCdpTimeoutMs: resolveTimeoutMs(
+      "plugin.browser.remote-cdp",
+      DEFAULT_BROWSER_REMOTE_CDP_TIMEOUT_MS,
+      rootConfig,
+    ),
+    remoteCdpHandshakeTimeoutMs: resolveTimeoutMs(
+      "plugin.browser.remote-cdp-handshake",
+      DEFAULT_BROWSER_REMOTE_CDP_HANDSHAKE_TIMEOUT_MS,
+      rootConfig,
+    ),
+    localLaunchTimeoutMs: resolveTimeoutMs(
+      "plugin.browser.local-launch",
+      DEFAULT_BROWSER_LOCAL_LAUNCH_TIMEOUT_MS,
+      rootConfig,
+    ),
+    localCdpReadyTimeoutMs: resolveTimeoutMs(
+      "plugin.browser.local-cdp-ready",
+      DEFAULT_BROWSER_LOCAL_CDP_READY_TIMEOUT_MS,
+      rootConfig,
+    ),
+    actionTimeoutMs: resolveTimeoutMs(
+      "plugin.browser.action",
+      DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+      rootConfig,
+    ),
     color: DEFAULT_OPENCLAW_BROWSER_COLOR,
     executablePath,
     headless: cfg?.headless ?? true,

@@ -140,6 +140,34 @@ Windows, OpenClaw must also be able to verify its ACLs. Check readiness with:
 openclaw onepassword secretref status --json
 ```
 
+### Timeouts for SecretRef batches
+
+The managed resolver reads at most 32 distinct references per request, four at a
+time. Each `op read` defaults to 7,000 ms. To change that per-read wait, set
+`OPENCLAW_TIMEOUTS='{"plugin.onepassword.secret-read":15000}'` in the Gateway
+service environment and restart the Gateway with that environment. The agent
+tool’s `opTimeoutMs` setting does not apply to SecretRefs.
+
+The managed preset allows **90 seconds total** and **90 seconds without output**.
+The resolver writes its response only after the batch finishes. For example,
+32 reads taking 12 seconds each need about 96 seconds at concurrency four: a
+15-second per-read timeout does not make that batch fit.
+
+- **Keep the managed preset:** configure a second provider alias (for example,
+  `onepassword_b`) with the same `pluginIntegration` and point some SecretRefs’
+  `provider` fields at it. OpenClaw groups reads by provider alias. With 16
+  references per alias and a 15-second per-read wait, allow about 60 seconds
+  per batch plus startup and scheduling overhead.
+- **Change the outer waits:** `pluginIntegration` does not accept timeout fields.
+  On installations with a trusted resolver script on disk, use a
+  [manual exec provider](/gateway/secrets/secretref-contract) instead. Set
+  `command` to the absolute trusted Node executable and `args` to the absolute
+  installed `onepassword-secret-ref-resolver.js` path. Set **both** `timeoutMs`
+  and `noOutputTimeoutMs` (for example, `120000` each, the supported maximum).
+  Keep the preset’s environment allowlist, including `OPENCLAW_TIMEOUTS`, and
+  its `maxOutputBytes: 16777216`; keep using the token file. If the batch
+  still cannot fit with overhead, split it across aliases.
+
 ## Configure registered secrets
 
 Add plugin config to `openclaw.json`:
@@ -238,7 +266,9 @@ and slug until `grantTtlHours` passes; other agents need their own approval. It 
 offered only when OpenClaw can identify the agent. The plugin keeps up to 1,024
 standing grants and drops the oldest beyond that.
 
-An unresolved approval is denied after at most 600 seconds.
+An unresolved approval is denied after at most 600 seconds. Neither `opTimeoutMs`
+nor the [operation timeouts](/gateway/configuration-reference#operation-timeouts)
+change how long an approval stays valid.
 
 Policy is checked before every read, including cached ones. Disabling the plugin, or
 removing, denying, or retargeting a slug, takes effect without waiting for the cache to

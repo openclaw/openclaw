@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type {
   ProviderResolveDynamicModelContext,
   ProviderRuntimeModel,
@@ -17,6 +18,7 @@ import {
   asPositiveSafeInteger,
   normalizeOptionalLowercaseString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveCopilotModelCompat,
   resolveCopilotThinkingLevelMap,
@@ -331,6 +333,7 @@ function asCopilotApiModelEntry(value: unknown): CopilotApiModelEntry {
 }
 
 export async function fetchCopilotModelCatalog(params: {
+  config?: OpenClawConfig;
   copilotApiToken: string;
   baseUrl: string;
   headers?: Record<string, string>;
@@ -344,7 +347,14 @@ export async function fetchCopilotModelCatalog(params: {
   }
   const url = `${trimmedBase}/models`;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), COPILOT_MODELS_LIST_DEFAULT_TIMEOUT_MS);
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    resolveTimeoutMs(
+      "plugin.github-copilot.model-discovery",
+      COPILOT_MODELS_LIST_DEFAULT_TIMEOUT_MS,
+      params.config,
+    ),
+  );
   let release: (() => Promise<void>) | undefined;
   try {
     const guarded = await fetchWithSsrFGuard({

@@ -64,6 +64,30 @@ The common Chrome agent path only needs the plugin enabled, BlackHole, SoX, a re
 
 If you have an older config with `realtime.provider: "google"`, run `openclaw doctor --fix`. It sets `realtime.voiceProvider: "google"` and `realtime.transcriptionProvider: "openai"` when they are unset.
 
+### Browser meeting creation timeouts
+
+After preparing the tab, OpenClaw can start a URL check for up to 60 seconds,
+or longer if `chrome.joinTimeoutMs` exceeds 60,000. This window limits when a
+check can **start**, not when it must finish.
+
+Set these limits in milliseconds in the top-level
+[timeouts map](/gateway/configuration-reference#operation-timeouts):
+
+- `plugin.google-meet.browser.create-step` limits each browser request
+  (default: 10,000). A 45,000 ms check started at 58 seconds can return a URL at
+  97 seconds. A 90,000 ms step keeps its full allowance even with a 60-second
+  window. The browser node can still limit navigation and in-page evaluation
+  separately with `plugin.browser.navigation.max` and `plugin.browser.wait.max`.
+- `plugin.google-meet.browser.create` sets a strict deadline from node discovery
+  through tab setup and URL retrieval. An in-flight check cannot extend it.
+- `plugin.google-meet.gateway.operation` limits the entire Gateway call, including
+  joining the meeting. It takes precedence over the automatic wait.
+
+With only a step override, the CLI and tool allow time for discovery, tab
+setup, the retry window and the last check, in addition to the normal join
+allowance. With a strict create deadline, they add that deadline instead.
+With neither override, the normal Gateway wait stays unchanged.
+
 ### GPT-Live with Cove
 
 Select `bidi` mode for GPT-Live speech. `agent` mode continues to use realtime

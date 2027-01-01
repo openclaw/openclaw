@@ -1,3 +1,13 @@
+export function resolveTimeoutMs(key, fallbackMs) {
+  try {
+    const value = JSON.parse(process.env.OPENCLAW_TIMEOUTS ?? "{}")?.[key];
+    if (Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000) {
+      return value;
+    }
+  } catch {}
+  return fallbackMs;
+}
+
 export function parseIngestOptions(argv, repeatedName) {
   const options = new Map();
   const repeated = [];

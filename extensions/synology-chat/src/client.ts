@@ -1,6 +1,7 @@
 import * as http from "node:http";
 import * as https from "node:https";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { safeParseJsonWithSchema, safeParseWithSchema } from "openclaw/plugin-sdk/extension-shared";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
@@ -10,6 +11,7 @@ import { createSubsystemLogger, sleep, sleepWithAbort } from "openclaw/plugin-sd
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import type { SynologyHostedMediaUrl } from "./outbound-media.js";
 
@@ -112,6 +114,7 @@ export async function sendMessage(
   userId?: string,
   allowInsecureSsl = false,
   onPlatformSendDispatch?: () => Promise<void>,
+  cfg?: OpenClawConfig,
 ): Promise<{ messageIds: string[] } | false> {
   const effect = captureEffectAuthority();
   const chunks = chunkTextForOutbound(text, SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT);
@@ -128,7 +131,7 @@ export async function sendMessage(
           initiated = false;
           return effect.initiate(() => {
             initiated = true;
-            return doPost(incomingUrl, body, allowInsecureSsl, userId);
+            return doPost(incomingUrl, body, allowInsecureSsl, userId, cfg);
           });
         },
         {
@@ -174,6 +177,7 @@ export async function sendHostedFileUrl(
   allowInsecureSsl = false,
   onPlatformSendDispatch?: () => Promise<void>,
   text?: string,
+  cfg?: OpenClawConfig,
 ): Promise<SynologyHostedFileSendResult> {
   const effect = captureEffectAuthority();
   const body = buildWebhookBody({ file_url: fileUrl, ...(text ? { text } : {}) }, userId);
@@ -185,7 +189,7 @@ export async function sendHostedFileUrl(
   try {
     return await effect.initiate(() => {
       initiated = true;
-      return doPost(incomingUrl, body, allowInsecureSsl, userId);
+      return doPost(incomingUrl, body, allowInsecureSsl, userId, cfg);
     });
   } catch (error) {
     if (!initiated) {
@@ -199,6 +203,7 @@ async function fetchChatUsers(
   incomingUrl: string,
   allowInsecureSsl = false,
   log?: { warn: (...args: unknown[]) => void },
+  cfg?: OpenClawConfig,
 ): Promise<ChatUser[]> {
   const now = Date.now();
   const listUrl = incomingUrl.replace(/method=\w+/, "method=user_list");
@@ -207,7 +212,7 @@ async function fetchChatUsers(
     return cached.users;
   }
   try {
-    const response = await requestSynology(listUrl, allowInsecureSsl);
+    const response = await requestSynology(listUrl, allowInsecureSsl, cfg);
     if (!response) {
       log?.warn("fetchChatUsers: invalid user_list URL, using cached data");
       return cached?.users ?? [];
@@ -267,12 +272,18 @@ function pruneIdleSendSlots(): void {
 }
 
 export async function resolveLegacyWebhookNameToChatUserId(params: {
+  cfg?: OpenClawConfig;
   incomingUrl: string;
   mutableWebhookUsername: string;
   allowInsecureSsl?: boolean;
   log?: { warn: (...args: unknown[]) => void };
 }): Promise<number | undefined> {
-  const users = await fetchChatUsers(params.incomingUrl, params.allowInsecureSsl, params.log);
+  const users = await fetchChatUsers(
+    params.incomingUrl,
+    params.allowInsecureSsl,
+    params.log,
+    params.cfg,
+  );
   const lower = normalizeLowercaseStringOrEmpty(params.mutableWebhookUsername);
 
   const byNickname = users.find((u) => normalizeLowercaseStringOrEmpty(u.nickname) === lower);
@@ -299,6 +310,7 @@ type SynologyResponse = { statusCode?: number; data: Buffer };
 function requestSynology(
   url: string,
   allowInsecureSsl: boolean,
+  cfg?: OpenClawConfig,
   body?: string,
 ): Promise<SynologyResponse | undefined> {
   let parsedUrl: URL;
@@ -369,7 +381,9 @@ function requestSynology(
         response?.destroy();
         req.destroy();
       },
-      body === undefined ? USER_LIST_REQUEST_TIMEOUT_MS : POST_REQUEST_TIMEOUT_MS,
+      body === undefined
+        ? resolveTimeoutMs("plugin.synology-chat.user-list", USER_LIST_REQUEST_TIMEOUT_MS, cfg)
+        : resolveTimeoutMs("plugin.synology-chat.post", POST_REQUEST_TIMEOUT_MS, cfg),
     ).unref();
     if (body !== undefined) {
       req.write(body);
@@ -383,8 +397,9 @@ async function doPost(
   body: string,
   allowInsecureSsl = false,
   userId?: string,
+  cfg?: OpenClawConfig,
 ): Promise<SynologyHostedFileSendResult> {
-  const response = await requestSynology(url, allowInsecureSsl, body);
+  const response = await requestSynology(url, allowInsecureSsl, cfg, body);
   if (!response) {
     return { status: "not-dispatched" };
   }

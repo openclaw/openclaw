@@ -3,6 +3,7 @@ import {
   isRecord,
   normalizeOptionalString as nonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   crabboxCommandOutput,
   parseCrabboxJson,
@@ -19,7 +20,7 @@ export async function loadCrabboxConfigShow(params: {
     args: ["config", "show", "--json"],
     binary: params.binary,
     signal: params.signal,
-    timeoutMs: CRABBOX_CONFIG_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.crabbox.config-show", CRABBOX_CONFIG_TIMEOUT_MS),
   });
   return parseCrabboxJson(crabboxCommandOutput("config show", result), "config show");
 }

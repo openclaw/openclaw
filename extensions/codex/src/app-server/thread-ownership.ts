@@ -1,7 +1,7 @@
 import { runWithAsyncWorkResources } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
@@ -102,7 +102,7 @@ export async function retainCodexAppServerBindingSubscription(
       (async (releasedThreadId, assertCurrent, withCurrent) => {
         const unsubscribed = await unsubscribeCodexThreadBestEffort(client, {
           threadId: releasedThreadId,
-          timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+          timeoutMs: resolveCodexUnsubscribeTimeoutMs(client.timeoutConfig),
           assertCurrent,
           withCurrent,
         });
@@ -134,7 +134,7 @@ export async function rollbackCodexAppServerBindingSubscription(
   if (
     !(await unsubscribeCodexThreadBestEffort(client, {
       threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+      timeoutMs: resolveCodexUnsubscribeTimeoutMs(client.timeoutConfig),
     }))
   ) {
     await closeCodexStartupClientBestEffort(client);
@@ -177,7 +177,7 @@ export async function releaseCodexAppServerBindingSubscription(
     }
     const unsubscribed = await unsubscribeCodexThreadBestEffort(clientLease.client, {
       threadId: binding.threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+      timeoutMs: resolveCodexUnsubscribeTimeoutMs(clientLease.client.timeoutConfig),
       assertCurrent: options.assertCurrent,
       withCurrent: options.withCurrent,
     });

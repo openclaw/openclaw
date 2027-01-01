@@ -118,7 +118,7 @@ export function createKnowledgeService(
     startedAt = new Date().toISOString();
   const attempts = new Map<string, Map<string, number>>();
   const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
-  const policy = parsePolicy(api.pluginConfig);
+  const policy = parsePolicy(api.pluginConfig, api.config);
   const stores = new Stores(api, policy, () => {
     try {
       events?.emit("changed", {});

@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { inspectEvidence, type OriginalSink } from "./evidence-files.js";
 import { runGitHere, type RunGit } from "./git-command.js";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
+import type { StoreConfig } from "./real-vault.js";
 
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
@@ -55,15 +57,16 @@ export class GitHistory {
     private readonly root: string,
     private readonly executable = "git",
     private readonly run: RunGit = runGitHere,
+    private readonly config?: Pick<StoreConfig, "timeouts">,
   ) {
     this.gitDir = path.join(root, ".git");
   }
-  private command(
+  private git(
     args: string[],
     input?: string,
     extra: Record<string, string> = {},
     optional = false,
-    timeout = 10000,
+    batchSize = 0,
   ): string {
     const result = this.run({
       argv: [
@@ -82,6 +85,8 @@ export class GitHistory {
         "gc.auto=0",
         "-c",
         "maintenance.auto=false",
+        `--git-dir=${this.gitDir}`,
+        `--work-tree=${this.root}`,
         ...args,
       ],
       cwd: this.root,
@@ -92,7 +97,11 @@ export class GitHistory {
         GIT_TERMINAL_PROMPT: "0",
         ...extra,
       },
-      timeoutMs: timeout,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.knowledge.git-command",
+        10_000 + 20 * batchSize,
+        this.config,
+      ),
     });
     if (result.missing) {
       throw new GitUnavailable("Git is not installed; local history is waiting for Git.");
@@ -103,21 +112,6 @@ export class GitHistory {
       );
     }
     return result.status === 0 ? result.stdout.trimEnd() : "";
-  }
-  private git(
-    args: string[],
-    input?: string,
-    extra?: Record<string, string>,
-    optional = false,
-    timeout?: number,
-  ) {
-    return this.command(
-      [`--git-dir=${this.gitDir}`, `--work-tree=${this.root}`, ...args],
-      input,
-      extra,
-      optional,
-      timeout,
-    );
   }
   private repository() {
     void new PublicationFiles(this.root);
@@ -199,7 +193,6 @@ export class GitHistory {
     return entries;
   }
   private apply(changes: GitChange[], index: string, scratch: string, readOriginal?: ReadOriginal) {
-    const budget = (n: number) => 10000 + 20 * n;
     const oids = new Map<GitChange, string>();
     const staged = new Map<string, GitChange>();
     let stagedBytes = 0;
@@ -210,7 +203,7 @@ export class GitHistory {
         files.join("\n") + "\n",
         undefined,
         false,
-        budget(files.length),
+        files.length,
       ).split("\n");
       if (written.length !== files.length) {
         throw new Error("Local Git checkpoint failed; blob count mismatch.");
@@ -279,7 +272,7 @@ export class GitHistory {
         removals.join("\0") + "\0",
         { GIT_INDEX_FILE: index },
         false,
-        budget(removals.length),
+        removals.length,
       );
     }
     const additions = changes
@@ -291,7 +284,7 @@ export class GitHistory {
         additions.join("\n") + "\n",
         { GIT_INDEX_FILE: index },
         false,
-        budget(additions.length),
+        additions.length,
       );
     }
     return new Map(changes.map((c) => [c.path, oids.has(c) ? `100644 ${oids.get(c)}` : undefined]));
@@ -331,7 +324,7 @@ export class GitHistory {
           entries.join("\n") + "\n",
           { GIT_INDEX_FILE: temporary },
           false,
-          10000 + 20 * entries.length,
+          entries.length,
         );
       }
       fs.writeFileSync(fd, fs.readFileSync(temporary));

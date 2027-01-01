@@ -3,6 +3,7 @@ import {
   createNativeBootstrapController,
   discardRetiredCopilotState,
   prepareRetiredCopilotState,
+  readNativeBootstrapTimeoutMs,
   requestRelayEnsure,
 } from "./modules/native-bootstrap.js";
 import { createPopupMessageHandler } from "./modules/popup-background.js";
@@ -469,6 +470,7 @@ async function maybeEnsureRelayDaemon(relayUrl, connectionIsCurrent) {
   if (reconnectAttempt === 0 || relayPort === null) {
     return;
   }
+  const timeoutMs = await readNativeBootstrapTimeoutMs();
   const { disabled } = await nativeBootstrap.status();
   if (disabled || retiredCopilotCustodyBlocked || !connectionIsCurrent()) {
     return;
@@ -478,7 +480,7 @@ async function maybeEnsureRelayDaemon(relayUrl, connectionIsCurrent) {
     return;
   }
   lastRelayEnsureAtMs = now;
-  await requestRelayEnsure(relayPort);
+  await requestRelayEnsure(relayPort, timeoutMs);
 }
 
 function scheduleReconnect() {

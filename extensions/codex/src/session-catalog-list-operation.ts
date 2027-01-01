@@ -8,7 +8,7 @@ import type {
   SessionCatalogProvider,
 } from "openclaw/plugin-sdk/session-catalog";
 import { publishSessionCatalogHost } from "openclaw/plugin-sdk/session-catalog-paging";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
 import { withTimeout } from "./app-server/timeout.js";
 import { CodexCatalogLoadingError } from "./session-catalog-availability.js";
@@ -17,7 +17,6 @@ import {
   startCodexCatalogListTiming,
 } from "./session-catalog-diagnostics.js";
 import type { CodexCatalogHome } from "./session-catalog-homes.js";
-import { CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS } from "./session-catalog-limits.js";
 import type { CatalogNode } from "./session-catalog-node-continue.js";
 import {
   CodexCatalogNodeSnapshots,
@@ -31,6 +30,7 @@ import {
   readGatewayParams,
 } from "./session-catalog-parsing.js";
 import { codexNodeTerminalCapability } from "./session-catalog-terminal.js";
+import { codexCatalogHostResponseTimeoutMs } from "./session-catalog-timeouts.js";
 import type {
   CodexSessionCatalogControlFactory,
   CodexSessionCatalogHost,
@@ -91,8 +91,13 @@ type PreparedList = {
 
 async function boundedHost(
   pending: Promise<CodexSessionCatalogHost>,
+  config?: OpenClawConfig,
 ): Promise<CodexSessionCatalogHost | undefined> {
-  return await raceWithTimeout(pending, 250, () => undefined);
+  return await raceWithTimeout(
+    pending,
+    resolveTimeoutMs("plugin.codex.catalog.partial-result", 250, config),
+    () => undefined,
+  );
 }
 
 function measureNodeHost(
@@ -197,7 +202,7 @@ async function readLocalHostPage(
   host: LocalHost,
 ): Promise<CodexSessionCatalogHost | undefined> {
   const remaining =
-    (host.deadlineAt ??= performance.now() + CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS) -
+    (host.deadlineAt ??= performance.now() + codexCatalogHostResponseTimeoutMs(params.config)) -
     performance.now();
   if (remaining <= 0) {
     throw new CodexCatalogLoadingError();
@@ -355,7 +360,7 @@ class CodexCatalogListDriver {
       host.background = true;
       const completion = finishLocalHost(params, this.selection().agentId, host);
       void completion.then(host.completion.resolve, host.completion.reject);
-      host.value = (await boundedHost(completion)) ?? {
+      host.value = (await boundedHost(completion, params.config)) ?? {
         hostId: host.source?.hostId ?? CODEX_LOCAL_SESSION_HOST_ID,
         label: host.source?.label ?? "Local Codex",
         kind: "gateway",
@@ -499,6 +504,7 @@ class CodexCatalogListDriver {
         diagnostics.fields.pairedNodeCalls = (diagnostics.fields.pairedNodeCalls ?? 0) + 1;
       }
       const host = listPairedNode({
+        config: params.config,
         agentId,
         runtime: params.runtime,
         node,
@@ -513,7 +519,7 @@ class CodexCatalogListDriver {
         void completion.catch(() => undefined);
         return Promise.resolve(project(cached.host));
       }
-      return (partial ? boundedHost(completion) : completion).then((value) => {
+      return (partial ? boundedHost(completion, params.config) : completion).then((value) => {
         result = value
           ? project(value)
           : {

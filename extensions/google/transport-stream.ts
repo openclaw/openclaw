@@ -53,6 +53,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
@@ -310,7 +311,13 @@ export function buildGoogleGenerativeAiParams(
 
 function resolveGoogleGemini3FirstResponseRetryMs(): number {
   const raw = process.env[GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_ENV];
-  return parseStrictNonNegativeInteger(raw) ?? GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_DEFAULT_MS;
+  return (
+    parseStrictNonNegativeInteger(raw) ??
+    resolveTimeoutMs(
+      "plugin.google.gemini-first-response",
+      GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_DEFAULT_MS,
+    )
+  );
 }
 
 function buildGoogleGemini3FirstResponseRetryParams(params: {

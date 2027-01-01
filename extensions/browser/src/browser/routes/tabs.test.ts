@@ -1,5 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { browserOpenTab } from "../client.js";
 import type { BrowserTab } from "../client.types.js";
 import { makeBrowserProfile } from "../server-context.test-harness.js";
 import { gate } from "./agent-route.test-support.js";
@@ -7,7 +9,7 @@ import { createRouteFixture } from "./request.test-support.js";
 import type { createBrowserRouteResponse } from "./test-helpers.js";
 
 const navigation = vi.hoisted(() => ({
-  assertBrowserNavigationAllowed: vi.fn(async () => {}),
+  assertBrowserNavigationAllowed: vi.fn(async (_opts: { signal?: AbortSignal }) => {}),
   assertBrowserNavigationResultAllowed: vi.fn(
     async (_opts?: { url: string; ssrfPolicy?: unknown; signal?: AbortSignal }) => {},
   ),
@@ -213,6 +215,57 @@ describe("browser tab routes", () => {
       expect(profileCtx.openTab).not.toHaveBeenCalled();
     },
   );
+
+  it("preserves a shorter caller deadline across the open-tab client and route", async () => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 180_000 }));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const profileCtx = makeProfile();
+    const routes = createRouteFixture();
+    registerBrowserTabRoutes(routes.app, makeContext(profileCtx) as never);
+    const url = "https://example.test/";
+    await browserOpenTab(
+      async (req) => {
+        expect(req.timeoutMs).toBe(155_000);
+        const response = await routes.request("post", req.path, { body: req.body });
+        expect(response.statusCode).toBe(200);
+        return response.body;
+      },
+      url,
+      { timeoutMs: 150_000 },
+    );
+    expect(profileCtx.openTab).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ timeoutMs: 150_000 }),
+    );
+  });
+
+  it("returns at the tab-open deadline while navigation policy is still waiting", async () => {
+    vi.useFakeTimers();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    navigation.assertBrowserNavigationAllowed.mockImplementation(async ({ signal }) => {
+      entered.resolve();
+      await racePromiseWithAbortSignal(
+        () => release.promise,
+        signal,
+        (aborted) => aborted.reason,
+      );
+    });
+    const profileCtx = makeProfile({ profile: makeBrowserProfile({ driver: "existing-session" }) });
+    const pending = open({ body: { url: "https://example.test/", timeoutMs: 1_000 }, profileCtx });
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      const atDeadline = await Promise.race([pending, Promise.resolve(undefined)]);
+      expect(atDeadline?.body).toMatchObject({ error: expect.stringMatching(/timed out/i) });
+      expect(profileCtx.openTab).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await pending;
+    }
+  });
 
   it("returns tab-open navigation failures instead of a success payload", async () => {
     const navigationError = new Error("page.goto: net::ERR_NAME_NOT_RESOLVED");

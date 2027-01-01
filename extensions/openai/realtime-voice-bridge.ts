@@ -14,6 +14,7 @@ import {
   isRecord,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
@@ -108,7 +109,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       },
       maxReconnectAttempts: 5,
       reconnectDelayMs: 1000,
-      connectTimeoutMs: 10_000,
+      connectTimeoutMs: resolveTimeoutMs("plugin.openai.voice-connect", 10_000),
     });
   }
 

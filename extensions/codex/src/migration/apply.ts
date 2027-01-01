@@ -27,6 +27,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { defaultCodexAppInventoryCache } from "../app-server/app-inventory-cache.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "../app-server/auth-bridge.js";
 import { resolveCodexAppServerFallbackApiKeyCacheKey } from "../app-server/auth-cache-key.js";
@@ -102,7 +103,7 @@ export function prepareTargetCodexAppServer(
   const targets = resolvePlannedMigrationTargets(ctx);
   const ready = getLeasedSharedCodexAppServerClient({
     startOptions: appServer.start,
-    timeoutMs: 60_000,
+    timeoutMs: resolveTimeoutMs("plugin.codex.migration.target-request", 60_000, ctx.config),
     agentDir: targets.agentDir,
     config: ctx.config,
   }).catch(() => undefined);
@@ -113,8 +114,12 @@ export function prepareTargetCodexAppServer(
         releaseLeasedSharedCodexAppServerClient(warmedClient);
       }
       await clearSharedCodexAppServerClientIfCurrentAndWait(warmedClient, {
-        exitTimeoutMs: 2_000,
-        forceKillDelayMs: 250,
+        exitTimeoutMs: resolveTimeoutMs("plugin.codex.migration.target-exit", 2_000, ctx.config),
+        forceKillDelayMs: resolveTimeoutMs(
+          "plugin.codex.migration.target-termination-grace",
+          250,
+          ctx.config,
+        ),
       });
     },
   };
@@ -292,13 +297,17 @@ async function requestTargetCodexAppServerJson(params: {
   agentDir: string;
   config: MigrationProviderContext["config"];
 }): Promise<unknown> {
-  const options = { ...params, timeoutMs: 60_000, isolated: false };
+  const options = {
+    ...params,
+    timeoutMs: resolveTimeoutMs("plugin.codex.migration.target-request", 60_000, params.config),
+    isolated: false,
+  };
   if (params.method !== "plugin/list") {
     return await requestCodexAppServerJson(options);
   }
 
   const deadline = performance.now() + options.timeoutMs;
-  const discoveryTimeoutMs = targetCodexMarketplaceDiscoveryTimeoutMs();
+  const discoveryTimeoutMs = targetCodexMarketplaceDiscoveryTimeoutMs(params.config);
   const discoveryDeadline = Math.min(deadline, performance.now() + discoveryTimeoutMs);
   let lastResponse: v2.PluginListResponse;
   do {
@@ -327,11 +336,20 @@ async function requestTargetCodexAppServerJson(params: {
   return lastResponse;
 }
 
-function targetCodexMarketplaceDiscoveryTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+function targetCodexMarketplaceDiscoveryTimeoutMs(
+  config: MigrationProviderContext["config"],
+): number {
   const configured = parseStrictNonNegativeInteger(
-    env[TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_ENV],
+    process.env[TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_ENV],
   );
-  return configured ?? TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_MS;
+  return (
+    configured ??
+    resolveTimeoutMs(
+      "plugin.codex.migration.marketplace-discovery",
+      TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_MS,
+      config,
+    )
+  );
 }
 
 function isCodexPluginLoadWarningItem(item: MigrationItem): boolean {

@@ -1,6 +1,7 @@
 import type { ControlUiLinkReaderDocument } from "openclaw/plugin-sdk/control-ui-link-reader";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   ControlUiGitHubError,
   discardResponse,
@@ -49,7 +50,7 @@ async function readLogTail(
       fetchImpl,
       requireHttps: true,
       maxRedirects: 0,
-      timeoutMs: GITHUB_REQUEST_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.github.api-request", GITHUB_REQUEST_TIMEOUT_MS),
       signal: identity?.signal,
       beforeRequest: () => identity?.assertSelected(),
       capture: false,

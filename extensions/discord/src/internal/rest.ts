@@ -1,10 +1,12 @@
 import { gunzipSync } from "node:zlib";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   captureChannelReadAuthority,
   captureEffectAuthority,
 } from "openclaw/plugin-sdk/fetch-runtime";
-import { clampTimerTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { clampTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { getDiscordEndpointRuntime, type DiscordEndpointRuntime } from "../endpoint-runtime.js";
 import { captureDiscordRequestAuthority } from "./request-authority.js";
 import { serializeRequestBody, type RequestData } from "./rest-body.js";
@@ -27,6 +29,7 @@ export type RequestClientOptions = {
   signal?: AbortSignal;
   callerSignal?: AbortSignal;
   timeout?: number;
+  timeoutConfig?: Pick<OpenClawConfig, "timeouts">;
   queueRequests?: boolean;
   fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 };
@@ -46,7 +49,6 @@ export const DISCORD_REST_TIMEOUT_MS = 15_000;
 
 const defaultOptions = {
   baseUrl: "https://discord.com/api",
-  timeout: DISCORD_REST_TIMEOUT_MS,
   queueRequests: true,
 };
 
@@ -206,7 +208,8 @@ export class RequestClient {
     }
     const body = serializeRequestBody(params.data, headers);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.options.timeout).unref();
+    const timeoutMs = this.options.timeout;
+    const timeout = setTimeout(() => controller.abort(), timeoutMs).unref();
     const signal = this.options.signal
       ? AbortSignal.any([this.options.signal, controller.signal])
       : controller.signal;
@@ -222,14 +225,12 @@ export class RequestClient {
       const response = this.guardedEndpoint
         ? await effect.run(request)
         : await effect.initiate(request);
-      const text = await readResponseBodyText(response, this.options.timeout).catch(
-        (error: unknown) => {
-          if (response.ok) {
-            throw error;
-          }
-          return "";
-        },
-      );
+      const text = await readResponseBodyText(response, timeoutMs).catch((error: unknown) => {
+        if (response.ok) {
+          throw error;
+        }
+        return "";
+      });
       const parsed = coerceResponseBody(text);
       this.scheduler.recordResponse(routeKey, path, response, parsed);
       if (response.status === 204) {
@@ -257,12 +258,17 @@ export class RequestClient {
 function normalizeRequestClientOptions(
   options?: RequestClientOptions,
 ): NormalizedRequestClientOptions {
-  const merged = { ...defaultOptions, ...options };
+  const { timeoutConfig, ...merged } = { ...defaultOptions, ...options };
+  const explicitTimeout = clampTimerTimeoutMs(merged.timeout, 1);
   return {
     ...merged,
     apiBaseUrl: options?.apiBaseUrl ?? `${options?.baseUrl ?? defaultOptions.baseUrl}/v10`,
-    timeout:
-      clampTimerTimeoutMs(merged.timeout, 1) ?? resolveTimerTimeoutMs(defaultOptions.timeout, 1),
+    get timeout() {
+      return (
+        explicitTimeout ??
+        resolveTimeoutMs("plugin.discord.rest-request", DISCORD_REST_TIMEOUT_MS, timeoutConfig)
+      );
+    },
   };
 }
 

@@ -2,6 +2,7 @@ import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sd
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveAutoImageModel } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { getTelegramRuntime } from "./runtime.js";
 export {
   cacheSticker,
@@ -55,7 +56,7 @@ export async function describeStickerImage(params: DescribeStickerParams): Promi
       model,
       prompt: STICKER_DESCRIPTION_PROMPT,
       maxTokens: 150,
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("plugin.telegram.sticker-description", 30_000, cfg),
     });
     return result.text ?? null;
   } catch (err) {

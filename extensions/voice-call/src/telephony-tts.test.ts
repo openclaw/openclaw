@@ -32,6 +32,29 @@ describe("createTelephonyTtsProvider", () => {
     await expect(provider.synthesizeForTelephony("hello")).resolves.toBe(audioBuffer);
   });
 
+  it.each([
+    [850, undefined, 850],
+    [60_000, undefined, 60_000],
+    [60_000, 2_000, 2_000],
+  ] as const)(
+    "uses the telephony budget %s below a specific TTS timeout %s",
+    async (budget, specific, expected) => {
+      const synthesize = vi.fn<TelephonyTtsRuntime["textToSpeechTelephony"]>(
+        async () => audioResult,
+      );
+      const provider = await createTelephonyTtsProvider({
+        coreConfig: {
+          timeouts: { "plugin.voice-call.tts.synthesis": budget },
+          ...(specific === undefined ? {} : { tts: { timeoutMs: specific } }),
+        },
+        runtime: { prepareTtsRequest: passthroughPreparation, textToSpeechTelephony: synthesize },
+      });
+      expect(provider.synthesisTimeoutMs).toBe(expected);
+      await provider.synthesizeForTelephony("hello");
+      expect(synthesize.mock.lastCall?.[0].cfg.tts?.timeoutMs).toBe(expected);
+    },
+  );
+
   it("rejects container output with provider context", async () => {
     const outputFormat = "riff-8khz-8bit-mono-mulaw";
     const provider = await createProvider(async () => ({

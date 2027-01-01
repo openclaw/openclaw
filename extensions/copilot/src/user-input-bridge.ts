@@ -9,6 +9,7 @@ import {
   escapeChatDisplayText as escapeCopilotChatText,
   sanitizeChatDisplayText as sanitizeCopilotDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 type CopilotUserInputRequest = Parameters<CopilotUserInputHandler>[0];
 type CopilotUserInputResponse = Awaited<ReturnType<CopilotUserInputHandler>>;
@@ -40,7 +41,14 @@ export function createCopilotUserInputBridge(params: {
           sessionKey: params.paramsForRun.sessionKey ?? params.paramsForRun.sessionId,
           agentId: params.paramsForRun.agentId,
           runId: params.paramsForRun.runId,
-          timeoutMs: params.paramsForRun.timeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS,
+          timeoutMs: Math.min(
+            params.paramsForRun.timeoutMs ?? Infinity,
+            resolveTimeoutMs(
+              "plugin.copilot.user-input",
+              params.paramsForRun.timeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS,
+              params.paramsForRun.config,
+            ),
+          ),
           gatewayCall: params.gatewayCall,
           delivery: params.paramsForRun,
           promptOptions: {

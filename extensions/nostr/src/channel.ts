@@ -11,6 +11,7 @@ import {
   formatPairingApproveHint,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/channel-plugin-common";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   buildChannelOutboundSessionRoute,
   stripChannelTargetPrefix,
@@ -29,6 +30,7 @@ import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtim
 import { nostrSetupPlugin } from "./channel.setup.js";
 import type { NostrProfile } from "./config-schema.js";
 import {
+  buildNostrProfileRequestStatus,
   getActiveNostrBuses,
   nostrOutboundAdapter,
   nostrPairingTextAdapter,
@@ -180,7 +182,7 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = createChatChanne
         buildPassiveChannelStatusSummary(snapshot, {
           publicKey: snapshot.publicKey ?? null,
         }),
-      resolveAccountSnapshot: ({ account, runtime }) => ({
+      resolveAccountSnapshot: ({ account, runtime, cfg }) => ({
         accountId: account.accountId,
         name: account.name,
         enabled: account.enabled,
@@ -188,6 +190,7 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = createChatChanne
         extra: {
           publicKey: account.publicKey,
           profile: account.profile,
+          ...buildNostrProfileRequestStatus(cfg),
           ...buildTrafficStatusSummary(runtime),
         },
       }),
@@ -208,13 +211,14 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = createChatChanne
 export async function publishNostrProfile(
   accountId: string | undefined,
   profile: NostrProfile,
+  cfg?: OpenClawConfig,
 ): Promise<ProfilePublishResult> {
   const resolvedAccountId = accountId ?? DEFAULT_ACCOUNT_ID;
   const bus = getActiveNostrBuses().get(resolvedAccountId);
   if (!bus) {
     throw new Error(`Nostr bus not running for account ${resolvedAccountId}`);
   }
-  return bus.publishProfile(profile);
+  return bus.publishProfile(profile, cfg);
 }
 
 export async function getNostrProfileState(accountId: string = DEFAULT_ACCOUNT_ID) {

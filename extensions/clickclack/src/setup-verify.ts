@@ -2,6 +2,7 @@ import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/setup";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveClickClackAccountAsync } from "./accounts.js";
 import { ClickClackHttpError, createClickClackClient } from "./http-client.js";
 import { findClickClackWorkspace } from "./resolve.js";
@@ -84,10 +85,15 @@ async function probeClickClackGatewayStatus(): Promise<string> {
   let gateway: typeof import("openclaw/plugin-sdk/gateway-runtime") | undefined;
   try {
     gateway = await import("openclaw/plugin-sdk/gateway-runtime");
-    await gateway.callGatewayFromCli("health", { timeout: "1000", json: true }, undefined, {
-      expectFinal: false,
-      progress: false,
-    });
+    await gateway.callGatewayFromCli(
+      "health",
+      { timeout: String(resolveTimeoutMs("plugin.clickclack.setup-health", 1_000)), json: true },
+      undefined,
+      {
+        expectFinal: false,
+        progress: false,
+      },
+    );
     return GATEWAY_RUNNING_MESSAGE;
   } catch (error) {
     const message = formatErrorMessage(error).toLowerCase();

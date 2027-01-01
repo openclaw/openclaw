@@ -60,10 +60,10 @@ function componentContext(cfg = createActivityTestConfig()): AgentComponentConte
   };
 }
 
-function createLaunchFixture(userId = "42") {
+function createLaunchFixture(userId = "42", cfg = createActivityTestConfig()) {
   const runtime = createActivityTestRuntime();
   setDiscordActivitiesRuntime(runtime);
-  const button = createDiscordActivityButton(componentContext(), applicationId)!;
+  const button = createDiscordActivityButton(componentContext(cfg), applicationId)!;
   const launchActivity = vi.fn(async () => undefined);
   const reply = vi.fn(async () => undefined);
   const interaction = {
@@ -126,27 +126,43 @@ describe("Discord Activity interaction", () => {
     expect(launchActivity).toHaveBeenCalledOnce();
   });
 
-  it("launches after the write budget when the store stalls and logs once", async () => {
-    const logError = vi.spyOn(loggingCore, "logError").mockImplementation(() => {});
-    const { runtime, launchActivity, run } = createLaunchFixture();
-    const pendingWrite = createDeferred<void>();
-    const backgroundSettled = vi.fn<() => void>();
-    const stalledWrite = pendingWrite.promise.then(backgroundSettled);
-    vi.spyOn(runtime.store, "recordPendingLaunch").mockReturnValue(stalledWrite);
-    const startedAt = performance.now();
-    try {
-      await run();
-      expect(launchActivity).toHaveBeenCalledOnce();
-      expect(String(logError.mock.calls[0]?.[0])).toContain("exceeded");
-      expect(performance.now() - startedAt).toBeGreaterThanOrEqual(240);
-      expect(backgroundSettled).not.toHaveBeenCalled();
-    } finally {
-      pendingWrite.resolve();
-      await stalledWrite;
-    }
-    expect(backgroundSettled).toHaveBeenCalledOnce();
-    expect(logError).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    [undefined, 250],
+    [100, 100],
+    [750, 750],
+    [5_000, 2_000],
+  ] as const)(
+    "launches after %s configured ms when the store stalls and logs once",
+    async (configured, expected) => {
+      vi.useFakeTimers();
+      const logError = vi.spyOn(loggingCore, "logError").mockImplementation(() => {});
+      const cfg = createActivityTestConfig();
+      if (configured !== undefined) {
+        cfg.timeouts = { "plugin.discord.activity-pending-launch-write": configured };
+      }
+      const { runtime, launchActivity, run } = createLaunchFixture("42", cfg);
+      const pendingWrite = createDeferred<void>();
+      const backgroundSettled = vi.fn<() => void>();
+      const stalledWrite = pendingWrite.promise.then(backgroundSettled);
+      vi.spyOn(runtime.store, "recordPendingLaunch").mockReturnValue(stalledWrite);
+      try {
+        const launched = run();
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(launchActivity).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(launchActivity).toHaveBeenCalledOnce();
+        await launched;
+        expect(String(logError.mock.calls[0]?.[0])).toContain("exceeded");
+        expect(String(logError.mock.calls[0]?.[0])).toContain(`${expected}ms`);
+        expect(backgroundSettled).not.toHaveBeenCalled();
+      } finally {
+        pendingWrite.resolve();
+        await stalledWrite;
+      }
+      expect(backgroundSettled).toHaveBeenCalledOnce();
+      expect(logError).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("still launches when recording the pending launch fails and logs once", async () => {
     const logError = vi.spyOn(loggingCore, "logError").mockImplementation(() => {});

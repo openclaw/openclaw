@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginNodeHostCommand } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
@@ -15,7 +16,6 @@ import {
   MAX_CURSOR_LENGTH,
   MAX_SESSION_ID_LENGTH,
   MAX_TRANSCRIPT_PAGE_LIMIT,
-  NODE_INVOKE_TIMEOUT_MS,
   normalizeLimit,
   parseJsonParams,
   parseTranscriptPage,
@@ -29,6 +29,7 @@ import {
   createCodexTerminalNodeHostCommand,
   createCodexTerminalStartNodeHostCommand,
 } from "./session-catalog-terminal.js";
+import { codexCatalogNodeInvokeTimeoutMs } from "./session-catalog-timeouts.js";
 import type { readCodexCatalogTranscriptPage } from "./session-catalog-transcript.js";
 import type {
   CodexSessionCatalogControl,
@@ -185,6 +186,7 @@ function readNodeTranscriptParams(
 }
 
 export async function readCodexSessionTranscript(params: {
+  config?: OpenClawConfig;
   agentId: string;
   runtime: PluginRuntime;
   control: CodexSessionCatalogControl;
@@ -243,7 +245,7 @@ export async function readCodexSessionTranscript(params: {
           ...(params.sourceHomeId ? { sourceHomeId: params.sourceHomeId } : {}),
           ...request,
         },
-        timeoutMs: NODE_INVOKE_TIMEOUT_MS,
+        timeoutMs: codexCatalogNodeInvokeTimeoutMs(params.config),
         scopes: ["operator.write"],
       }),
     );

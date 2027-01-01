@@ -7,7 +7,11 @@ import { ensureCodexManagedBundledMarketplace } from "./computer-use-marketplace
 import { ensureOwnedCodexHome } from "./computer-use-service-path.js";
 import { ensureCodexComputerUseServiceApp } from "./computer-use-service.js";
 import { reconcileManagedCodexComputerUseCache } from "./computer-use-unified.js";
-import type { CodexAppServerStartOptions, CodexPluginConfig } from "./config-contracts.js";
+import type {
+  CodexAppServerStartOptions,
+  CodexPluginConfig,
+  ProviderAuthAliasConfig,
+} from "./config-contracts.js";
 import { resolveCodexComputerUseConfig } from "./config-runtime.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
 import type { CodexDesktopGeneration } from "./desktop-generation-owner.js";
@@ -20,6 +24,7 @@ const activeComputerUseArtifactReconciliations = new Map<
 
 export async function reconcileCodexComputerUseStartArtifacts(params: {
   startOptions: CodexAppServerStartOptions;
+  config?: ProviderAuthAliasConfig;
   agentDir?: string;
   pluginConfig?: CodexPluginConfig;
   ownsIsolatedCodexHome?: boolean;
@@ -69,7 +74,10 @@ async function reconcileCodexComputerUseStartArtifactsOnce(
   },
 ): Promise<string | undefined> {
   const codexHome = params.codexHome;
-  const computerUseConfig = resolveCodexComputerUseConfig({ pluginConfig: params.pluginConfig });
+  const computerUseConfig = resolveCodexComputerUseConfig({
+    pluginConfig: params.pluginConfig,
+    config: params.config,
+  });
   const ownsIsolatedCodexHome =
     params.ownsIsolatedCodexHome ??
     (params.startOptions.homeScope !== "user" && !params.startOptions.env?.CODEX_HOME?.trim());
@@ -100,6 +108,7 @@ async function reconcileCodexComputerUseStartArtifactsOnce(
       !computerUseConfig.marketplacePath);
   const artifactCandidate = shouldProvisionComputerUse
     ? await resolveCompleteComputerUseArtifactCandidate({
+        config: params.config,
         candidates: exactDesktopCandidate ? [exactDesktopCandidate] : desktopCandidates,
         needsBundledMarketplace,
       })
@@ -134,6 +143,7 @@ async function reconcileCodexComputerUseStartArtifactsOnce(
         throw new CodexComputerUseCandidateArtifactsUnavailableError();
       }
       const service = await ensureCodexComputerUseServiceApp({
+        config: params.config,
         codexHome,
         ownershipRoot: params.agentDir,
         ...(artifactCandidate

@@ -15,7 +15,7 @@ import {
   type RealtimeVoiceTranscriptEntry,
   type TalkEventInput,
 } from "openclaw/plugin-sdk/realtime-voice";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { startFaceTimeAudioPump } from "./audio-pump.js";
 import type { FaceTimeConfig } from "./config.js";
 import { createFaceTimeConsultController } from "./talk-consult-controller.js";
@@ -337,6 +337,7 @@ export async function startFaceTimeTalkDriver(params: {
 
   remember({ type: "session.started", payload: { callUUID: params.callUUID } });
   const pump = startFaceTimeAudioPump({
+    fullConfig: params.fullConfig,
     captureBinary: params.captureBinary,
     logger: params.logger,
     onInputAudio(audio) {
@@ -570,6 +571,11 @@ export async function startFaceTimeTalkDriver(params: {
       await bridge.connect();
     };
     try {
+      const readyTimeoutMs = resolveTimeoutMs(
+        "plugin.facetime.realtime.ready",
+        REALTIME_READY_TIMEOUT_MS,
+        params.fullConfig,
+      );
       await raceWithTimeout(
         () =>
           Promise.race([
@@ -577,9 +583,11 @@ export async function startFaceTimeTalkDriver(params: {
             startupFailurePromise,
             interrupted,
           ]),
-        REALTIME_READY_TIMEOUT_MS,
+        readyTimeoutMs,
         () => {
-          throw new Error("Realtime provider was not ready within 15 seconds");
+          throw new Error(
+            `Realtime provider was not ready within ${readyTimeoutMs / 1_000} seconds`,
+          );
         },
         { ref: false },
       );

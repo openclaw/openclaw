@@ -4057,6 +4057,94 @@ describe("runAcpHarnessAttempt Antigravity individual quota", () => {
     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m40s.";
 
   it.each([
+    { countdown: "2s", usageMs: 1_000, remaining: 1_000 },
+    { countdown: "2s", usageMs: 5_000, remaining: 0 },
+    { countdown: "53m20s", usageMs: 5_000, remaining: 3_195_000 },
+    { countdown: "0s", usageMs: 1_000, remaining: undefined },
+    { countdown: "", usageMs: 1_000, remaining: undefined },
+    { countdown: "2s", usageMs: 100, stop: true },
+  ])(
+    "keeps a post-tool quota reset anchored through final usage: $countdown, $usageMs ms",
+    async ({ countdown, usageMs, remaining, stop }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const runtime = makeRuntime();
+      const controller = new AbortController();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      streamMock.consume.mockImplementationOnce(
+        async ({ onPromptStarted, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await onPromptStarted?.({ authoritative: true });
+          await onOutputEvent?.({
+            type: "tool_call",
+            toolCallId: "tool-1",
+            kind: "read",
+            status: "completed",
+            text: "Read example",
+          });
+          await onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text:
+              "⚠ Individual quota reached." + (countdown ? " Resets in " + countdown + "." : ""),
+          });
+          vi.mocked(runtime.getStatus).mockImplementationOnce(async () => {
+            vi.setSystemTime(Date.now() + usageMs);
+            if (stop) {
+              controller.abort();
+            }
+            return {};
+          });
+          return { sawOutput: true, terminalStatus: "completed", stopReason: "end_turn" };
+        },
+      );
+      const noticedAt = Date.now();
+      const input = makeInput({
+        config: usageMs > 1_000 ? { timeouts: { "plugin.acpx.final-usage": usageMs } } : {},
+        timeoutMs: 12_000,
+        abortSignal: controller.signal,
+      });
+      const result = await runAttempt(input, runtime, ["fixture"], "antigravity");
+      expect(streamMock.consume).toHaveBeenCalledOnce();
+      expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+      if (stop) {
+        expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+        expect(result.currentAttemptCompletedAssistant).toBeUndefined();
+        expect(result.contextEngineTerminalAnchor).toBeUndefined();
+        expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
+          expect.objectContaining({
+            role: "assistant",
+            content: [expect.objectContaining({ type: "toolCall", id: "tool-1" })],
+          }),
+          expect.objectContaining({ role: "toolResult", toolCallId: "tool-1", isError: false }),
+        ]);
+        return;
+      }
+      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 429 } });
+      if (remaining !== undefined) {
+        const resetAt = noticedAt + (countdown === "2s" ? 2_000 : 3_200_000);
+        expect(result.terminal).toMatchObject({
+          error: { headers: { "retry-after": new Date(resetAt).toUTCString() } },
+        });
+      } else {
+        expect(result.terminal).not.toHaveProperty("error.headers");
+      }
+      const assistant = result.currentAttemptCompletedAssistant;
+      expect(assistant).toMatchObject({ stopReason: "error", content: [] });
+      expect(assistant?.retryAfterMs).toBe(remaining);
+      vi.setSystemTime(Date.now() + 1_500);
+      expect(assistant?.retryAfterMs).toBe(
+        remaining === undefined ? undefined : Math.max(0, remaining - 1_500),
+      );
+      const saved = transcriptMock.appendStrict.mock.calls.at(-1)?.[0].message;
+      expect(saved).toMatchObject({
+        role: "assistant",
+        stopReason: "error",
+        timestamp: noticedAt + usageMs,
+      });
+      expect(saved.retryAfterMs).toBe(remaining);
+    },
+  );
+
+  it.each([
     { text: warning, providerNotice: true },
     { text: `Here is the warning you asked me to quote:\n${warning}`, providerNotice: false },
     { text: `The tool returned:\n${warning}`, providerNotice: false, afterTool: true },
@@ -4160,12 +4248,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         message: "429 Antigravity individual subscription quota reached. Resets in 53m20s.",
         status: 429,
         code: "RESOURCE_EXHAUSTED",
-        headers: { "retry-after": "3200" },
       },
     },
   ])(
     "records Antigravity failure ($scenario) after completed tools without replay",
     async ({ scenario, error }) => {
+      const before = Date.now();
       const { result, history, shown } = await runBackendErrorTurn([
         "--antigravity",
         `--generation-error=${scenario}`,
@@ -4180,7 +4268,15 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       }
       if (scenario === "quota") {
         expect(result.currentAttemptCompletedAssistant).toBe(result.lastAssistant);
-        expect(result.currentAttemptCompletedAssistant?.retryAfterMs).toBe(3_200_000);
+        const now = Date.now();
+        vi.spyOn(Date, "now").mockReturnValue(now);
+        const remaining = result.currentAttemptCompletedAssistant?.retryAfterMs;
+        assert(typeof remaining === "number");
+        expect(remaining).toBeLessThanOrEqual(3_200_000);
+        expect(now + remaining).toBeGreaterThanOrEqual(before + 3_200_000);
+        expect(result.terminal).toMatchObject({
+          error: { headers: { "retry-after": new Date(now + remaining).toUTCString() } },
+        });
       }
       expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(
         true,

@@ -8,6 +8,7 @@ import {
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
@@ -446,8 +447,8 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   await import("openclaw/plugin-sdk/agent-scope-runtime");
                 scope.assertCurrent();
                 const config =
-                  context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config ?? {};
-                const callerTools = resolveAgentConfig(config, scope.agentId)?.tools;
+                  context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config;
+                const callerTools = resolveAgentConfig(config ?? {}, scope.agentId)?.tools;
                 const callerOverride = {
                   agents: {
                     defaults: { systemAgent: { agentId: scope.agentId } },
@@ -465,7 +466,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     },
                   },
                   tools: {
-                    ...clearToolAllowances(config.tools?.byProvider),
+                    ...clearToolAllowances(config?.tools?.byProvider),
                     deny: ["*"],
                     toolSearch: false,
                     codeMode: { enabled: false },
@@ -527,7 +528,11 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     maxOutputBytes: { stdout: MAX_RESULT_BYTES, stderr: 64_000 },
                     terminateOnOutputLimit: true,
                     killProcessTree: true,
-                    killGraceMs: 5_000,
+                    killGraceMs: resolveTimeoutMs(
+                      "plugin.autoreview.reviewer-kill-grace",
+                      5_000,
+                      config,
+                    ),
                     beforeInput: () => {
                       scope.assertCurrent();
                       helperSettled.signal.throwIfAborted();

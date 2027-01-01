@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { asSafeIntegerInRange } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -15,13 +16,10 @@ import {
   resolveProviderHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
-import {
-  asFiniteNumber,
-  asSafeIntegerInRange,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asFiniteNumber, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeVideoGenerationDuration,
+  resolveVideoOperationTimeoutMs,
   type VideoGenerationModeCapabilities,
   type VideoGenerationProvider,
 } from "openclaw/plugin-sdk/video-generation";
@@ -32,6 +30,8 @@ import {
   PIXVERSE_BASE_URL_BY_REGION,
   PIXVERSE_PROVIDER_ID,
 } from "./constants.js";
+
+const VIDEO_TIMEOUT_KEY = "plugin.pixverse.video-generation";
 
 const DEFAULT_PIXVERSE_BASE_URL = PIXVERSE_BASE_URL_BY_REGION[DEFAULT_PIXVERSE_REGION];
 const DEFAULT_PIXVERSE_QUALITY = "540p";
@@ -157,7 +157,6 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
     id: PIXVERSE_PROVIDER_ID,
     label: "PixVerse",
     defaultModel: DEFAULT_PIXVERSE_MODEL_ID,
-    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
     models: [...PIXVERSE_VIDEO_MODELS],
     isConfiguredAsync: (ctx) =>
       isProviderApiKeyConfiguredAsync({ provider: PIXVERSE_PROVIDER_ID, ...ctx }),
@@ -203,7 +202,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       const fetchFn = fetch;
       const providerConfig = req.cfg?.models?.providers?.[PIXVERSE_PROVIDER_ID];
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs,
+        timeoutMs: resolveVideoOperationTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_TIMEOUT_MS, req),
         label: "PixVerse video generation",
       });
       let configuredBaseUrl = normalizeOptionalString(providerConfig?.baseUrl);
@@ -254,7 +253,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
           body: form,
           timeoutMs: resolveProviderOperationTimeoutMs({
             deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+            defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           }),
           ...transport,
         });
@@ -342,7 +341,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         body,
         timeoutMs: resolveProviderOperationTimeoutMs({
           deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         }),
         ...transport,
       });
@@ -364,7 +363,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         url: `${baseUrl}/video/result/${videoId}`,
         headers: () => buildPixVerseHeaders(headers),
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         ...transport,
         maxAttempts: MAX_POLL_ATTEMPTS,
         pollIntervalMs: POLL_INTERVAL_MS,

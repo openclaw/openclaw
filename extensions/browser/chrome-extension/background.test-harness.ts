@@ -483,6 +483,7 @@ export async function loadBackground({
   return {
     alarmListener,
     clearAlarm,
+    connectNative: chromeMock.runtime.connectNative,
     debuggerAttach: chromeMock.debugger.attach,
     debuggerDetach: chromeMock.debugger.detach,
     debuggerDetachListener,

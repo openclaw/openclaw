@@ -33,7 +33,6 @@ export type AcpxPermissionMode = (typeof ACPX_PERMISSION_MODES)[number];
 const ACPX_NON_INTERACTIVE_POLICIES = ["deny", "fail"] as const;
 export type AcpxNonInteractivePermissionPolicy = (typeof ACPX_NON_INTERACTIVE_POLICIES)[number];
 
-export const DEFAULT_ACPX_TIMEOUT_SECONDS = 120;
 export const ACPX_REFRESH_LAUNCH_ID_ENV = "ACPX_REFRESH_LAUNCH_ID";
 
 export type McpServerConfig = z.output<typeof McpServerConfigSchema>;
@@ -46,7 +45,6 @@ export type ResolvedAcpxPluginConfig = {
   nonInteractivePermissions: AcpxNonInteractivePermissionPolicy;
   pluginToolsMcpBridge: boolean;
   openClawToolsMcpBridge: boolean;
-  timeoutSeconds?: number;
   agentProcessEnvAllow?: string[];
   agentProcessEnvBlock?: string[];
   mcpServers: Record<string, McpServerConfig>;
@@ -106,7 +104,7 @@ export const AcpxPluginConfigSchema = z.strictObject({
   timeoutSeconds: z
     .number({ error: "timeoutSeconds must be a number >= 0.001" })
     .min(0.001, { error: "timeoutSeconds must be a number >= 0.001" })
-    .default(DEFAULT_ACPX_TIMEOUT_SECONDS),
+    .optional(),
   agentProcessEnvAllow: envNameListSchema("agentProcessEnvAllow"),
   agentProcessEnvBlock: envNameListSchema("agentProcessEnvBlock"),
   piSessionCatalog: z

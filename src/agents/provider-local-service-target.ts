@@ -31,10 +31,10 @@ export type AcquireConfiguredProviderLocalService = (
   signal?: AbortSignal | null,
 ) => Promise<ProviderLocalServiceLease | undefined>;
 
-export function resolveConfiguredProviderLocalServiceTarget(
+export function readConfiguredLocalService(
   config: OpenClawConfig,
   target: ConfiguredProviderLocalServiceTarget,
-): ProviderLocalServiceTarget | undefined {
+): ProviderLocalServiceTarget["service"] {
   const provider = config.models?.providers?.[target.providerId];
   if (!provider?.localService) {
     return undefined;
@@ -42,7 +42,7 @@ export function resolveConfiguredProviderLocalServiceTarget(
   if (!isConfiguredProviderBaseUrl(target.baseUrl, readConfiguredProviderBaseUrl(provider))) {
     throw new Error(`Local endpoint must match models.providers.${target.providerId}.baseUrl`);
   }
-  return { ...target, service: configuredLocalService(provider) };
+  return configuredLocalService(provider);
 }
 
 function readConfiguredProviderBaseUrl(

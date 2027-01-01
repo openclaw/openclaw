@@ -23,6 +23,7 @@ import {
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createAgentsApiAttemptHooks } from "./agentsapi-attempt-hooks.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient } from "./agentsapi-client.js";
@@ -115,17 +116,20 @@ export async function runAgentsApiAttempt(
   };
   const turnHistory = createSessionTurnHistory({ ...historyTarget, runId: params.runId });
   let timeout: AgentHarnessAttemptTimeout | undefined;
-  let firstProgressDeadline:
-    | ReturnType<typeof createAgentHarnessAttemptDeadlineController>
-    | undefined;
+  let firstProgressTimer: ReturnType<typeof setTimeout> | undefined;
   let firstProgressError: Error | undefined;
   let settling = false;
   let settlementDeadlineAtMs: number | undefined;
+  const settlementTimeoutMs = resolveTimeoutMs(
+    "plugin.agentsapi.settlement",
+    30_000,
+    params.config,
+  );
   const deadlines = createAgentHarnessAttemptDeadlineController({
     startedAtMs,
     startedAtMonotonicMs,
     timeoutMs: params.timeoutMs,
-    settlementTimeoutMs: 30_000,
+    settlementTimeoutMs,
     signal: controller.signal,
     onDeadlineChanged: (deadline) => {
       if (settling && deadline.kind === "bounded") {
@@ -140,8 +144,15 @@ export async function runAgentsApiAttempt(
       cancellation.abortExplicitly(error);
     },
   });
+  const stopStartupTimer = () => {
+    if (firstProgressTimer !== undefined) {
+      clearTimeout(firstProgressTimer);
+      firstProgressTimer = undefined;
+      controller.signal.removeEventListener("abort", stopStartupTimer);
+    }
+  };
   const beginSettlement = () => {
-    firstProgressDeadline?.dispose();
+    stopStartupTimer();
     settling = true;
     deadlines.beginSettlement(Date.now());
   };
@@ -302,7 +313,7 @@ export async function runAgentsApiAttempt(
             controller.signal,
           )
         : await files.prepareSelfHostedInputs(params, assertCurrent, controller.signal);
-    const client = new AgentsApiClient(params.resolvedApiKey!, assertOwnerCurrent);
+    const client = new AgentsApiClient(params.resolvedApiKey!, assertOwnerCurrent, params.config);
     const reasoningEffort = resolveAgentsApiReasoningEffort(params);
     const creatingSession = !remoteSessionId;
     const instructions = creatingSession
@@ -375,19 +386,17 @@ export async function runAgentsApiAttempt(
       afterRestart,
     );
     assertCurrent();
-    firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
-      startedAtMs: Date.now(),
-      startedAtMonotonicMs: performance.now(),
-      timeoutMs: 120_000,
-      settlementTimeoutMs: 30_000,
-      signal: controller.signal,
-      onTimeout: () => {
-        const message =
-          "Agents API startup stalled for 120 seconds without a native event. Inspect the native session or use /reset to settle it before starting fresh; if reset fails, resolve the native service failure and retry reset. OpenClaw will not replace the native session automatically.";
-        firstProgressError = new AgentHarnessPreflightError(message, { userMessage: message });
-        controller.abort(firstProgressError);
-      },
-    });
+    const startupTimeoutMs = resolveTimeoutMs("plugin.agentsapi.startup", 120_000, params.config);
+    firstProgressTimer = setTimeout(() => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const message = `Agents API startup stalled for ${startupTimeoutMs / 1_000} seconds without a native event. Inspect the native session or use /reset to settle it before starting fresh; if reset fails, resolve the native service failure and retry reset. OpenClaw will not replace the native session automatically.`;
+      firstProgressError = new AgentHarnessPreflightError(message, { userMessage: message });
+      controller.abort(firstProgressError);
+    }, startupTimeoutMs);
+    firstProgressTimer.unref();
+    controller.signal.addEventListener("abort", stopStartupTimer, { once: true });
     if (!remoteSessionId) {
       remoteSessionId = await client.create(
         controller.signal,
@@ -452,11 +461,17 @@ export async function runAgentsApiAttempt(
     );
     reply = projection.reply;
     native = createAgentsApiSession({
+      config: params.config,
       client,
-      cleanupClient: new AgentsApiClient(params.resolvedApiKey!, assertHarnessCurrent),
+      cleanupClient: new AgentsApiClient(
+        params.resolvedApiKey!,
+        assertHarnessCurrent,
+        params.config,
+      ),
       sessionId: remoteSessionId,
       signal: controller.signal,
       assertCurrent,
+      onFirstEvent: stopStartupTimer,
       onSettled: beginSettlement,
       countUndeliveredInputs: async (turn) =>
         resumesTurn
@@ -522,7 +537,6 @@ export async function runAgentsApiAttempt(
       onEvent: async (event) => {
         await projection!.observe(event);
         assertCurrent();
-        firstProgressDeadline?.dispose();
         params.onRunProgress?.({
           reason: event.type,
           provider: "openai",
@@ -552,7 +566,37 @@ export async function runAgentsApiAttempt(
       () => params.userTurnTranscriptRecorder?.markSentToProvider?.(),
     );
     terminalTurnId = result.turn.id;
-    const turns = await native.readUsageTurns();
+    assertCurrent();
+    beginSettlement();
+    const settlementReads = createSettlementReadSignal(settlementDeadlineAtMs);
+    const collecting = AbortSignal.any([controller.signal, settlementReads]);
+    const collectOutput = async (sessionId: string) => {
+      let items: Awaited<ReturnType<typeof client.items>> = [];
+      if (result.cancelled || result.terminatedByTool) {
+        return { items };
+      }
+      try {
+        items = await client.items(sessionId, result.turn.id, collecting);
+        assertCurrent();
+        if (environment.type === "openai_hosted") {
+          outputMedia = await files.collectOutputs(
+            client,
+            sessionId,
+            result.turn.id,
+            assertCurrent,
+            collecting,
+            params.hostCapabilities.prepareReplyMedia,
+          );
+        }
+        return { items };
+      } catch (error) {
+        return { items, outputFailure: { error, timedOut: collecting.aborted } };
+      }
+    };
+    const [turns, { items, outputFailure }] = await Promise.all([
+      native.readUsageTurns(settlementReads),
+      collectOutput(remoteSessionId),
+    ]);
     assertCurrent();
     settleUsage(projection, turns);
     if (result.cancelled) {
@@ -560,35 +604,14 @@ export async function runAgentsApiAttempt(
     } else if (result.terminatedByTool) {
       await projection.commitUsage(result.turn);
       assertCurrent();
-    } else {
-      const collecting = AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout(
-          Math.max(1, (settlementDeadlineAtMs ?? Date.now()) - Date.now() - 2_000),
-        ),
-      ]);
-      let items: Awaited<ReturnType<typeof client.items>> = [];
-      try {
-        items = await client.items(remoteSessionId, result.turn.id, collecting);
-        assertCurrent();
-        if (environment.type === "openai_hosted") {
-          outputMedia = await files.collectOutputs(
-            client,
-            remoteSessionId,
-            result.turn.id,
-            assertCurrent,
-            collecting,
-            params.hostCapabilities.prepareReplyMedia,
-          );
-        }
-      } catch (error) {
-        controller.signal.throwIfAborted();
-        const retryable = collecting.aborted || isAgentsApiRetryableError(error);
-        if (items.length) {
-          await projection.commit(result.turn, items, { close: !retryable });
-        }
-        throw collecting.aborted ? new Error("Request timed out.", { cause: error }) : error;
+    } else if (outputFailure) {
+      const { error, timedOut } = outputFailure;
+      const retryable = timedOut || isAgentsApiRetryableError(error);
+      if (items.length) {
+        await projection.commit(result.turn, items, { close: !retryable });
       }
+      throw timedOut ? new Error("Request timed out.", { cause: error }) : error;
+    } else {
       await projection.commit(result.turn, items);
       assertCurrent();
     }
@@ -607,9 +630,13 @@ export async function runAgentsApiAttempt(
     }
   } finally {
     beginSettlement();
+    const cleanupStartedAtMs = Date.now();
     const cleanupMs = Math.max(
       0,
-      Math.min(30_000, (settlementDeadlineAtMs ?? Date.now() + 30_000) - Date.now()),
+      Math.min(
+        settlementTimeoutMs,
+        (settlementDeadlineAtMs ?? cleanupStartedAtMs + settlementTimeoutMs) - cleanupStartedAtMs,
+      ),
     );
     const cleanupSignal =
       cleanupMs > 0
@@ -623,7 +650,9 @@ export async function runAgentsApiAttempt(
     }
     try {
       if (native && projection && !attemptUsage) {
-        const turns = await native.readUsageTurns();
+        const turns = await native.readUsageTurns(
+          createSettlementReadSignal(cleanupStartedAtMs + cleanupMs),
+        );
         assertHarnessCurrent();
         settleUsage(projection, turns);
       }
@@ -749,6 +778,15 @@ export async function runAgentsApiAttempt(
   assertHarnessCurrent();
   await hooks.complete(result, toolSurface?.callableToolNames ?? []);
   return result;
+}
+
+function createSettlementReadSignal(deadlineAtMs: number | undefined) {
+  const remainingMs = Math.max(0, (deadlineAtMs ?? 0) - Date.now());
+  if (!remainingMs) {
+    return AbortSignal.abort(new Error("Agents API settlement timed out"));
+  }
+  const projectionReserveMs = Math.min(2_000, Math.floor(remainingMs / 2));
+  return AbortSignal.timeout(remainingMs - projectionReserveMs);
 }
 
 type AgentsApiPromptHistory = {

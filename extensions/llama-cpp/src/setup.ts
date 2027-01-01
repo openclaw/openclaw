@@ -338,7 +338,11 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     throw new WizardCancelledError("llama.cpp setup cancelled");
   }
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
-  const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
+  const hardware = await detectLlamaCppHardware({
+    config: ctx.config,
+    cacheDir,
+    signal: ctx.signal,
+  });
   let asset: LlamaServerAsset;
   let runtimeNote: string | undefined;
   try {
@@ -480,6 +484,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       try {
         if (path.isAbsolute(source) || !/^[a-z][a-z\d+.-]*:/iu.test(source)) {
           const cachedPath = await ensureLlamaCppModel({
+            config: ctx.config,
             source,
             cacheDir: planCacheDir,
             download: false,
@@ -599,6 +604,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   );
   try {
     await ensureLlamaServerInstalled({
+      config: ctx.config,
       asset,
       signal: ctx.signal,
       onProgress: (status) => progress.update(formatDownloadProgress("llama.cpp runtime", status)),
@@ -608,6 +614,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       const chatModelPath =
         plan.cachedPath ??
         (await ensureLlamaCppModel({
+          config: ctx.config,
           source: resolveLlamaCppModelSource(plan.candidate.model),
           cacheDir,
           download: true,
@@ -619,6 +626,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       if (plan.draft?.enabled) {
         try {
           await ensureLlamaServerInstalled({
+            config: ctx.config,
             asset: plan.draft.asset,
             signal: ctx.signal,
             onProgress: (status) =>
@@ -627,6 +635,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           draftPath =
             plan.draft.cachedPath ??
             (await ensureLlamaCppModel({
+              config: ctx.config,
               source: plan.draft.recipe.source,
               cacheDir,
               download: true,
@@ -664,6 +673,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       ? "EmbeddingGemma 2"
       : "configured embedding model";
     const embeddingModelPath = await ensureLlamaCppModel({
+      config: ctx.config,
       source: embeddingModel.source,
       cacheDir,
       download: true,
@@ -671,6 +681,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       onProgress: (status) => progress.update(formatDownloadProgress(embeddingModelLabel, status)),
     });
     const managed = await prepareManagedLlamaServer({
+      config: ctx.config,
       chatModel,
       configuredChatModelIds: mediaModels
         ? managedExisting?.models.map((model) => model.id)

@@ -8,6 +8,7 @@ import {
   withAuthProfileStoreAtEffect,
   withPersonalAuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./app-server/config.js";
 import { isCodexAppServerProxyLaunch } from "./app-server/launch-args.js";
@@ -75,7 +76,7 @@ export async function handleCodexAccountUsage({
       const usage = await readCodexAppServerUsage({
         agentDir,
         config,
-        timeoutMs: 20_000,
+        timeoutMs: resolveTimeoutMs("plugin.codex.account.usage", 20_000, config),
         preparedAuth: { kind: "profile", profileId, store },
         authRequirement: "subscription",
         assertCurrent: assertPrepared,

@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatPluginConfigIssue } from "openclaw/plugin-sdk/extension-shared";
+import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolvePackageRuntimeProcessEntrypointUrl,
   resolveRuntimeWorkerArgv,
@@ -11,6 +13,7 @@ import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { splitCommandParts } from "./command-line.js";
 import { ACPX_REFRESH_LAUNCH_ID_ENV, AcpxPluginConfigSchema } from "./config-schema.js";
 import type {
@@ -20,6 +23,8 @@ import type {
   ResolvedAcpxPluginConfig,
 } from "./config-schema.js";
 export { type ResolvedAcpxPluginConfig } from "./config-schema.js";
+
+const DEFAULT_ACPX_TIMEOUT_SECONDS = 120;
 
 const MANAGED_MCP_BRIDGES = [
   ["pluginToolsMcpBridge", "openclaw-plugin-tools", "pluginToolsServe"],
@@ -185,6 +190,18 @@ export function toAcpMcpServers(mcpServers: Record<string, McpServerConfig>) {
   }));
 }
 
+export function resolveAcpxOperationTimeoutMs(
+  rawConfig: unknown,
+  config?: Pick<OpenClawConfig, "timeouts">,
+): number {
+  const seconds = AcpxPluginConfigSchema.shape.timeoutSeconds.parse(
+    isRecord(rawConfig) ? rawConfig.timeoutSeconds : undefined,
+  );
+  return seconds === undefined
+    ? resolveTimeoutMs("plugin.acpx.runtime-operation", DEFAULT_ACPX_TIMEOUT_SECONDS * 1000, config)
+    : (finiteSecondsToTimerSafeMilliseconds(seconds) ?? 1);
+}
+
 export function resolveAcpxPluginConfig(params: {
   rawConfig: unknown;
   workspaceDir?: string;
@@ -241,7 +258,6 @@ export function resolveAcpxPluginConfig(params: {
       normalized.nonInteractivePermissions ?? DEFAULT_NON_INTERACTIVE_POLICY,
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
-    timeoutSeconds: normalized.timeoutSeconds,
     agentProcessEnvAllow: normalized.agentProcessEnvAllow,
     agentProcessEnvBlock: normalized.agentProcessEnvBlock,
     mcpServers,

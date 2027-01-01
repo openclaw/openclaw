@@ -1,10 +1,10 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   asMeetingBrowserTabs,
   callMeetingBrowserProxyOnNode,
   readMeetingBrowserTab,
   resolveMeetingBrowserNode,
   type MeetingBrowserCandidateTab,
-  type MeetingBrowserRequestParams,
 } from "openclaw/plugin-sdk/meeting-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
@@ -15,15 +15,14 @@ import {
   filterStringEntries,
   asFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { GoogleMeetBrowserManualActionError } from "../browser-manual-action-error.js";
-import type { GoogleMeetConfig } from "../config.js";
+import { resolveGoogleMeetBrowserCreateTimeouts, type GoogleMeetConfig } from "../config.js";
 import { GOOGLE_MEET_BROWSER_NODE_ADAPTER } from "./google-meet-platform-constants.js";
 import { forceMeetEnglishUi } from "./google-meet-urls.js";
 import type { GoogleMeetChromeHealth } from "./types.js";
 
 const GOOGLE_MEET_NEW_URL = "https://meet.google.com/new";
-const GOOGLE_MEET_BROWSER_CREATE_TIMEOUT_MS = 60_000;
-const GOOGLE_MEET_BROWSER_STEP_TIMEOUT_MS = 10_000;
 const GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS = 1_000;
 const GOOGLE_MEET_BROWSER_POLL_MS = 500;
 
@@ -164,38 +163,71 @@ const CREATE_MEET_FROM_BROWSER_SCRIPT = `async () => {
 export async function createMeetWithBrowserProxyOnNode(params: {
   runtime: PluginRuntime;
   config: GoogleMeetConfig;
+  fullConfig?: OpenClawConfig;
 }): Promise<GoogleMeetBrowserCreateResult> {
-  const nodeId = await resolveMeetingBrowserNode({
-    runtime: params.runtime,
-    requestedNode: params.config.chromeNode.node,
-    adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
-  });
-  const timeoutMs = Math.max(
-    GOOGLE_MEET_BROWSER_CREATE_TIMEOUT_MS,
-    params.config.chrome.joinTimeoutMs,
-  );
-  const stepTimeoutMs = Math.min(timeoutMs, GOOGLE_MEET_BROWSER_STEP_TIMEOUT_MS);
-  const callBrowser = (request: Omit<MeetingBrowserRequestParams, "timeoutMs">) =>
-    callMeetingBrowserProxyOnNode({
-      ...request,
+  const timing = resolveGoogleMeetBrowserCreateTimeouts(params.config, params.fullConfig);
+  const createDeadline = timing.totalMs ? performance.now() + timing.totalMs : undefined;
+  let lastError: unknown;
+  const timedOut = (): never => {
+    throw new Error(
+      `Google Meet did not return a meeting URL from the browser create flow before timeout.${
+        lastError
+          ? ` Last browser automation error: ${formatBrowserAutomationError(lastError)}`
+          : ""
+      }`,
+    );
+  };
+  const remainingMs = (end: number) => {
+    const ms = Math.ceil(end - performance.now());
+    return ms > 0 ? ms : timedOut();
+  };
+  const withinDeadline = async <T>(
+    standaloneMs: number,
+    run: (timeoutMs: number) => Promise<T>,
+  ) => {
+    const deadline =
+      createDeadline ?? (standaloneMs ? performance.now() + standaloneMs : undefined);
+    if (deadline === undefined) {
+      return run(timing.stepMs);
+    }
+    const remaining = remainingMs(deadline);
+    const result = await raceWithTimeout(
+      () => run(Math.min(timing.stepMs, remaining)),
+      remaining,
+      timedOut,
+    );
+    remainingMs(deadline);
+    return result;
+  };
+  const nodeId = await withinDeadline(timing.discoveryMs, () =>
+    resolveMeetingBrowserNode({
       runtime: params.runtime,
-      nodeId,
-      timeoutMs: stepTimeoutMs,
+      requestedNode: params.config.chromeNode.node,
       adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
-    });
-  let openedByPlugin = false;
-  let tab = asMeetingBrowserTabs(
-    await callBrowser({
-      method: "GET",
-      path: "/tabs",
     }),
-  ).find(isGoogleMeetCreateTab);
+  );
+  const callBrowser = (
+    path: "/tabs" | "/tabs/focus" | "/navigate" | "/tabs/open" | "/act",
+    body?: Record<string, unknown>,
+  ) =>
+    withinDeadline(timing.nodeCallMs, (requestTimeoutMs) =>
+      callMeetingBrowserProxyOnNode({
+        runtime: params.runtime,
+        nodeId,
+        method: path === "/tabs" ? "GET" : "POST",
+        path,
+        body:
+          path === "/navigate" || path === "/tabs/open" || path === "/act"
+            ? { ...body, timeoutMs: requestTimeoutMs }
+            : body,
+        timeoutMs: requestTimeoutMs,
+        adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
+      }),
+    );
+  let openedByPlugin = false;
+  let tab = asMeetingBrowserTabs(await callBrowser("/tabs")).find(isGoogleMeetCreateTab);
   if (tab?.targetId) {
-    await callBrowser({
-      method: "POST",
-      path: "/tabs/focus",
-      body: { targetId: tab.targetId },
-    });
+    await callBrowser("/tabs/focus", { targetId: tab.targetId });
     const reusedUrl = tab.url ?? "";
     const isCreatePage =
       /^https:\/\/meet\.google\.com\/new(?:$|[/?#])/i.test(reusedUrl) ||
@@ -204,20 +236,12 @@ export async function createMeetWithBrowserProxyOnNode(params: {
     if (englishUrl && englishUrl !== reusedUrl) {
       tab =
         readMeetingBrowserTab(
-          await callBrowser({
-            method: "POST",
-            path: "/navigate",
-            body: { targetId: tab.targetId, url: englishUrl },
-          }),
+          await callBrowser("/navigate", { targetId: tab.targetId, url: englishUrl }),
         ) ?? tab;
     }
   } else {
     tab = readMeetingBrowserTab(
-      await callBrowser({
-        method: "POST",
-        path: "/tabs/open",
-        body: { url: forceMeetEnglishUi(GOOGLE_MEET_NEW_URL) },
-      }),
+      await callBrowser("/tabs/open", { url: forceMeetEnglishUi(GOOGLE_MEET_NEW_URL) }),
     );
     openedByPlugin = Boolean(tab?.targetId);
   }
@@ -225,19 +249,16 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   if (!targetId) {
     throw new Error("Browser fallback opened Google Meet but did not return a targetId.");
   }
+  const evaluateUntil = createDeadline ?? performance.now() + timing.retryWindowMs;
+  const waitToRetry = (delayMs: number) =>
+    sleep(createDeadline === undefined ? delayMs : Math.min(delayMs, remainingMs(createDeadline)));
   const notes = new Set<string>();
-  let lastError: unknown;
-  const deadline = performance.now() + timeoutMs;
-  while (performance.now() <= deadline) {
+  while (performance.now() <= evaluateUntil) {
     try {
-      const evaluated = await callBrowser({
-        method: "POST",
-        path: "/act",
-        body: {
-          kind: "evaluate",
-          targetId,
-          fn: CREATE_MEET_FROM_BROWSER_SCRIPT,
-        },
+      const evaluated = await callBrowser("/act", {
+        kind: "evaluate",
+        targetId,
+        fn: CREATE_MEET_FROM_BROWSER_SCRIPT,
       });
       const result = readBrowserCreateResult(evaluated);
       for (const note of result.notes ?? []) {
@@ -267,18 +288,14 @@ export async function createMeetWithBrowserProxyOnNode(params: {
           },
         });
       }
-      await sleep(result.retryAfterMs ?? GOOGLE_MEET_BROWSER_POLL_MS);
+      await waitToRetry(result.retryAfterMs ?? GOOGLE_MEET_BROWSER_POLL_MS);
     } catch (error) {
-      lastError = error;
-      if (!isBrowserNavigationInterruption(error)) {
+      if (!isBrowserNavigationInterruption(error) || performance.now() >= evaluateUntil) {
         throw error;
       }
-      await sleep(GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS);
+      lastError = error;
+      await waitToRetry(GOOGLE_MEET_BROWSER_NAVIGATION_RETRY_MS);
     }
   }
-  throw new Error(
-    `Google Meet did not return a meeting URL from the browser create flow before timeout.${
-      lastError ? ` Last browser automation error: ${formatBrowserAutomationError(lastError)}` : ""
-    }`,
-  );
+  return timedOut();
 }

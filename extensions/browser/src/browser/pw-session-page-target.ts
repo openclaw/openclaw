@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core";
 import { PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS } from "./cdp-timeouts.js";
 
@@ -69,7 +69,7 @@ async function readPageTargetInfo(page: Page): Promise<PageTargetInfo | null> {
         detach();
       }
     },
-    PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.browser.cdp.target-info", PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS),
     () => {
       timedOut = true;
       detach();

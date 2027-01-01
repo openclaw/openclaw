@@ -3,6 +3,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import * as outputFiles from "./output-files.js";
@@ -17,6 +21,7 @@ import { ensurePageState } from "./pw-session-state.js";
 import * as pwSession from "./pw-session.js";
 import { downloadViaPlaywright, waitForDownloadViaPlaywright } from "./pw-tools-core.downloads.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
+import { navigateViaPlaywright } from "./pw-tools-core.snapshot.js";
 
 vi.mock("./pw-session.js", { spy: true });
 vi.mock("./pw-session-cdp-transport.js", { spy: true });
@@ -387,6 +392,180 @@ describe("downloads that finish on the browser's own filesystem", () => {
         await expect(wait).rejects.toThrow(refused ? /private|internal/i : "Timeout");
       }
       expect(state.unreportedDownloads).toEqual([]);
+    },
+  );
+
+  it.each([
+    [undefined, undefined, false],
+    [60_000, undefined, true],
+    [120_000, undefined, true],
+    [10_000, 60_000, true],
+    [60_000, 10_000, false],
+    [60_000, undefined, true, "admission"],
+    [undefined, undefined, false, "admission"],
+  ] as const)(
+    "uses one sandbox budget (configured %s, caller %s, succeeds %s, reload %s)",
+    async (configured, timeoutMs, succeeds, reload?: "admission") => {
+      const reading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { state, emit, rootDir, cancel } = await openRemotePage(async () => {
+        reading.resolve();
+        await release.promise;
+      });
+      const configure = (ms?: number) =>
+        setRuntimeConfigSnapshot({
+          timeouts: ms === undefined ? {} : { "plugin.browser.download": ms },
+        });
+      configure(configured);
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      const changeConfig = () => configure(configured === undefined ? 60_000 : undefined);
+      const outcome = waitForDownloadViaPlaywright({
+        ...target,
+        rootDir,
+        timeoutMs,
+        assertCurrent:
+          reload === "admission"
+            ? async () => {
+                changeConfig();
+              }
+            : undefined,
+      }).then(
+        async (saved) => await fs.readFile(saved.path),
+        (error: unknown) => String(error),
+      );
+      await vi.waitFor(() => expect(state.downloadWaiterDepth).toBe(1));
+      if (!reload) {
+        changeConfig();
+      }
+      emit();
+      await reading.promise;
+      try {
+        await vi.advanceTimersByTimeAsync(32_000);
+      } finally {
+        release.resolve();
+      }
+      if (succeeds) {
+        await expect(outcome).resolves.toEqual(contents);
+        expect(cancel).not.toHaveBeenCalled();
+      } else {
+        await expect(outcome).resolves.toMatch(
+          timeoutMs ? /Timeout waiting for download/ : /timeout/i,
+        );
+        expect(cancel).toHaveBeenCalled();
+      }
+      expect(state.downloadWaiterDepth).toBe(0);
+    },
+  );
+
+  it.each([undefined, 20_000])(
+    "caps a sandbox read during navigation with timeout %s",
+    async (timeoutMs) => {
+      const reading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { emit, cancel } = await openRemotePage(async () => {
+        reading.resolve();
+        await release.promise;
+      });
+      setRuntimeConfigSnapshot({ timeouts: { "plugin.browser.download": 3_000 } });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      using deadline = vi.spyOn(AbortSignal, "timeout");
+      deadline.mockImplementation((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("read timed out", "TimeoutError")), ms);
+        return controller.signal;
+      });
+      vi.mocked(pwSession.gotoPageWithNavigationGuard).mockImplementationOnce(async () => {
+        emit();
+        throw new Error("Download is starting");
+      });
+      const navigation = navigateViaPlaywright({
+        ...target,
+        url: "https://93.184.216.34/report.bin",
+        timeoutMs,
+      });
+      const outcome = navigation.then(
+        async (row) => {
+          const saved = row.download;
+          if (saved) {
+            await fs.rm(saved.path, { force: true });
+          }
+          return "unexpected success";
+        },
+        (error: unknown) => (error instanceof Error ? error.name : "unexpected error"),
+      );
+      try {
+        await reading.promise;
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(await pendingOr(outcome)).toBe("pending");
+        await vi.advanceTimersByTimeAsync(1);
+      } finally {
+        release.resolve();
+      }
+      await expect(outcome).resolves.toBe("TimeoutError");
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["abort", "deadline"] as const)(
+    "skips file copy if the session attaches after %s",
+    async (reason) => {
+      const { page, emit, rootDir, state, cancel } = await openRemotePage();
+      const attaching = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const detached = Promise.withResolvers<void>();
+      const send = vi.fn(async () => {
+        throw new Error("Unexpected late read");
+      });
+      const attach = page.context().newCDPSession;
+      page.context().newCDPSession = async (reader) => {
+        attaching.resolve();
+        await release.promise;
+        const session = await attach(reader);
+        return {
+          send,
+          detach: async () => {
+            const result = await session.detach();
+            detached.resolve();
+            return result;
+          },
+        };
+      };
+      const write = vi.spyOn(fs, "writeFile");
+      onTestFinished(() => write.mockRestore());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      const controller = new AbortController();
+      const pending = waitForDownloadViaPlaywright({
+        ...target,
+        rootDir,
+        timeoutMs: 1_000,
+        signal: controller.signal,
+      });
+      const outcome = expect(pending).rejects.toThrow(
+        reason === "abort" ? "caller withdrew" : "Timeout waiting for download",
+      );
+      await vi.waitFor(() => expect(state.downloadWaiterDepth).toBe(1));
+      emit();
+      await attaching.promise;
+      write.mockClear();
+      try {
+        if (reason === "abort") {
+          controller.abort(new Error("caller withdrew"));
+        } else {
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        await outcome;
+      } finally {
+        release.resolve();
+      }
+      await detached.promise;
+      expect(cancel).toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
     },
   );
 

@@ -1,9 +1,9 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, Page, Response } from "playwright-core";
-import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { resolveBrowserOpenTabTimeoutMs, type BrowserNavigationTiming } from "./act-policy.js";
 import { readCdpCurrentHistoryUrl } from "./cdp-page-session.js";
 import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import {
@@ -71,8 +71,6 @@ import {
 } from "./pw-session.page-cdp.js";
 import { prepareTabAudio } from "./pw-tab-audio.js";
 import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab-store.js";
-
-const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
 
 export async function getObservedBrowserStateViaPlaywright(
   opts: BrowserObservationPolicy & {
@@ -197,7 +195,12 @@ async function tryTerminateExecutionViaCdp(opts: {
       id?: string;
       webSocketDebuggerUrl?: string;
     }>
-  >(listUrl, 2000, undefined, cdpControlPolicy);
+  >(
+    listUrl,
+    resolveTimeoutMs("plugin.browser.playwright.target-discovery", 2000),
+    undefined,
+    cdpControlPolicy,
+  );
   if (!pages || pages.length === 0 || !opts.isCurrent()) {
     return;
   }
@@ -236,7 +239,11 @@ async function tryTerminateExecutionViaCdp(opts: {
         void send("Target.detachFromTarget", { sessionId }).catch(() => {});
       }
     },
-    { handshakeTimeoutMs: 2000, commandTimeoutMs: 1500, lookup: wsPin?.lookup },
+    {
+      handshakeTimeoutMs: resolveTimeoutMs("plugin.browser.playwright.target-handshake", 2000),
+      commandTimeoutMs: resolveTimeoutMs("plugin.browser.playwright.target-command", 1500),
+      lookup: wsPin?.lookup,
+    },
   );
 }
 
@@ -307,7 +314,7 @@ export async function listPagesViaPlaywright(opts: {
     typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs)
       ? Math.max(1, Math.floor(opts.timeoutMs))
       : opts.requireCompleteTargetList
-        ? DEFAULT_BROWSER_ACTION_TIMEOUT_MS
+        ? resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS)
         : undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
@@ -509,8 +516,8 @@ export async function createPageViaPlaywright(
     isolatedContext?: true;
     headless?: true;
     muted?: boolean;
-    timeoutMs?: number;
-  } & BrowserNavigationPolicyOptions,
+  } & BrowserNavigationPolicyOptions &
+    BrowserNavigationTiming,
 ): Promise<PlaywrightOwnedPage> {
   const assertCurrent = () => {
     opts.signal?.throwIfAborted();
@@ -600,9 +607,7 @@ export async function createPageViaPlaywright(
           cdpUrl: opts.cdpUrl,
           page,
           url: targetUrl,
-          timeoutMs: resolveBrowserNavigationTimeoutMs(
-            opts.timeoutMs ?? DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS,
-          ),
+          timeoutMs: resolveBrowserOpenTabTimeoutMs(opts),
           ...navigationPolicy,
           targetId: createdTargetId ?? undefined,
           assertPageCurrent: assertCurrent,

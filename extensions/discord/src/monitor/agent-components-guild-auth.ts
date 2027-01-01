@@ -171,6 +171,7 @@ export async function resolveAuthorizedComponentInteraction(params: {
         async () =>
           (await resolveDiscordChannelInfo(client, parentId)) ??
           resolveDiscordChannelInfo(client, parentId),
+        ctx.cfg,
       ));
     parentName = (parent && parent.name) || undefined;
     if (!parentName) {

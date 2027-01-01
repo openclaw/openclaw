@@ -4,6 +4,7 @@ import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { findModel } from "./src/catalog.js";
 import { ConfigSchema, resolveOnnxConfig } from "./src/config.js";
 import { createPreparedOnnxProvider } from "./src/decisions.js";
@@ -55,7 +56,9 @@ export default definePluginEntry({
           await client.warm(
             models,
             AbortSignal.any([
-              AbortSignal.timeout(120_000),
+              AbortSignal.timeout(
+                resolveTimeoutMs("plugin.onnx.model-warmup", 120_000, context.config),
+              ),
               ...(api.lifecycle.signal ? [api.lifecycle.signal] : []),
             ]),
           );

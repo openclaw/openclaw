@@ -26,6 +26,7 @@ import {
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { applyRequestyConfig, REQUESTY_DEFAULT_MODEL_REF } from "./onboard.js";
 import { REQUESTY_PROVIDER_ID } from "./provider-models.js";
 
@@ -64,7 +65,11 @@ async function requestRequestyJson(
       init: {
         ...params.init,
         signal: buildOAuthRequestSignal({
-          timeoutMs: REQUESTY_OAUTH_FETCH_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "plugin.requesty.oauth-request",
+            REQUESTY_OAUTH_FETCH_TIMEOUT_MS,
+            ctx.config,
+          ),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         }),
       },
@@ -231,7 +236,11 @@ async function authorizeRequesty(
   const server = await startProviderOAuthLoopbackCallbackServer({
     redirectUrl: REQUESTY_OAUTH_LOOPBACK_REDIRECT,
     expectedState: params.state,
-    timeoutMs: REQUESTY_OAUTH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.requesty.oauth-callback",
+      REQUESTY_OAUTH_TIMEOUT_MS,
+      ctx.config,
+    ),
     onRefusal: (error) => {
       const failure = providerAuthFailureFromOAuthError(error);
       progress.update(failure.message, failure.reason);

@@ -1,5 +1,7 @@
 import type { WorkerDesktopEndpoint } from "openclaw/plugin-sdk/plugin-entry";
 import { shellEscapeBackslash as quote } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
+import { createCrabboxBrowserReadiness } from "./crabbox-worker-desktop-browser-readiness.js";
 import { assertCrabboxLeaseId } from "./crabbox-worker-profile.js";
 
 export const CRABBOX_MACOS_APP_PATH = "/Applications/OpenClawCloudWorker.app";
@@ -39,11 +41,12 @@ exec /usr/bin/sudo -n -- /bin/launchctl asuser "$worker_uid" /usr/bin/sudo -n -u
 }
 
 function browserLauncher(root: string, sshUser: string): string {
+  const { readyMs, script } = createCrabboxBrowserReadiness("macos");
   return `#!/bin/bash
 set -euo pipefail
 [ "$#" -eq 0 ] || { echo 'Cloud browser launcher does not accept arguments' >&2; exit 64; }
 ${requireGuiAccount(sshUser)}
-exec /bin/bash -c ${quote(createCrabboxMacosGuiLaunchScript())} openclaw-gui /usr/bin/lockf -k -t 25 ${quote(`${root}/browser-profile/.launch.lock`)} /bin/bash <<'CRABBOX_BROWSER_LOCKED'
+exec /bin/bash -c ${quote(createCrabboxMacosGuiLaunchScript())} openclaw-gui /usr/bin/lockf -k -t ${resolveTimeoutSeconds("plugin.crabbox.desktop-browser-lock", 25)} ${quote(`${root}/browser-profile/.launch.lock`)} /bin/bash <<'CRABBOX_BROWSER_LOCKED'
 set -euo pipefail
 profile=${quote(`${root}/browser-profile`)}
 browser='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -58,7 +61,7 @@ owned_browser() {
   case "$browser_command" in "$browser "*) ;; *) return 1 ;; esac
   case "$browser_command" in *"--user-data-dir=$profile "*) ;; *) return 1 ;; esac
 }
-cdp_ready() { /usr/bin/curl --fail --silent --max-time 1 "$cdp_url" >/dev/null; }
+${script}
 owned_cdp() {
   owned_browser || return 1
   /usr/sbin/lsof -nP -a -p "$browser_pid" -iTCP:${MACOS_CDP_PORT} -sTCP:LISTEN -Fn | grep -Fx 'n127.0.0.1:${MACOS_CDP_PORT}' >/dev/null
@@ -67,15 +70,12 @@ if cdp_ready; then
   owned_cdp || { echo 'CDP port belongs to another browser; reprovision the desktop worker' >&2; exit 1; }
   exit 0
 fi
-if ! owned_browser; then
+if ready_remaining && ! owned_browser; then
   /usr/bin/nohup "$browser" "--user-data-dir=$profile" --remote-debugging-address=127.0.0.1 --remote-debugging-port=${MACOS_CDP_PORT} --no-first-run --no-default-browser-check about:blank >>"$profile/launch.log" 2>&1 </dev/null &
   printf '%s\\n' "$!" >"$profile/browser.pid"
 fi
-for ((attempt=0; attempt<40; attempt++)); do
-  if cdp_ready; then owned_cdp && exit 0; fi
-  sleep 0.5
-done
-echo 'Cloud browser CDP did not become ready within 20 seconds' >&2
+if wait_for_cdp owned_cdp; then exit 0; fi
+echo 'Cloud browser CDP did not become ready within ${readyMs / 1000} seconds' >&2
 exit 1
 CRABBOX_BROWSER_LOCKED`;
 }

@@ -108,11 +108,11 @@ A command in `plugins.entries.acpx.config.agents.antigravity` replaces both laun
 
 Chat owners and `operator.admin` connections can attach a saved native session to an `acp-…` chat:
 
-| Command                            | Effect                                                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/acpx threads [filter]`           | Lists up to 10 of the agent's sessions for the chat's working directory. The filter matches titles and session IDs. The reply says when the search did not finish. |
-| `/acpx resume <session-id>`        | Attaches this chat to that session. Later messages use the agent's own history.                                                                                    |
-| `/acpx resume <session-id> --fork` | Forks the session and attaches to the fork. The original stays unchanged.                                                                                          |
+| Command                            | Effect                                                                                                         |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `/acpx threads [filter]`           | Searches titles and IDs in the chat's working directory. Lists up to 10 matches and flags incomplete searches. |
+| `/acpx resume <session-id>`        | Attaches this chat to that session. Later messages use the agent's own history.                                |
+| `/acpx resume <session-id> --fork` | Forks the session and attaches to the fork. The original stays unchanged.                                      |
 
 - In a chat that has not used an agent yet, add `--agent <id>`, for example `--agent antigravity`.
 - Attaching keeps the two histories separate and skips startup instructions.
@@ -364,13 +364,15 @@ Each turn then gets an MCP server named `openclaw-tools`. With both settings on,
 
 ### Runtime operation timeout configuration
 
-Runtime startup and control operations have 120 seconds by default. For a slower host or harness:
+Startup and control requests default to 120 seconds. An explicit `timeoutSeconds` overrides `plugin.acpx.runtime-operation` for each request:
 
 ```bash
 openclaw config set plugins.entries.acpx.config.timeoutSeconds 180
 ```
 
-Turns use OpenClaw's agent and run timeouts instead, including `/acp timeout`, and can run longer than this limit. For `sessions_spawn`, use [`runTimeoutSeconds`](/tools/acp-agents/sessions) to limit each turn, including later turns in a persistent session. Omit it to use `agents.defaults.subagents.runTimeoutSeconds`. A value of `0` leaves the normal ACP agent timeout in effect.
+For `/acpx threads`, `timeoutSeconds` applies per page. Two four-second pages can finish with `timeoutSeconds: 7`. To change the whole search or fork deadline (default 120 seconds), set `plugin.acpx.native-session-command` in the [timeout map](/gateway/configuration-reference#operation-timeouts) in milliseconds.
+
+Turns can run longer under separate limits, including `/acp timeout`. For `sessions_spawn`, [`runTimeoutSeconds`](/tools/acp-agents/sessions) limits each turn, including later turns in persistent sessions. Omit it for `agents.defaults.subagents.runTimeoutSeconds` or set `0` for the normal ACP agent timeout.
 
 ### Idle agent processes
 

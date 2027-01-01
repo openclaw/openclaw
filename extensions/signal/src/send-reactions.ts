@@ -70,6 +70,7 @@ function createSignalReactionSender(remove: boolean) {
 
     const result = await signalRpcRequest<{ timestamp?: number }>("sendReaction", requestParams, {
       baseUrl,
+      cfg,
       timeoutMs: opts.timeoutMs,
       transportKind: opts.transportKind ?? accountInfo.transport.kind,
       assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,

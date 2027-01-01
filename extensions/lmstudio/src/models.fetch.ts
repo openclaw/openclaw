@@ -1,5 +1,6 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   readProviderJsonArrayFieldResponse,
@@ -10,6 +11,7 @@ import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-s
 import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asPositiveSafeInteger, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH } from "./defaults.js";
 import {
   mapLmstudioWireModels,
@@ -110,6 +112,7 @@ async function fetchLmstudioEndpoint(params: {
 }
 
 export async function fetchLmstudioModels(params: {
+  config?: OpenClawConfig;
   baseUrl?: string;
   apiKey?: string;
   headers?: Record<string, string>;
@@ -125,7 +128,8 @@ export async function fetchLmstudioModels(params: {
   error?: unknown;
 }> {
   const baseUrl = resolveLmstudioServerBase(params.baseUrl);
-  const timeoutMs = params.timeoutMs ?? 5000;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("plugin.lmstudio.model-discovery", 5000, params.config);
   try {
     const { response, release } = await fetchLmstudioEndpoint({
       url: `${baseUrl}/api/v1/models`,
@@ -194,6 +198,8 @@ export async function fetchLmstudioModels(params: {
 }
 
 export async function discoverLmstudioModels(params: {
+  config?: OpenClawConfig;
+  signal?: AbortSignal;
   onListedModels?: (models: LmstudioModelWire[]) => void;
   modelKey?: string;
   baseUrl: string;
@@ -204,6 +210,8 @@ export async function discoverLmstudioModels(params: {
   fetchImpl?: typeof fetch;
 }): Promise<ModelDefinitionConfig[]> {
   const fetched = await fetchLmstudioModels({
+    config: params.config,
+    signal: params.signal,
     baseUrl: params.baseUrl,
     apiKey: params.apiKey,
     headers: params.headers,
@@ -254,6 +262,7 @@ export async function discoverLmstudioModels(params: {
 }
 
 type LmstudioModelLoadParams = {
+  config?: OpenClawConfig;
   baseUrl?: string;
   apiKey?: string;
   headers?: Record<string, string>;
@@ -274,6 +283,10 @@ export type LmstudioPreparedModel = {
   requestedInstanceId?: string;
 };
 
+export function resolveLmstudioModelLoadTimeoutMs(config?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.lmstudio.model-load", 120_000, config);
+}
+
 export async function ensureLmstudioModelLoaded(params: LmstudioModelLoadParams): Promise<string> {
   return (await prepareLmstudioModelForInference(params)).modelKey;
 }
@@ -287,7 +300,7 @@ export async function prepareLmstudioModelForInference(
     throw new Error("LM Studio model key is required");
   }
 
-  const timeoutMs = params.timeoutMs ?? 120_000;
+  const timeoutMs = params.timeoutMs ?? resolveLmstudioModelLoadTimeoutMs(params.config);
   const baseUrl = resolveLmstudioServerBase(params.baseUrl);
   const preflight = await fetchLmstudioModels({
     baseUrl,
@@ -376,7 +389,12 @@ export async function prepareLmstudioModelForInference(
     try {
       if (!response.ok) {
         const bodyRead = await readResponseTextPrefix(response, LMSTUDIO_ERROR_BODY_LIMIT_BYTES, {
-          chunkTimeoutMs: 10_000,
+          chunkTimeoutMs: resolveTimeoutMs(
+            "plugin.lmstudio.load-error-chunk",
+            10_000,
+            params.config,
+          ),
+          signal: params.signal,
         });
         const detail = bodyRead.truncated
           ? ""

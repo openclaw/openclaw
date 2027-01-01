@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -11,7 +11,11 @@ import type { Node as ShellNode } from "web-tree-sitter";
 import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
+import {
+  createNativeTypeScriptParser,
+  type NativeTypeScriptParser,
+  resolveInstalledNativeTypeScriptCompiler,
+} from "./lib/native-typescript.mts";
 import { escapeRegExp } from "./lib/regexp.mjs";
 import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
@@ -114,6 +118,11 @@ const processOptions = new Map([
     ["runCommandBuffersWithTimeout", "runUtf8CommandBuffersWithTimeout"],
     commandDeadline,
   ),
+  ...processExports(["extensions/crabbox/src/crabbox-process.js"], ["runCrabboxProcess"], {
+    slots: [1],
+    fields: commandDeadline.fields,
+    signal: "signal",
+  }),
   ...processExports(processRuntime, ["runCommandBuffered"], {
     slots: [1],
     fields: commandDeadline.fields,
@@ -2121,11 +2130,189 @@ function entryFilter(
   }
 }
 
+function numericExports(parser: NativeTypeScriptParser, file: string, text: string) {
+  const values = new Map<string, string>();
+  if (!/\bexport(?:\s+const\b|\s*\/)/u.test(text) || !/[=]\s*[(</.\d]/u.test(text)) {
+    return values;
+  }
+  const source = parser.parseSourceFile(file, text);
+  if (parser.getSyntacticDiagnostics().length) {
+    return values;
+  }
+  for (const statement of source.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !(statement.declarationList.flags & ts.NodeFlags.Const) ||
+      !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ||
+      statement.modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+    ) {
+      continue;
+    }
+    for (const decl of statement.declarationList.declarations) {
+      const value = decl.initializer && unwrapExpression(decl.initializer);
+      if (
+        ts.isIdentifier(decl.name) &&
+        value &&
+        ts.isNumericLiteral(value) &&
+        Number.isFinite(Number(value.text)) &&
+        Number(value.text) > 0
+      ) {
+        values.set(decl.name.text, value.text);
+      }
+    }
+  }
+  return values;
+}
+
+function isNumericModulePath(file: string) {
+  return (
+    /^[\w-]+(?:\/[\w-][\w.-]*)*[.][cm]?[jt]s$/u.test(file) &&
+    !file.split("/").includes("node_modules") &&
+    isConfigurableTimeoutSource(file)
+  );
+}
+
+function numericImports(root: string, parser: NativeTypeScriptParser, ref?: string) {
+  const cache = new Map<string, Map<string, string>>();
+  function readSource(file: string) {
+    const paths = new Set([file, file.replace(/([.][cm]?)js$/u, "$1ts")]);
+    if (ref !== undefined) {
+      const args = ref ? ["ls-tree", "-z", ref] : ["ls-files", "--stage", "-z"];
+      const entries = execFileSync("git", ["--literal-pathspecs", ...args, "--", ...paths], {
+        cwd: root,
+        encoding: "utf8",
+      })
+        .split("\0")
+        .filter(Boolean);
+      const entry = entries[0];
+      if (entries.length !== 1 || !entry || !/^100(?:644|755) /u.test(entry)) {
+        return undefined;
+      }
+      const name = entry.slice(entry.indexOf("\t") + 1);
+      return paths.has(name)
+        ? { name, text: loadRatchetSources(root, [name], ref).get(name) }
+        : undefined;
+    }
+    let dir = root;
+    for (const part of posix.dirname(file).split("/")) {
+      dir = join(dir, part);
+      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+        return undefined;
+      }
+    }
+    const matches = [...paths].filter((path) =>
+      lstatSync(join(root, path), { throwIfNoEntry: false }),
+    );
+    const name = matches[0];
+    if (matches.length === 1 && name && lstatSync(join(root, name)).isFile()) {
+      return { name, text: readFileSync(join(root, name), "utf8") };
+    }
+    return undefined;
+  }
+  return (file: string, member: string) => {
+    if (!isNumericModulePath(file)) {
+      return undefined;
+    }
+    const cached = cache.get(file);
+    if (cached) {
+      return cached.get(member);
+    }
+    const target = readSource(file);
+    const values = target?.text
+      ? numericExports(parser, target.name, target.text)
+      : new Map<string, string>();
+    cache.set(file, values);
+    return values.get(member);
+  };
+}
+
+function unchangedNumericImporters(
+  root: string,
+  staged: boolean,
+  changed: ReadonlyMap<string, string | undefined>,
+  modules: ReadonlyMap<string, ReadonlySet<string>>,
+  parser: NativeTypeScriptParser,
+) {
+  const callers = new Map<string, string>();
+  if (!modules.size) {
+    return callers;
+  }
+  const names = new Set([...modules.keys()].map((file) => escapeRegExp(posix.basename(file))));
+  const literal = String.raw`["'][.]{1,2}/([^"'\\]*/)?(${[...names].join("|")})["']`;
+  const escaped = String.raw`["']([.]{1,2}/[^"'\\]*\\|[.]{0,2}\\([./ux]|[[:space:]]*$))`;
+  const result = spawnSync(
+    "git",
+    [
+      "grep",
+      "--no-color",
+      "--no-column",
+      "--no-line-number",
+      "-z",
+      "-o",
+      "-a",
+      "-E",
+      "-f",
+      "-",
+      ...(staged ? ["--cached"] : []),
+      "--",
+      "*.[jt]s",
+      "*.[jt]sx",
+      "*.[cm][jt]s",
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, LC_ALL: "C" },
+      encoding: "utf8",
+      input: literal + "\n" + escaped,
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    throw result.error ?? new Error(result.stderr || "Could not search numeric imports");
+  }
+  const candidates = new Set<string>();
+  for (const match of result.stdout.matchAll(/([^\0]+)\0([^\n]+)\n/gu)) {
+    const file = match[1]!;
+    const specifier = match[2]!;
+    if (
+      !changed.has(file) &&
+      isConfigurableTimeoutSource(file) &&
+      (specifier.includes("\\") ||
+        modules.has(posix.join(posix.dirname(file), specifier.slice(1, -1))))
+    ) {
+      candidates.add(file);
+    }
+  }
+  const sources = staged ? loadRatchetSources(root, [...candidates]) : undefined;
+  for (const file of candidates) {
+    const text = sources?.get(file) ?? readFileSync(join(root, file), "utf8");
+    const source = parser.parseSourceFile(file, text);
+    for (const statement of source.statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+        continue;
+      }
+      const bindings = statement.importClause?.namedBindings;
+      const members = modules.get(posix.join(posix.dirname(file), statement.moduleSpecifier.text));
+      if (
+        members &&
+        bindings &&
+        ts.isNamedImports(bindings) &&
+        bindings.elements.some((item) => members.has((item.propertyName ?? item.name).text))
+      ) {
+        callers.set(file, text);
+        break;
+      }
+    }
+  }
+  return callers;
+}
+
 function fixedTimeouts(
   source: ts.SourceFile,
   checker: Checker,
   file: string,
   standardTypes: () => Checker,
+  importedNumber: ReturnType<typeof numericImports>,
   playwright?: PlaywrightTypes,
 ) {
   const imports = new Map<ts.Node, { module: string; method?: string }>();
@@ -5094,7 +5281,15 @@ function fixedTimeouts(
       return;
     }
     for (const [amount, independent] of reachableChoices(value)) {
-      const fixed = fixedValue(amount);
+      let fixed = fixedValue(amount);
+      if (!fixed && independent && !advisory && uses && [...uses.values()].some(Boolean)) {
+        const node = unwrapExpression(amount);
+        const binding = ts.isIdentifier(node) && reference(node).binding;
+        const origin = binding && ts.isImportSpecifier(binding) && imports.get(binding);
+        if (origin && origin.method && /^\.\.?\//u.test(origin.module)) {
+          fixed = importedNumber(moduleId(origin.module), origin.method);
+        }
+      }
       if (!fixed) {
         continue;
       }
@@ -5268,7 +5463,14 @@ export async function findNewFixedTimeouts(
   let playwrightDeclarations: string | undefined;
   let processTypes: (readonly [string, string])[] | undefined;
   let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
-  async function scan(file: string, source: string): Promise<TimeoutHit[]> {
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  const beforeNumber = numericImports(root, parser, base);
+  const afterNumber = numericImports(root, parser, options.staged ? "" : undefined);
+  async function scan(
+    file: string,
+    source: string,
+    importedNumber: ReturnType<typeof numericImports>,
+  ): Promise<TimeoutHit[]> {
     const js = jsSource.test(file);
     if (
       !deadlineKeyword.test(source) &&
@@ -5370,6 +5572,7 @@ export async function findNewFixedTimeouts(
       checker,
       file,
       standardTypes,
+      importedNumber,
       usePlaywright
         ? {
             checker: standardTypes(),
@@ -5378,17 +5581,57 @@ export async function findNewFixedTimeouts(
         : undefined,
     );
   }
+  const current = after ?? new Map<string, string>();
+  const modules = new Map<string, Set<string>>();
   for (const [file, previous] of files) {
     const path = join(root, file);
     if (!after && !lstatSync(path).isFile()) {
       continue;
     }
-    const hits = await scan(file, after?.get(file) ?? readFileSync(path, "utf8"));
+    const source = after?.get(file) ?? readFileSync(path, "utf8");
+    current.set(file, source);
+    if (!isNumericModulePath(file)) {
+      continue;
+    }
+    const values = numericExports(parser, file, source);
+    if (!values.size) {
+      continue;
+    }
+    const prior = previous === file && before.get(file);
+    const old = prior ? numericExports(parser, file, prior) : undefined;
+    for (const [name, value] of values) {
+      if (old?.get(name) === value) {
+        continue;
+      }
+      for (const id of [file, file.replace(/([.][cm]?)ts$/u, "$1js")]) {
+        const names = modules.get(id) ?? new Set<string>();
+        names.add(name);
+        modules.set(id, names);
+      }
+    }
+  }
+  for (const [file, source] of unchangedNumericImporters(
+    root,
+    options.staged,
+    files,
+    modules,
+    parser,
+  )) {
+    files.set(file, file);
+    current.set(file, source);
+    before.set(file, source);
+  }
+  for (const [file, previous] of files) {
+    const source = current.get(file);
+    if (source === undefined) {
+      continue;
+    }
+    const hits = await scan(file, source, afterNumber);
     if (!hits.length) {
       continue;
     }
     const prior = previous && before.get(previous);
-    const existing = previous && prior ? await scan(previous, prior) : [];
+    const existing = previous && prior ? await scan(previous, prior, beforeNumber) : [];
     const allowances = new Map<string, number>();
     function identities(hit: TimeoutHit) {
       const owners = hit.consumers ?? [{ api: undefined, advisory: Boolean(hit.advisory) }];

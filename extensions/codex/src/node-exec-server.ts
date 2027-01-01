@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   OpenClawPluginNodeHostCommand,
@@ -48,7 +49,9 @@ export function parseCodexNodePlacementWorkspace(value: unknown) {
   };
 }
 
-export function createCodexNodeExecServerCommand(): OpenClawPluginNodeHostCommand {
+export function createCodexNodeExecServerCommand(
+  getConfig?: () => OpenClawConfig,
+): OpenClawPluginNodeHostCommand {
   const activeProcesses = new Set<() => Promise<void>>();
   return {
     command: CODEX_NODE_EXEC_SERVER_COMMAND,
@@ -105,6 +108,7 @@ export function createCodexNodeExecServerCommand(): OpenClawPluginNodeHostComman
         throw error;
       }
       return await runCodexNodeExecServer({
+        config: getConfig?.(),
         workspace,
         io: runtimeIo,
         activeProcesses,

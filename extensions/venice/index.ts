@@ -1,3 +1,4 @@
+import { buildOpenAICompatibleProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { applyModelCompatPatch } from "openclaw/plugin-sdk/provider-model-shared";
@@ -9,7 +10,7 @@ import {
   type ProviderUsageSnapshot,
 } from "openclaw/plugin-sdk/provider-usage";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { VENICE_BASE_URL, VENICE_MODEL_DISCOVERY_OPTIONS } from "./models.js";
+import { VENICE_BASE_URL, buildVeniceModelDiscoveryOptions } from "./models.js";
 import { applyVeniceConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildStaticVeniceProvider } from "./provider-catalog.js";
@@ -47,9 +48,14 @@ export default defineSingleProviderPluginEntry({
       noteTitle: "Venice AI",
     },
     catalog: {
-      discoveryMode: "strict",
-      buildProvider: buildStaticVeniceProvider,
-      liveModelDiscovery: VENICE_MODEL_DISCOVERY_OPTIONS,
+      run: (ctx) =>
+        buildOpenAICompatibleProviderCatalog({
+          ctx,
+          providerId: PROVIDER_ID,
+          discoveryMode: "strict",
+          buildProvider: buildStaticVeniceProvider,
+          modelDiscovery: buildVeniceModelDiscoveryOptions(ctx.config),
+        }),
     },
     resolveModelProfileClasses,
     normalizeResolvedModel: ({ modelId, model }) => {

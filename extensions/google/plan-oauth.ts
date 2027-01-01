@@ -34,6 +34,7 @@ import {
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
 import { relayGooglePlanCode } from "./plan-node-relay.js";
@@ -66,7 +67,7 @@ type TokenGrant = {
   form: Record<string, string>;
   key: KeyObject;
   nonce?: string;
-  signIn?: Pick<ProviderAuthContext, "env">;
+  signIn?: Pick<ProviderAuthContext, "env"> & Partial<Pick<ProviderAuthContext, "config">>;
 };
 
 function dpopProof(key: KeyObject, jti: string, nonce: string | undefined, skewMs: number) {
@@ -115,7 +116,11 @@ async function postToken(
       body: new URLSearchParams(form),
     },
     signal,
-    timeoutMs: TOKEN_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.google.plan-token-request",
+      TOKEN_TIMEOUT_MS,
+      signInContext?.config,
+    ),
     requireHttps: true,
     auditContext: "google-plan-oauth-token",
   }).catch((cause: unknown) => {
@@ -378,7 +383,7 @@ async function startLoopback(port: number, state: string, ctx: ProviderAuthConte
   return await startProviderOAuthLoopbackCallbackServer({
     redirectUrl: `http://127.0.0.1:${port}/oauth2callback`,
     expectedState: state,
-    timeoutMs: SIGN_IN_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.google.plan-sign-in", SIGN_IN_TIMEOUT_MS, ctx.config),
     signal: ctx.signal,
   });
 }
@@ -398,7 +403,7 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     try {
       const callback = await ctx.oauth.authorize({
         state,
-        timeoutMs: SIGN_IN_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("plugin.google.plan-sign-in", SIGN_IN_TIMEOUT_MS, ctx.config),
         buildAuthorizationUrl: (redirectUrl) => {
           if (!isLoopbackRedirect(redirectUrl)) {
             throw declined;
@@ -447,7 +452,7 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
         signInUrl: url,
         allowMainSessionWrite: ctx.config.session?.groupScope !== "main",
         signal,
-        timeoutMs: SIGN_IN_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("plugin.google.plan-sign-in", SIGN_IN_TIMEOUT_MS, ctx.config),
       })
     : undefined;
   void chatPaste?.catch(() => {});
@@ -467,7 +472,11 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
             nodes: ctx.nodes,
             state,
             port: Number(port),
-            timeoutMs: SIGN_IN_TIMEOUT_MS,
+            timeoutMs: resolveTimeoutMs(
+              "plugin.google.plan-sign-in",
+              SIGN_IN_TIMEOUT_MS,
+              ctx.config,
+            ),
             signal,
             progress: (message) => progress.update(message),
           }).then((code) => {
@@ -607,7 +616,7 @@ async function revoke({
         body: new URLSearchParams({ token: credential.refresh }),
       },
       signal,
-      timeoutMs: TOKEN_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.google.plan-token-request", TOKEN_TIMEOUT_MS),
       requireHttps: true,
       auditContext: "google-plan-oauth-revoke",
     });

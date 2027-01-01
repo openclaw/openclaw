@@ -40,6 +40,7 @@ import {
   type SqliteWorkerBackend,
   type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
 import { hasMemorySessionTombstone } from "../memory-session-tombstones.js";
 import { publishMemoryDatabaseTables } from "./manager-db-kernel.js";
@@ -161,7 +162,10 @@ async function openShadowBackend(
     }
   };
   try {
-    configureMemorySqliteWalMaintenance(db, { busyTimeoutMs: 5_000, databasePath });
+    configureMemorySqliteWalMaintenance(db, {
+      busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", 5_000),
+      databasePath,
+    });
     const connection = existing ?? {
       fileIdentity: readMemoryShadowIdentity(databasePath),
       pragmas: readMemoryConnectionPragmas(db, "Invalid memory publication connection policy"),

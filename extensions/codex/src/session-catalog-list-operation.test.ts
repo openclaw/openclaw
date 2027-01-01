@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
-import { CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS } from "./session-catalog-limits.js";
 import {
   fixture,
   nodeFixture,
@@ -219,10 +218,24 @@ it("keeps the filled operation inline after failed discovery", async () => {
   }
 });
 
-it.each(["reject", "no waitUntil"] as const)(
-  "settles timed-out local work while a node publication can still %s",
-  async (outcome) => {
-    const f = await fixture();
+it.each([
+  { outcome: "reject", hostMs: 8_000, nodeMs: 65_000, configured: false },
+  { outcome: "no waitUntil", hostMs: 8_000, nodeMs: 65_000, configured: false },
+  { outcome: "reject", hostMs: 500, nodeMs: 1_500, configured: true },
+  { outcome: "no waitUntil", hostMs: 12_000, nodeMs: 90_000, configured: true },
+])(
+  "settles local and paired hosts at $hostMs ms with a $nodeMs ms node call ($outcome)",
+  async ({ outcome, hostMs, nodeMs, configured }) => {
+    const f = await fixture(
+      1,
+      undefined,
+      configured
+        ? {
+            "plugin.codex.catalog.host-response": hostMs,
+            "plugin.codex.catalog.node-invoke": nodeMs,
+          }
+        : undefined,
+    );
     vi.useFakeTimers();
     const first = createDeferred<CodexSessionCatalogPage>();
     const invokeResult = heldCall<unknown>();
@@ -247,7 +260,10 @@ it.each(["reject", "no waitUntil"] as const)(
     const advancing = observe(operation.next());
     try {
       await invokeResult.started;
-      await vi.advanceTimersByTimeAsync(CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS);
+      expect(vi.mocked(f.runtime.nodes.invoke).mock.calls[0]?.[0].timeoutMs).toBe(nodeMs);
+      await vi.advanceTimersByTimeAsync(hostMs - 1);
+      expect(advancing.state.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       expect(advancing.state.settled).toBe(true);
       await expectHosts(advancing.done, [
         failedHost("APP_SERVER_UNAVAILABLE"),
@@ -439,7 +455,7 @@ it.each([
       ]);
       operation.close();
     }
-    await vi.advanceTimersByTimeAsync(CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(8_000);
     if (!progressive) {
       await expectHosts(advancing.done, [
         failedHost("APP_SERVER_UNAVAILABLE"),

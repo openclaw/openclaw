@@ -86,28 +86,50 @@ describe("GPT-Live socket worker", () => {
     }
   }, 30_000);
 
-  it("retires a worker closed before WebSocket startup without late open or audio", async () => {
-    const opened: string[] = [];
-    const audio: Buffer[] = [];
-    const socket = OpenAIQuicksilverWorkerSocket.create(
-      "ws://127.0.0.1:1",
-      { maxPayload: 1024 },
-      { model: "gpt-live-1", paced: true },
-      { onAudio: (chunk) => audio.push(chunk) },
-    );
-    socket.once("open", () => opened.push("open"));
-    socket.on("error", () => {});
-    const closed = once(socket, "close");
-    socket.sendAudio(Buffer.alloc(960));
-    socket.close();
-    socket.close();
-    await closed;
-    socket.startAudio();
-    socket.sendAudio(Buffer.alloc(960));
-    expect(opened).toEqual([]);
-    expect(audio).toEqual([]);
-    expect(socket.readyState).toBe(3);
-  }, 10_000);
+  it.each([
+    [undefined, undefined, 2_000],
+    [5_000, undefined, 6_000],
+    [5_000, 700, 700],
+  ] as const)(
+    "retires a worker closed before startup without late open or audio (socket %s, worker %s)",
+    async (socketMs, workerMs, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.openai.quicksilver-socket-close": socketMs,
+          "plugin.openai.quicksilver-worker-close": workerMs,
+        }),
+      );
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const opened: string[] = [];
+        const audio: Buffer[] = [];
+        const socket = OpenAIQuicksilverWorkerSocket.create(
+          "ws://127.0.0.1:1",
+          { maxPayload: 1024 },
+          { model: "gpt-live-1", paced: true },
+          { onAudio: (chunk) => audio.push(chunk) },
+        );
+        socket.once("open", () => opened.push("open"));
+        socket.on("error", () => {});
+        const closed = once(socket, "close");
+        socket.sendAudio(Buffer.alloc(960));
+        socket.close();
+        socket.close();
+        await closed;
+        socket.startAudio();
+        socket.sendAudio(Buffer.alloc(960));
+        expect(opened).toEqual([]);
+        expect(audio).toEqual([]);
+        expect(socket.readyState).toBe(3);
+        expect(timers.mock.calls.map(([, delay]) => delay)).toContain(expected);
+      } finally {
+        timers.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+    10_000,
+  );
 });
 
 describe("GPT-Live socket worker managed proxy", () => {

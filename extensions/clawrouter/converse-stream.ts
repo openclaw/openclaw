@@ -8,6 +8,7 @@ import {
 import { createConverseStreamFn } from "openclaw/plugin-sdk/provider-stream-family";
 import { fetchWithSsrFGuard, mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   fetchClawRouterCapabilityOffers,
   resolveClawRouterCapabilityHttpContext,
@@ -42,16 +43,19 @@ export function createClawRouterConverseStream(
     }
     auth.assertCurrent();
     const http = resolveClawRouterCapabilityHttpContext(ctx.config ?? {}, auth.apiKey, "llm");
+    const defaultTimeoutMs = resolveTimeoutMs("plugin.clawrouter.converse", 120_000, ctx.config);
+    const deadline = createProviderOperationDeadline({
+      timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
+      label: "ClawRouter Converse",
+    });
     const remaining = createProviderOperationTimeoutResolver({
-      deadline: createProviderOperationDeadline({
-        timeoutMs: options.timeoutMs ?? 120_000,
-        label: "ClawRouter Converse",
-      }),
-      defaultTimeoutMs: 120_000,
+      deadline,
+      defaultTimeoutMs: deadline.timeoutMs ?? defaultTimeoutMs,
     });
     const offers = await fetchClawRouterCapabilityOffers({
       context: http,
-      timeoutMs: remaining,
+      cfg: ctx.config,
+      remainingOperationMs: remaining,
       signal: options.signal,
       requireFreshProxyCatalog: true,
     });

@@ -3,6 +3,7 @@ import {
   resolveNonNegativeIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import type { ChannelAccountSnapshot, ChannelId } from "../channels/plugins/types.public.js";
+import { resolveChannelTransportAllowance } from "../channels/status/transport-request.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
@@ -87,7 +88,6 @@ export function resolveChannelHealthState(
 }
 
 const BUSY_ACTIVITY_STALE_THRESHOLD_MS = 25 * 60_000;
-const CHANNEL_RECONNECT_GRACE_MS = 120_000;
 export const DEFAULT_CHANNEL_STALE_EVENT_THRESHOLD_MS = 30 * 60_000;
 export const DEFAULT_CHANNEL_CONNECT_GRACE_MS = 120_000;
 
@@ -155,19 +155,11 @@ export function evaluateChannelHealth(
       return { healthy: true, reason: "startup-connect-grace" as const };
     }
   }
+  const allowance = resolveChannelTransportAllowance(snapshot, policy);
+  if (allowance) {
+    return { healthy: true, reason: allowance };
+  }
   if (snapshot.connected === false) {
-    const lastDisconnectAt =
-      snapshot.lastDisconnect && typeof snapshot.lastDisconnect !== "string"
-        ? (asFiniteNumber(snapshot.lastDisconnect.at) ?? null)
-        : null;
-    const disconnectBelongsToLifecycle =
-      lastDisconnectAt != null && (lastStartAt == null || lastDisconnectAt >= lastStartAt);
-    if (
-      disconnectBelongsToLifecycle &&
-      Math.max(0, policy.now - lastDisconnectAt) < CHANNEL_RECONNECT_GRACE_MS
-    ) {
-      return { healthy: true, reason: "reconnect-grace" as const };
-    }
     return { healthy: false, reason: "disconnected" as const };
   }
   const shouldCheckStaleSocket = snapshot.connected === true && lastTransportActivityAt != null;

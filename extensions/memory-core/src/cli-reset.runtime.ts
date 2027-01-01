@@ -49,6 +49,7 @@ export async function runMemoryReset(opts: MemoryResetCommandOptions): Promise<v
     const dbPath = resolveOpenClawAgentSqlitePath({ agentId });
     if (getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres") {
       const changed = await resetPostgresMemoryDatabase({
+        cfg,
         agentId,
         dbPath,
         workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
@@ -72,6 +73,7 @@ export async function runMemoryReset(opts: MemoryResetCommandOptions): Promise<v
     try {
       assertOpenClawAgentDatabaseForMaintenance(db, { agentId, pathname: dbPath });
       const changed = await resetMemoryDatabase({
+        cfg,
         targetDb: db,
         dbPath,
         workspaceDir,

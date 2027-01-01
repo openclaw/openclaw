@@ -10,6 +10,7 @@ import {
   createPayloadPatchStreamWrapper,
   stripReasoningReplayPayload,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isOpencodeGoFixedAnthropicReasoningModelId,
   isOpencodeGoKimiNoReasoningModelId,
@@ -91,7 +92,9 @@ export function createOpencodeGoWrapper(
       model.provider === "opencode-go"
         ? {
             ...options,
-            firstEventTimeoutMs: asPositiveFiniteNumber(runtimeModel.requestTimeoutMs) ?? 300_000,
+            firstEventTimeoutMs:
+              asPositiveFiniteNumber(runtimeModel.requestTimeoutMs) ??
+              resolveTimeoutMs("plugin.opencode-go.stream-first-event", 300_000),
           }
         : options;
     return wrapped(model, context, requestOptions);

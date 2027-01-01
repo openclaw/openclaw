@@ -377,6 +377,32 @@ it.each([
   },
 );
 
+it("uses the bounded webhook budget from the latest config for each body read", async () => {
+  const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+    await import("openclaw/plugin-sdk/runtime-config-snapshot");
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const { server } = fixture();
+  const read = vi
+    .spyOn(webhookRequestGuards, "readRequestBodyWithLimit")
+    .mockResolvedValue(speechBody);
+  for (const [configured, expected] of [
+    [undefined, 5_000],
+    [275, 275],
+    [20_000, 5_000],
+    [0, 5_000],
+  ] as const) {
+    setRuntimeConfigSnapshot(
+      configured === undefined ? {} : { timeouts: { "webhook.body.pre-auth": configured } },
+    );
+    expect(await runPipeline(server)).toMatchObject({ statusCode: 200 });
+    expect(read.mock.lastCall?.[1]).toEqual({
+      timeoutMs: expected,
+      maxBytes: 65_536,
+      destroyOnLimit: false,
+    });
+  }
+});
+
 it("ignores a malformed Host when matching the webhook and constructing its context", async () => {
   const verifyWebhook = vi.fn((ctx) => {
     expect(ctx.url).toBe("http://localhost/voice/webhook?type=status");

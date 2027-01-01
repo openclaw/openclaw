@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   isRealtimeVoiceAudioAudible,
@@ -7,6 +8,7 @@ import {
   type RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CallRecord } from "../types.js";
 import { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
@@ -15,16 +17,13 @@ import {
   createRealtimeCallAudioController,
   createRealtimeCallActivityController,
   isAudible,
-  REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS,
-  REALTIME_DISCONNECT_HANGUP_GRACE_MS,
-  REALTIME_HOST_SPEECH_TIMEOUT_MS,
+  resolveRealtimeHostSpeechTimeoutMs,
   type RealtimeCallIdleState,
   type RealtimeCallCheckInDelivery,
 } from "./realtime-call-session-control.js";
 import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
-const HOST_SPEECH_QUIET_MS = 1_500;
 
 function trimReplaySilence(frames: Buffer[]): Buffer[] {
   const hasSound = (audio: Buffer) =>
@@ -34,6 +33,7 @@ function trimReplaySilence(frames: Buffer[]): Buffer[] {
 }
 
 export function createRealtimeCallPlayback(params: {
+  cfg?: OpenClawConfig;
   ws: WebSocket;
   callRecord: CallRecord;
   callSid: string;
@@ -99,6 +99,7 @@ export function createRealtimeCallPlayback(params: {
     },
   });
   const outboundGreeting = createOutboundGreetingController({
+    cfg: params.cfg,
     deferOpening: params.hostOwnsOpening,
     instructions: initialGreetingInstructions,
     call: callRecord,
@@ -112,6 +113,12 @@ export function createRealtimeCallPlayback(params: {
             });
           },
   });
+  const hostSpeechQuietMs = resolveTimeoutMs(
+    "plugin.voice-call.realtime.host-speech-quiet",
+    1_500,
+    params.cfg,
+  );
+  const hostSpeechTimeoutMs = resolveRealtimeHostSpeechTimeoutMs(params.cfg);
   const hostSpeech = (() => {
     let closed = false;
     let pending:
@@ -154,9 +161,11 @@ export function createRealtimeCallPlayback(params: {
     const onDeadline = () => {
       const checkIn = pending?.checkIn;
       if (!checkIn || (!checkIn.audible && !audioPacer.hasPendingAudio(isAudible))) {
-        finish(new Error("Realtime speech did not finish within 45 seconds"));
-      } else if (audioPacer.hasPlaybackAudio(HOST_SPEECH_QUIET_MS)) {
-        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+        finish(
+          new Error(`Realtime speech did not finish within ${hostSpeechTimeoutMs / 1000} seconds`),
+        );
+      } else if (audioPacer.hasPlaybackAudio(hostSpeechQuietMs)) {
+        deadline = setTimeout(onDeadline, hostSpeechQuietMs).unref();
       } else {
         finishPlayback();
       }
@@ -174,7 +183,7 @@ export function createRealtimeCallPlayback(params: {
         current.playbackMark = { name, completed };
         pendingMarkAcks.set(name, finishPlayback);
         clearTimeout(deadline);
-        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+        deadline = setTimeout(onDeadline, hostSpeechQuietMs).unref();
         return name;
       });
     };
@@ -190,8 +199,7 @@ export function createRealtimeCallPlayback(params: {
           return Promise.reject(new Error("Realtime bridge is closed"));
         }
         const session = params.getSession();
-        const timeoutMs =
-          REALTIME_HOST_SPEECH_TIMEOUT_MS - (checkIn ? Date.now() - checkIn.startedAt : 0);
+        const timeoutMs = hostSpeechTimeoutMs - (checkIn ? Date.now() - checkIn.startedAt : 0);
         if (checkIn && pending?.checkIn === checkIn) {
           if (pending.canRetry && idleHangupMs && hasResponseTurns() && !quietTimer) {
             const current = pending;
@@ -222,7 +230,11 @@ export function createRealtimeCallPlayback(params: {
           return Promise.resolve();
         }
         if (timeoutMs <= 0) {
-          return Promise.reject(new Error("Realtime speech did not finish within 45 seconds"));
+          return Promise.reject(
+            new Error(
+              `Realtime speech did not finish within ${hostSpeechTimeoutMs / 1000} seconds`,
+            ),
+          );
         }
         if (!checkIn && typeof params.idleState.checkIn === "object") {
           params.idleState.checkIn = "awaiting-answer";
@@ -281,7 +293,7 @@ export function createRealtimeCallPlayback(params: {
             } else {
               finish();
             }
-          }, HOST_SPEECH_QUIET_MS).unref();
+          }, hostSpeechQuietMs).unref();
         }
       },
       onPlaybackReset() {
@@ -341,8 +353,13 @@ export function createRealtimeCallPlayback(params: {
     providerCallId: callSid,
   });
   const idleHangupMs =
-    params.idleHangupMs ?? (callRecord.direction === "outbound" ? 30_000 : undefined);
+    params.idleHangupMs ??
+    (callRecord.direction === "outbound"
+      ? resolveTimeoutMs("plugin.voice-call.realtime.outbound-idle", 30_000, params.cfg)
+      : undefined);
   const activity = createRealtimeCallActivityController({
+    cfg: params.cfg,
+    hostSpeechTimeoutMs,
     idleHangupMs,
     isPaused: (): boolean =>
       outboundGreeting.isBlocked() ||
@@ -365,9 +382,9 @@ export function createRealtimeCallPlayback(params: {
         ws.close(1000, "Speech inactivity");
       }
     },
-    onMediaWarning: () => {
+    onMediaWarning: (timeoutMs, graceMs) => {
       console.warn(
-        `[voice-call] Realtime media inactive callId=${callId} providerCallId=${callSid} timeoutMs=${REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS} graceMs=${REALTIME_DISCONNECT_HANGUP_GRACE_MS}`,
+        `[voice-call] Realtime media inactive callId=${callId} providerCallId=${callSid} timeoutMs=${timeoutMs} graceMs=${graceMs}`,
       );
     },
     onMediaTimeout: () => {

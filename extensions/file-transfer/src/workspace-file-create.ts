@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export async function createWorkspaceFile(options: {
   openDuplex: NonNullable<OpenClawPluginServiceContext["openNodeDuplex"]>;
@@ -27,7 +28,7 @@ export async function createWorkspaceFile(options: {
     maxMessageBytes: 1024 * 1024,
     signal: options.signal,
     assertCurrent: options.assertCurrent,
-    timeoutMs: 60_000,
+    timeoutMs: resolveTimeoutMs("plugin.file-transfer.workspace-file-create", 60_000),
   });
   void channel.closed.catch(() => {});
   let unsubscribe: (() => void) | undefined;

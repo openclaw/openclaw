@@ -112,13 +112,17 @@ describe("Telegram media upload deadline", () => {
   });
 
   it.each([
-    { size: "100 MiB", uploadBytes: 100 * MIB, afterMs: 65_000 },
-    { size: "1 GiB", uploadBytes: 1024 * MIB, afterMs: 527_000 },
+    { size: "40 MiB", uploadBytes: 40 * MIB, apiMs: 32_000, afterMs: 35_000 },
+    { size: "100 MiB", uploadBytes: 100 * MIB, apiMs: undefined, afterMs: 65_000 },
+    { size: "1 GiB", uploadBytes: 1024 * MIB, apiMs: undefined, afterMs: 527_000 },
   ])("keeps a $size polling bot upload open until its size guard", async (upload) => {
     const bot = await createTelegramBot({
       buildContext: buildChannelInboundEventContext,
       token: cfg.channels.telegram.botToken,
-      config: cfg,
+      config:
+        upload.apiMs === undefined
+          ? cfg
+          : { ...cfg, timeouts: { "plugin.telegram.api-request": upload.apiMs } },
     });
     onTestFinished(() => bot.stop());
     const outcome = bot.api

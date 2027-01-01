@@ -2,7 +2,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { WorkerProfile } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import { commandResult } from "./crabbox-worker-provider.test-support.js";
-import { CRABBOX_LIFECYCLE_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 import {
   createWarmProvider,
   LEASE_ID,
@@ -85,8 +84,6 @@ it.each(provisionTimeoutCases)(
   ({ profile, minutes }) => {
     const { provider } = createWarmProvider();
 
-    expect(provider.resolveProvisionTimeoutMs?.(profile)).toBe(
-      minutes * 60_000 + CRABBOX_LIFECYCLE_TIMEOUT_MS + 15_000,
-    );
+    expect(provider.resolveProvisionTimeoutMs?.(profile)).toBe((minutes + 2) * 60_000 + 15_000);
   },
 );

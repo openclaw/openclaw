@@ -134,22 +134,30 @@ it("does not expose an invalid saved snapshot's stale tail", async () => {
   expectPage(await listed, ["current"]);
 });
 
-it("bounds a stalled restore without starting competing native work", async () => {
-  const entries = createDeferred<Awaited<ReturnType<CodexCatalogState["entries"]>>>();
-  releases.push(() => entries.resolve([]));
-  const state = { ...completeCatalogState([]), entries: () => entries.promise };
-  const readNative = vi.fn(async () => ({ rows: [] }));
-  const index = createIndex({ state, readNative, requestTimeoutMs: 20 });
-  const listed = index.list({});
-  pending.push(listed);
-  await expect(Promise.race([listed, delay(100)])).rejects.toMatchObject({
-    code: "APP_SERVER_UNAVAILABLE",
-  });
-  expect(readNative).not.toHaveBeenCalled();
-  entries.resolve([{ key: "complete", createdAt: 0, value: { version: 1, kind: "complete" } }]);
-  expect(await index.list({})).toEqual({ sessions: [] });
-  expect(readNative).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+  "bounds a stalled restore without competing native work (page deadline: %s)",
+  async (page) => {
+    const entries = createDeferred<Awaited<ReturnType<CodexCatalogState["entries"]>>>();
+    releases.push(() => entries.resolve([]));
+    const state = { ...completeCatalogState([]), entries: () => entries.promise };
+    const readNative = vi.fn(async () => ({ rows: [] }));
+    const index = createIndex({
+      state,
+      readNative,
+      requestTimeoutMs: page ? 5_000 : 20,
+      config: page ? { timeouts: { "plugin.codex.catalog.index-request": 20 } } : undefined,
+    });
+    const listed = index.list({}, page ? performance.now() + 5_000 : undefined);
+    pending.push(listed);
+    await expect(Promise.race([listed, delay(100)])).rejects.toMatchObject({
+      code: "APP_SERVER_UNAVAILABLE",
+    });
+    expect(readNative).not.toHaveBeenCalled();
+    entries.resolve([{ key: "complete", createdAt: 0, value: { version: 1, kind: "complete" } }]);
+    expect(await index.list({})).toEqual({ sessions: [] });
+    expect(readNative).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps event-owned tails outside an incomplete prefix and waits for old cursor boundaries", async () => {
   const at = (id: string, time: number) => ({ ...row(id), updatedAt: time, recencyAt: time });

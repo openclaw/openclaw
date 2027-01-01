@@ -57,9 +57,15 @@ for that. It defaults to `0`:
 }
 ```
 
-A reply can wait at most `timeoutMs + setupGraceTimeoutMs + 3000` ms. Lower
-values, such as 5000-15000 ms, shorten that wait but make an empty first recall
-more likely.
+Recall defaults to 15 seconds, or 45 seconds for a CLI backend. An explicit
+`timeoutMs` or `plugin.active-memory.recall` setting skips the CLI check used to
+choose that default. The plugin setting wins if you set both.
+
+When needed, CLI and sign-in checks count toward the overall wait. Session
+preflight starts afterward and defaults to 1,500 ms. Neither phase uses the
+recall budget. To cap all phases together, including cold-start grace, set
+`plugin.active-memory.before-prompt-hook` in [operation timeouts](/gateway/configuration-reference#operation-timeouts).
+A shorter limit can leave the first reply without recalled context.
 
 If you set `timeoutMs` on v2026.4.x, use `setupGraceTimeoutMs: 30000` to keep the
 total time you had there.

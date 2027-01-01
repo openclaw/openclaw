@@ -3,6 +3,7 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -13,6 +14,7 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   VideoGenerationCatalogModelEntry,
   VideoGenerationModeCapabilities,
@@ -20,6 +22,8 @@ import type {
   VideoGenerationProviderCapabilities,
   VideoGenerationRequest,
 } from "openclaw/plugin-sdk/video-generation";
+
+const VIDEO_TIMEOUT_KEY = "plugin.novita.video-generation";
 
 const DEFAULT_BASE_URL = "https://api.novita.ai";
 const DEFAULT_MODEL = "wan2.6-t2v";
@@ -252,7 +256,6 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
     id: "novita",
     label: "NovitaAI",
     defaultModel: DEFAULT_MODEL,
-    defaultTimeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
     models: Object.keys(MODEL_CATALOG),
     catalogByModel: MODEL_CATALOG,
     capabilities: {
@@ -284,13 +287,20 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
           capability: "video",
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
+      const requestTimeoutMs = resolveTimeoutMs(
+        "plugin.novita.video-request",
+        DEFAULT_TIMEOUT_MS,
+        req.cfg,
+      );
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
+        timeoutMs:
+          clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+          resolveTimeoutMs(VIDEO_TIMEOUT_KEY, DEFAULT_OPERATION_TIMEOUT_MS, req.cfg),
         label: "Novita video generation",
       });
       const timeoutMs = createProviderOperationTimeoutResolver({
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
       });
       const endpoint = `/v3/async/${model}`;
       const submitted = await postJsonResponse({
@@ -317,7 +327,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
         url: pollUrl.toString(),
         headers,
         deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
         fetchFn: fetch,
         ssrfPolicy: { allowPrivateNetwork },
         dispatcherPolicy,
@@ -335,7 +345,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
         timeoutMs,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs: requestTimeoutMs,
         fetchFn: fetch,
         provider: "novita",
         taskId,

@@ -8,6 +8,11 @@ import {
   expectSuccessfulDashscopeVideoResult,
   mockSuccessfulDashscopeVideoTask,
 } from "openclaw/plugin-sdk/provider-test-contracts";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 
 const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
@@ -91,6 +96,88 @@ it("submits async Wan generation, polls task status, and downloads the resulting
     expectSuccessfulDashscopeVideoResult(result);
   } finally {
     clock.mockRestore();
+  }
+});
+
+it.each(
+  [
+    [240_000, undefined, undefined, undefined, 120_000, 119_000],
+    [240_000, 30_000, 15_000, undefined, 30_000, 29_000],
+    [240_000, -1, 15_000, undefined, 15_000, 14_000],
+    [undefined, 30_000, 30_000, 120_000, 30_000, 30_000],
+    [undefined, 120_000, 120_000, 30_000, 30_000, 29_000],
+    [undefined, undefined, 30_000, undefined, 30_000, 29_000],
+    [undefined, 45_000, 30_000, undefined, 45_000, 44_000],
+    [undefined, 30_000, 30_000, 0, 30_000, 29_000],
+    [undefined, undefined, undefined, 180_000, 120_000, 120_000],
+  ].map(([installed, map, env, caller, submit, next]) => ({
+    installed,
+    map,
+    env,
+    caller,
+    submit,
+    next,
+  })),
+)(
+  "shares a Wan deadline across stages (caller $caller, map $map, installed $installed, env $env)",
+  async ({ installed, map, env, caller, submit, next }) => {
+    vi.useFakeTimers();
+    const previous = getRuntimeConfigSnapshot();
+    try {
+      if (installed) {
+        setRuntimeConfigSnapshot({ timeouts: { "media.video.generation": installed } });
+      }
+      const timeouts: Record<string, number> = { "plugin.feishu.http": 500 };
+      if (map !== undefined) {
+        timeouts["media.video.generation"] = map;
+      }
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "media.video.generation": env }));
+      mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });
+      postJsonRequestMock.mockImplementationOnce(async () => ({
+        response: Response.json({ request_id: "req-1", output: { task_id: "task-1" } }),
+        release: async () => {
+          vi.advanceTimersByTime(1_000);
+        },
+      }));
+      const result = await generateVideo({ timeoutMs: caller, cfg: { timeouts } });
+      expectSuccessfulDashscopeVideoResult(result);
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+      expect.soft(postJsonRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: submit });
+      expect(fetchWithTimeoutMock.mock.calls.map((call) => call[2])).toEqual([next, next]);
+    } finally {
+      if (installed) {
+        if (previous) {
+          setRuntimeConfigSnapshot(previous);
+        } else {
+          clearRuntimeConfigSnapshot();
+        }
+      }
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("stops after 120 pending polls even with a longer Wan operation timeout", async () => {
+  vi.useFakeTimers();
+  try {
+    for (let i = 0; i < 120; i++) {
+      fetchWithTimeoutMock.mockResolvedValueOnce(
+        Response.json({ output: { task_status: "RUNNING" } }),
+      );
+    }
+    mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });
+    const result = generateVideo({
+      cfg: { timeouts: { "media.video.generation": 600_000 } },
+    }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(await result).toMatchObject({
+      message: "Qwen video generation task task-1 did not finish in time",
+    });
+    expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+    expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(120);
+    expect(fetchWithTimeoutMock.mock.calls.at(-1)?.[2]).toBe(302_500);
+  } finally {
+    vi.useRealTimers();
   }
 });
 

@@ -9,6 +9,7 @@ import {
   resolveWindowsSpawnProgram,
   type WindowsSpawnInvocation,
 } from "openclaw/plugin-sdk/windows-spawn";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { appendCodexGitConfigParameters } from "./config-utils.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { normalizeCodexAppServerArgs } from "./launch-args.js";
@@ -128,6 +129,7 @@ export async function createStdioTransport(
   baseEnv: NodeJS.ProcessEnv = process.env,
   assertCurrent?: () => void | Promise<void>,
   onSpawn?: (child: CodexStdioChild) => void,
+  config?: CodexTimeoutConfig,
 ): Promise<CodexStdioChild> {
   const isHostedGateway = baseEnv.OPENCLAW_GATEWAY_HOST_LIFELINE?.trim() === "stdin";
   const env = resolveCodexAppServerSpawnEnv(options, baseEnv);
@@ -148,7 +150,7 @@ export async function createStdioTransport(
   if (previousFailure) {
     throw previousFailure;
   }
-  const register = await prepareCodexAppServerProcessRegistration();
+  const register = await prepareCodexAppServerProcessRegistration(config);
   await assertCurrent?.();
   const reason = options.launchReason ?? "direct";
   embeddedAgentLog.debug("Codex app-server spawn", {
@@ -212,7 +214,7 @@ export async function createStdioTransport(
     await assertCurrent?.();
     return child;
   } catch (error) {
-    await closeCodexAppServerTransportAndWait(child, { drainStdio: true });
+    await closeCodexAppServerTransportAndWait(child, { drainStdio: true, config });
     await assertCurrent?.();
     throw (
       child.startupFailure?.error ??

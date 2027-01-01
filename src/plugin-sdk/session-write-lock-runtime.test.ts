@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 import {
   acquireSessionWriteLock,
   resolveSessionWriteLockAcquireTimeoutMs,
@@ -14,29 +15,49 @@ describe("Plugin SDK session write-lock compatibility stubs", () => {
     const sessionLock = await acquireSessionWriteLock({
       sessionFile: "agent:main:main",
       targetKind: "session-key",
+      signal: AbortSignal.abort(),
     });
 
     for (const lock of [fileLock, sessionLock]) {
       expect(() => lock.assertOwned()).not.toThrow();
       await expect(lock.release()).resolves.toBeUndefined();
+      expect(() => lock.assertOwned()).not.toThrow();
+      await expect(lock.release()).resolves.toBeUndefined();
     }
   });
 
-  it("retains the historical resolver defaults", () => {
-    expect(
-      resolveSessionWriteLockAcquireTimeoutMs(undefined, {
-        OPENCLAW_SESSION_WRITE_LOCK_ACQUIRE_TIMEOUT_MS: "1",
-      }),
-    ).toBe(60_000);
-    expect(
-      resolveSessionWriteLockOptions(undefined, {
-        env: {
-          OPENCLAW_SESSION_WRITE_LOCK_ACQUIRE_TIMEOUT_MS: "1",
-          OPENCLAW_SESSION_WRITE_LOCK_STALE_MS: "1",
-          OPENCLAW_SESSION_WRITE_LOCK_MAX_HOLD_MS: "1",
-        },
-        maxHoldMsFallback: 1,
-      }),
-    ).toEqual({ timeoutMs: 60_000, staleMs: 1_800_000, maxHoldMs: 300_000 });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    setRuntimeTimeoutDefaults(undefined);
   });
+
+  it.each(["no override", "explicit config", "caller env", "process env", "installed map"])(
+    "retains the historical resolver defaults with %s",
+    (source) => {
+      const timeouts = { "plugin-sdk.session-write-lock.acquire": 250 };
+      const config = source === "explicit config" ? { timeouts } : undefined;
+      const env =
+        source === "caller env"
+          ? {
+              OPENCLAW_TIMEOUTS: JSON.stringify(timeouts),
+              OPENCLAW_SESSION_WRITE_LOCK_ACQUIRE_TIMEOUT_MS: "1",
+              OPENCLAW_SESSION_WRITE_LOCK_STALE_MS: "1",
+              OPENCLAW_SESSION_WRITE_LOCK_MAX_HOLD_MS: "1",
+            }
+          : undefined;
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        source === "process env" ? JSON.stringify(timeouts) : undefined,
+      );
+      setRuntimeTimeoutDefaults(source === "installed map" ? timeouts : undefined);
+
+      expect({
+        acquireTimeoutMs: resolveSessionWriteLockAcquireTimeoutMs(config, env),
+        options: resolveSessionWriteLockOptions(config, { env, maxHoldMsFallback: 1 }),
+      }).toEqual({
+        acquireTimeoutMs: 60_000,
+        options: { timeoutMs: 60_000, staleMs: 1_800_000, maxHoldMs: 300_000 },
+      });
+    },
+  );
 });

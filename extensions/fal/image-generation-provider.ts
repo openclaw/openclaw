@@ -25,6 +25,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveFalHttpRequestConfig } from "./http-config.js";
 
 const DEFAULT_FAL_IMAGE_MODEL = "fal-ai/flux/dev";
@@ -744,7 +745,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
             signal: req.signal,
             timeoutMs: resolveProviderOperationTimeoutMs({
               deadline,
-              defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+              defaultTimeoutMs:
+                deadline.timeoutMs ??
+                resolveTimeoutMs("plugin.fal.image-download", DEFAULT_HTTP_TIMEOUT_MS, req.cfg),
             }),
             auditContext: "fal-image-download",
           });

@@ -5,6 +5,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 
 const OPENAI_REALTIME_API_BASE_URL = "https://api.openai.com/v1";
@@ -77,7 +78,10 @@ export async function createOpenAIRealtimeClientSecret(
       body: JSON.stringify({ session: params.session }),
     },
     policy: OPENAI_REALTIME_SSRF_POLICY,
-    timeoutMs: OPENAI_REALTIME_CLIENT_SECRET_REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.openai.realtime-client-secret",
+      OPENAI_REALTIME_CLIENT_SECRET_REQUEST_TIMEOUT_MS,
+    ),
     auditContext: params.auditContext,
   });
   let payload: unknown;

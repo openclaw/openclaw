@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isRetiredFetchInterceptionError } from "../cdp-fetch-interception.js";
 import { RelayFetch } from "./relay-fetch.js";
 import { RelayRuntime } from "./relay-runtime.js";
@@ -388,7 +388,7 @@ export class RelaySessionOwner {
             targetCleanup,
             raceWithTimeout(
               Promise.all([physical.fetch.close(session), physical.runtime.close(session)]),
-              SESSION_RETIREMENT_MS,
+              resolveTimeoutMs("plugin.browser.relay.retire", SESSION_RETIREMENT_MS),
               () => {
                 throw new Error("Session owner cleanup timed out");
               },
@@ -455,7 +455,9 @@ export class RelaySessionOwner {
       return physical.retiring;
     }
     const preparations = scopes.map((scope) =>
-      scope.fetch.prepareRetirement(SESSION_RETIREMENT_MS),
+      scope.fetch.prepareRetirement(
+        resolveTimeoutMs("plugin.browser.relay.retire", SESSION_RETIREMENT_MS),
+      ),
     );
     return (physical.retiring = (async () => {
       try {

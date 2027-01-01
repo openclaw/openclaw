@@ -10,6 +10,7 @@ import {
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ResolvedMattermostAccount } from "../mattermost/accounts.js";
 import { getMattermostRuntime } from "../runtime.js";
 import {
@@ -103,7 +104,10 @@ export async function readSlashCommandBody(
   try {
     return await readRequestBodyWithLimit(req, {
       maxBytes: MAX_BODY_BYTES,
-      timeoutMs: BODY_READ_TIMEOUT_MS,
+      timeoutMs: Math.min(
+        BODY_READ_TIMEOUT_MS,
+        resolveTimeoutMs("plugin.mattermost.command-read", BODY_READ_TIMEOUT_MS),
+      ),
       destroyOnLimit: false,
     });
   } catch (error) {
@@ -132,7 +136,10 @@ function isDeletedMattermostCommand(command: { delete_at?: number }): boolean {
 
 async function withCommandLookupTimeout<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), COMMAND_LOOKUP_TIMEOUT_MS);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    resolveTimeoutMs("plugin.mattermost.command-lookup", COMMAND_LOOKUP_TIMEOUT_MS),
+  );
   try {
     return await task(controller.signal);
   } finally {
@@ -315,6 +322,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
     }
 
     const client = createMattermostClient({
+      cfg: params.cfg,
       baseUrl: account.baseUrl ?? "",
       botToken: account.botToken ?? "",
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,

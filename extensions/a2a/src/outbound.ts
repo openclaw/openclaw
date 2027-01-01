@@ -6,10 +6,9 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { resolveA2aChannelAccount } from "./accounts.js";
-
-const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 
 const A2aOutboundResponseSchema = z.object({
   error: z
@@ -78,7 +77,8 @@ export async function sendA2aChannelText(params: {
       configuration: { returnImmediately: true },
     },
   };
-  const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
+  const timeoutMs = resolveTimeoutMs("plugin.a2a.outbound-send", 30_000, params.cfg);
+  const signal = AbortSignal.timeout(timeoutMs);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const requestHeaders = {
@@ -87,7 +87,7 @@ export async function sendA2aChannelText(params: {
     };
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
-      timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
+      timeoutMs,
       signal,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(peer.url),
       auditContext: "a2a.outbound_send",

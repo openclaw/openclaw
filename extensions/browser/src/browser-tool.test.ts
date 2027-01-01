@@ -275,6 +275,7 @@ it.each<{
   params: Record<string, unknown>;
   exactBody?: Record<string, unknown>;
   doctor?: true;
+  timeouts?: Record<string, number>;
 }>([
   {
     name: "requested open navigation",
@@ -293,6 +294,16 @@ it.each<{
     nodeTimeout: 185_000,
     params: { path: "/tabs/open", timeoutMs: 60_000 },
     exactBody: { url: "https://example.com/slow", muted: true },
+  },
+  {
+    name: "a separate proxy limit with an explicit navigation wait",
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    input: { action: "open", url: "https://example.test/slow", timeoutMs: 60_000 },
+    replies: [{ targetId: "tab-1", url: "https://example.test/slow" }],
+    gatewayTimeout: 160_000,
+    nodeTimeout: 155_000,
+    params: { path: "/tabs/open", timeoutMs: 30_000 },
+    exactBody: { url: "https://example.test/slow", muted: true, timeoutMs: 60_000 },
   },
   {
     name: "requested download wait",
@@ -351,6 +362,33 @@ it.each<{
     exactBody: { url: "https://example.com/slow", targetId: "tab-1", timeoutMs: 120_000 },
   },
   {
+    name: "a configured batch limit independent of its action",
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    input: {
+      action: "act",
+      request: {
+        kind: "batch",
+        actions: [{ kind: "evaluate", fn: "() => true", timeoutMs: 90_000 }],
+      },
+    },
+    gatewayTimeout: 160_000,
+    nodeTimeout: 155_000,
+    params: { path: "/act", timeoutMs: 30_000 },
+    exactBody: {
+      kind: "batch",
+      actions: [{ kind: "evaluate", fn: "() => true", timeoutMs: 90_000 }],
+    },
+  },
+  {
+    name: "configured proxy across a download wait",
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    input: { action: "download", ref: "e12", path: "report.pdf" },
+    replies: [{ ok: true, targetId: "tab-1", download: { path: "report.pdf" } }],
+    gatewayTimeout: 160_000,
+    nodeTimeout: 155_000,
+    params: { path: "/download", timeoutMs: 30_000 },
+  },
+  {
     name: "string act wait timeout",
     input: {
       action: "act",
@@ -392,6 +430,13 @@ it.each<{
   for (const reply of scenario.replies ?? []) {
     gateway.callGatewayTool.mockResolvedValueOnce(nodeReply(reply));
   }
+  if (scenario.timeouts) {
+    const configWithTimeouts = {
+      browser: {},
+      timeouts: scenario.timeouts,
+    } satisfies OpenClawConfig;
+    config.loadConfig.mockReturnValue(configWithTimeouts);
+  }
   await execute({ ...scenario.input, target: "node" });
   const { options, request } = nodeInvokeCall(0);
   expect(options.timeoutMs).toBe(scenario.gatewayTimeout);
@@ -408,6 +453,48 @@ it.each<{
     expect(client.browserDoctor).not.toHaveBeenCalled();
   }
 });
+
+it.each([
+  ["inferred", undefined, undefined, undefined, 186_250],
+  ["configured", 30_000, undefined, undefined, 30_000],
+  ["long configured", 220_000, undefined, undefined, 220_000],
+  ["flat action timeout", 30_000, 55_000, undefined, 30_000],
+  ["shorter transport override", 30_000, 4_000, 90_000, 4_000],
+  ["separate transport override", 30_000, 75_000, 90_000, 75_000],
+] as const)(
+  "returns the evaluation result with the %s node proxy deadline",
+  async (_label, configured, topLevel, nested, expected) => {
+    mockSingleBrowserProxyNode();
+    const configWithTimeouts = {
+      browser: {},
+      timeouts: {
+        "plugin.browser.evaluate": 90_000,
+        ...(configured === undefined ? {} : { "plugin.browser.proxy.request": configured }),
+      },
+    };
+    config.loadConfig.mockReturnValue(configWithTimeouts);
+    const action = { kind: "evaluate", fn: "() => 42" };
+    const reply = { ok: true, result: 42 };
+    gateway.callGatewayTool.mockResolvedValueOnce(nodeReply(reply));
+    const result = await execute({
+      action: "act",
+      target: "node",
+      ...(topLevel === undefined ? {} : { timeoutMs: topLevel }),
+      ...(nested === undefined ? action : { request: { ...action, timeoutMs: nested } }),
+    });
+    const { options, request } = nodeInvokeCall(0);
+    expect(request.command).toBe("browser.proxy");
+    expect(request.params).toMatchObject({ method: "POST", path: "/act", timeoutMs: expected });
+    const actionTimeout = nested ?? topLevel;
+    expect(request.params?.body).toEqual({
+      ...action,
+      ...(actionTimeout === undefined ? {} : { timeoutMs: actionTimeout }),
+    });
+    expect(request.timeoutMs).toBe(expected + 125_000);
+    expect(options.timeoutMs).toBe(expected + 130_000);
+    expect(result.details).toMatchObject(reply);
+  },
+);
 
 it.each(["available", "sandbox policy"] as const)(
   "lists browser profiles when host discovery is %s",
@@ -562,6 +649,10 @@ it("keeps navigation and its inline snapshot on the fallback host", async () => 
   });
   const snapshotUrl = new URL(lastMockCallArg<string>(runtime.fetchBrowserJson, 0), "http://host");
   expect(snapshotUrl.pathname).toBe("/snapshot");
+  expect(lastMockCallArg(runtime.fetchBrowserJson, 1)).toMatchObject({
+    timeoutSource: "inferred",
+    timeoutMs: 20_000,
+  });
   expect(Object.fromEntries(snapshotUrl.searchParams)).toEqual({
     targetId: "host-tab",
     mode: "efficient",
@@ -1342,6 +1433,45 @@ it.each([
   expect(sessionTabs.touchSessionBrowserTab).not.toHaveBeenCalled();
 });
 
+it.each([2_000, 45_000])(
+  "uses the %i ms proxy default for the automatic snapshot after an explicitly bounded batch",
+  async (proxy) => {
+    mockSingleBrowserProxyNode();
+    const configured = {
+      browser: {},
+      timeouts: { "plugin.browser.proxy.request": proxy },
+    } satisfies OpenClawConfig;
+    config.loadConfig.mockReturnValue(configured);
+    const signal = new AbortController().signal;
+    const tab = { ok: true, targetId: "tab-1", url: "https://example.test/next" };
+    gateway.callGatewayTool
+      .mockResolvedValueOnce(nodeReply({ ...tab, results: [{ ok: true, navigated: true }] }))
+      .mockResolvedValueOnce(nodeReply({ ...tab, format: "ai", snapshot: "Ready" }));
+    const result = await execute(
+      {
+        action: "act",
+        target: "node",
+        timeoutMs: 4_000,
+        request: { kind: "batch", actions: [{ kind: "click", ref: "e1" }] },
+      },
+      undefined,
+      signal,
+    );
+    expect(result.details).toMatchObject({ pageState: { targetId: tab.targetId } });
+    expect(gateway.callGatewayTool).toHaveBeenCalledTimes(2);
+    for (const [index, path, timeoutMs] of [
+      [0, "/act", 4_000],
+      [1, "/snapshot", proxy],
+    ] as const) {
+      const { options, request, extra } = nodeInvokeCall(index);
+      expect(request.params).toMatchObject({ path, timeoutMs });
+      expect(request.timeoutMs).toBe(timeoutMs + 125_000);
+      expect(options.timeoutMs).toBe(timeoutMs + 130_000);
+      expect(extra?.signal).toBe(signal);
+    }
+  },
+);
+
 it.each(["completed", "aborted"] as const)(
   "appends page state and protects navigation URLs for a %s batch",
   async (outcome) => {
@@ -1404,6 +1534,75 @@ it.each(["completed", "aborted"] as const)(
     }
   },
 );
+
+it.each<{
+  request: Record<string, unknown>;
+  timeouts?: OpenClawConfig["timeouts"];
+  expected: number | undefined;
+}>([
+  { request: { kind: "click", ref: "1" }, expected: 60_000 },
+  {
+    request: { kind: "hover", ref: "1" },
+    timeouts: { "plugin.browser.action": 60_000 },
+    expected: 60_000,
+  },
+  {
+    request: { kind: "type", ref: "1", text: "hi" },
+    timeouts: { "plugin.browser.navigation": 500 },
+    expected: 60_000,
+  },
+  {
+    request: { kind: "wait", text: "Ready" },
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    expected: 60_000,
+  },
+  { request: { kind: "evaluate", fn: "() => true" }, timeouts: {}, expected: 60_000 },
+  {
+    request: { kind: "scrollIntoView", ref: "1" },
+    timeouts: { "plugin.browser.scroll": -1 },
+    expected: 60_000,
+  },
+  {
+    request: { kind: "click", ref: "1" },
+    timeouts: { "plugin.browser.action": 90_000, "plugin.browser.interaction": 4_000 },
+    expected: 4_000,
+  },
+  {
+    request: { kind: "click", ref: "1", timeoutMs: 12_000 },
+    timeouts: { "plugin.browser.interaction": 4_000 },
+    expected: undefined,
+  },
+  {
+    request: { kind: "batch", actions: [{ kind: "click", ref: "1" }] },
+    expected: undefined,
+  },
+])(
+  "keeps the local $request.kind default separate from the action: $request with $timeouts",
+  async ({ request, timeouts, expected }) => {
+    await createBrowserTool(undefined, () => ({ timeouts })).execute("call-1", {
+      action: "act",
+      target: "host",
+      request,
+    });
+    expect(
+      lastMockCallArg<{ defaultTimeoutMs?: number }>(actions.browserAct, 2).defaultTimeoutMs,
+    ).toBe(expected);
+    expect(lastMockCallArg(actions.browserAct, 1)).toEqual(request);
+  },
+);
+
+it.each(["openclaw", "user"])("preserves the omitted evaluation timeout on %s", async (profile) => {
+  setResolvedBrowserProfiles({ user: existingSessionProfile });
+  const request = { kind: "evaluate", fn: "() => true" };
+  await createBrowserTool(undefined, () => ({
+    timeouts: { "plugin.browser.evaluate": 90_000 },
+  })).execute("call-1", { action: "act", target: "host", profile, request });
+  expect(lastMockCallArg(actions.browserAct, 2)).toMatchObject({
+    defaultTimeoutMs: 90_000,
+    timeoutMs: 186_250,
+  });
+  expect(lastMockCallArg(actions.browserAct, 1)).toEqual(request);
+});
 
 it.each<{
   name: string;

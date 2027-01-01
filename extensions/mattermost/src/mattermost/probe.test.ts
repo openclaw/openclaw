@@ -81,12 +81,17 @@ describe("probeMattermost", () => {
 
   it.each([
     [true, 2500, { allowPrivateNetwork: true }, 2500],
+    [false, undefined, undefined, 750],
+    [false, 0, undefined, undefined],
+    [false, -1, undefined, undefined],
     [false, Number.MAX_SAFE_INTEGER, undefined, MAX_TIMER_TIMEOUT_MS],
   ] as const)(
     "forwards private-network=%s and bounds timeout=%s",
     async (privateNet, ms, policy, limit) => {
       respond();
-      await probeMattermost("https://mm.example.com", "bot-token", ms, privateNet);
+      await probeMattermost("https://mm.example.com", "bot-token", ms, privateNet, {
+        timeouts: { "plugin.mattermost.probe": 750 },
+      });
       expect(mockFetchGuard.mock.calls[0]?.[0].policy).toStrictEqual(policy);
       expect(mockFetchGuard.mock.calls[0]?.[0].timeoutMs).toBe(limit);
     },

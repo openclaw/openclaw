@@ -1,9 +1,11 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   ZAI_CN_BASE_URL,
   ZAI_CODING_CN_BASE_URL,
@@ -67,6 +69,7 @@ function isUnsupportedModelResult(result: ProbeResult): boolean {
 export async function detectZaiEndpoint(params: {
   apiKey: string;
   endpoint?: ZaiEndpointId;
+  config?: OpenClawConfig;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }): Promise<ZaiDetectedEndpoint | null> {
@@ -74,14 +77,17 @@ export async function detectZaiEndpoint(params: {
     return null;
   }
 
-  const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 5_000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveTimeoutMs("plugin.zai.endpoint-probe", 5_000, params.config),
+  );
   async function probeZaiChatCompletions(baseUrl: string, modelId: string): Promise<ProbeResult> {
     const { apiKey, fetchFn: providedFetchFn } = params;
     const deadline = createProviderOperationDeadline({
       timeoutMs,
       label: "Z.AI endpoint check",
     });
-    const resolveTimeoutMs = createProviderOperationTimeoutResolver({
+    const remainingTimeoutMs = createProviderOperationTimeoutResolver({
       deadline,
       defaultTimeoutMs: timeoutMs,
     });
@@ -120,7 +126,7 @@ export async function detectZaiEndpoint(params: {
           message?: unknown;
         }>(res, "Z.AI endpoint check", {
           maxBytes: ZAI_DETECT_ERROR_BODY_MAX_BYTES,
-          timeoutMs: resolveTimeoutMs,
+          timeoutMs: remainingTimeoutMs,
           chunkTimeoutMs: 0,
           onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>
             new Error(`Z.AI check error body timed out after ${bodyTimeoutMs}ms`),

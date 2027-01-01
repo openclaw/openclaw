@@ -26,6 +26,7 @@ import {
   readNonBlankString,
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { applyXaiOAuthConfig, XAI_DEFAULT_MODEL_REF } from "./onboard.js";
 import { buildLiveXaiOAuthProvider, buildXaiProvider } from "./provider-catalog.js";
 import { xaiUserAgent } from "./src/xai-user-agent.js";
@@ -67,7 +68,7 @@ function fetchXaiOAuth(url: string, options: XaiOAuthFetchOptions, body?: Record
         : undefined;
     },
     signal: options.signal,
-    timeoutMs: XAI_OAUTH_FETCH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.xai.oauth-request", XAI_OAUTH_FETCH_TIMEOUT_MS),
     requireHttps: true,
     auditContext: "xai-oauth",
     init: {

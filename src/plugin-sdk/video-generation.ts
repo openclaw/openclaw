@@ -1,3 +1,5 @@
+import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
   DASHSCOPE_WAN_VIDEO_CAPABILITIES,
@@ -19,6 +21,7 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "./provider-http.js";
 
+export { resolveVideoOperationTimeoutMs } from "../video-generation/request-timeout.js";
 export { formatUnsupportedVideoReferenceInputError } from "../video-generation/capabilities.js";
 
 export {
@@ -42,6 +45,8 @@ export type {
   VideoGenerationProviderCapabilities,
   VideoGenerationCatalogModelEntry,
 } from "../video-generation/types.js";
+
+const VIDEO_TIMEOUT_KEY = "media.video.generation";
 
 export type DashscopeVideoGenerationProviderOptions = {
   providerId: string;
@@ -140,11 +145,15 @@ export function buildDashscopeVideoGenerationProvider(
         url: `${aigcBaseUrl}/api/v1/services/aigc/video-generation/video-synthesis`,
         headers,
         baseUrl: aigcBaseUrl,
-        timeoutMs: req.timeoutMs,
         fetchFn: fetch,
         allowPrivateNetwork,
         dispatcherPolicy,
-        defaultTimeoutMs: DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+        timeoutMs: clampPositiveTimerTimeoutMs(req.timeoutMs),
+        defaultTimeoutMs: resolveTimeoutMs(
+          VIDEO_TIMEOUT_KEY,
+          DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
+          req.cfg,
+        ),
       });
     },
   };

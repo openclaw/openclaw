@@ -43,8 +43,8 @@ export function readOptionalRouteFiniteNumber(
 
 export function readRouteTimerTimeoutMs(
   value: unknown,
-  opts?: { minMs?: number },
+  opts?: { minMs?: number; fieldName?: string },
 ): number | undefined {
-  const parsed = readRoutePositiveInteger(value, "timeoutMs");
+  const parsed = readRoutePositiveInteger(value, opts?.fieldName ?? "timeoutMs");
   return parsed === undefined ? undefined : normalizeBrowserTimerDelayMs(parsed, opts);
 }

@@ -6,6 +6,7 @@ import {
   sanitizeEnvVars,
 } from "openclaw/plugin-sdk/sandbox";
 import { filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonObject, JsonValue } from "../protocol.js";
 import { resolveFsSandboxPolicy } from "./fs-policy.js";
@@ -422,7 +423,10 @@ async function terminateManagedProcess(managed: ManagedProcess): Promise<JsonObj
 
 function waitForProcessUpdate(managed: ManagedProcess, waitMs: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(done, Math.min(waitMs, 30_000));
+    const timer = setTimeout(
+      done,
+      Math.min(waitMs, resolveTimeoutMs("plugin.codex.sandbox.process-read-cap", 30_000)),
+    );
     function done() {
       clearTimeout(timer);
       managed.waiters = managed.waiters.filter((waiter) => waiter !== done);

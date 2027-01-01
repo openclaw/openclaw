@@ -112,6 +112,32 @@ Use the ACP docs for harness-specific setup, permission modes, and model/runtime
 `xai/grok-build-0.1`. The target launches the installed Grok Build CLI through
 `grok agent stdio`.
 
+### Operation timeouts
+
+Use positive milliseconds in the top-level `timeouts` map. For example,
+`{ "timeouts": { "plugin.acpx.runtime-operation": 180000 } }` allows three
+minutes per native control request. If set, `plugins.entries.acpx.config.timeoutSeconds`
+takes precedence over `plugin.acpx.runtime-operation`.
+
+`/acpx threads` has a separate deadline for searching across pages. With
+`timeoutSeconds: 7`, each page gets up to seven seconds, and the search still
+gets 120 seconds in total. Set `plugin.acpx.native-session-command` to change
+that total. Neither setting extends a turn deadline or disables cancellation.
+
+| Key (prefix each with `plugin.acpx.`) |   Default (ms) | What it controls                                                                                                             |
+| ------------------------------------- | -------------: | ---------------------------------------------------------------------------------------------------------------------------- |
+| `runtime-operation`                   |         120000 | Startup health check, native control requests, catalog inspection, and each native session list or fork request              |
+| `native-session-command`              |         120000 | Total search time for `/acpx threads`, or time to create the fork for `/acpx resume --fork`                                  |
+| `activity-grace` / `tool-liveness`    | 60000 / 900000 | How long normal activity or an active tool counts as recent progress                                                         |
+| `final-usage`                         |           1000 | Final usage lookup, also bounded by the remaining turn budget                                                                |
+| `approval-transport`                  |         130000 | Wait for the approval transport; does not extend an approval's validity                                                      |
+| `pi-catalog-node`                     |          20000 | Pi catalog reads on a node                                                                                                   |
+| `agy-version`                         |          10000 | Antigravity CLI version probe                                                                                                |
+| `process-list`                        |           2000 | Process inventory during cleanup                                                                                             |
+| `terminate-grace`                     |            750 | Grace after requesting termination before force-stopping survivors                                                           |
+| `native-cancel-grace`                 |          10000 | Grace for an aborted native turn to settle before force-stopping its worker                                                  |
+| `adapter-orphan-grace`                |           1500 | Grace for an orphaned adapter to exit after its wrapper requests termination; applied when the Gateway generates the wrapper |
+
 ## Package
 
 - Plugin id: `acpx`

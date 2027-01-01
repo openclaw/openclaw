@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import { withCdpSocket } from "../cdp.helpers.js";
 import { getChromeWebSocketEndpoint } from "../chrome.js";
@@ -57,7 +58,9 @@ export function registerBrowserPermissionRoutes(
     const targetId = toStringOrEmpty(body.targetId) || undefined;
     let timeoutMs: number;
     try {
-      timeoutMs = readRouteTimerTimeoutMs(body.timeoutMs, { minMs: 1_000 }) ?? 5_000;
+      timeoutMs =
+        readRouteTimerTimeoutMs(body.timeoutMs, { minMs: 1_000 }) ??
+        resolveTimeoutMs("plugin.browser.permissions", 5_000);
     } catch (err) {
       return jsonError(res, 400, formatErrorMessage(err));
     }

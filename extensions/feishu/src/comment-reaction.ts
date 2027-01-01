@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClawdbotConfig, RuntimeEnv } from "../runtime-api.js";
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
 import { createFeishuClient } from "./client.js";
@@ -5,7 +6,6 @@ import { encodeQuery, formatFeishuApiError } from "./comment-shared.js";
 import { parseFeishuCommentTarget, type CommentFileType } from "./comment-target.js";
 
 const COMMENT_TYPING_REACTION_TYPE = "Typing";
-const COMMENT_REACTION_TIMEOUT_MS = 30_000;
 const activeCommentTypingReactions = new Set<string>();
 
 function buildCommentTypingReactionKey(params: {
@@ -17,6 +17,7 @@ function buildCommentTypingReactionKey(params: {
 }
 
 async function requestCommentTypingReactionWithClient(params: {
+  cfg: ClawdbotConfig;
   client: ReturnType<typeof createFeishuClient>;
   fileToken: string;
   fileType: CommentFileType;
@@ -43,7 +44,7 @@ async function requestCommentTypingReactionWithClient(params: {
         reply_id: params.replyId,
         reaction_type: COMMENT_TYPING_REACTION_TYPE,
       },
-      timeout: COMMENT_REACTION_TIMEOUT_MS,
+      timeout: resolveTimeoutMs("plugin.feishu.http", 30_000, params.cfg),
     });
     if (response.code === 0) {
       return true;
@@ -78,6 +79,7 @@ async function requestCommentTypingReaction(params: {
     return false;
   }
   return requestCommentTypingReactionWithClient({
+    cfg: params.cfg,
     client: createFeishuClient(account),
     fileToken: params.fileToken,
     fileType: params.fileType,
@@ -99,6 +101,7 @@ async function cleanupCommentTypingReactionByKey(params: {
 }
 
 export async function cleanupAmbientCommentTypingReaction(params: {
+  cfg: ClawdbotConfig;
   client: ReturnType<typeof createFeishuClient>;
   deliveryContext?: {
     channel?: string;
@@ -131,6 +134,7 @@ export async function cleanupAmbientCommentTypingReaction(params: {
     performDelete: () =>
       requestCommentTypingReactionWithClient({
         ...target,
+        cfg: params.cfg,
         client: params.client,
         replyId,
         action: "delete",

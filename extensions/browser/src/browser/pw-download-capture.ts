@@ -4,7 +4,11 @@ import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { fileExists, sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { racePromiseWithAbortSignal, withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import {
+  racePromiseWithAbortSignal,
+  resolveTimeoutMs,
+  withTimeout,
+} from "openclaw/plugin-sdk/time-runtime";
 import type { CDPSession, Download, Page } from "playwright-core";
 import type {
   BrowserDownloadCandidate,
@@ -45,6 +49,7 @@ export type BrowserDownloadCaptureOptions = {
   claimableLater?: boolean;
   /** The timeout that the caller asked for, unset when it asked for none. */
   callerTimeoutMs?: number;
+  configuredTimeoutMs?: number;
   mode?: "passive" | "explicit";
   outputPath?: string;
   outputRoot?: string;
@@ -147,14 +152,21 @@ async function copyFromBrowser(
   const context = page.context();
   const source = browserSidePath(context.browser(), file);
   const copy = async (reader: Page) => {
+    signal?.throwIfAborted();
     const setup = new AbortController();
-    const timer = setTimeout(() => setup.abort(), limits.setupMs);
+    const abortSetup = () => setup.abort(signal?.reason);
+    const timer = setTimeout(abortSetup, limits.setupMs);
+    signal?.addEventListener("abort", abortSetup, { once: true });
+    const finishSetup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abortSetup);
+    };
     try {
       await withPageScopedCdpClient({
         page: reader,
         signal: setup.signal,
         fn: async (send) => {
-          clearTimeout(timer);
+          finishSetup();
           await fs.writeFile(target, readBrowserFile(send, source, limits, signal), { signal });
         },
       });
@@ -162,7 +174,7 @@ async function copyFromBrowser(
       signal?.throwIfAborted();
       throw setup.signal.aborted ? new DownloadOpenError(OPEN_FAILED, { cause: error }) : error;
     } finally {
-      clearTimeout(timer);
+      finishSetup();
     }
   };
   const open = [page, ...context.pages().filter((other) => other !== page)];
@@ -191,11 +203,20 @@ async function copyFromBrowser(
   }
 }
 
+function resolveDownloadReadTimeoutMs(opts: BrowserDownloadCaptureOptions) {
+  const configured = opts.configuredTimeoutMs ?? resolveTimeoutMs("plugin.browser.download", 0);
+  if (opts.mode === "passive" && configured) {
+    return Math.min(configured, opts.callerTimeoutMs || Infinity);
+  }
+  return opts.callerTimeoutMs || configured;
+}
+
 export async function saveBrowserDownload(
   download: Download,
   opts: BrowserDownloadCaptureOptions = {},
-  onReadyToPublish?: () => void,
+  capture?: { timeoutMs: number; readTimeoutMs: number; onReadyToPublish: () => void },
 ): Promise<BrowserDownloadResult> {
+  const readTimeoutMs = capture?.readTimeoutMs ?? resolveDownloadReadTimeoutMs(opts);
   const readBrowserPath = opts.pendingDownload?.browserPath ?? download.path?.bind(download);
   const suggestedFilename = download.suggestedFilename() || "download.bin";
   const candidate: BrowserDownloadCandidate = {
@@ -228,7 +249,7 @@ export async function saveBrowserDownload(
     });
     if (result && (!canReadDownloadAgain(download) || fileExists(result.path))) {
       opts.signal?.throwIfAborted();
-      onReadyToPublish?.();
+      capture?.onReadyToPublish();
       return result;
     }
   }
@@ -254,9 +275,14 @@ export async function saveBrowserDownload(
           throw error;
         }
         browserDownloads.add(download);
-        const limit = opts.callerTimeoutMs;
-        const reading = copyFromBrowser(download.page(), file, tempPath, signal, limit);
-        await racePromiseWithAbortSignal(reading, signal, (aborted) => aborted.reason).catch(
+        const deadline =
+          readTimeoutMs && (!capture || readTimeoutMs < capture.timeoutMs)
+            ? AbortSignal.timeout(readTimeoutMs)
+            : undefined;
+        const readSignal =
+          deadline && signal ? AbortSignal.any([deadline, signal]) : (deadline ?? signal);
+        const reading = copyFromBrowser(download.page(), file, tempPath, readSignal, readTimeoutMs);
+        await racePromiseWithAbortSignal(reading, readSignal, (aborted) => aborted.reason).catch(
           (cause: unknown) => {
             if (cause instanceof DownloadGoneError) {
               browserDownloads.delete(download);
@@ -266,7 +292,7 @@ export async function saveBrowserDownload(
         );
       });
       opts.signal?.throwIfAborted();
-      onReadyToPublish?.();
+      capture?.onReadyToPublish();
     },
   }).catch(async (error: unknown) => {
     if (!opts.pendingDownload && !opts.signal?.aborted) {
@@ -307,6 +333,7 @@ export function createDownloadCaptureForPage(
     };
   }
 
+  const readTimeoutMs = resolveDownloadReadTimeoutMs(opts);
   state.downloadWaiterDepth += 1;
   const operation = new AbortController();
   let done = false;
@@ -353,10 +380,18 @@ export function createDownloadCaptureForPage(
       }
       activeDownload = opts.pendingDownload ? undefined : download;
       releaseWaiter();
-      void saveBrowserDownload(download, { ...opts, signal: operation.signal }, () => {
-        opts.signal?.removeEventListener("abort", abort);
-        retireDeadline();
-      })
+      void saveBrowserDownload(
+        download,
+        { ...opts, signal: operation.signal },
+        {
+          timeoutMs,
+          readTimeoutMs,
+          onReadyToPublish: () => {
+            opts.signal?.removeEventListener("abort", abort);
+            retireDeadline();
+          },
+        },
+      )
         .finally(cleanup)
         .then(resolve, reject);
     };

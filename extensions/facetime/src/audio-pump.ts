@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
@@ -8,6 +9,7 @@ import type {
   RealtimeVoicePlaybackItem,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const CAFFEINATE_COMMAND = "/usr/bin/caffeinate";
 const CAPTURE_CLOSE_SAFE_FRAME = Buffer.from([4, 0, 0, 0, 4, 0, 0, 0, 0]);
@@ -173,7 +175,11 @@ function spawnAudioProcess(process: AudioProcess, env: NodeJS.ProcessEnv): Child
   return spawn(command, args, { env, stdio });
 }
 
-async function terminateProcess(proc: ChildProcess, signal: NodeJS.Signals = "SIGTERM") {
+async function terminateProcess(
+  proc: ChildProcess,
+  fullConfig?: OpenClawConfig,
+  signal: NodeJS.Signals = "SIGTERM",
+) {
   if (proc.killed && signal !== "SIGKILL") {
     return;
   }
@@ -185,13 +191,14 @@ async function terminateProcess(proc: ChildProcess, signal: NodeJS.Signals = "SI
     });
   });
   const signals: NodeJS.Signals[] = signal === "SIGKILL" ? [signal] : [signal, "SIGKILL"];
+  const timeoutMs = resolveTimeoutMs("plugin.facetime.audio.process-exit", 500, fullConfig);
   for (const nextSignal of signals) {
     try {
       proc.kill(nextSignal);
     } catch {
       return;
     }
-    await Promise.race([exitedPromise, sleepWithAbort(500, undefined, { ref: false })]);
+    await Promise.race([exitedPromise, sleepWithAbort(timeoutMs, undefined, { ref: false })]);
     if (exited) {
       return;
     }
@@ -228,6 +235,7 @@ function createAudioReadiness() {
 }
 
 export function startFaceTimeAudioPump(params: {
+  fullConfig?: OpenClawConfig;
   captureBinary: string;
   logger: RuntimeLogger;
   onInputAudio: (audio: Buffer) => void;
@@ -293,8 +301,16 @@ export function startFaceTimeAudioPump(params: {
     return proc;
   };
   outputProcess = spawnOutput();
-  captureReady.start(10_000, () => {
-    reportFailure(new Error("FaceTime process tap was not ready within 10 seconds"), true);
+  const captureTimeoutMs = resolveTimeoutMs(
+    "plugin.facetime.audio.capture-ready",
+    10_000,
+    params.fullConfig,
+  );
+  captureReady.start(captureTimeoutMs, () => {
+    reportFailure(
+      new Error(`FaceTime process tap was not ready within ${captureTimeoutMs / 1_000} seconds`),
+      true,
+    );
   });
   const clearPlayback = () => {
     if (stopped || mediaSuspended) {
@@ -304,7 +320,7 @@ export function startFaceTimeAudioPump(params: {
     outputProcess = spawnOutput();
     cancelDrainTimer();
     playbackClock.reset();
-    void terminateProcess(previous, "SIGKILL");
+    void terminateProcess(previous, params.fullConfig, "SIGKILL");
   };
   const stop = async () => {
     if (stopped) {
@@ -322,9 +338,9 @@ export function startFaceTimeAudioPump(params: {
     } catch {}
     stopped = true;
     await Promise.all([
-      terminateProcess(captureProcess),
-      terminateProcess(outputProcess, "SIGKILL"),
-      wakeProcess ? terminateProcess(wakeProcess) : Promise.resolve(),
+      terminateProcess(captureProcess, params.fullConfig),
+      terminateProcess(outputProcess, params.fullConfig, "SIGKILL"),
+      wakeProcess ? terminateProcess(wakeProcess, params.fullConfig) : Promise.resolve(),
     ]);
   };
   const wakeProcess = existsSync(CAFFEINATE_COMMAND)
@@ -377,8 +393,18 @@ export function startFaceTimeAudioPump(params: {
   return {
     suppressionReady: async () => await captureReady.promise,
     routeReady: async () => {
-      routeReady.start(15_000, () => {
-        reportFailure(new Error("FaceTime input route was not verified within 15 seconds"), true);
+      const routeTimeoutMs = resolveTimeoutMs(
+        "plugin.facetime.audio.route-ready",
+        15_000,
+        params.fullConfig,
+      );
+      routeReady.start(routeTimeoutMs, () => {
+        reportFailure(
+          new Error(
+            `FaceTime input route was not verified within ${routeTimeoutMs / 1_000} seconds`,
+          ),
+          true,
+        );
       });
       await routeReady.promise;
     },
@@ -437,7 +463,7 @@ export function startFaceTimeAudioPump(params: {
         mediaSuspended = true;
         cancelDrainTimer();
         playbackClock.reset();
-        await terminateProcess(outputProcess, "SIGKILL");
+        await terminateProcess(outputProcess, params.fullConfig, "SIGKILL");
       }
     },
     stop,

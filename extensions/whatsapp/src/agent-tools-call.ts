@@ -8,12 +8,14 @@ import {
   ToolAuthorizationError,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import { mulawToPcm } from "openclaw/plugin-sdk/realtime-voice";
 import { detectBinary } from "openclaw/plugin-sdk/setup-tools";
 import { resolveOAuthDir } from "openclaw/plugin-sdk/state-paths";
 import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type, type Static } from "typebox";
 import { resolveWhatsAppAccount } from "./accounts.js";
@@ -26,12 +28,8 @@ const MEOWCALLER_CONNECT_TIMEOUT_MS = 60_000;
 const MEOWCALLER_ANSWER_TIMEOUT_MS = 45_000;
 const CALL_SHUTDOWN_GRACE_MS = 10_000;
 const MAX_AUDIO_DURATION_MS = 60_000;
-const MIN_CALL_WINDOW_MS =
-  MEOWCALLER_CONNECT_TIMEOUT_MS + MEOWCALLER_ANSWER_TIMEOUT_MS + CALL_SHUTDOWN_GRACE_MS;
-const MAX_CALL_WINDOW_MS = MIN_CALL_WINDOW_MS + MAX_AUDIO_DURATION_MS;
 const MAX_MESSAGE_LENGTH = 4_000;
 const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
-const MEOWCALLER_ANSWER_TIMEOUT = "45s";
 const MEOWCALLER_MAX_DURATION = "65s";
 
 const activeCallAccounts = new Set<string>();
@@ -115,6 +113,12 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
           const params = rawParams as WhatsAppCallToolParams;
           const binaryFound = await detectBinary(MEOWCALLER_COMMAND);
           const sessionStoreFound = (await safeStat(sessionStorePath))?.isFile() === true;
+          const answerTimeoutSeconds = resolveTimeoutSeconds(
+            "plugin.whatsapp.call.answer",
+            MEOWCALLER_ANSWER_TIMEOUT_MS / 1_000,
+            cfg,
+          );
+          const answerTimeout = `${answerTimeoutSeconds}s`;
           if (params.action === "status") {
             let setupCommand: string;
             if (process.platform === "win32") {
@@ -131,8 +135,7 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
               stateDir,
               setupCommand,
               setupShell: process.platform === "win32" ? "PowerShell" : "POSIX shell",
-              requiredCommand:
-                "meowcaller notify --store <path> --answer-timeout 45s --max-duration 65s <target> <file>",
+              requiredCommand: `meowcaller notify --store <path> --answer-timeout ${answerTimeout} --max-duration ${MEOWCALLER_MAX_DURATION} <target> <file>`,
               note: "MeowCaller uses a separate WhatsApp linked-device session; it cannot reuse OpenClaw's Baileys credentials.",
             });
           }
@@ -192,9 +195,16 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
             if (audioDurationMs > MAX_AUDIO_DURATION_MS) {
               throw new Error("TTS audio exceeds the 60-second WhatsApp call limit");
             }
+            const callOverheadMs =
+              MEOWCALLER_CONNECT_TIMEOUT_MS + CALL_SHUTDOWN_GRACE_MS + answerTimeoutSeconds * 1_000;
             const callWindowMs = Math.min(
-              MAX_CALL_WINDOW_MS,
-              Math.ceil(audioDurationMs + MIN_CALL_WINDOW_MS),
+              MAX_TIMER_TIMEOUT_MS,
+              callOverheadMs + MAX_AUDIO_DURATION_MS,
+              resolveTimeoutMs(
+                "plugin.whatsapp.call.command",
+                Math.ceil(audioDurationMs) + callOverheadMs,
+                cfg,
+              ),
             );
             const tempDir = await fs.mkdtemp(
               path.join(resolvePreferredOpenClawTmpDir(), "openclaw-whatsapp-call-"),
@@ -233,7 +243,7 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
                   "--store",
                   sessionStorePath,
                   "--answer-timeout",
-                  MEOWCALLER_ANSWER_TIMEOUT,
+                  answerTimeout,
                   "--max-duration",
                   MEOWCALLER_MAX_DURATION,
                   target,

@@ -30,7 +30,9 @@ export function createNativeBootstrapController(params: {
   status(): Promise<{ disabled: boolean; state: string; failureCode?: string }>;
 };
 
-export function requestRelayEnsure(relayPort: number): Promise<void>;
+export function readNativeBootstrapTimeoutMs(): Promise<number>;
+
+export function requestRelayEnsure(relayPort: number, timeoutMs: number): Promise<void>;
 
 export function prepareRetiredCopilotState(): Promise<{ blocked: boolean }>;
 

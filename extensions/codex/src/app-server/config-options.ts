@@ -5,6 +5,7 @@ import {
   normalizeTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parse as parseToml } from "smol-toml";
 import type {
   CodexAppServerCommandSource,
@@ -72,8 +73,14 @@ export function resolveCodexAppServerHomeScope(params: {
     : "agent";
 }
 
-export function resolveCodexAppServerRequestTimeoutMs(pluginConfig?: CodexPluginConfig): number {
-  return resolvePositiveTimerTimeoutMs(pluginConfig?.appServer?.requestTimeoutMs, 60_000);
+export function resolveCodexAppServerRequestTimeoutMs(
+  pluginConfig?: CodexPluginConfig,
+  config?: ProviderAuthAliasConfig,
+): number {
+  return resolvePositiveTimerTimeoutMs(
+    pluginConfig?.appServer?.requestTimeoutMs,
+    resolveTimeoutMs("plugin.codex.app-server.request", 60_000, config),
+  );
 }
 
 export function createCodexAppServerConfig({
@@ -273,6 +280,7 @@ export function createCodexAppServerConfig({
       defaultPolicy?.approvalPolicy ??
       (policyMode === "guardian" ? "on-request" : "never");
     const computerUseConfig = resolveCodexComputerUseConfig({
+      config: params.config,
       pluginConfig,
       env,
     });
@@ -307,7 +315,7 @@ export function createCodexAppServerConfig({
       ...(remoteWorkspaceRoot ? { remoteWorkspaceRoot } : {}),
       ...(config.nativeHookRelay ? { nativeHookRelay: config.nativeHookRelay } : {}),
       codeModeOnly: config.codeModeOnly === true,
-      requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(pluginConfig),
+      requestTimeoutMs: resolveCodexAppServerRequestTimeoutMs(pluginConfig, params.config),
       approvalPolicy: forcedPolicy?.approvalPolicy ?? approvalPolicy,
       sandbox: resolvedSandbox,
       approvalsReviewer:
@@ -369,6 +377,7 @@ export function resolveCodexAppServerStartOptionsForAgent(params: {
 export function resolveCodexComputerUseConfig(
   params: {
     pluginConfig?: CodexPluginConfig;
+    config?: ProviderAuthAliasConfig;
     env?: NodeJS.ProcessEnv;
     overrides?: Partial<CodexComputerUseConfig>;
   } = {},
@@ -398,15 +407,27 @@ export function resolveCodexComputerUseConfig(
   const autoInstall = booleanOption("autoInstall");
   const marketplaceDiscoveryTimeoutMs = timeoutOption(
     "marketplaceDiscoveryTimeoutMs",
-    DEFAULT_CODEX_COMPUTER_USE_MARKETPLACE_DISCOVERY_TIMEOUT_MS,
+    resolveTimeoutMs(
+      "plugin.codex.computer-use.marketplace-discovery",
+      DEFAULT_CODEX_COMPUTER_USE_MARKETPLACE_DISCOVERY_TIMEOUT_MS,
+      params.config,
+    ),
   );
   const liveTestTimeoutMs = timeoutOption(
     "liveTestTimeoutMs",
-    DEFAULT_CODEX_COMPUTER_USE_LIVE_TEST_TIMEOUT_MS,
+    resolveTimeoutMs(
+      "plugin.codex.computer-use.live-test",
+      DEFAULT_CODEX_COMPUTER_USE_LIVE_TEST_TIMEOUT_MS,
+      params.config,
+    ),
   );
   const toolCallTimeoutMs = timeoutOption(
     "toolCallTimeoutMs",
-    DEFAULT_CODEX_COMPUTER_USE_TOOL_CALL_TIMEOUT_MS,
+    resolveTimeoutMs(
+      "plugin.codex.computer-use.tool-call",
+      DEFAULT_CODEX_COMPUTER_USE_TOOL_CALL_TIMEOUT_MS,
+      params.config,
+    ),
   );
   const healthCheckIntervalMinutes = normalizeComputerUseHealthCheckIntervalMinutes(
     option("healthCheckIntervalMinutes") ?? readNumberEnv(envOption("healthCheckIntervalMinutes")),

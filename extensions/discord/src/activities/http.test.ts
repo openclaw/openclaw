@@ -4,9 +4,17 @@ import os from "node:os";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as logging from "openclaw/plugin-sdk/logging-core";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-import { postRawWebhook } from "openclaw/plugin-sdk/test-env";
-import { WEBHOOK_BODY_READ_DEFAULTS } from "openclaw/plugin-sdk/webhook-request-guards";
+import {
+  createMockIncomingRequest,
+  createMockServerResponse,
+  postRawWebhook,
+} from "openclaw/plugin-sdk/test-env";
+import * as webhookGuards from "openclaw/plugin-sdk/webhook-request-guards";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { buildDiscordActivityCustomId } from "../component-custom-id.js";
@@ -36,6 +44,7 @@ afterEach(async () => {
   vi.mocked(logging.logError).mockRestore();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  clearRuntimeConfigSnapshot();
   setDiscordActivitiesRuntime(undefined);
 });
 
@@ -173,6 +182,48 @@ async function widgetFixture(guard: typeof fetchWithSsrFGuard = guardedJsonFetch
 }
 
 describe("Discord Activity HTTP OAuth", () => {
+  it("reloads the capped pre-auth body budget on the registered token route", async () => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+    const cfg = createActivityTestConfig();
+    const { route } = createRegisteredActivityFixture(cfg);
+    using read = vi.spyOn(webhookGuards, "readJsonBodyWithLimit");
+    vi.mocked(fetchWithSsrFGuard).mockImplementation(guardedJsonFetch());
+    for (const [configured, expected] of [
+      [undefined, 5_000],
+      [350, 350],
+      [12_000, 5_000],
+    ] as const) {
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        timeouts: configured ? { "webhook.body.pre-auth": configured } : {},
+      });
+      const req = createMockIncomingRequest([JSON.stringify({ code: "test-code" })]);
+      req.method = "POST";
+      req.url = "/discord/activity/api/token";
+      const res = createMockServerResponse();
+      expect(await route.handler(req, res)).toBe(true);
+      expect(res.statusCode).toBe(200);
+      expect(read.mock.lastCall?.[1]).toEqual({
+        maxBytes: 8192,
+        timeoutMs: expected,
+        emptyObjectOnEmpty: true,
+        destroyOnLimit: false,
+      });
+    }
+  });
+
+  it.each(["", "{", "{}"])(
+    "rejects an invalid token body %j before the OAuth exchange",
+    async (body) => {
+      const exchange = vi.fn(guardedJsonFetch());
+      const base = await tokenServer(exchange);
+      const response = await requestToken(base, { body });
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: "invalid authorization code" });
+      expect(exchange).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     "cancels rejected OAuth bodies before release; cancel fails=%s",
     async (cancelFails) => {
@@ -234,7 +285,7 @@ describe("Discord Activity HTTP OAuth", () => {
   ] as const)(
     "delivers %s and closes the connection",
     async (statusLine, timeout, body, contentLength, error) => {
-      vi.spyOn(WEBHOOK_BODY_READ_DEFAULTS.preAuth, "timeoutMs", "get").mockReturnValue(timeout);
+      setRuntimeConfigSnapshot({ timeouts: { "webhook.body.pre-auth": timeout } });
       const { base } = await serve();
       const result = await postRawWebhook({
         url: `${base}/discord/activity/api/token`,

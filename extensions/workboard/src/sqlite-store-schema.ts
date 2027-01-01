@@ -22,6 +22,7 @@ import {
   writeSqliteUserVersion,
   type SqliteDatabaseAdmissionKey,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { migrateSessionLookups } from "./session-key-migration.js";
 import { workboardEngineSchema } from "./store-engine-schema.js";
 import {
@@ -176,7 +177,10 @@ export function createWorkboardDatabase(
         },
         prepareAnchor: () => {
           maintenance = configureSqliteConnectionPragmas(db, {
-            busyTimeoutMs: WORKBOARD_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              WORKBOARD_SQLITE_BUSY_TIMEOUT_MS,
+            ),
             checkpointIntervalMs: 0,
             databaseLabel: "workboard database",
             databasePath: dbPath,

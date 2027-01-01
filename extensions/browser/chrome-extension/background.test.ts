@@ -211,6 +211,47 @@ describe("native extension bootstrap", () => {
     await status;
     expect(h.sendNativeMessage).toHaveBeenCalledOnce();
   });
+  it.each(["initial pairing", "refresh", "opt-out"])(
+    "skips retired native work during %s while the timeout preference is pending",
+    async (scenario) => {
+      const h = await loadBackground({
+        deferRetiredStatePreparation: true,
+        storedConfig: scenario === "refresh" ? relayConfig("selected") : {},
+      });
+      const get = h.storageGet.getMockImplementation()!;
+      const reading = createDeferred<void>();
+      const release = createDeferred<void>();
+      h.storageGet.mockImplementation(async (keys) => {
+        if (keys.includes("nativeBootstrapTimeoutMs")) {
+          reading.resolve();
+          await release.promise;
+        }
+        return get(keys);
+      });
+      h.releaseRetiredStatePreparation();
+      await reading.promise;
+      const status = runtime(h, "getStatus");
+      try {
+        const change =
+          scenario === "opt-out"
+            ? await runtime(h, "setNativeBootstrapEnabled", { enabled: false })
+            : await pair(h, "selected");
+        expect(change).toMatchObject({ ok: true });
+      } finally {
+        release.resolve();
+      }
+      await expect(status).resolves.toMatchObject(
+        scenario === "opt-out"
+          ? { paired: false, nativeBootstrap: { disabled: true } }
+          : { paired: true, relayUrl: "ws://127.0.0.1:18798/extension", accessMode: "selected" },
+      );
+      expectUnused(h.connectNative, h.sendNativeMessage);
+      if (scenario !== "opt-out") {
+        expect(h.storageValues.token).toBe(REPLACEMENT_TEST_RELAY_KEY);
+        expect(h.relaySockets).toHaveLength(1);
+      }
+    },
+  );
   it("does not overwrite a manual pairing that wins a native response race", async () => {
     const { h, respond } = await deferredNative();
     expect(await pair(h, "selected")).toEqual({ ok: true });
@@ -392,15 +433,53 @@ describe("standalone relay wake-up", () => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
   });
+  const relayPort = 20123;
+  const storedConfig = {
+    relayUrl: `ws://127.0.0.1:${relayPort}/extension`,
+    token: TEST_RELAY_KEY,
+    authVersion: 3,
+    listener: `relay:${relayPort}`,
+  };
+  it.each(["opt-out", "pairing replacement"])(
+    "resolves the timeout before %s at the final reconnect check",
+    async (change) => {
+      const h = await loadBackground({ storedConfig });
+      const get = h.storageGet.getMockImplementation()!;
+      const release = createDeferred<void>();
+      const consentRead = vi.fn();
+      let checkedWhilePending = false;
+      h.storageGet.mockImplementation(async (keys) => {
+        if (keys.includes("nativeBootstrapTimeoutMs")) {
+          await release.promise;
+        }
+        if (keys.includes("nativeBootstrapDisabled")) {
+          consentRead();
+        }
+        return get(keys);
+      });
+      try {
+        h.relaySockets[0]!.close();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(h.storageGet).toHaveBeenCalledWith(["nativeBootstrapTimeoutMs"]);
+        checkedWhilePending = consentRead.mock.calls.length > 0;
+        expectUnused(h.connectNative);
+        const result =
+          change === "opt-out"
+            ? await runtime(h, "setNativeBootstrapEnabled", { enabled: false })
+            : await pair(h);
+        expect(result).toMatchObject({ ok: true });
+      } finally {
+        release.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expectUnused(h.connectNative, h.sendNativeMessage);
+      expect(checkedWhilePending).toBe(false);
+      expect(consentRead).toHaveBeenCalledOnce();
+    },
+  );
   it("wakes the paired port on reconnect, at most once per minute", async () => {
-    const relayPort = 20123;
     const h = await loadBackground({
-      storedConfig: {
-        relayUrl: `ws://127.0.0.1:${relayPort}/extension`,
-        token: TEST_RELAY_KEY,
-        authVersion: 3,
-        listener: `relay:${relayPort}`,
-      },
+      storedConfig,
       nativeMessage: async (request) => ({
         v: 1,
         ok: true,

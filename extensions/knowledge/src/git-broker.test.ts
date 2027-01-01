@@ -33,9 +33,14 @@ beforeEach(() => {
   command.mockReset();
 });
 
-async function fixture() {
+async function fixture(gitTimeoutMs?: number) {
   const { config, root } = await createVault(dirs.make("knowledge-git-broker-"));
-  const client = new StorageClient(config);
+  const client = new StorageClient({
+    ...config,
+    ...(gitTimeoutMs === undefined
+      ? {}
+      : { timeouts: { "plugin.knowledge.git-command": gitTimeoutMs } }),
+  });
   onTestFinished(() => client.close());
   const save = (title: string) =>
     client.call("save", plainAccess(), {
@@ -57,6 +62,7 @@ const runLikeBroker: typeof runUtf8CommandWithTimeout = async (argv, options) =>
       input: options.input,
       baseEnv: options.baseEnv,
       env: options.env,
+      timeoutMs: options.timeoutMs,
       maxBuffer: 64 * 1024 * 1024,
     });
     return outcome(0, stdout);
@@ -65,25 +71,37 @@ const runLikeBroker: typeof runUtf8CommandWithTimeout = async (argv, options) =>
   }
 };
 
-it("records every worker checkpoint through broker-only commands", async () => {
-  command.mockImplementation(runLikeBroker);
-  const { save, git } = await fixture();
+it.each([
+  { timeout: undefined, ordinary: 10_000, batch: 10_020 },
+  { timeout: 2_500, ordinary: 2_500, batch: 2_500 },
+  { timeout: 30_000, ordinary: 30_000, batch: 30_000 },
+])(
+  "records every worker checkpoint through broker-only commands with timeout $timeout",
+  async ({ timeout, ordinary, batch }) => {
+    command.mockImplementation(runLikeBroker);
+    const { save, git } = await fixture(timeout);
 
-  const first = await save("First");
-  const second = await save("Second");
+    const first = await save("First");
+    const second = await save("Second");
 
-  expect([first.git?.state, second.git?.state]).toStrictEqual(["committed", "committed"]);
-  expect(git("rev-list", "--count", "HEAD")).toBe("2");
-  expect(git("diff", "--cached", "--name-only")).toBe("");
-  const options = command.mock.calls.map(([, value]) => value);
-  expect(options.length).toBeGreaterThan(0);
-  expect(options.every((value) => typeof value === "object" && value.joinBrokerCleanup)).toBe(true);
-  const listings = command.mock.calls
-    .map(([argv]) => argv)
-    .filter((argv) => argv.includes("ls-tree") || argv.includes("--stage"));
-  expect(listings.length).toBeGreaterThan(0);
-  expect(listings.every((argv) => argv.at(-1)?.startsWith("private/"))).toBe(true);
-});
+    expect([first.git?.state, second.git?.state]).toStrictEqual(["committed", "committed"]);
+    expect(git("rev-list", "--count", "HEAD")).toBe("2");
+    expect(git("diff", "--cached", "--name-only")).toBe("");
+    expect(command).toHaveBeenCalled();
+    for (const [argv, options] of command.mock.calls) {
+      const batched = argv.includes("hash-object") || argv.includes("update-index");
+      expect(options).toMatchObject({
+        joinBrokerCleanup: true,
+        timeoutMs: batched ? batch : ordinary,
+      });
+    }
+    const listings = command.mock.calls
+      .map(([argv]) => argv)
+      .filter((argv) => argv.includes("ls-tree") || argv.includes("--stage"));
+    expect(listings.length).toBeGreaterThan(0);
+    expect(listings.every((argv) => argv.at(-1)?.startsWith("private/"))).toBe(true);
+  },
+);
 
 it("commits in the worker when no spawn broker is available", async () => {
   command.mockRejectedValue(

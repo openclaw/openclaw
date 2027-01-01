@@ -18,6 +18,7 @@ type MemoryReadRequest = {
   agentSessionKey?: string;
   sandboxed?: boolean;
   signal?: AbortSignal;
+  timeoutMs: number;
 };
 
 function attemptValue<T>(attempt: MemoryCorpusAttempt<T> | null): T | null {
@@ -42,6 +43,7 @@ export async function executeMemoryReadResult(
   }
   return await runMemoryCorpusDeadline({
     operation: "memory_get",
+    timeoutMs: params.timeoutMs,
     parentSignal: params.signal,
     run: async (signal) => {
       const [memory, wiki] = await Promise.all([
@@ -67,7 +69,7 @@ export async function executeMemoryReadResult(
               : { ...(memory ? { status: "error" } : {}), path: params.relPath, text: "" }));
       return jsonResult({
         ...result,
-        ...composeMemoryCorpusMetadata(memory ? [memory, wiki] : [wiki]),
+        ...composeMemoryCorpusMetadata(memory ? [memory, wiki] : [wiki], params.timeoutMs),
       });
     },
   });

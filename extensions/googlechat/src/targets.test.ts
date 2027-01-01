@@ -1,10 +1,11 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../../test-support/streaming-error-response.js";
-import type { ResolvedGoogleChatAccount } from "./accounts.js";
+import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
 import {
   downloadGoogleChatMedia,
   GoogleChatApiError,
+  probeGoogleChat,
   sendGoogleChatMessage,
   updateGoogleChatMessage,
 } from "./api.js";
@@ -26,7 +27,7 @@ const mocks = vi.hoisted(() => ({
   ),
   googleAuthCtor: vi.fn(),
   gaxiosCtor: vi.fn(),
-  getAccessToken: vi.fn().mockResolvedValue({ token: "access-token" }),
+  getAccessToken: vi.fn(async () => ({ token: "access-token" })),
   oauthCtor: vi.fn(),
   verifySignedJwtWithCertsAsync: vi.fn(),
   verifyIdToken: vi.fn(),
@@ -54,7 +55,11 @@ vi.mock("google-auth-library", () => ({
       mocks.googleAuthCtor(options);
     }
 
-    getClient = vi.fn().mockResolvedValue({ getAccessToken: mocks.getAccessToken });
+    private access?: Promise<{ token: string }>;
+
+    async getClient() {
+      return { getAccessToken: () => (this.access ??= mocks.getAccessToken()) };
+    }
   },
   OAuth2Client: class {
     constructor(options?: unknown) {
@@ -241,24 +246,42 @@ describe("downloadGoogleChatMedia", () => {
     expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(30_001);
   });
 
-  it("cancels a stalled media error body", async () => {
-    vi.useFakeTimers();
-    const cancel = vi.fn();
-    const release = guardedResponse(
-      new Response(new ReadableStream({ start() {}, cancel }), { status: 500 }),
-    );
+  it.each([
+    { configured: undefined, expectedTotal: 30_001, expectedIdle: 30_000 },
+    { configured: 70_000, expectedTotal: 70_000, expectedIdle: 70_000 },
+    { configured: 75, expectedTotal: 75, expectedIdle: 75 },
+  ])(
+    "cancels a stalled media error body with the selected budget: %j",
+    async ({ configured, expectedTotal, expectedIdle }) => {
+      vi.useFakeTimers();
+      const cancel = vi.fn();
+      const release = guardedResponse(
+        new Response(new ReadableStream({ start() {}, cancel }), { status: 500 }),
+      );
 
-    const pending = download();
-    const result = expect(pending).rejects.toThrow(
-      "Google Chat API error response stalled after 30000ms",
-    );
-    await vi.advanceTimersByTimeAsync(30_001);
-    await result;
-    await expect(pending).rejects.toBeInstanceOf(GoogleChatApiError);
-    await expect(pending).rejects.toMatchObject({ status: 500 });
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledOnce();
-  });
+      const pending = downloadGoogleChatMedia({
+        account: resolveGoogleChatAccount({
+          cfg: {
+            timeouts: configured ? { "plugin.googlechat.media-download": configured } : undefined,
+          },
+        }),
+        resourceName: "media/123",
+        maxBytes: 10,
+      });
+      const result = expect(pending).rejects.toThrow(
+        `Google Chat API error response stalled after ${expectedIdle}ms`,
+      );
+      await vi.advanceTimersByTimeAsync(expectedIdle - 1);
+      expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(expectedTotal);
+      expect(cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      await expect(pending).rejects.toBeInstanceOf(GoogleChatApiError);
+      await expect(pending).rejects.toMatchObject({ status: 500 });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves redacted error-body read diagnostics", async () => {
     const token = "googlechat-error-read-test-token";
@@ -326,15 +349,119 @@ describe("downloadGoogleChatMedia", () => {
   });
 });
 
-it("cancels a stalled JSON response body", async () => {
+it.each([
+  { request: 70_000, idle: undefined, expected: 70_000 },
+  { request: 70_000, idle: 75, expected: 75 },
+  { request: -1, idle: undefined, expected: 30_000 },
+])("uses the selected request and JSON idle budgets: %j", async ({ request, idle, expected }) => {
   vi.useFakeTimers();
-  stubResponse(new Response(new ReadableStream({ start() {} })));
-
-  const result = expect(send()).rejects.toThrow(
-    "Google Chat API request failed: response body stalled after 30000ms",
+  const cancel = vi.fn();
+  stubResponse(new Response(new ReadableStream({ cancel })));
+  const configured = resolveGoogleChatAccount({
+    cfg: {
+      timeouts: {
+        "plugin.googlechat.api-request": request,
+        ...(idle ? { "plugin.googlechat.response-idle": idle } : {}),
+      },
+    },
+  });
+  const result = expect(send({ account: configured })).rejects.toThrow(
+    `Google Chat API request failed: response body stalled after ${expected}ms`,
   );
-  await vi.advanceTimersByTimeAsync(30_001);
+  await vi.advanceTimersByTimeAsync(expected - 1);
+  expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(
+    request > 0 ? request : 30_000,
+  );
+  expect(cancel).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   await result;
+});
+it.each(["same identity", "rotated credential", "different account"] as const)(
+  "probes within 700 ms after a send: %s",
+  async (scenario) => {
+    vi.useFakeTimers();
+    const warm = {
+      ...account,
+      credentials: {
+        client_email: "bot@example.test",
+        private_key: "fixture-key",
+        token_uri: "https://oauth2.googleapis.com/token",
+      },
+    };
+    const target =
+      scenario === "different account"
+        ? { ...warm, accountId: `${warm.accountId}-other` }
+        : scenario === "rotated credential"
+          ? { ...warm, credentials: { ...warm.credentials, private_key: "fixture-replacement" } }
+          : warm;
+    const late = Promise.withResolvers<{ token: string }>();
+    mocks.getAccessToken.mockClear().mockResolvedValueOnce({ token: "fixture-warm" });
+    const routes: string[] = [];
+    let expectedToken = "fixture-warm";
+    vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      routes.push(`${init.method} ${url.pathname}${url.search}`);
+      if (new Headers(init.headers).get("authorization") !== `Bearer ${expectedToken}`) {
+        return new Response(null, { status: 401 });
+      }
+      return jsonResponse(
+        init.method === "POST" ? { name: "spaces/AAA/messages/1" } : { spaces: [] },
+      );
+    });
+    const post = "POST /v1/spaces/AAA/messages";
+    const get = "GET /v1/spaces?pageSize=1";
+    const receipt = { messageName: "spaces/AAA/messages/1" };
+    mocks.getGoogleChatAccessToken.mockImplementation(getGoogleChatAccessToken);
+    try {
+      await expect(send({ account: warm })).resolves.toMatchObject(receipt);
+      mocks.getAccessToken.mockReturnValue(late.promise);
+      const completed = vi.fn();
+      const probe = probeGoogleChat(target, 700).then(completed);
+      await vi.advanceTimersByTimeAsync(699);
+      if (scenario === "same identity") {
+        expect(completed).toHaveBeenCalledWith({ ok: true });
+        expect(routes).toEqual([post, get]);
+        expect(mocks.getAccessToken).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(completed).not.toHaveBeenCalled();
+      expectedToken = "fixture-replacement-token";
+      const delivery = send({ account: target }).catch(() => null);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(completed).toHaveBeenCalledWith({
+        ok: false,
+        error: expect.stringMatching(/timed out|timeout/i),
+      });
+      expect(routes).toEqual([post]);
+      late.resolve({ token: expectedToken });
+      await probe;
+      await expect(delivery).resolves.toMatchObject(receipt);
+      expect(routes).toEqual([post, post]);
+      expect(mocks.getAccessToken).toHaveBeenCalledTimes(2);
+    } finally {
+      late.resolve({ token: "fixture-replacement-token" });
+      await vi.advanceTimersByTimeAsync(0);
+      mocks.gaxiosCtor.mockClear();
+      mocks.googleAuthCtor.mockClear();
+      mocks.getAccessToken.mockReset().mockResolvedValue({ token: "access-token" });
+      mocks.getGoogleChatAccessToken.mockResolvedValue("token");
+    }
+  },
+);
+it.each([0, 250])("includes %i ms of authentication in the status probe budget", async (spent) => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  mocks.getGoogleChatAccessToken.mockImplementationOnce(async () => {
+    clock.mockReturnValue(spent);
+    return "token";
+  });
+  stubResponse(jsonResponse({ spaces: [] }));
+  await expect(
+    probeGoogleChat(
+      { ...account, timeoutConfig: { timeouts: { "plugin.googlechat.api-request": 123 } } },
+      700,
+    ),
+  ).resolves.toEqual({ ok: true });
+  expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(700 - spent);
 });
 describe("sendGoogleChatMessage", () => {
   it("adds messageReplyOption when sending to an existing thread", async () => {
@@ -420,6 +547,24 @@ describe("verifyGoogleChatRequest", () => {
     mocks.googleAuthCtor.mockClear();
     mocks.oauthCtor.mockClear();
     vi.restoreAllMocks();
+  });
+
+  it("shares concurrent initialization, but replaces the client when the auth budget changes", async () => {
+    const configured = {
+      ...account,
+      credentials: {
+        client_email: "bot@example.test",
+        private_key: "fixture-key",
+        token_uri: "https://oauth2.googleapis.com/token",
+      },
+    };
+    await Promise.all([getGoogleChatAccessToken(configured), getGoogleChatAccessToken(configured)]);
+    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(1);
+    await getGoogleChatAccessToken({
+      ...configured,
+      timeoutConfig: { timeouts: { "plugin.googlechat.auth-request": 2_000 } },
+    });
+    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(2);
   });
 
   it("injects a scoped transporter into GoogleAuth access-token clients", async () => {

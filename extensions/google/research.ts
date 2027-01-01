@@ -3,6 +3,7 @@ import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { withGoogleResearchAuth, type GoogleResearchAuthContext } from "./research-auth.js";
 import { finalResearchOutput } from "./research-output.js";
 
@@ -390,7 +391,11 @@ export async function executeGoogleResearch(
               ...(body === undefined ? {} : { body }),
             },
             signal: context.signal,
-            timeoutMs: 60_000,
+            timeoutMs: resolveTimeoutMs(
+              "plugin.google.research-request",
+              60_000,
+              context.api.config,
+            ),
             mode: "strict",
             requireHttps: true,
             maxRedirects: 0,

@@ -4,6 +4,7 @@ import {
   resolveRuntimeWorkerUrl,
   runCommandBuffered,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const CANONICAL_PATH_CHANGED_EXIT_CODE = 78;
 const workerEntry = createPluginRuntimeProcessEntrypoint("fileTransferDirFetch", import.meta.url);
@@ -18,7 +19,6 @@ export async function createTarArchive(
   maxBytes: number,
 ): Promise<TarArchiveResult> {
   const tarBin = process.platform !== "win32" ? "/usr/bin/tar" : "tar";
-  const timeoutMs = 60_000;
 
   const result = await runCommandBuffered(
     [
@@ -33,7 +33,7 @@ export async function createTarArchive(
     {
       discardOutput: { stderr: true },
       maxOutputBytes: { stdout: maxBytes, stderr: 64 * 1024 },
-      timeoutMs,
+      timeoutMs: resolveTimeoutMs("plugin.file-transfer.archive-create", 60_000),
     },
   ).catch(() => null);
   if (!result) {

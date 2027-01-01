@@ -1,4 +1,6 @@
 import type { WorkerDesktopEndpoint } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { createCrabboxBrowserReadiness } from "./crabbox-worker-desktop-browser-readiness.js";
 import {
   createCrabboxMacosDesktopEndpoint,
   createCrabboxMacosDesktopSetup,
@@ -58,6 +60,7 @@ export function createCrabboxXfceSessionEnvironment(): string[] {
 }
 
 function browserLauncher(leaseId: string): string[] {
+  const { readyMs, script } = createCrabboxBrowserReadiness("linux");
   return [
     "#!/bin/bash",
     "set -euo pipefail",
@@ -73,19 +76,15 @@ function browserLauncher(leaseId: string): string[] {
     'exec 9>"$CRABBOX_BROWSER_PROFILE/.openclaw-launch.lock"',
     "flock -x 9",
     `cdp_url=http://127.0.0.1:${CRABBOX_WORKER_BROWSER_CDP_PORT}/json/version`,
-    'if curl --fail --silent --show-error --max-time 1 "$cdp_url" >/dev/null; then',
-    "  exit 0",
-    "fi",
+    script,
+    "if cdp_ready; then exit 0; fi",
+    "if ready_remaining; then",
     'launch_log="$CRABBOX_BROWSER_PROFILE/launch.log"',
     ': >"$launch_log"',
     `nohup /usr/local/bin/crabbox-browser --remote-debugging-address=127.0.0.1 --remote-debugging-port=${CRABBOX_WORKER_BROWSER_CDP_PORT} about:blank >>"$launch_log" 2>&1 </dev/null 9>&- &`,
-    "for _attempt in $(seq 1 40); do",
-    '  if curl --fail --silent --show-error --max-time 1 "$cdp_url" >/dev/null; then',
-    "    exit 0",
-    "  fi",
-    "  sleep 0.5",
-    "done",
-    `echo "Browser CDP did not become ready on 127.0.0.1:${CRABBOX_WORKER_BROWSER_CDP_PORT} within 20 seconds" >&2`,
+    "  if wait_for_cdp :; then exit 0; fi",
+    "fi",
+    `echo "Browser CDP did not become ready on 127.0.0.1:${CRABBOX_WORKER_BROWSER_CDP_PORT} within ${readyMs / 1000} seconds" >&2`,
     "exit 1",
   ];
 }
@@ -172,10 +171,10 @@ function createCrabboxLinuxDesktopSetup(leaseId: string, wallpaperBase64: string
     'as_root install -o "$worker_user" -g "$worker_group" -m 0644 "$setup_dir/wallpaper.png" "$wallpaper_path"',
     'if [ "$wallpaper_matches" != true ] || ! bind_xfdesktop_renderer; then',
     '  pkill -TERM -u "$worker_uid" -x xfdesktop || true',
-    '  for _attempt in $(seq 1 20); do pgrep -u "$worker_uid" -x xfdesktop >/dev/null || break; sleep 0.1; done',
+    `  for ((_attempt=0; _attempt<${Math.ceil(resolveTimeoutMs("plugin.crabbox.xfdesktop-stop", 2_000) / 100)}; _attempt++)); do pgrep -u "$worker_uid" -x xfdesktop >/dev/null || break; sleep 0.1; done`,
     '  pkill -KILL -u "$worker_uid" -x xfdesktop || true',
     '  nohup xfdesktop >"$worker_home/.cache/openclaw/xfdesktop.log" 2>&1 </dev/null &',
-    "  for _attempt in $(seq 1 40); do bind_xfdesktop_renderer && break; sleep 0.1; done",
+    `  for ((_attempt=0; _attempt<${Math.ceil(resolveTimeoutMs("plugin.crabbox.xfdesktop-start", 4_000) / 100)}; _attempt++)); do bind_xfdesktop_renderer && break; sleep 0.1; done`,
     "fi",
     'bind_xfdesktop_renderer || { echo "XFCE desktop renderer did not converge on the worker session" >&2; exit 1; }',
     "mapfile -t backdrop_roots < <(",

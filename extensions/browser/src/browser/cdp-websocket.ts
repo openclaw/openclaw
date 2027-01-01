@@ -5,6 +5,7 @@ import https from "node:https";
 import net from "node:net";
 import { toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { getHeadersWithAuth, stripCdpUrlCredentials } from "./cdp-auth.js";
@@ -274,7 +275,7 @@ export function openCdpWebSocket(
   const handshakeTimeoutMs =
     typeof opts?.handshakeTimeoutMs === "number" && Number.isFinite(opts.handshakeTimeoutMs)
       ? Math.max(1, Math.floor(opts.handshakeTimeoutMs))
-      : CDP_WS_HANDSHAKE_TIMEOUT_MS;
+      : resolveTimeoutMs("plugin.browser.cdp.ws-handshake", CDP_WS_HANDSHAKE_TIMEOUT_MS);
   const connectionUrl = stripCdpUrlCredentials(wsUrl);
   const agent = opts?.lookup
     ? createPinnedAgentForCdpUrl(connectionUrl, opts.lookup)

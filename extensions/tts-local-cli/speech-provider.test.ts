@@ -176,7 +176,17 @@ describe("buildCliSpeechProvider", () => {
   });
 
   it("advertises the existing command timeout as its provider default", () => {
-    expect(buildCliSpeechProvider().defaultTimeoutMs).toBe(120_000);
+    const provider = buildCliSpeechProvider();
+    expect(provider.defaultTimeoutMs).toBe(120_000);
+    try {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.tts-local-cli.synthesis": 185_000 }),
+      );
+      expect(provider.defaultTimeoutMs).toBe(185_000);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("uses the profile for omitted and unsupported formats but honors explicit formats", async () => {

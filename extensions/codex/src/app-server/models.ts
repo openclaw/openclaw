@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
 import type { CodexAppServerAuthRequirement } from "./auth-types.js";
@@ -256,7 +257,13 @@ async function withCodexAppServerModelRequest<T>(
   if (options.request) {
     return await run(options.request);
   }
-  const timeoutMs = options.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs ??
+    resolveTimeoutMs(
+      "plugin.codex.model-discovery",
+      DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+      options.config,
+    );
   const { getLeasedSharedCodexAppServerClient, releaseLeasedSharedCodexAppServerClient } =
     await loadSharedClient();
   const { requestCodexAppServerClientJson } = await loadRequest();

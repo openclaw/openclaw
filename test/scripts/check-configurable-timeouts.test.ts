@@ -425,6 +425,116 @@ it("recognizes only the exported process overload and the fields forwarded by th
   );
 });
 
+it("checks relative numeric imports only at proven deadline consumers", async () => {
+  const { root, write, git } = timeoutFixture();
+  const dir = "extensions/crabbox/src";
+  write(
+    dir + "/limits.ts",
+    'throw new Error("must not execute"); export const LIMIT: number = 30_000; export const dynamic = read();',
+  );
+  git("add", ".");
+  git("commit", "-m", "unchanged limits");
+  const cases = [
+    ["doctor", "./crabbox-process.js", "runCrabboxProcess", "LIMIT", true],
+    ["sdk", "openclaw/plugin-sdk/process-runtime", "runCommandWithTimeout", "LIMIT", true],
+    ["other", "./other.js", "runCrabboxProcess", "LIMIT", false],
+    ["dynamic", "./crabbox-process.js", "runCrabboxProcess", "dynamic", false],
+    ["unknown", "./crabbox-process.js", "runCrabboxProcess", "absent", false],
+  ] as const;
+  const expected: string[] = [];
+  for (const [name, module, runner, amount, blocked] of cases) {
+    const file = dir + "/" + name + ".ts";
+    write(
+      file,
+      [
+        "import { " + runner + ' as run } from "' + module + '";',
+        "import { " + amount + ' as ms } from "./limits.js";',
+        "run(argv, { timeoutMs: ms });",
+        "function shadow(ms: number) { run(argv, { timeoutMs: ms }); }",
+        'run(argv, { timeoutMs: resolveTimeoutMs("example", ms) });',
+        "record({ timeoutMs: ms });",
+      ].join("\n"),
+    );
+    if (blocked) {
+      expected.push(file + ":3 fixed timeoutMs: 30000");
+    }
+  }
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual(expected);
+});
+
+it.each(["unchanged", "edited"] as const)(
+  "checks %s callers against the base, staged and working numeric exports",
+  async (scenario) => {
+    const { root, write, git } = timeoutFixture();
+    const file = "src/tasks/job.ts";
+    const limit = (value: string) =>
+      write("src/limits.ts", "export const LIMIT = " + value + "; export const STABLE = 500;");
+    const caller = [
+      'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
+      'import { LIMIT as budget, STABLE } from "../limits.js";',
+      "run(argv, { timeoutMs: budget });",
+      "run(argv, { timeoutMs: STABLE });",
+    ];
+    limit(scenario === "unchanged" ? "resolveTimeoutMs()" : "1000");
+    write(file, caller.join("\n"));
+    write("src/metrics.ts", 'import { LIMIT } from "./limits.js"; record({ timeoutMs: LIMIT });');
+    git("add", ".");
+    git("commit", "-m", "legacy process budgets");
+    expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+    limit("2000");
+    if (scenario === "edited") {
+      write(file, [...caller, "run(second, { timeoutMs: STABLE });"].join("\n"));
+    }
+    git("add", ".");
+    limit("3000");
+    if (scenario === "edited") {
+      write(file, caller.join("\n"));
+    }
+    const staged = await findNewFixedTimeouts(root, ["--staged"]);
+    const working = await findNewFixedTimeouts(root, ["--base", "HEAD"]);
+    expect([staged, working]).toEqual([
+      [
+        file + ":3 fixed timeoutMs: 2000",
+        ...(scenario === "edited" ? [file + ":5 fixed timeoutMs: 500"] : []),
+      ],
+      [file + ":3 fixed timeoutMs: 3000"],
+    ]);
+  },
+);
+
+it("ignores uncertain deadline modules and keeps eligible imported numbers on the caller line", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  write("src/limits.ts", "export const LIMIT: number = 1_500;");
+  write("src/forward.ts", 'export { LIMIT } from "./limits.js";');
+  write("src/ambient.ts", "export declare const LIMIT = 1200;");
+  write("src/conflict.ts", "export const LIMIT = 1300;");
+  write("src/conflict.js", "export const LIMIT = 1400;");
+  write(
+    "src/job.ts",
+    [
+      'import { LIMIT as budget } from "./limits.js";',
+      'import { LIMIT as indirect } from "./forward.js";',
+      'import { LIMIT as ambiguous } from "./conflict.js";',
+      'import { LIMIT as missing } from "./missing.js";',
+      'import { LIMIT as ambient } from "./ambient.js";',
+      'import type { LIMIT as typeOnly } from "./limits.js";',
+      'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
+      "run(argv, budget);",
+      "run(argv, indirect); run(argv, ambiguous); run(argv, missing); run(argv, ambient); run(argv, typeOnly);",
+      "function shadow(run) { run(argv, {timeoutMs: budget}); }",
+    ].join("\n"),
+  );
+  git("add", ".");
+  write("src/missing.ts", "export const LIMIT = 1600;");
+  const direct = "src/job.ts:8 fixed run: 1500";
+  expect(await findNewFixedTimeouts(root, ["--staged"])).toEqual([direct]);
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    direct,
+    "src/job.ts:9 fixed run: 1600",
+  ]);
+});
+
 it("compares options by the operations that consume each fixed field", async () => {
   const { root, write, git } = timeoutFixture();
   const imports = 'import axios from "axios"; import {execFileSync} from "node:child_process";';

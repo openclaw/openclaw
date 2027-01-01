@@ -9,6 +9,7 @@ import {
   tableExists,
   tableHasColumn,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Check } from "typebox/value";
 import { syncKnowledgeDirectory } from "./directory-sync.js";
 import type { IdentityStore } from "./real-vault.js";
@@ -253,7 +254,9 @@ export class SqliteIdentityStore implements IdentityStore {
       throw unavailable();
     }
     const db = observeSqliteConnection(
-      openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS }),
+      openNodeSqliteDatabase(this.filename, {
+        timeout: resolveTimeoutMs("database.sqlite.busy", BUSY_TIMEOUT_MS),
+      }),
     );
     let verifiedIdentity: { dev: number; ino: number } | undefined;
     this.activeDepth += 1;

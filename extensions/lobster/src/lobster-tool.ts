@@ -1,5 +1,6 @@
 import { optionalPositiveIntegerSchema } from "openclaw/plugin-sdk/channel-actions";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import {
@@ -49,7 +50,9 @@ export function createLobsterTool() {
       }
 
       const cwd = resolveLobsterCwd(params.cwd);
-      const timeoutMs = readPositiveIntegerParam(params, "timeoutMs") ?? 20_000;
+      const timeoutMs =
+        readPositiveIntegerParam(params, "timeoutMs") ??
+        resolveTimeoutMs("plugin.lobster.run", 20_000);
       const maxStdoutBytes = readPositiveIntegerParam(params, "maxStdoutBytes") ?? 512_000;
 
       const runnerParams: LobsterRunnerParams = {

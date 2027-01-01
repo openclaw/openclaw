@@ -2,13 +2,13 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
 import { applyAgentDefaultMediaModel } from "openclaw/plugin-sdk/provider-onboard";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { DEFAULT_VYDRA_IMAGE_MODEL, DEFAULT_VYDRA_VIDEO_MODEL } from "./defaults.js";
 import { runVydraGeneration } from "./shared.js";
 import { buildVydraSpeechProvider } from "./speech-provider.js";
 
 const PROVIDER_ID = "vydra";
 const VYDRA_KLING_MODEL = "kling";
-const DEFAULT_VYDRA_VIDEO_TIMEOUT_MS = 120_000;
 
 function requireKlingReferenceUrl(value: string | undefined, kind: "image" | "video"): string {
   const url = value?.trim();
@@ -185,7 +185,8 @@ export default definePluginEntry({
           kind: "video",
           model,
           body,
-          deadlineTimeoutMs: req.timeoutMs ?? DEFAULT_VYDRA_VIDEO_TIMEOUT_MS,
+          deadlineTimeoutMs:
+            req.timeoutMs ?? resolveTimeoutMs("plugin.vydra.video-generation", 120_000, req.cfg),
         });
         return {
           videos: [generated.asset],

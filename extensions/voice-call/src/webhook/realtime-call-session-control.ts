@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   buildRealtimeVoiceSpeakExactMessage,
@@ -6,15 +7,12 @@ import {
   type RealtimeVoiceBridgeSession,
   type RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { CallBriefSchema } from "../call-brief.js";
 import { DEFAULT_VOICEMAIL_HOLD_OPENING_MAX_MS } from "../errand-config.js";
 import type { CallRecord } from "../types.js";
 import type { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
 
-const OUTBOUND_GREETING_FALLBACK_MS = 3_000;
-export const REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS = 30_000;
-export const REALTIME_DISCONNECT_HANGUP_GRACE_MS = 2_000;
-export const REALTIME_HOST_SPEECH_TIMEOUT_MS = 45_000;
 export const isAudible = (audio: Buffer) => audio.length > 0 && calculateMulawRms(audio) >= 0.035;
 const ASSISTANT_ECHO_TAIL_MS = 400;
 // Continuous audio has no turn receipt. Wait for quiet after carrier speech,
@@ -90,6 +88,7 @@ export function buildVerbatimGreetingInstructions(
 }
 
 export function createOutboundGreetingController(params: {
+  cfg?: OpenClawConfig;
   deferOpening: boolean;
   instructions?: string;
   holdOpeningMaxMs?: number;
@@ -215,14 +214,21 @@ export function createOutboundGreetingController(params: {
         return;
       }
       clearTimer();
-      timer = setTimeout(() => {
-        if (claim()) {
-          session.triggerGreeting(params.instructions);
-        }
-      }, OUTBOUND_GREETING_FALLBACK_MS);
+      timer = setTimeout(
+        () => {
+          if (claim()) {
+            session.triggerGreeting(params.instructions);
+          }
+        },
+        resolveTimeoutMs("plugin.voice-call.realtime.outbound-greeting", 3_000, params.cfg),
+      );
       timer.unref();
     },
   };
+}
+
+export function resolveRealtimeHostSpeechTimeoutMs(cfg?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.voice-call.realtime.host-speech", 45_000, cfg);
 }
 
 export type RealtimeCallCheckInDelivery = {
@@ -237,6 +243,8 @@ export type RealtimeCallIdleState = {
 };
 
 export function createRealtimeCallActivityController(params: {
+  hostSpeechTimeoutMs?: number;
+  cfg?: OpenClawConfig;
   idleHangupMs?: number;
   isPaused?: () => boolean;
   checkIn?: {
@@ -246,9 +254,16 @@ export function createRealtimeCallActivityController(params: {
   };
   onCallerSpeech?: () => void;
   onIdle: () => void;
-  onMediaWarning: () => void;
+  onMediaWarning: (timeoutMs: number, graceMs: number) => void;
   onMediaTimeout: () => void;
 }) {
+  const hostSpeechTimeoutMs =
+    params.hostSpeechTimeoutMs ?? resolveRealtimeHostSpeechTimeoutMs(params.cfg);
+  const mediaTimeoutMs = resolveTimeoutMs(
+    "plugin.voice-call.realtime.media-inactivity",
+    30_000,
+    params.cfg,
+  );
   const pendingDelivery = params.checkIn?.state.checkIn;
   if (typeof pendingDelivery === "object" && pendingDelivery.audible) {
     pendingDelivery.startedAt = Date.now();
@@ -333,7 +348,7 @@ export function createRealtimeCallActivityController(params: {
             params.onIdle,
             delivery.audible
               ? params.idleHangupMs
-              : Math.max(0, delivery.startedAt + REALTIME_HOST_SPEECH_TIMEOUT_MS - Date.now()),
+              : Math.max(0, delivery.startedAt + hostSpeechTimeoutMs - Date.now()),
           ).unref();
   };
   return {
@@ -369,9 +384,14 @@ export function createRealtimeCallActivityController(params: {
       }
       clearMedia();
       mediaTimer = setTimeout(() => {
-        params.onMediaWarning();
-        mediaTimer = setTimeout(params.onMediaTimeout, REALTIME_DISCONNECT_HANGUP_GRACE_MS).unref();
-      }, REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS);
+        const graceMs = resolveTimeoutMs(
+          "plugin.voice-call.realtime.media-inactivity-grace",
+          2_000,
+          params.cfg,
+        );
+        params.onMediaWarning(mediaTimeoutMs, graceMs);
+        mediaTimer = setTimeout(params.onMediaTimeout, graceMs).unref();
+      }, mediaTimeoutMs);
       mediaTimer.unref();
     },
     notePacedReplay(frames: Buffer[]) {

@@ -108,6 +108,8 @@ Send the reviewed v2 JSON bytes with `PUT /api/v2/beam/snapshots/{beamId}` and a
 
 Keep the UUID and original bytes when you retry. A changed body or precondition with the same UUID returns a conflict. The receiver keeps up to 10,000 write receipts for seven days, and a restricted Visitor can hold 400. At that limit, wait for the seconds in `Retry-After` and retry with the same UUID. Both API versions share the same per-IP upload limits.
 
+The receiver allows up to 10 seconds to read an upload, publication, release, or continuation request body. To shorten that window, set `plugin.beam.webhook-read` in the Gateway [operation timeout map](/gateway/configuration-reference#operation-timeouts) to a smaller value in milliseconds. Values above 10,000 do not extend it.
+
 If a precondition fails, inspect the current head; a v1 write may have superseded your revision. Speaker labels in a packet confer no Gateway identity. See the [Beam packet schema and validator](https://github.com/openclaw/beam/tree/a4272c5bde4e52cdf87a1534447a6b98f3fb4a7b/schema).
 
 ### Release the reviewed revision

@@ -1,11 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   CodexAppServerUnsafeSubscriptionError,
 } from "./attempt-client-cleanup.js";
 import { unsubscribeCodexAppServerLiveThread } from "./client-runtime.js";
-import { CodexAppServerRpcError, type CodexAppServerClient } from "./client.js";
+import {
+  CodexAppServerRpcError,
+  isCodexAppServerRequestTimeoutError,
+  type CodexAppServerClient,
+} from "./client.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
   checkCodexThreadAppAvailability,
@@ -130,11 +134,13 @@ export async function materializePendingSupervisionBranch(
   params.throwIfAborted();
 
   const historyDeadline = performance.now() + params.appServer.requestTimeoutMs;
+  const historyTimeoutError = (cause?: unknown) =>
+    new Error("Codex supervision history read timed out", { cause });
   const remainingHistoryMs = () => {
     params.throwIfAborted();
     const timeoutMs = Math.ceil(historyDeadline - performance.now());
     if (timeoutMs <= 0) {
-      throw new Error("Codex supervision history read timed out");
+      throw historyTimeoutError();
     }
     return timeoutMs;
   };
@@ -148,9 +154,14 @@ export async function materializePendingSupervisionBranch(
         })),
         pending.sourceThreadId,
         { throughTurnId: pending.lastTurnId ?? null },
-      ),
+      ).catch((cause: unknown) => {
+        if (isCodexAppServerRequestTimeoutError(cause)) {
+          params.throwIfAborted();
+          throw historyTimeoutError(cause);
+        }
+        throw cause;
+      }),
   );
-  // The request waiter has a 100 ms floor. A late final page must not authorize a fork.
   remainingHistoryMs();
   if (
     !pending.lastTurnId &&
@@ -231,7 +242,7 @@ export async function materializePendingSupervisionBranch(
       await unsubscribeCodexAppServerLiveThread(
         params.client,
         probeThreadId,
-        CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+        resolveCodexUnsubscribeTimeoutMs(params.attempt.config),
       ).catch((cause: unknown) => {
         throw new CodexAppServerUnsafeSubscriptionError(
           `Codex model test subscription could not be released: ${probeThreadId}`,
@@ -429,7 +440,11 @@ export async function materializePendingSupervisionBranch(
       await params.abandonClient();
       throw error;
     }
-    const remaining = await cleanPendingSupervisionArtifacts(params.client, pending);
+    const remaining = await cleanPendingSupervisionArtifacts(
+      params.client,
+      pending,
+      params.attempt.config,
+    );
     const nextPending = withPendingSupervisionCleanup(pending, remaining);
     let cleanupStateError: unknown;
     if (cleanupExpected && !isDeepStrictEqual(cleanupExpected, nextPending)) {
@@ -549,7 +564,11 @@ async function recoverPendingSupervisionArtifacts(
   if (!pending.cleanupThreadIds?.length) {
     return pending;
   }
-  const remaining = await cleanPendingSupervisionArtifacts(params.client, pending);
+  const remaining = await cleanPendingSupervisionArtifacts(
+    params.client,
+    pending,
+    params.attempt.config,
+  );
   const next = withPendingSupervisionCleanup(pending, remaining);
   const incomplete = remaining.length > 0;
   if (!incomplete || remaining.length !== pending.cleanupThreadIds.length) {

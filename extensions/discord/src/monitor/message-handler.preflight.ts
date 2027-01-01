@@ -16,6 +16,7 @@ import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { MessageType } from "../internal/discord.js";
 import { resolveDiscordMentionPolicy } from "./allow-list.js";
 import { discordRouteMentionRegexes, resolveDiscordMessageAddress } from "./message-address.js";
@@ -52,10 +53,7 @@ import {
   resolveDiscordMessageBatchCommandSource,
 } from "./message-text.js";
 import { resolveDiscordSenderIdentity, resolveDiscordWebhookId } from "./sender-identity.js";
-import {
-  DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
-  DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
-} from "./timeouts.js";
+import { resolveDiscordAttachmentTimeouts } from "./timeouts.js";
 
 const DISCORD_HISTORY_MEDIA_MAX_ATTACHMENTS = 4;
 const DISCORD_HISTORY_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
@@ -97,8 +95,16 @@ async function resolveDiscordHistoryMediaForPendingRecord(params: {
     {
       fetchImpl: params.preflight.discordRestFetch,
       ssrfPolicy: params.preflight.cfg.browser?.ssrfPolicy,
-      readIdleTimeoutMs: DISCORD_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
-      totalTimeoutMs: DISCORD_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
+      readIdleTimeoutMs: resolveTimeoutMs(
+        "plugin.discord.history-media-read-idle",
+        DISCORD_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
+        params.preflight.cfg,
+      ),
+      totalTimeoutMs: resolveTimeoutMs(
+        "plugin.discord.history-media-total",
+        DISCORD_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
+        params.preflight.cfg,
+      ),
       abortSignal: params.preflight.abortSignal,
     },
   );
@@ -228,6 +234,7 @@ export async function preflightDiscordMessage(
     return null;
   }
   const pluralkitInfo = await resolveDiscordPreflightPluralKitInfo({
+    cfg: params.cfg,
     message,
     webhookId,
     config: pluralkitConfig,
@@ -546,8 +553,7 @@ export async function preflightDiscordMessage(
   const mediaResolveOptions = {
     fetchImpl: params.discordRestFetch,
     ssrfPolicy: params.cfg.browser?.ssrfPolicy,
-    readIdleTimeoutMs: DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
-    totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
+    ...resolveDiscordAttachmentTimeouts(params.cfg),
     abortSignal: params.abortSignal,
   };
   const preparedMedia = await resolveDiscordMessageBatchMedia(

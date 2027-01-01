@@ -14,6 +14,7 @@ export type ProviderRuntimeModel = Omit<Model, "compat"> & {
   maxTokensSource?: "configured" | "discovered";
   params?: Record<string, unknown>;
   requestTimeoutMs?: number;
+  firstEventTimeoutMs?: number;
   toolSearchMode?: "tools" | false;
   compactionThinkingDefault?: NonNullable<ProviderThinkingProfile["defaultLevel"]>;
   mediaInput?: ModelMediaInputConfig;

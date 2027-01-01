@@ -4,8 +4,13 @@ import {
   getImageMetadata,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createBrowserTabObservation } from "../../browser-runtime-state.js";
-import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
+import {
+  resolveBrowserNavigationTimeoutMs,
+  resolvedBrowserNavigationTiming,
+  resolveBrowserSnapshotCaptureMs,
+} from "../act-policy.js";
 import { assertCdpDocumentAllowed, type CdpDocumentIdentities } from "../cdp-page-session.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
@@ -138,6 +143,7 @@ export function registerBrowserAgentSnapshotRoutes(
     } catch (err) {
       return jsonError(res, 400, String(err instanceof Error ? err.message : err));
     }
+    const timing = resolvedBrowserNavigationTiming(timeoutMs);
     await withRouteTabContext({
       req,
       res,
@@ -153,7 +159,7 @@ export function registerBrowserAgentSnapshotRoutes(
             profile: profileCtx.profile,
             targetId: tab.targetId,
             url,
-            timeoutMs,
+            ...timing,
             signal,
           });
           await assertBrowserNavigationResultAllowed({ url: result.url, ...ssrfPolicyOpts });
@@ -174,7 +180,7 @@ export function registerBrowserAgentSnapshotRoutes(
             cdpPolicy,
             targetId: tab.targetId,
             url,
-            timeoutMs,
+            ...timing,
             signal,
             ...(assertCurrent ? { assertCurrent } : {}),
             ...(resolveRelayTarget
@@ -247,7 +253,10 @@ export function registerBrowserAgentSnapshotRoutes(
     const element = toStringOrEmpty(body.element) || undefined;
     const labels = toBoolean(body.labels) ?? false;
     const type = body.type === "jpeg" ? "jpeg" : "png";
-    let timeoutMs = DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS;
+    let timeoutMs = resolveTimeoutMs(
+      "plugin.browser.screenshot",
+      DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+    );
     try {
       const timeoutMsRaw = readRoutePositiveInteger(body.timeoutMs, "timeoutMs");
       if (timeoutMsRaw !== undefined) {
@@ -625,12 +634,16 @@ export function registerBrowserAgentSnapshotRoutes(
             await assertDocumentIdentityUnchanged();
             return jsonSnapshot({ ...browserStateFields, ...snapshot() });
           };
+          const playwrightTimeoutMs =
+            plan.timeoutMs !== undefined && req.query.timeoutSource === "inferred"
+              ? resolveBrowserSnapshotCaptureMs(undefined, plan.timeoutMs)
+              : plan.timeoutMs;
           if (plan.format === "ai") {
             const roleSnapshotArgs = {
               ...playwrightTarget,
               ...browserNavigationPolicyForProfile(ctx, profileCtx),
               urls: plan.urls,
-              timeoutMs: plan.timeoutMs,
+              timeoutMs: playwrightTimeoutMs,
               signal,
               delta,
               assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
@@ -661,7 +674,9 @@ export function registerBrowserAgentSnapshotRoutes(
               if (!cdpRoleWsUrl) {
                 return null;
               }
-              cdpCaptureDeadlineMs = performance.now() + (plan.timeoutMs ?? 5_000);
+              cdpCaptureDeadlineMs =
+                performance.now() +
+                (plan.timeoutMs ?? resolveTimeoutMs("plugin.browser.snapshot", 5_000));
               const snapshot = await snapshotRoleViaCdp({
                 wsUrl: cdpRoleWsUrl,
                 ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
@@ -743,13 +758,15 @@ export function registerBrowserAgentSnapshotRoutes(
             resolved = await pw.snapshotAriaViaPlaywright({
               ...playwrightTarget,
               limit: plan.limit,
-              timeoutMs: plan.timeoutMs,
+              timeoutMs: playwrightTimeoutMs,
               ...browserNavigationPolicyForProfile(ctx, profileCtx),
               signal,
               assignRef: createSnapshotRefAssigner(initialDocumentIdentity),
             });
           } else {
-            const captureDeadlineMs = performance.now() + (plan.timeoutMs ?? 5_000);
+            const captureDeadlineMs =
+              performance.now() +
+              (plan.timeoutMs ?? resolveTimeoutMs("plugin.browser.snapshot", 5_000));
             resolved = await snapshotAria({
               wsUrl: tab.wsUrl ?? "",
               ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),

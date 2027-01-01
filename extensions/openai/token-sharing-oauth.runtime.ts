@@ -25,6 +25,7 @@ import {
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OPENAI_DEFAULT_MODEL } from "./default-models.js";
 import {
   createOpenAIAuthorizationCodeForm,
@@ -45,7 +46,8 @@ import {
 const TOKEN_ENDPOINT = `${TOKEN_SHARING_ISSUER}/api/accounts/oauth/token`;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
-type LoginOwner = Pick<ProviderAuthContext, "signal" | "assertCurrent">;
+type LoginOwner = Pick<ProviderAuthContext, "signal" | "assertCurrent"> &
+  Partial<Pick<ProviderAuthContext, "config">>;
 
 async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParams) {
   owner.signal?.throwIfAborted();
@@ -58,7 +60,7 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
       requireHttps: true,
       maxRedirects: 0,
       capture: false,
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("plugin.openai.token-sharing-request", 30_000, owner.config),
       signal: owner.signal,
       beforeRequest: owner.assertCurrent,
       auditContext: "openai-token-sharing-oauth",
@@ -275,7 +277,9 @@ export async function loginTokenSharing(ctx: ProviderAuthContext): Promise<Provi
   const owner = {
     ...ctx,
     signal: AbortSignal.any([
-      AbortSignal.timeout(LOGIN_TIMEOUT_MS),
+      AbortSignal.timeout(
+        resolveTimeoutMs("plugin.openai.token-sharing-sign-in", LOGIN_TIMEOUT_MS, ctx.config),
+      ),
       ...(ctx.signal ? [ctx.signal] : []),
     ]),
   };

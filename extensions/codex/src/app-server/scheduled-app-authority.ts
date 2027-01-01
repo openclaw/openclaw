@@ -12,6 +12,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppInventorySnapshot } from "./app-inventory-cache.js";
 import { readCodexAppRuntimeTools, type CodexAppRuntimeTool } from "./app-runtime-tools.js";
 import { isCodexAppServerRequestTimeoutError, type CodexAppServerClient } from "./client.js";
@@ -258,18 +259,22 @@ export async function captureScheduledCodexAppAuthority(params: {
   threadId: string;
   policyContext: PluginAppPolicyContext;
   auth: ScheduledCodexAppCreatorAuth;
+  config?: Parameters<typeof resolveTimeoutMs>[2];
   configCwd?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<CronRuntimeAuthority | undefined> {
-  const requestedTimeoutMs = params.timeoutMs ?? CODEX_APP_AUTHORITY_CAPTURE_TIMEOUT_MS;
-  const timeoutMs = Math.min(
+  const captureBudget = resolveTimeoutMs(
+    "plugin.codex.scheduled-app.authority-capture",
     CODEX_APP_AUTHORITY_CAPTURE_TIMEOUT_MS,
+    params.config,
+  );
+  const requestedTimeoutMs = params.timeoutMs ?? captureBudget;
+  const timeoutMs = Math.min(
+    captureBudget,
     Math.max(
       CODEX_APP_AUTHORITY_CAPTURE_MIN_TIMEOUT_MS,
-      Number.isFinite(requestedTimeoutMs)
-        ? Math.floor(requestedTimeoutMs)
-        : CODEX_APP_AUTHORITY_CAPTURE_TIMEOUT_MS,
+      Number.isFinite(requestedTimeoutMs) ? Math.floor(requestedTimeoutMs) : captureBudget,
     ),
   );
   const deadlineMs = performance.now() + timeoutMs;

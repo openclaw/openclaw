@@ -5,8 +5,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
@@ -138,12 +140,17 @@ async function assertOutsideWorkspace(cwd: string): Promise<void> {
 
 const versionChecks = new Map<string, Promise<string>>();
 
-async function readAgyVersion(cli: string, env: NodeJS.ProcessEnv): Promise<string> {
+async function readAgyVersion(
+  cli: string,
+  env: NodeJS.ProcessEnv,
+  config?: Pick<OpenClawConfig, "timeouts">,
+): Promise<string> {
   const stat = await fs.stat(cli);
-  const key = `${cli}\0${stat.mtimeMs}\0${stat.size}`;
+  const timeout = resolveTimeoutMs("plugin.acpx.agy-version", 10_000, config);
+  const key = `${cli}\0${stat.mtimeMs}\0${stat.size}\0${timeout}`;
   let version = versionChecks.get(key);
   if (!version) {
-    version = promisify(execFile)(cli, ["--version"], { env, timeout: 10_000 }).then(({ stdout }) =>
+    version = promisify(execFile)(cli, ["--version"], { env, timeout }).then(({ stdout }) =>
       stdout.trim(),
     );
     versionChecks.set(key, version);
@@ -199,6 +206,7 @@ export function isNativeAgyLaunch(command: readonly string[]): boolean {
 export async function withAgyThrowawayGeminiDir<T>(
   params: {
     command: readonly string[];
+    timeouts?: OpenClawConfig["timeouts"];
     agentProcessEnvAllow?: readonly string[];
     agentProcessEnvBlock?: readonly string[];
   },
@@ -214,6 +222,7 @@ export async function withAgyThrowawayGeminiDir<T>(
           allow: params.agentProcessEnvAllow,
           block: params.agentProcessEnvBlock,
         }),
+        { timeouts: params.timeouts },
       ).catch(() => ""),
     )
   ) {
@@ -237,6 +246,7 @@ export async function withAgyThrowawayGeminiDir<T>(
 
 export async function prepareAgyContainedLaunch(params: {
   stateDir: string;
+  timeouts?: OpenClawConfig["timeouts"];
   command: readonly string[];
   agentProcessEnvAllow?: readonly string[];
   agentProcessEnvBlock?: readonly string[];
@@ -254,6 +264,7 @@ export async function prepareAgyContainedLaunch(params: {
       allow: params.agentProcessEnvAllow,
       block: params.agentProcessEnvBlock,
     }),
+    { timeouts: params.timeouts },
   );
   if (!isAuditedVersion(version)) {
     throw containmentError(

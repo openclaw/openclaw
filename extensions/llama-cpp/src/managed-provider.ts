@@ -5,6 +5,7 @@ import type {
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { llamaCppProviderDiscovery } from "../provider-discovery.js";
 import {
   DEFAULT_LLAMA_CPP_MODEL_REVISION,
@@ -33,6 +34,7 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
       const signal = args[2]?.signal;
       signal?.throwIfAborted();
       const disableDraft = await ensureManagedLlamaServerForChat({
+        config: ctx.config,
         provider: providerConfig,
         model: selectedModel,
         ...(signal ? { signal } : {}),
@@ -112,18 +114,29 @@ export function registerLlamaCppProvider(
     ],
     normalizeResolvedModel: ({ config, model, phase }) => {
       const provider = config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
-      const source = model.params?.modelPath;
       if (
         phase !== "configured" ||
-        model.parameterCount !== undefined ||
         model.provider !== LLAMA_CPP_PROVIDER_ID ||
+        !provider?.localService
+      ) {
+        return undefined;
+      }
+      let timedModel: typeof model | undefined;
+      if (model.requestTimeoutMs === undefined && provider.timeoutSeconds === undefined) {
+        const requestTimeoutMs = resolveTimeoutMs("plugin.llama-cpp.inference", 0, config);
+        timedModel = requestTimeoutMs
+          ? { ...model, requestTimeoutMs }
+          : { ...model, firstEventTimeoutMs: model.firstEventTimeoutMs ?? 600_000 };
+      }
+      const source = model.params?.modelPath;
+      if (
+        model.parameterCount !== undefined ||
         model.api !== "openai-completions" ||
-        !provider?.localService ||
         model.baseUrl !== provider.baseUrl ||
         !resolveLlamaCppPresetPath(provider.localService) ||
         typeof source !== "string"
       ) {
-        return undefined;
+        return timedModel;
       }
       // The default recipe pins its revision outside its public URI. Match the
       // same pin for size only, leaving the selected artifact and cache path alone.
@@ -134,7 +147,9 @@ export function registerLlamaCppProvider(
           ? DEFAULT_LLAMA_CPP_MODEL_URI
           : path,
       );
-      return recipe ? { ...model, parameterCount: recipe.parameterCount } : undefined;
+      return recipe
+        ? { ...(timedModel ?? model), parameterCount: recipe.parameterCount }
+        : timedModel;
     },
     prepareDynamicModel: async (ctx) => {
       if (ctx.config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.localService) {
@@ -144,7 +159,10 @@ export function registerLlamaCppProvider(
       return prepareLlamaServerDynamicModel(ctx);
     },
     reconcileLocalService: async (ctx) =>
-      (await import("./managed-server.js")).reconcileManagedLlamaServer(ctx),
+      (await import("./managed-server.js")).reconcileManagedLlamaServer({
+        ...ctx,
+        config: api.config,
+      }),
     classifyFailoverReason: ({ errorMessage }) =>
       isLlamaCppModelCacheError(errorMessage) ? "model_not_found" : undefined,
     formatUserFacingError: ({ errorMessage }) =>

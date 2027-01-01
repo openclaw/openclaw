@@ -19,6 +19,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   formatUnsupportedVideoReferenceInputError,
   normalizeVideoGenerationDuration,
@@ -505,6 +506,11 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         queueUrl.hostname = "queue.fal.run";
         queueBaseUrl = queueUrl.toString().replace(/\/$/, "");
       }
+      const httpTimeoutMs = resolveTimeoutMs(
+        "plugin.fal.video-http",
+        DEFAULT_HTTP_TIMEOUT_MS,
+        req.cfg,
+      );
       const submitted = readFalQueueResponse(
         await fetchFalJson({
           url: `${queueBaseUrl}/${endpoint}`,
@@ -513,7 +519,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
             headers,
             body: JSON.stringify(requestBody),
           },
-          timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+          timeoutMs: httpTimeoutMs,
           auditContext: "fal-video-submit",
           errorContext: "fal video generation failed",
         }),
@@ -525,7 +531,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       }
       const operationTimeoutMs = resolvePositiveTimerTimeoutMs(
         req.timeoutMs,
-        DEFAULT_OPERATION_TIMEOUT_MS,
+        resolveTimeoutMs("plugin.fal.video-queue", DEFAULT_OPERATION_TIMEOUT_MS, req.cfg),
       );
       const operationDeadline = createProviderOperationDeadline({
         timeoutMs: operationTimeoutMs,
@@ -549,7 +555,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         const requestTimeoutMs = resolveFalQueueRemainingMs(
           operationDeadline,
           lastStatus,
-          DEFAULT_HTTP_TIMEOUT_MS,
+          httpTimeoutMs,
         );
         const statusPayload = readFalQueueResponse(
           await pollFalJson({
@@ -570,11 +576,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
             await pollFalJson({
               url: responseUrl,
               init: { method: "GET", headers },
-              timeoutMs: resolveFalQueueRemainingMs(
-                operationDeadline,
-                lastStatus,
-                DEFAULT_HTTP_TIMEOUT_MS,
-              ),
+              timeoutMs: resolveFalQueueRemainingMs(operationDeadline, lastStatus, httpTimeoutMs),
               auditContext: "fal-video-result",
               errorContext: "fal video result request failed",
             }),
@@ -602,7 +604,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
       const { response, release } = await fetchWithSsrFGuard({
         url,
-        timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+        timeoutMs: httpTimeoutMs,
         auditContext: "fal-video-download",
       });
       let video: GeneratedVideoAsset;

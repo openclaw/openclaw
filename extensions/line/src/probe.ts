@@ -11,6 +11,7 @@ import {
 import { fetchWithRuntimeDispatcherOrMockedGlobal } from "openclaw/plugin-sdk/runtime-fetch";
 import { asSafeIntegerInRange, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLineAccount } from "./accounts.js";
 import { resolveLineChannelAccessToken } from "./channel-access-token.js";
 import type { LineMessageQuota, LineProbeResult, LineProbeWebhookState } from "./types.js";
@@ -101,7 +102,7 @@ export async function readLineAccountMessageQuota(params: {
     });
     return await readLineMessageQuota(
       resolveLineChannelAccessToken(undefined, account),
-      LINE_QUOTA_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.line.quota", LINE_QUOTA_TIMEOUT_MS, params.cfg),
     );
   } catch {
     return undefined;
@@ -110,7 +111,7 @@ export async function readLineAccountMessageQuota(params: {
 
 export async function probeLineBot(
   channelAccessToken: string,
-  timeoutMs = 5000,
+  timeoutMs = resolveTimeoutMs("plugin.line.probe", 5_000),
 ): Promise<LineProbeResult> {
   if (!channelAccessToken?.trim()) {
     return { ok: false, error: "Channel access token not configured" };

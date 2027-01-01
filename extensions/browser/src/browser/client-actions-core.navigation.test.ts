@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lastBrowserFetchCall as lastNavigationRequest } from "./client-actions.test-support.js";
 
 const clientFetchMocks = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ import { browserNavigate } from "./client-actions.js";
 
 describe("browser navigation client actions", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
 
   it("forwards an explicit operation timeout and leaves transport watchdog grace", async () => {
     const options = {
@@ -34,10 +35,23 @@ describe("browser navigation client actions", () => {
 
   it.each([
     { requestedTimeoutMs: 10, expectedTimeoutMs: 1_000 },
+    { requestedTimeoutMs: 1_500, min: 5_000, expectedTimeoutMs: 1_500 },
+    { requestedTimeoutMs: 10, min: 5_000, expectedTimeoutMs: 1_000 },
+    { requestedTimeoutMs: 100, min: 250, expectedTimeoutMs: 250 },
+    { requestedTimeoutMs: 750, min: 250, expectedTimeoutMs: 750 },
+    { requestedTimeoutMs: 1_500, min: 5_000, max: 900, expectedTimeoutMs: 900 },
+    { requestedTimeoutMs: undefined, min: 25_000, expectedTimeoutMs: 25_000 },
     { requestedTimeoutMs: Number.MAX_SAFE_INTEGER, expectedTimeoutMs: 120_000 },
   ])(
     "normalizes navigation timeout $requestedTimeoutMs before arming its transport watchdog",
-    async ({ requestedTimeoutMs, expectedTimeoutMs }) => {
+    async ({ requestedTimeoutMs, expectedTimeoutMs, min, max }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.navigation.min": min,
+          "plugin.browser.navigation.max": max,
+        }),
+      );
       await browserNavigate(undefined, {
         url: "https://example.com/slow",
         targetId: "tab-1",
@@ -54,14 +68,26 @@ describe("browser navigation client actions", () => {
     },
   );
 
-  it("keeps the default navigation timeout inside its transport watchdog", async () => {
-    await browserNavigate(undefined, { url: "https://example.com" });
-
-    const request = lastNavigationRequest(clientFetchMocks.fetchBrowserJson.mock.calls);
-    expect(request.options.timeoutMs).toBe(25_000);
-    expect(JSON.parse(request.options.body ?? "{}")).toEqual({
-      url: "https://example.com",
-      timeoutMs: 20_000,
-    });
-  });
+  it.each([
+    [undefined, 20_000],
+    [200, 200],
+    [180_000, 180_000],
+    [-1, 20_000],
+  ] as const)(
+    "keeps the configured navigation timeout %s inside its transport watchdog",
+    async (configured, expected) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.navigation": configured }));
+      try {
+        await browserNavigate(undefined, { url: "https://example.test" });
+        const request = lastNavigationRequest(clientFetchMocks.fetchBrowserJson.mock.calls);
+        expect(request.options.timeoutMs).toBe(expected + 5_000);
+        expect(JSON.parse(request.options.body ?? "{}")).toEqual({
+          url: "https://example.test",
+          ...(configured && configured > 0 ? { timeoutMs: expected } : {}),
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });

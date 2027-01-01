@@ -152,6 +152,8 @@ Then run `openclaw secrets reload`, or start the Gateway if it was down. The [1P
 
 <Accordion title="Exec provider">
 
+A plugin-managed provider accepts only `source: "exec"` and `pluginIntegration`. The plugin sets the command, environment and timeouts. To set those fields yourself, replace `pluginIntegration` with a manual exec configuration under the same provider alias.
+
 | Key                 | Default             | Meaning                                                                                                      |
 | ------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `command`           | Required            | Absolute path to the program. It runs without a shell.                                                       |

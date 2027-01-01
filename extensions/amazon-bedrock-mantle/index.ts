@@ -66,6 +66,7 @@ export default definePluginEntry({
               const implicit = await resolveImplicitMantleProvider({
                 discoveryMode: "strict",
                 env: ctx.env,
+                config: ctx.config,
                 pluginConfig: resolvePluginConfigObject(ctx.config, providerId),
               });
               return implicit ? { provider: implicit } : null;

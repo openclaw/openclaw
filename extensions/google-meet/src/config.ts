@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   buildMeetingConfigAudioCommands,
   resolveMeetingChromeConfig,
@@ -16,6 +17,7 @@ import {
   normalizeOptionalTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export type GoogleMeetTransport = "chrome" | "chrome-node" | "twilio";
 export type GoogleMeetMode = "agent" | "bidi" | "transcribe";
@@ -34,11 +36,45 @@ type DeepOptionalUndefined<T> = T extends readonly unknown[]
 
 export type GoogleMeetConfig = DeepOptionalUndefined<ReturnType<typeof resolveGoogleMeetConfig>>;
 
-export function resolveGoogleMeetGatewayOperationTimeoutMs(config: GoogleMeetConfig): number {
-  return Math.max(
+export function resolveGoogleMeetBrowserCreateTimeouts(
+  config: GoogleMeetConfig,
+  cfg?: OpenClawConfig,
+) {
+  const totalMs = resolveTimeoutMs("plugin.google-meet.browser.create", 0, cfg);
+  const configuredStepMs = resolveTimeoutMs("plugin.google-meet.browser.create-step", 0, cfg);
+  const nodeCallMs =
+    configuredStepMs && (addTimerTimeoutGraceMs(configuredStepMs) ?? configuredStepMs);
+  const retryWindowMs = Math.max(60_000, config.chrome.joinTimeoutMs);
+  const prepareTabMs = 3 * nodeCallMs;
+  return {
+    totalMs,
+    stepMs: configuredStepMs || 10_000,
+    discoveryMs: configuredStepMs,
+    nodeCallMs,
+    retryWindowMs,
+    gatewayAllowanceMs:
+      totalMs || (configuredStepMs && configuredStepMs + prepareTabMs + retryWindowMs + nodeCallMs),
+  };
+}
+
+export function resolveGoogleMeetGatewayOperationTimeoutMs(
+  config: GoogleMeetConfig,
+  cfg?: OpenClawConfig,
+  action?: string,
+): number {
+  const operationMs = Math.max(
     60_000,
     addTimerTimeoutGraceMs(config.chrome.joinTimeoutMs, 30_000) ?? 1,
     addTimerTimeoutGraceMs(config.voiceCall.requestTimeoutMs, 10_000) ?? 1,
+  );
+  const createMs =
+    action === "create"
+      ? resolveGoogleMeetBrowserCreateTimeouts(config, cfg).gatewayAllowanceMs
+      : 0;
+  return resolveTimeoutMs(
+    "plugin.google-meet.gateway.operation",
+    addTimerTimeoutGraceMs(operationMs, createMs) ?? operationMs,
+    cfg,
   );
 }
 

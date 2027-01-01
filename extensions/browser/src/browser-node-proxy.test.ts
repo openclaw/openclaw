@@ -43,6 +43,7 @@ function createSessionProxy(
   options: {
     node?: Partial<Parameters<typeof createBrowserNodeProxyRequest>[0]["nodeTarget"]>;
     fallback?: boolean;
+    cfg?: Parameters<typeof createBrowserNodeProxyRequest>[0]["cfg"];
     signal?: AbortSignal;
   } = {},
 ) {
@@ -54,6 +55,7 @@ function createSessionProxy(
       ...node,
     },
     allowAutomaticHostFallback: fallback,
+    cfg: options.cfg,
     signal,
   });
 }
@@ -190,17 +192,31 @@ it("rejects node file transfer failures without activating host fallback", async
   expect(runtime.fetchBrowserJson).not.toHaveBeenCalled();
 });
 
-it("sends Gateway-owned upload bytes without node-facing source paths", async () => {
-  uploads.prepareBrowserProxyUploadRequest.mockResolvedValueOnce(preparedUpload);
-
-  await browserArmFileChooser(createSessionProxy(), { ...originalBody, timeoutMs: 90_000 });
-
-  expect(runtime.callGatewayTool.mock.lastCall?.[2]).toMatchObject({
-    command: "browser.proxy.upload.v1",
-    params: { ...preparedUpload, timeoutMs: 95_000 },
-  });
-  expect(runtime.callGatewayTool.mock.lastCall).not.toHaveProperty("2.params.body.paths");
-});
+it.each([
+  [undefined, 90_000, 95_000],
+  [1_000, undefined, 125_000],
+  [1_000, 90_000, 95_000],
+] as const)(
+  "sends Gateway-owned upload bytes without node-facing source paths (download %s, upload %s)",
+  async (downloadMs, timeoutMs, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.download": downloadMs }));
+    try {
+      uploads.prepareBrowserProxyUploadRequest.mockResolvedValueOnce(preparedUpload);
+      await browserArmFileChooser(createSessionProxy(), { ...originalBody, timeoutMs });
+      expect(uploads.prepareBrowserProxyUploadRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ body: expect.objectContaining({ ...originalBody, timeoutMs }) }),
+      );
+      expect(runtime.callGatewayTool).toHaveBeenCalledOnce();
+      expect(runtime.callGatewayTool.mock.lastCall?.[2]).toMatchObject({
+        command: "browser.proxy.upload.v1",
+        params: { ...preparedUpload, timeoutMs: expected },
+      });
+      expect(runtime.callGatewayTool.mock.lastCall).not.toHaveProperty("2.params.body.paths");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("uses the original Gateway paths when an auto-selected old node lacks upload support", async () => {
   uploads.prepareBrowserProxyUploadRequest.mockResolvedValueOnce(preparedUpload);
@@ -228,6 +244,44 @@ it("explains when remote upload transfer is awaiting node command approval", asy
   await expect(proxy(uploadRequest)).rejects.toThrow("remote upload transfer is pending approval");
   expect(runtime.callGatewayTool).not.toHaveBeenCalled();
   expect(uploads.prepareBrowserProxyUploadRequest).not.toHaveBeenCalled();
+});
+
+it.each([
+  [250, undefined, 250],
+  [90_000, undefined, 90_000],
+  [90_000, 1_234, 1_234],
+  [-1, undefined, 20_000],
+] as const)(
+  "passes the configured proxy budget %i and override %s through both watchdogs",
+  async (configured, timeoutMs, expected) => {
+    await createSessionProxy({
+      cfg: {
+        timeouts: {
+          "plugin.browser.proxy.request": configured,
+          "plugin.browser.startup": 2_000,
+          "plugin.browser.proxy.transport-grace": 50,
+        },
+      },
+    })({ ...snapshot, timeoutMs });
+    expect(runtime.callGatewayTool.mock.lastCall).toMatchObject([
+      "node.invoke",
+      { timeoutMs: expected + 2_100 },
+      { timeoutMs: expected + 2_050, params: { timeoutMs: expected } },
+      expect.anything(),
+    ]);
+  },
+);
+
+it("keeps the proxy watchdogs alive through an extended startup", async () => {
+  await createSessionProxy({ cfg: { timeouts: { "plugin.browser.local-launch": 180_000 } } })(
+    snapshot,
+  );
+  expect(runtime.callGatewayTool.mock.lastCall).toMatchObject([
+    "node.invoke",
+    { timeoutMs: 270_000 },
+    { timeoutMs: 265_000, params: { timeoutMs: 20_000 } },
+    expect.anything(),
+  ]);
 });
 
 it("reserves both Node-safe watchdog windows for a saturated timeout", async () => {

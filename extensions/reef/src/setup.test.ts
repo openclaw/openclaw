@@ -98,8 +98,15 @@ it("finishes chat setup on retry but leaves a configured shared chat alone", asy
   expect(cfg.bindings).toEqual([
     { agentId: "main", match: { channel: "reef" }, session: { dmScope: "per-channel-peer" } },
   ]);
+  expect(cfg.channels?.reef?.guard?.timeoutMs).toBe(30_000);
+  const guard = cfg.channels?.reef?.guard;
+  if (!guard) {
+    throw new Error("Expected a configured guard");
+  }
+  guard.timeoutMs = 12_345;
   const existing = await register({ channels: cfg.channels });
   expect(existing.cfg.bindings).toBeUndefined();
+  expect(existing.cfg.channels?.reef?.guard?.timeoutMs).toBe(12_345);
 });
 
 it("rejects a different handle before reusing the stored identity keys", async () => {

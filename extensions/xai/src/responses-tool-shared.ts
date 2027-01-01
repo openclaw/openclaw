@@ -6,6 +6,7 @@ import {
   type ResponsesSearchResponse,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { normalizeOptionalString as trimString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutSeconds as resolveConfiguredTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveXaiCatalogEntry } from "../model-definitions.js";
 import { isXaiGrokReleaseAtLeast } from "../model-id.js";
 import { applyXaiRuntimeModelCompat } from "../runtime-model-compat.js";
@@ -15,7 +16,13 @@ export const XAI_RESPONSES_ENDPOINT = `${XAI_RESPONSES_BASE_URL}/responses`;
 const XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS = 60;
 
 export function resolveXaiResponsesTimeoutSeconds(configured: unknown): number {
-  return resolveTimeoutSeconds(configured, XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS);
+  return resolveTimeoutSeconds(
+    configured,
+    resolveConfiguredTimeoutSeconds(
+      "plugin.xai.responses-tool",
+      XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS,
+    ),
+  );
 }
 
 class XaiResponsesTimeoutError extends Error {

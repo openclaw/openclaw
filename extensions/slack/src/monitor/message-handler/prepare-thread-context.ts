@@ -15,7 +15,7 @@ import {
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { ResolvedSlackAccount } from "../../accounts.js";
-import { SLACK_READ_TIMEOUT_MS } from "../../client-options.js";
+import { resolveSlackReadTimeoutMs } from "../../client-options.js";
 import { createSlackLookupClient } from "../../client.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { resolveSlackUserAllowed } from "../allow-list.js";
@@ -220,6 +220,7 @@ export async function resolveSlackThreadContextData(params: {
       const { resolveSlackAttachmentContent } = await loadSlackMediaModule();
       params.assertHistoryCurrent?.();
       const attachmentContent = await resolveSlackAttachmentContent({
+        cfg: params.ctx.cfg,
         files: starter.files,
         attachments: starter.attachments,
         client: params.eventScope?.client ?? params.ctx.app.client,
@@ -485,10 +486,8 @@ export async function resolveSlackThreadContextData(params: {
         }
         if (params.forceInitialHistory) {
           renderQueuedHistory = async (text, signal) => {
-            const refreshSignal = AbortSignal.any([
-              signal,
-              AbortSignal.timeout(SLACK_READ_TIMEOUT_MS),
-            ]);
+            const timeout = resolveSlackReadTimeoutMs(params.ctx.cfg);
+            const refreshSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
             const remaining = await racePromiseWithAbortSignal(
               () => filterAnsweredHistory(visibleThreadHistory, historyBody),
               refreshSignal,
@@ -511,6 +510,7 @@ export async function resolveSlackThreadContextData(params: {
                         },
                         assertCurrent: () => refreshSignal.throwIfAborted(),
                         client: createSlackLookupClient(token, {
+                          timeout,
                           fetch: params.ctx.app.webClientOptions?.fetch,
                           slackApiUrl: threadClient.slackApiUrl,
                           teamId: params.eventScope?.teamId ?? params.ctx.teamId,

@@ -17,7 +17,7 @@ import {
   resolveProviderWebSearchPluginConfig,
   resolveSearchCount,
   resolveSiteName,
-  resolveTimeoutSeconds,
+  resolveTimeoutSeconds as resolveSearchTimeoutSeconds,
   resolveWebSearchProviderCredential,
   truncateText,
   wrapWebContent,
@@ -27,6 +27,7 @@ import {
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OLLAMA_CLOUD_BASE_URL, OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import {
@@ -146,7 +147,7 @@ async function warnOllamaWebSearchPrereqs(params: {
     return params.config;
   }
 
-  const { reachable } = await fetchOllamaModels(baseUrl);
+  const { reachable } = await fetchOllamaModels(baseUrl, { config: params.config });
   if (!reachable) {
     await params.prompter.note(
       `Ollama Web Search requires Ollama to be running.\nExpected host: ${baseUrl}\nStart Ollama before using this provider.`,
@@ -157,7 +158,7 @@ async function warnOllamaWebSearchPrereqs(params: {
 
   const { checkOllamaCloudAuth, OLLAMA_CLOUD_AUTH_UNAVAILABLE } =
     await import("./setup.runtime.js");
-  const auth = await checkOllamaCloudAuth(baseUrl);
+  const auth = await checkOllamaCloudAuth(baseUrl, undefined, params.config);
   if (auth.status === "unavailable") {
     await params.prompter.note(OLLAMA_CLOUD_AUTH_UNAVAILABLE, "Ollama Web Search");
   } else if (auth.status === "signed-out") {
@@ -197,11 +198,16 @@ export function createOllamaWebSearchProvider(): Pick<
           requestedCount ?? searchConfig?.maxResults,
           DEFAULT_OLLAMA_WEB_SEARCH_COUNT,
         );
+        const seconds = searchConfig?.timeoutSeconds;
         const timeoutMs =
-          resolveTimeoutSeconds(
-            searchConfig?.timeoutSeconds,
-            DEFAULT_OLLAMA_WEB_SEARCH_TIMEOUT_SECONDS,
-          ) * 1_000;
+          typeof seconds === "number" && Number.isFinite(seconds)
+            ? resolveSearchTimeoutSeconds(seconds, DEFAULT_OLLAMA_WEB_SEARCH_TIMEOUT_SECONDS) *
+              1_000
+            : resolveTimeoutMs(
+                "plugin.ollama.web-search",
+                DEFAULT_OLLAMA_WEB_SEARCH_TIMEOUT_SECONDS * 1_000,
+                config,
+              );
         const startedAt = Date.now();
         const body = JSON.stringify({ query, max_results: count });
         const hosted = isOllamaCloudBaseUrl(baseUrl);
@@ -277,6 +283,7 @@ export function createOllamaWebSearchProvider(): Pick<
             payload = await readProviderJsonResponse<OllamaWebSearchResponse>(
               response,
               "Ollama web search",
+              { chunkTimeoutMs: timeoutMs, signal },
             );
             signal?.throwIfAborted();
             break;

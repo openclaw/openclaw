@@ -20,6 +20,7 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import {
   listWorkshopSkills,
@@ -37,7 +38,6 @@ type DietSkillTarget = { config: OpenClawConfig; agentId: string; skillName: str
 
 const MAX_SIZE_RATIO = 0.8;
 const DAY_MS = 24 * 60 * 60_000;
-const COMPLETION_TIMEOUT_MS = 5 * 60_000;
 const ANSWER_TOKEN_BUDGET = 16_384;
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---\r?\n/;
 const REFERENCE_PATH = /^references\/[a-z0-9][a-z0-9-]{0,62}\.md$/;
@@ -529,7 +529,7 @@ async function createSkillDietCompletion(
         systemPrompt,
         prompt,
         thinkLevel: "medium",
-        timeoutMs: COMPLETION_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("plugin.skill-workshop.diet-completion", 5 * 60_000, config),
         abortSignal,
         assertCurrent: assertLive,
         answerTokenBudget: ANSWER_TOKEN_BUDGET,

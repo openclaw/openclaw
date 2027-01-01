@@ -1,9 +1,11 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createTransportActivityStatusPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { asDateTimestampMs, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, logVerbose, sleepWithAbort, warn } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isFatalGatewayCloseCode } from "../internal/gateway-close-codes.js";
 import { GatewayCloseCodes } from "../internal/gateway.js";
 import { setDiscordTranscriptsVoiceManager } from "../voice/transcripts-source.js";
@@ -73,6 +75,7 @@ function resolveTransportActivityAt(event: unknown): number {
 }
 
 export async function runDiscordGatewayLifecycle(params: {
+  cfg?: OpenClawConfig;
   accountId: string;
   gateway: MutableDiscordGateway;
   runtime: RuntimeEnv;
@@ -110,12 +113,6 @@ export async function runDiscordGatewayLifecycle(params: {
     }
     params.statusSink?.(patch);
   };
-  const gatewayReadyTimeoutMs =
-    normalizeGatewayReadyTimeoutMs(process.env[DISCORD_GATEWAY_READY_TIMEOUT_ENV]) ??
-    DEFAULT_DISCORD_GATEWAY_READY_TIMEOUT_MS;
-  const gatewayRuntimeReadyTimeoutMs =
-    normalizeGatewayReadyTimeoutMs(process.env[DISCORD_GATEWAY_RUNTIME_READY_TIMEOUT_ENV]) ??
-    DEFAULT_DISCORD_GATEWAY_RUNTIME_READY_TIMEOUT_MS;
   const { abortSignal: observerAbortSignal, runtime: observerRuntime } = params;
   let forceStopHandler: ((err: unknown) => void) | undefined;
   let queuedForceStopError: unknown;
@@ -156,6 +153,13 @@ export async function runDiscordGatewayLifecycle(params: {
 
     pollConnected();
     if (!readyTimeoutId) {
+      const gatewayRuntimeReadyTimeoutMs =
+        normalizeGatewayReadyTimeoutMs(process.env[DISCORD_GATEWAY_RUNTIME_READY_TIMEOUT_ENV]) ??
+        resolveTimeoutMs(
+          "plugin.discord.gateway-runtime-ready",
+          DEFAULT_DISCORD_GATEWAY_RUNTIME_READY_TIMEOUT_MS,
+          params.cfg,
+        );
       readyPollId = setInterval(pollConnected, DISCORD_GATEWAY_READY_POLL_MS);
       readyPollId.unref();
       readyTimeoutId = setTimeout(() => {
@@ -221,7 +225,9 @@ export async function runDiscordGatewayLifecycle(params: {
 
   const waitForGatewayReady = async (): Promise<void> => {
     const { abortSignal, runtime } = params;
-    const waitUntilReady = async (): Promise<GatewayReadyWaitResult> => {
+    const waitUntilReady = async (
+      gatewayReadyTimeoutMs: number,
+    ): Promise<GatewayReadyWaitResult> => {
       const deadlineAt = performance.now() + gatewayReadyTimeoutMs;
       for (;;) {
         if (abortSignal?.aborted) {
@@ -249,7 +255,14 @@ export async function runDiscordGatewayLifecycle(params: {
       if (abortSignal?.aborted) {
         return;
       }
-      const result = await waitUntilReady();
+      const gatewayReadyTimeoutMs =
+        normalizeGatewayReadyTimeoutMs(process.env[DISCORD_GATEWAY_READY_TIMEOUT_ENV]) ??
+        resolveTimeoutMs(
+          "plugin.discord.gateway-startup-ready",
+          DEFAULT_DISCORD_GATEWAY_READY_TIMEOUT_MS,
+          params.cfg,
+        );
+      const result = await waitUntilReady(gatewayReadyTimeoutMs);
       if (result !== "timeout") {
         return;
       }

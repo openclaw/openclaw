@@ -14,6 +14,7 @@ import {
   filterStringRecord,
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { AZURE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 // Profiles select the file codec. Azure's sample rate and encoding stay provider-owned.
@@ -291,7 +292,13 @@ export function buildAzureSpeechProvider(): SpeechProviderPlugin {
           method: "GET",
           headers: { "Ocp-Apim-Subscription-Key": apiKey },
         },
-        timeoutMs: timeoutMs ?? DEFAULT_AZURE_SPEECH_VOICE_LIST_TIMEOUT_MS,
+        timeoutMs:
+          timeoutMs ??
+          resolveTimeoutMs(
+            "plugin.azure-speech.voice-list",
+            DEFAULT_AZURE_SPEECH_VOICE_LIST_TIMEOUT_MS,
+            req.cfg,
+          ),
         policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(url),
         auditContext: "azure-speech.voices",
       });

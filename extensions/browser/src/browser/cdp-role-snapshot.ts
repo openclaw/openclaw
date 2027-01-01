@@ -1,5 +1,6 @@
 import type { lookup as dnsLookupCb } from "node:dns";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { axValue, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 import { prepareCdpPageSession } from "./cdp-page-session.js";
 import {
@@ -554,6 +555,9 @@ export async function snapshotRoleViaCdp(
   return await withCdpSocket(
     opts.wsUrl,
     async (send) => await snapshotRoleViaCdpSession({ ...opts, send }),
-    { commandTimeoutMs: opts.timeoutMs ?? 5000, lookup: opts.lookup },
+    {
+      commandTimeoutMs: opts.timeoutMs ?? resolveTimeoutMs("plugin.browser.cdp.command", 5000),
+      lookup: opts.lookup,
+    },
   );
 }

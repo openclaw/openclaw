@@ -267,7 +267,12 @@ describe("browser server-context existing-session profile", () => {
   it("does not sticky-adopt a Chrome MCP tab when the final URL is policy-blocked", async () => {
     const goodTab = tab("chrome-mcp:good:1", "https://example.com/", "Good");
     const blockedTab = tab("chrome-mcp:blocked:1", "http://127.0.0.1:9/", "Blocked");
-    chromeMcp.openChromeMcpTab.mockResolvedValueOnce(goodTab).mockResolvedValueOnce(blockedTab);
+    chromeMcp.openChromeMcpTab
+      .mockResolvedValueOnce(goodTab)
+      .mockImplementationOnce(async (_name, _url, _profile, options) => {
+        await options.assertResultUrlAllowed?.(blockedTab.url, options.signal);
+        return blockedTab;
+      });
     chromeMcp.listChromeMcpTabs.mockResolvedValue([goodTab, blockedTab]);
     const { state, live } = setup((configured) => {
       configured.resolved.ssrfPolicy = {};

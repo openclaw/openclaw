@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { getFileLockProcessStartTime, isPidAlive } from "openclaw/plugin-sdk/process-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { type BrowserExecutable, isChromeExecutableFamilyMatch } from "./chrome.executables.js";
 import type { ResolvedBrowserProfile } from "./config.js";
 
@@ -34,7 +35,7 @@ function readPsCommandLine(pid: number): string | null {
       normalizeOptionalString(
         execFileSync("ps", ["-ww", "-p", String(pid), "-o", "command="], {
           encoding: "utf8",
-          timeout: 1000,
+          timeout: resolveTimeoutMs("plugin.browser.chrome.process-lookup", 1000),
           maxBuffer: 64 * 1024,
         }),
       ) ?? null
@@ -148,7 +149,11 @@ function lsofShowsPidListeningOnPort(pid: number, port: number): boolean {
     const output = execFileSync(
       "lsof",
       ["-nP", "-a", "-p", String(pid), `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"],
-      { encoding: "utf8", timeout: 1000, maxBuffer: 64 * 1024 },
+      {
+        encoding: "utf8",
+        timeout: resolveTimeoutMs("plugin.browser.chrome.process-lookup", 1000),
+        maxBuffer: 64 * 1024,
+      },
     );
     return output.split(/\r?\n/).some((line) => line === `p${pid}`);
   } catch {
@@ -182,7 +187,7 @@ export function readPortListenerPids(port: number): number[] {
     if (process.platform === "darwin") {
       const output = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"], {
         encoding: "utf8",
-        timeout: 1000,
+        timeout: resolveTimeoutMs("plugin.browser.chrome.process-lookup", 1000),
         maxBuffer: 64 * 1024,
       });
       return [...new Set([...output.matchAll(/^p(\d+)$/gm)].map((match) => Number(match[1])))];
@@ -226,7 +231,7 @@ function readHeadlessShellProfilePids(userDataDir: string): number[] | null {
     } else if (process.platform === "darwin") {
       const output = execFileSync("ps", ["-axww", "-o", "pid=,command="], {
         encoding: "utf8",
-        timeout: 1000,
+        timeout: resolveTimeoutMs("plugin.browser.chrome.process-lookup", 1000),
         maxBuffer: 4 * 1024 * 1024,
       });
       for (const line of output.split(/\r?\n/)) {

@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/session-catalog";
 import { createAcpSessionCatalogAdoption } from "openclaw/plugin-sdk/session-catalog-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   OPENCODE_LOCAL_SESSION_HOST_ID as LOCAL_HOST_ID,
   OPENCODE_NODE_INVOKE_TIMEOUT_MS as NODE_TIMEOUT_MS,
@@ -164,7 +165,13 @@ export function registerOpenCodeSessionCatalog(api: OpenClawPluginApi): void {
         listCommand: OPENCODE_SESSIONS_LIST_COMMAND,
         readCommand: OPENCODE_SESSION_READ_COMMAND,
         terminalCommand: OPENCODE_TERMINAL_RESUME_COMMAND,
-        timeoutMs: NODE_TIMEOUT_MS,
+        get timeoutMs() {
+          return resolveTimeoutMs(
+            "plugin.opencode.session-catalog-node",
+            NODE_TIMEOUT_MS,
+            api.config,
+          );
+        },
         maxHosts: MAX_HOSTS,
         maxPageLimit: MAX_PAGE_LIMIT,
         sessionIdPattern: SESSION_ID_PATTERN,

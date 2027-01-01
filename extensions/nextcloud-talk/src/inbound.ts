@@ -93,6 +93,7 @@ export async function handleNextcloudTalkInbound(params: {
   }
 
   const roomKind = await resolveNextcloudTalkRoomKind({
+    cfg: config,
     account,
     roomToken: message.roomToken,
     runtime,
@@ -247,6 +248,7 @@ export async function handleNextcloudTalkInbound(params: {
     }
     const { isNextcloudTalkOutboundFileEcho } = await import("./outbound-media.js");
     const echo = await isNextcloudTalkOutboundFileEcho({
+      cfg: config,
       account,
       message,
       signal: ingressAbortSignal,
@@ -421,6 +423,7 @@ export async function handleNextcloudTalkInbound(params: {
           performedAsyncMediaWork = true;
           throwIfIngressAborted();
           const authenticatedSource = await resolveNextcloudTalkAuthenticatedMediaSource({
+            cfg: config,
             baseUrl: account.baseUrl,
             roomToken,
             messageId: message.messageId,
@@ -447,6 +450,7 @@ export async function handleNextcloudTalkInbound(params: {
             try {
               throwIfIngressAborted();
               const saved = await saveNextcloudTalkInboundMedia({
+                cfg: config,
                 saveRemoteMedia: core.channel.media.saveRemoteMedia,
                 url: authenticatedSource.url,
                 origin: authenticatedSource.origin,

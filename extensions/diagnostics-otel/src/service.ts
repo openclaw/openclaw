@@ -29,6 +29,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { cronJobSpanAttributes } from "./service-attributes.js";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
 import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
@@ -91,7 +92,6 @@ function mcpName(value: string) {
 
 const OTLP_HTTP_PROTOBUF_PROTOCOL = "http/protobuf";
 const DEFAULT_SERVICE_NAME = "openclaw";
-const PROVIDER_SHUTDOWN_TIMEOUT_MS = 3_000;
 const OTEL_EXPORTER_OTLP_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OTEL_EXPORTER_OTLP_PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL";
 const RESOURCE_DETECTORS = [
@@ -243,14 +243,15 @@ export function createDiagnosticsOtelService(
       current.stopActiveTrustedSpans,
       current.unregisterOwnedSdkRuntime,
     );
+    const shutdownMs = resolveTimeoutMs("plugin.diagnostics-otel.provider-shutdown", 3_000);
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => {
       deadlineTimer = setTimeout(() => {
         logger.warn(
-          `diagnostics-otel: stopped waiting for the collector after ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms; unsent telemetry may be lost`,
+          `diagnostics-otel: stopped waiting for the collector after ${shutdownMs}ms; unsent telemetry may be lost`,
         );
         resolve();
-      }, PROVIDER_SHUTDOWN_TIMEOUT_MS);
+      }, shutdownMs);
       deadlineTimer.unref?.();
     });
     const providerFailures = await settle(

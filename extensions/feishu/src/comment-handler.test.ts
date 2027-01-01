@@ -27,8 +27,10 @@ vi.mock("./comment-reaction.js", async (importOriginal) => ({
 
 // mock-isolation: comment dispatch must not create real dynamic agents.
 vi.mock("./dynamic-agent.js", () => ({ maybeCreateDynamicAgent: maybeCreateDynamicAgentMock }));
-// mock-isolation: comment dispatch uses a synthetic client, without network access.
-vi.mock("./client.js", () => ({ createFeishuClient: createFeishuClientMock }));
+vi.mock("./client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client.js")>()),
+  createFeishuClient: createFeishuClientMock,
+}));
 // mock-isolation: capture comment delivery without calling the remote drive API.
 vi.mock("./drive.js", () => ({ deliverCommentThreadText: deliverCommentThreadTextMock }));
 
@@ -394,6 +396,7 @@ describe("handleFeishuCommentEvent", () => {
           "openclaw pairing approve feishu TESTCODE",
           "```",
         ].join("\n"),
+        timeoutMs: 30_000,
         is_whole_comment: false,
       },
     );

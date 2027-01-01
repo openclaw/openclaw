@@ -1,5 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { generateConversationLabel } from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelType } from "../internal/discord.js";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
@@ -7,7 +9,7 @@ import { maybeCreateDiscordAutoThread } from "./threading.js";
 type AutoThreadParams = Parameters<typeof maybeCreateDiscordAutoThread>[0];
 
 const { generateConversationLabelMock } = vi.hoisted(() => ({
-  generateConversationLabelMock: vi.fn(),
+  generateConversationLabelMock: vi.fn<typeof generateConversationLabel>(),
 }));
 
 vi.mock("openclaw/plugin-sdk/reply-dispatch-runtime", async (importOriginal) => ({
@@ -130,19 +132,74 @@ describe("maybeCreateDiscordAutoThread", () => {
     expectRestBodyField(patchMock, "name", "Deploy rollout summary");
   });
 
-  it("does not block thread creation while title summary is pending", async () => {
-    mockThreadCreation();
-    patchMock.mockResolvedValueOnce({});
-    const title = createDeferred<string | null>();
-    generateConversationLabelMock.mockReturnValueOnce(title.promise);
+  it.each([
+    {
+      name: "renames after two seconds despite a one-second session title timeout",
+      sessionMs: 1_000,
+      discordMs: undefined,
+      labelAfterMs: 2_000,
+      rename: true,
+    },
+    {
+      name: "keeps the initial name after 60 seconds despite a longer session title timeout",
+      sessionMs: 120_000,
+      discordMs: undefined,
+      labelAfterMs: 60_001,
+      rename: false,
+    },
+    {
+      name: "keeps the initial name when the shorter Discord timeout expires",
+      sessionMs: 60_000,
+      discordMs: 1_000,
+      labelAfterMs: 2_000,
+      rename: false,
+    },
+    {
+      name: "renames after 60 seconds within a longer Discord timeout",
+      sessionMs: 1_000,
+      discordMs: 90_000,
+      labelAfterMs: 60_001,
+      rename: true,
+    },
+  ])("$name", async ({ sessionMs, discordMs, labelAfterMs, rename }) => {
+    vi.useFakeTimers();
+    try {
+      mockThreadCreation();
+      const title = createDeferred<string>();
+      const generation = new AbortController();
+      generateConversationLabelMock.mockImplementationOnce(({ timeoutMs }) => {
+        const timer = setTimeout(() => generation.abort(), timeoutMs);
+        return racePromiseWithAbortSignal(title.promise, generation.signal).finally(() =>
+          clearTimeout(timer),
+        );
+      });
+      const result = await maybeCreateDiscordAutoThread(
+        generatedParams({
+          cfg: {
+            timeouts: {
+              "session-title": sessionMs,
+              ...(discordMs === undefined ? {} : { "plugin.discord.thread-title": discordMs }),
+            },
+          },
+        }),
+      );
+      expect(result).toBe("thread1");
+      expectRestBodyField(postMock, "name", "test");
+      expect(patchMock).not.toHaveBeenCalled();
 
-    const result = await maybeCreateDiscordAutoThread(generatedParams());
-    expect(result).toBe("thread1");
-    expect(patchMock).not.toHaveBeenCalled();
-
-    title.resolve("Async summary");
-    await flushAsyncWork();
-    expect(patchMock).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(labelAfterMs);
+      title.resolve("Async summary");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(patchMock.mock.calls).toEqual(
+        rename ? [["/channels/thread1", { body: { name: "Async summary" } }]] : [],
+      );
+      expect(generation.signal.aborted).toBe(!rename);
+      expect(generateConversationLabelMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: discordMs ?? 60_000 }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses title model override from the created thread", async () => {

@@ -501,6 +501,7 @@ export async function monitorIrcProvider(
     const ingressConnection = ingress.openConnection();
     const nextClient = await connectIrcClient(
       buildIrcConnectOptions(account, {
+        cfg,
         channels: account.config.channels,
         abortSignal,
         onNotice: (text, target) => {

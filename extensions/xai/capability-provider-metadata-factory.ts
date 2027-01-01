@@ -28,7 +28,6 @@ import {
   normalizeXaiRealtimeProviderConfig,
 } from "./realtime-voice-config.js";
 
-export const XAI_IMAGE_DEFAULT_TIMEOUT_MS = 600_000;
 export const XAI_SUPPORTED_IMAGE_ASPECT_RATIOS = [
   "1:1",
   "16:9",
@@ -50,7 +49,6 @@ export function createXaiImageGenerationProviderMetadata() {
     id: "xai",
     label: "xAI",
     defaultModel: XAI_DEFAULT_IMAGE_MODEL,
-    defaultTimeoutMs: XAI_IMAGE_DEFAULT_TIMEOUT_MS,
     models: [...XAI_IMAGE_MODELS],
     capabilities: {
       generate: {
@@ -156,7 +154,6 @@ export function createXaiVideoGenerationProviderMetadata(
     id: "xai",
     label: "xAI",
     defaultModel: DEFAULT_XAI_VIDEO_MODEL,
-    defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
     models: [DEFAULT_XAI_VIDEO_MODEL, XAI_VIDEO_15_MODEL],
     catalogByModel: {
       [XAI_VIDEO_15_MODEL]: {

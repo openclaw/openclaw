@@ -43,6 +43,7 @@ import {
 } from "./client-notifications.js";
 import { dispatchCodexAppServerResponse } from "./client-response.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import {
   type CodexAppServerRequestMethod,
@@ -155,9 +156,7 @@ export class CodexAppServerClient {
   private catalogWorkerClosed: Promise<void> | undefined;
   private serverRequestsClosed: Promise<void> | undefined;
   private readonly pending = new Map<number | string, CodexClientRequestAttempt>();
-  private readonly serverRequests = new CodexServerRequests((response) =>
-    this.writeMessage(response),
-  );
+  private readonly serverRequests: CodexServerRequests;
   private readonly notificationDispatch = new CodexAppServerNotifications();
   private readonly closeHandlers = new Set<(client: CodexAppServerClient) => void>();
   private readonly transportExitHandlers = new Set<(client: CodexAppServerClient) => void>();
@@ -177,7 +176,15 @@ export class CodexAppServerClient {
 
   private readonly socketAttachment: boolean;
 
-  private constructor(child: CodexAppServerTransport, socketAttachment = false) {
+  private constructor(
+    child: CodexAppServerTransport,
+    readonly timeoutConfig?: CodexTimeoutConfig,
+    socketAttachment = false,
+  ) {
+    this.serverRequests = new CodexServerRequests(
+      (response) => this.writeMessage(response),
+      timeoutConfig,
+    );
     this.child = child;
     this.socketAttachment = socketAttachment;
     this.closeMessageReader = listenCodexAppServerLines(
@@ -215,13 +222,14 @@ export class CodexAppServerClient {
   }
 
   static async start(
-    options?: Partial<CodexAppServerStartOptions>,
+    options?: Partial<CodexAppServerStartOptions> & { timeoutConfig?: CodexTimeoutConfig },
     assertCurrent?: () => void | Promise<void>,
   ): Promise<CodexAppServerClient> {
     const defaults = resolveCodexAppServerRuntimeOptions().start;
+    const { timeoutConfig, ...overrides } = options ?? {};
     const startOptions = {
       ...defaults,
-      ...options,
+      ...overrides,
       headers: options?.headers ?? defaults.headers,
     };
     if (startOptions.transport === "stdio" && startOptions.commandSource === "managed") {
@@ -229,13 +237,23 @@ export class CodexAppServerClient {
     }
     if (startOptions.transport === "websocket" || startOptions.transport === "unix") {
       await assertCurrent?.();
-      return new CodexAppServerClient(createWebSocketTransport(startOptions), true);
+      return new CodexAppServerClient(
+        createWebSocketTransport(startOptions, timeoutConfig),
+        timeoutConfig,
+        true,
+      );
     }
     let client!: CodexAppServerClient;
     try {
-      await createStdioTransport(startOptions, process.env, assertCurrent, (child) => {
-        client = new CodexAppServerClient(child);
-      });
+      await createStdioTransport(
+        startOptions,
+        process.env,
+        assertCurrent,
+        (child) => {
+          client = new CodexAppServerClient(child, timeoutConfig);
+        },
+        timeoutConfig,
+      );
       return client;
     } catch (error) {
       await assertCurrent?.();
@@ -258,8 +276,11 @@ export class CodexAppServerClient {
     }
   }
 
-  static fromTransport(child: CodexAppServerTransport): CodexAppServerClient {
-    return new CodexAppServerClient(child);
+  static fromTransport(
+    child: CodexAppServerTransport,
+    timeoutConfig?: CodexTimeoutConfig,
+  ): CodexAppServerClient {
+    return new CodexAppServerClient(child, timeoutConfig);
   }
 
   async initialize(): Promise<void> {
@@ -269,7 +290,10 @@ export class CodexAppServerClient {
     const response = await this.request("initialize", buildCodexAppServerInitializeParams()).catch(
       async (error: unknown) => {
         if (this.closed && this.child.startupFailure) {
-          await closeCodexAppServerTransportAndWait(this.child, { drainStdio: true });
+          await closeCodexAppServerTransportAndWait(this.child, {
+            drainStdio: true,
+            config: this.timeoutConfig,
+          });
           throw this.child.startupFailure.error ?? error;
         }
         throw error;
@@ -520,6 +544,7 @@ export class CodexAppServerClient {
     this.markClosed(new Error("codex app-server client is closed"));
     const [result] = await Promise.all([
       closeCodexAppServerTransportAndWait(this.child, {
+        config: this.timeoutConfig,
         ...options,
         gracefulExit: Boolean(this.child.pid) && !this.nativeExecutionObserved,
       }),
@@ -650,6 +675,7 @@ export class CodexAppServerClient {
   private closeWithError(error: Error, options?: { forceKillDelayMs?: number }): void {
     if (this.markClosed(error)) {
       closeCodexAppServerTransport(this.child, {
+        config: this.timeoutConfig,
         ...options,
         drainStdio: !this.initialized && this.child.startupFailure !== undefined,
         gracefulExit: Boolean(this.child.pid) && !this.nativeExecutionObserved,

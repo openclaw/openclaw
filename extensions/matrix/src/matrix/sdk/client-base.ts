@@ -17,6 +17,8 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PinnedDispatcherPolicy } from "openclaw/plugin-sdk/ssrf-dispatcher";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import type { SqliteBackedMatrixSyncStore } from "../client/file-sync-store.js";
 import { createMatrixJsSdkClientLogger } from "../client/logging.js";
 import type { MatrixSnapshotStateRuntime } from "../crypto-state-store.js";
@@ -61,7 +63,6 @@ import type { MatrixClientEventMap, MatrixCryptoBootstrapApi, MatrixRawEvent } f
 
 type MatrixCryptoRuntime = typeof import("./crypto-runtime.js");
 
-const MATRIX_ENCRYPTED_STARTUP_TIMEOUT_MS = 60_000;
 const MATRIX_IDB_PERSIST_INTERVAL_MS = 60_000;
 
 let loadedMatrixCryptoRuntime: MatrixCryptoRuntime | null = null;
@@ -94,7 +95,12 @@ export abstract class MatrixClientBase {
   protected readonly client: MatrixJsClient;
   protected readonly emitter = new EventEmitter();
   protected readonly httpClient: MatrixAuthedHttpClient;
-  protected readonly localTimeoutMs: number;
+  protected readonly cfg?: MatrixTimeoutConfig;
+  private readonly requestTimeoutOverrideMs?: number;
+
+  protected get localTimeoutMs(): number {
+    return resolveMatrixLocalTimeoutMs(this.requestTimeoutOverrideMs, this.cfg);
+  }
   protected readonly initialSyncLimit?: number;
   protected readonly syncFilter?: IFilterDefinition;
   protected readonly encryptionEnabled: boolean;
@@ -193,6 +199,7 @@ export abstract class MatrixClientBase {
       password?: string;
       deviceId?: string;
       localTimeoutMs?: number;
+      cfg?: MatrixTimeoutConfig;
       encryption?: boolean;
       initialSyncLimit?: number;
       syncFilter?: IFilterDefinition;
@@ -218,7 +225,8 @@ export abstract class MatrixClientBase {
       captureSendCurrentness: () => captureMatrixSendCurrentness(this),
       signal: this.requestAbortController.signal,
     });
-    this.localTimeoutMs = resolveMatrixLocalTimeoutMs(opts.localTimeoutMs);
+    this.cfg = opts.cfg;
+    this.requestTimeoutOverrideMs = opts.localTimeoutMs;
     this.initialSyncLimit = opts.initialSyncLimit;
     this.syncFilter = opts.syncFilter;
     this.encryptionEnabled = opts.encryption === true;
@@ -313,6 +321,7 @@ export abstract class MatrixClientBase {
 
     const runtime = await loadMatrixCryptoRuntime();
     this.decryptBridge ??= new runtime.MatrixDecryptBridge<MatrixRawEvent>({
+      cfg: this.cfg,
       client: this.client,
       toRaw: (event) => matrixEventToRaw(event, { contentMode: "original" }),
       emitDecryptedEvent: (roomId, event) => {
@@ -336,6 +345,7 @@ export abstract class MatrixClientBase {
       },
     });
     this.cryptoBootstrapper ??= new runtime.MatrixCryptoBootstrapper<MatrixRawEvent>({
+      cfg: this.cfg,
       getUserId: () => this.getUserId(),
       getPassword: () => this.password,
       canUnlockSecretStorage: async () => (await this.checkSecretStorageKey()) === true,
@@ -346,6 +356,7 @@ export abstract class MatrixClientBase {
     });
     if (!this.crypto) {
       this.crypto = runtime.createMatrixCryptoFacade({
+        cfg: this.cfg,
         client: this.client,
         verificationManager: this.verificationManager,
         recoveryKeyStore: this.recoveryKeyStore,
@@ -414,7 +425,7 @@ export abstract class MatrixClientBase {
     const timeout = this.encryptionEnabled
       ? setTimeout(
           () => deadline.abort(),
-          opts.readyTimeoutMs ?? MATRIX_ENCRYPTED_STARTUP_TIMEOUT_MS,
+          opts.readyTimeoutMs ?? resolveTimeoutMs("plugin.matrix.startup", 60_000, this.cfg),
         )
       : undefined;
     timeout?.unref?.();
@@ -440,6 +451,7 @@ export abstract class MatrixClientBase {
         }),
       );
       await waitForMatrixInitialSyncReady({
+        cfg: this.cfg,
         emitter: this.emitter,
         state: this.currentSyncState,
         error: this.currentSyncError,
@@ -532,6 +544,7 @@ export abstract class MatrixClientBase {
 
   async quiesceSync(): Promise<void> {
     this.syncQuiescePromise ??= quiesceMatrixClientSync({
+      cfg: this.cfg,
       client: this.client,
       emitter: this.emitter,
       markStopped: () => {
@@ -679,6 +692,7 @@ export abstract class MatrixClientBase {
     this.idbSnapshotPath ??= resolveDefaultIdbSnapshotPath();
     if (!this.cryptoStoreOwnership) {
       this.cryptoStoreOwnership = await acquireMatrixCryptoStoreOwnership(this.idbSnapshotPath, {
+        cfg: this.cfg,
         signal: abortSignal,
         stateRuntime: this.stateRuntime,
       });

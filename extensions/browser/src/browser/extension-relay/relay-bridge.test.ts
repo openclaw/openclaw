@@ -165,19 +165,42 @@ it.each(["Runtime.evaluate", "Runtime.awaitPromise"])(
 
 it.each([
   { kind: "ordinary", method: "Runtime.evaluate", wait: 0, deadline: 15_000 },
+  {
+    kind: "extended evaluation",
+    method: "Runtime.callFunctionOn",
+    wait: 160_000,
+    deadline: 5_000,
+    timeouts: { "plugin.browser.evaluate": 160_000 },
+  },
+  {
+    kind: "explicit relay limit",
+    method: "Runtime.callFunctionOn",
+    wait: 2_000,
+    deadline: 1_000,
+    timeouts: { "plugin.browser.evaluate": 160_000, "plugin.browser.relay.awaited-command": 3_000 },
+  },
   { kind: "awaited", method: "Runtime.callFunctionOn", wait: 120_000, deadline: 5_000 },
-])("bounds $kind Runtime commands at their deadline", async ({ method, wait, deadline }) => {
-  const { bridge, client } = await holdCdpCommand(method, wait ? { awaitPromise: true } : {});
-  if (wait) {
-    await vi.advanceTimersByTimeAsync(wait);
-    expect(response(client, 2)).toBeUndefined();
-  }
-  await vi.advanceTimersByTimeAsync(deadline);
-  expect(response(client, 2)).toMatchObject({
-    error: { message: "extension relay command timed out: cdp" },
-  });
-  expect(bridge.extensionConnected).toBe(true);
-});
+])(
+  "bounds $kind Runtime commands at their deadline",
+  async ({ method, wait, deadline, timeouts }) => {
+    if (timeouts) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(timeouts));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+    }
+    const { bridge, client } = await holdCdpCommand(method, wait ? { awaitPromise: true } : {});
+    if (wait) {
+      await vi.advanceTimersByTimeAsync(wait);
+      expect(response(client, 2)).toBeUndefined();
+    }
+    await vi.advanceTimersByTimeAsync(deadline);
+    expect(response(client, 2)).toMatchObject({
+      error: { message: "extension relay command timed out: cdp" },
+    });
+    expect(bridge.extensionConnected).toBe(true);
+  },
+);
 
 it.each(["detach", "heartbeat"])("retires awaited Runtime work on %s", async (loss) => {
   const { bridge, client, extension, cdp, sessionId } = await holdCdpCommand(
@@ -250,6 +273,23 @@ it("preserves caller cancellation of a pending connection wait", async () => {
   controller.abort(reason);
   await expect(waiting).rejects.toBe(reason);
 });
+
+it.each([1, 8_000, 20_000, 75_000])(
+  "allows a pong before expiring a %i ms heartbeat",
+  async (budget) => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.relay.heartbeat": budget }));
+    const { bridge, socket, handlers } = readyBridge();
+    await vi.advanceTimersByTimeAsync(budget - 1);
+    expect(socket.closed).toBe(false);
+    expect(frames(socket, "ping").length).toBeGreaterThan(0);
+    deliver(handlers, { type: "pong" });
+    await vi.advanceTimersByTimeAsync(budget - 1);
+    expect(bridge.extensionConnected).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket).toMatchObject(closedSocket(4000, "extension heartbeat timeout"));
+  },
+);
 
 it("gives a replacement extension its own heartbeat budget and ignores stale owners", async () => {
   vi.useFakeTimers();

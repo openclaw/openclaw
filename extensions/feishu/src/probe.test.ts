@@ -1,28 +1,19 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Client, defaultHttpInstance } from "@larksuiteoapi/node-sdk";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as clients from "./client.js";
 import { probeFeishu, registerFeishuAiAgent } from "./probe.js";
-
-const createFeishuClientMock = vi.hoisted(() => vi.fn());
-
-vi.mock("./client.js", () => ({
-  createFeishuClient: createFeishuClientMock,
-}));
 
 const FEISHU_PROBE_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_CREDS = { accountId: "probe-0", appId: "cli_123", appSecret: "secret" }; // pragma: allowlist secret
 let defaultAccountSequence = 0;
-afterAll(() => {
-  vi.doUnmock("./client.js");
-  vi.resetModules();
-});
 
 function setupClient(response: Record<string, unknown> | Error) {
-  const requestFn = vi.fn();
+  const requestFn = vi.spyOn(Client.prototype, "request");
   if (response instanceof Error) {
     requestFn.mockRejectedValue(response);
   } else {
     requestFn.mockResolvedValue(response);
   }
-  createFeishuClientMock.mockReturnValue({ request: requestFn });
   return requestFn;
 }
 
@@ -30,10 +21,13 @@ describe("probeFeishu", () => {
   beforeEach(() => {
     defaultAccountSequence += 1;
     DEFAULT_CREDS.accountId = `probe-${defaultAccountSequence}`;
-    vi.restoreAllMocks();
     vi.useFakeTimers();
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 
   it("returns error when appSecret is missing", async () => {
     const result = await probeFeishu({ appId: "cli_123" } as never);
@@ -44,7 +38,7 @@ describe("probeFeishu", () => {
     ["probe", probeFeishu, { ok: false, appId: "cli_123", error: "check timed out after 1000ms" }],
     ["AI-agent registration", registerFeishuAiAgent, { ok: false, reason: "timeout" }],
   ] as const)("bounds %s request timeouts", async (_name, run, expected) => {
-    createFeishuClientMock.mockReturnValue({ request: vi.fn(() => new Promise(() => {})) });
+    vi.spyOn(Client.prototype, "request").mockImplementation(() => new Promise(() => {}));
     const promise = run(DEFAULT_CREDS, run === probeFeishu ? { timeoutMs: 1_000 } : {});
     await vi.advanceTimersByTimeAsync(FEISHU_PROBE_REQUEST_TIMEOUT_MS);
     await expect(promise).resolves.toEqual(expected);
@@ -54,11 +48,11 @@ describe("probeFeishu", () => {
     ["probe", probeFeishu, { ok: false, appId: "cli_123", error: "check aborted" }],
     ["AI-agent registration", registerFeishuAiAgent, { ok: false, reason: "aborted" }],
   ] as const)("does not start %s after abort", async (_name, run, expected) => {
-    createFeishuClientMock.mockClear();
+    using createClient = vi.spyOn(clients, "createFeishuClient");
     await expect(run(DEFAULT_CREDS, { abortSignal: AbortSignal.abort() })).resolves.toEqual(
       expected,
     );
-    expect(createFeishuClientMock).not.toHaveBeenCalled();
+    expect(createClient).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -114,6 +108,57 @@ describe("probeFeishu", () => {
       timeout: FEISHU_PROBE_REQUEST_TIMEOUT_MS,
     });
   });
+
+  it.each([
+    ["startup", 500, 30_000, 500, 29_800],
+    ["registration", 500, 10_000, 500, 9_800],
+    ["startup", 60_000, 1_500, 1_500, 1_300],
+    ["registration", 60_000, 45_000, 45_000, 44_800],
+    ["startup", undefined, 60_000, 30_000, 59_800],
+    ["registration", undefined, 1_500, 1_500, 1_300],
+  ] as const)(
+    "%s uses separate cold-token and API budgets: saved HTTP %s, operation %i",
+    async (operation, httpTimeoutMs, timeoutMs, tokenTimeout, apiTimeout) => {
+      vi.stubEnv("OPENCLAW_FEISHU_HTTP_TIMEOUT_MS", undefined);
+      vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+      const startup = operation === "startup";
+      const creds = {
+        ...DEFAULT_CREDS,
+        appId: DEFAULT_CREDS.accountId,
+        config: { httpTimeoutMs },
+        timeoutConfig: { timeouts: { "plugin.feishu.ai-agent-registration": timeoutMs } },
+      };
+      const tokenPath = "/open-apis/auth/v3/tenant_access_token/internal";
+      const apiPath = startup ? "/open-apis/bot/v3/info" : "/open-apis/bot/v1/openclaw_bot/ping";
+      const requests: [string, number | undefined][] = [];
+      const { defaults } = defaultHttpInstance;
+      const adapter = defaults.adapter;
+      defaults.adapter = async (config) => {
+        const path = new URL(config.url!).pathname;
+        requests.push([path, config.timeout]);
+        const token = path === tokenPath;
+        if (token) {
+          vi.advanceTimersByTime(200);
+        }
+        const data = token
+          ? { code: 0, tenant_access_token: "fixture-token", expire: 7_200 }
+          : { code: 0, bot: { open_id: "ou_fixture" } };
+        return { config, data, headers: {}, status: 200, statusText: "OK" };
+      };
+      try {
+        const result = startup
+          ? await probeFeishu(creds, { timeoutMs })
+          : await registerFeishuAiAgent(creds);
+        expect(result.ok).toBe(true);
+        expect(requests).toEqual([
+          [tokenPath, tokenTimeout],
+          [apiPath, apiTimeout],
+        ]);
+      } finally {
+        defaults.adapter = adapter;
+      }
+    },
+  );
 
   it.each(["api-error", "request-error"])("contains AI-agent registration %s", async (reason) => {
     const request = setupClient({ code: 99991403, msg: "quota exhausted" });

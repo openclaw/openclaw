@@ -216,6 +216,8 @@ function resolveLmstudioDiscoveryFailure(params: {
 }
 
 async function discoverLmstudioSetupModels(params: {
+  config: OpenClawConfig;
+  signal?: AbortSignal;
   baseUrl: string;
   apiKey?: string;
   headers?: Record<string, string>;
@@ -229,7 +231,8 @@ async function discoverLmstudioSetupModels(params: {
     baseUrl: params.baseUrl,
     apiKey: params.apiKey,
     ...(params.headers ? { headers: params.headers } : {}),
-    timeoutMs: 5000,
+    config: params.config,
+    signal: params.signal,
   });
   const failure = resolveLmstudioDiscoveryFailure({
     baseUrl: params.baseUrl,
@@ -280,7 +283,8 @@ async function resolveAppGuidedLmstudioConnection(ctx: ProviderAppGuidedSetupCon
         baseUrl,
         apiKey: accessValue ?? LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER,
         ...(headers ? { headers } : {}),
-        timeoutMs: 5000,
+        config: ctx.config,
+        signal: ctx.signal,
       },
     };
   } catch {
@@ -465,6 +469,8 @@ export async function promptAndConfigureLmstudioInteractive(params: {
       : undefined);
   const discoverSetupModels = async () => {
     const result = await discoverLmstudioSetupModels({
+      config: params.config,
+      signal: params.signal,
       baseUrl,
       apiKey: setupDiscoveryApiKey,
       ...(resolvedHeaders ? { headers: resolvedHeaders } : {}),
@@ -625,6 +631,7 @@ async function validateNonInteractiveLmstudioDiscovery(
     );
   }
   const setupDiscovery = await discoverLmstudioSetupModels({
+    config: ctx.config,
     baseUrl,
     apiKey: setupDiscoveryApiKey,
     ...(resolvedHeaders ? { headers: resolvedHeaders } : {}),
@@ -800,6 +807,7 @@ export async function prepareLmstudioDynamicModel(
     providerHeaders: ctx.providerConfig?.headers,
   });
   const discoveredModels = await discoverLmstudioModels({
+    config: ctx.config,
     modelKey: ctx.modelId,
     baseUrl,
     apiKey: apiKey ?? "",

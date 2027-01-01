@@ -1,7 +1,7 @@
 import type { DiscordGuildEntry, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { inspectDiscordAccount } from "./account-inspect.js";
 import { listDiscordAccountIds } from "./accounts.js";
-import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS } from "./api.js";
+import { resolveDiscordDirectoryLookupTimeoutMs } from "./api.js";
 import { listGuilds } from "./guilds.js";
 import { normalizeDiscordSlug } from "./monitor/allow-list.js";
 
@@ -80,7 +80,7 @@ export async function collectDiscordGuildCollisionWarnings(
         resolveDiscordRestFetch(account.config.proxy, createNonExitingRuntime()),
         {
           allPages: true,
-          timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
+          timeoutMs: resolveDiscordDirectoryLookupTimeoutMs(cfg),
         },
       );
     } catch {

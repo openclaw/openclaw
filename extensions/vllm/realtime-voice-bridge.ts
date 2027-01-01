@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { VLLM_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 
@@ -288,7 +289,7 @@ export function createVllmOmniVoiceBridge(
     fatalEventError: () => ({ code: 1011, reason: "Invalid realtime event" }),
     maxReconnectAttempts: 0,
     reconnectDelayMs: 1000,
-    connectTimeoutMs: 10000,
+    connectTimeoutMs: resolveTimeoutMs("plugin.vllm.realtime-connect", 10_000, request.cfg),
   });
   return {
     connect: () => transport.connect(),

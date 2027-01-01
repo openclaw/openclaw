@@ -183,6 +183,54 @@ describe("Crabbox first capture without upload wait", () => {
     },
   );
 
+  it.each([
+    { purpose: "reserve", capture: 10_000, createMs: 7_250, inspectMs: 0, expected: 2_750 },
+    { purpose: "session", capture: 90_000, createMs: 70_000, inspectMs: 0, expected: 20_000 },
+    { purpose: "reserve", capture: 100_000, createMs: 1_000, inspectMs: 0, expected: 30_000 },
+    { purpose: "session", capture: 10_000, createMs: 10_000, inspectMs: 0, expected: undefined },
+    { purpose: "reserve", capture: 10_000, createMs: 7_250, inspectMs: 2_750, expected: 2_750 },
+  ] as const)(
+    "bounds pending $purpose verification after a $createMs ms create within $capture ms (inspect $inspectMs ms)",
+    async ({ purpose, capture, createMs, inspectMs, expected }) => {
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.crabbox.checkpoint-capture": capture,
+          "plugin.crabbox.warm-image-command-round-trip": 2_000,
+          "plugin.crabbox.warm-image-native-wait": 30_000,
+        }),
+      );
+      const { provider, calls } = createWarmProvider(({ argv }) => {
+        if (argv[2] === "create") {
+          now += createMs;
+          return captureResult(argv, "pending");
+        }
+        if (argv[2] === "inspect") {
+          now += inspectMs;
+          return availability(true);
+        }
+        return undefined;
+      });
+      const provisioning = provision(provider, "pending-budget", preparation(purpose));
+      if (createMs + inspectMs >= capture) {
+        await expect(provisioning).rejects.toThrow("Crabbox waited checkpoint is not available");
+        expect(current().operation).toMatchObject({ phase: "uncertain" });
+        expect(current().image).toBeUndefined();
+      } else {
+        await provisioning;
+        expect(current().image?.state).toBe("available");
+      }
+      expect(checkpoints(calls, "create")[0]?.argv).toContain(
+        purpose === "reserve" ? "--wait" : "--wait=false",
+      );
+      expect(checkpoints(calls, "inspect").map(({ options }) => options.timeoutMs)).toEqual(
+        expected === undefined ? [] : [expected],
+      );
+    },
+  );
+
   it.each(["timeout", "cancel", "stale"])(
     "blocks enrollment and retains uncertainty on unattested capture %s",
     async (outcome) => {

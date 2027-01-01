@@ -7,7 +7,9 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import type { CodexStdioChild } from "./stdio-worker.js";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
@@ -69,17 +71,24 @@ async function openProcessRegistrationStore() {
   });
 }
 
-async function reapRegisteredCodexAppServerOrphans() {
+async function reapRegisteredCodexAppServerOrphans(config?: CodexTimeoutConfig) {
   const store = await openProcessRegistrationStore();
-  await processReaper.enqueue("orphans", () => sweepRegisteredCodexAppServerOrphans(store));
+  await processReaper.enqueue("orphans", () => sweepRegisteredCodexAppServerOrphans(store, config));
   return store;
 }
 
 async function sweepRegisteredCodexAppServerOrphans(
   store: Awaited<ReturnType<typeof openProcessRegistrationStore>>,
+  config?: CodexTimeoutConfig,
 ): Promise<void> {
   const entries = await store.entries();
-  const deadline = performance.now() + PROCESS_REGISTRATION_INSPECTION_MS;
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs(
+      "plugin.codex.transport.process-inspection",
+      PROCESS_REGISTRATION_INSPECTION_MS,
+      config,
+    );
   for (const entry of entries) {
     if (performance.now() >= deadline) {
       throw new Error("Codex orphan cleanup exceeded its startup budget. Retry to finish cleanup.");
@@ -151,7 +160,7 @@ export function createCodexAppServerProcessReaperService(): OpenClawPluginServic
       }
       pendingSweep = (async () => {
         try {
-          await reapRegisteredCodexAppServerOrphans();
+          await reapRegisteredCodexAppServerOrphans(ctx.config);
         } catch (error) {
           ctx.logger.warn(`Codex app-server orphan cleanup failed: ${String(error)}`);
         }
@@ -163,11 +172,11 @@ export function createCodexAppServerProcessReaperService(): OpenClawPluginServic
   };
 }
 
-export async function prepareCodexAppServerProcessRegistration(): Promise<
-  (child: CodexStdioChild) => Promise<void>
-> {
+export async function prepareCodexAppServerProcessRegistration(
+  config?: CodexTimeoutConfig,
+): Promise<(child: CodexStdioChild) => Promise<void>> {
   const store =
-    process.platform === "win32" ? undefined : await reapRegisteredCodexAppServerOrphans();
+    process.platform === "win32" ? undefined : await reapRegisteredCodexAppServerOrphans(config);
   return async (child) => {
     await once(child, "spawn");
     if (!store) {
@@ -176,7 +185,13 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
     if (!child.pid) {
       throw new ProcessInspectionError("unavailable");
     }
-    const deadline = performance.now() + PROCESS_REGISTRATION_INSPECTION_MS;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs(
+        "plugin.codex.transport.process-inspection",
+        PROCESS_REGISTRATION_INSPECTION_MS,
+        config,
+      );
     const generation = child.brokerGeneration;
     const snapshot = await readCodexAppServerProcessSnapshot(
       deadline,

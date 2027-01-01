@@ -1,5 +1,6 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { closeBrowserLogin } from "../browser-login.js";
 import { browserLoginForTab, getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import {
@@ -400,17 +401,19 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       adoptValidatedTab(await withTabOwnership(tab, opts), { ...opts, label: normalizedLabel });
 
     if (capabilities.usesChromeMcp) {
-      await assertChromeMcpNavigationAllowed({ url, ...ssrfPolicyOpts });
+      await assertChromeMcpNavigationAllowed({ url, ...ssrfPolicyOpts, signal: opts?.signal });
       assertChromeMcpCdpTransportAllowed(profile, cdpPolicy);
       const { openChromeMcpTab } = await getChromeMcpModule();
       const cdpTimeouts = getRemoteCdpActionTimeouts();
       const page = await openChromeMcpTab(profile.name, url, profile, {
         signal: opts?.signal,
         timeoutMs: opts?.timeoutMs,
+        deadline: opts?.chromeMcpDeadline,
+        assertResultUrlAllowed: (resultUrl, signal) =>
+          assertBrowserNavigationResultAllowed({ url: resultUrl, ...ssrfPolicyOpts, signal }),
         cdpPolicy,
         ...(cdpTimeouts ? { cdpTimeouts } : {}),
       });
-      await assertBrowserNavigationResultAllowed({ url: page.url, ...ssrfPolicyOpts });
       return adoptValidatedTab(page, { ...opts, label: normalizedLabel });
     }
 
@@ -440,6 +443,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             ...(headless ? { headless: true } : {}),
             ...(opts?.signal ? { signal: opts.signal } : {}),
             ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+            ...(opts?.navigationTimeoutResolved && { navigationTimeoutResolved: true }),
             ...ssrfPolicyOpts,
           });
           closeCreatedPage = page.close;
@@ -486,7 +490,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             url: createdViaCdp.finalUrl,
             ...ssrfPolicyOpts,
           });
-          const deadline = performance.now() + OPEN_TAB_DISCOVERY_WINDOW_MS;
+          const deadline =
+            performance.now() +
+            resolveTimeoutMs("plugin.browser.tab.open-discovery", OPEN_TAB_DISCOVERY_WINDOW_MS);
           while (performance.now() < deadline) {
             opts?.signal?.throwIfAborted();
             const { tabs } = await readTabs(opts).catch(() => ({ tabs: [] as BrowserTab[] }));
@@ -526,7 +532,8 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       opts?.signal?.throwIfAborted();
       const created = await fetchJson<CdpTarget>(
         endpoint,
-        cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
+        cdpActionTimeouts?.httpTimeoutMs ??
+          resolveTimeoutMs("plugin.browser.cdp.new-tab", CDP_JSON_NEW_TIMEOUT_MS),
         {
           method: "PUT",
         },
@@ -535,7 +542,8 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         if (String(err).includes("HTTP 405")) {
           return await fetchJson<CdpTarget>(
             endpoint,
-            cdpActionTimeouts?.httpTimeoutMs ?? CDP_JSON_NEW_TIMEOUT_MS,
+            cdpActionTimeouts?.httpTimeoutMs ??
+              resolveTimeoutMs("plugin.browser.cdp.new-tab", CDP_JSON_NEW_TIMEOUT_MS),
             undefined,
             getCdpControlPolicy(),
           );

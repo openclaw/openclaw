@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const [provider, id] = process.argv.slice(2);
 if (
@@ -27,7 +28,7 @@ const run = (args, options) =>
   });
 async function read(...args) {
   const r = await run([...args, "--json"], {
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("plugin.crabbox.portal.read", 30_000),
     maxOutputBytes: 1024 * 1024,
     terminateOnOutputLimit: true,
   });

@@ -145,6 +145,62 @@ it("recovers an undispatched DNS failure through the real Google request guard",
   await expectToken();
 });
 
+it.each([
+  {
+    outcome: "rotated",
+    grant: initial,
+    lineage: "e5561f76297f449896c80b17db977d1416777db0250d046c196767fc77a77050",
+  },
+  {
+    outcome: "uncertain",
+    grant: { ...initial, clientId: "synthetic-client-été", clientSecret: "" },
+    lineage: "51c983e4de00c232bd2a78f5b1c989d4abf9c994cc29d3d48cbdb83c6ef20ad2",
+  },
+] as const)("preserves a previous-format $outcome grant after reopen", async (fixture) => {
+  vi.stubEnv("OPENCLAW_GOOGLE_MEET_CLIENT_SECRET", undefined);
+  current.plugins.entries["google-meet"].config.oauth = { ...fixture.grant };
+  const openStore = () =>
+    runtime.state.openKeyedStoreV2(
+      { namespace: "oauth-credential", maxEntries: 1, overflowPolicy: "reject-new" },
+      { assertCurrent: () => current },
+    );
+  const row =
+    fixture.outcome === "rotated"
+      ? {
+          lineage: fixture.lineage,
+          credential: {
+            accessToken: rotated.access_token,
+            refreshToken: rotated.refresh_token,
+            expiresAt: Date.now() + 3_600_000,
+          },
+        }
+      : { lineage: fixture.lineage, claim: "synthetic-claim" };
+  const store = openStore();
+  const { comparison } = await store.observe("current");
+  expect(
+    (
+      await store.compareAndApply("current", comparison, {
+        operation: "update",
+        action: "set",
+        value: row,
+      })
+    ).status,
+  ).toBe("applied");
+  await reopen();
+
+  const network = stubFetch();
+  if (fixture.outcome === "rotated") {
+    await expect(token()).resolves.toMatchObject({
+      accessToken: rotated.access_token,
+      refreshed: false,
+    });
+  } else {
+    await expect(token()).rejects.toThrow(/outcome is uncertain/);
+  }
+  expect(network).not.toHaveBeenCalled();
+  expect((await openStore().observe("current")).value).toEqual(row);
+});
+
 it("coalesces the real token exchange and reopens durable rotation rather than stale config", async () => {
   const { entered, release, network } = heldRefresh();
   const first = token();

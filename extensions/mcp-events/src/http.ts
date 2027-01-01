@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { sendJsonWithoutCharset } from "openclaw/plugin-sdk/http-response-runtime";
 import type { OpenClawPluginHttpRouteHandler } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createWebhookInFlightLimiter,
   isRequestBodyLimitError,
@@ -54,7 +55,7 @@ export function createCallbackHandler(
     try {
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: MAX_EVENT_BYTES,
-        timeoutMs: 5_000,
+        timeoutMs: Math.min(5_000, resolveTimeoutMs("plugin.mcp-events.webhook-read", 5_000)),
         encoding: "base64",
         destroyOnLimit: false,
       });

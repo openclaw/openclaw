@@ -1,6 +1,7 @@
 import type { lookup as dnsLookupCb } from "node:dns";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { axValue, type AriaSnapshotNode, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 import {
   prepareCdpPageSession,
@@ -43,7 +44,7 @@ export async function getDocumentIdentitiesViaCdp(opts: {
   signal?: AbortSignal;
 }): Promise<CdpDocumentIdentities> {
   return await withCdpSocket(opts.wsUrl, async (send) => await readCdpDocumentIdentities(send), {
-    commandTimeoutMs: opts.timeoutMs ?? 5000,
+    commandTimeoutMs: opts.timeoutMs ?? resolveTimeoutMs("plugin.browser.cdp.command", 5000),
     signal: opts.signal,
     abortScope: "operation",
     ...(opts.lookup ? { lookup: opts.lookup } : {}),
@@ -76,8 +77,14 @@ export async function readCdpTargetCrashState(opts: {
       signal: opts.signal,
       abortScope: "operation",
       handshakeRetries: 0,
-      handshakeTimeoutMs: PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
-      commandTimeoutMs: PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
+      handshakeTimeoutMs: resolveTimeoutMs(
+        "plugin.browser.cdp.target-info",
+        PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
+      ),
+      commandTimeoutMs: resolveTimeoutMs(
+        "plugin.browser.cdp.target-info",
+        PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS,
+      ),
       onEvent(method) {
         if (method === "Inspector.targetCrashed") {
           crashed = true;
@@ -230,7 +237,8 @@ export async function createTargetViaCdp(opts: {
           }
         },
         {
-          commandTimeoutMs: opts.timeouts?.httpTimeoutMs ?? 5000,
+          commandTimeoutMs:
+            opts.timeouts?.httpTimeoutMs ?? resolveTimeoutMs("plugin.browser.cdp.command", 5000),
           handshakeTimeoutMs: opts.timeouts?.handshakeTimeoutMs,
           lookup: candidateCdpPin?.lookup,
         },
@@ -330,7 +338,10 @@ async function withAriaTree<T>(
       const nodes = Array.isArray(res?.nodes) ? res.nodes : [];
       return await read(send, nodes, limit);
     },
-    { commandTimeoutMs: opts.timeoutMs ?? 5000, lookup: opts.lookup },
+    {
+      commandTimeoutMs: opts.timeoutMs ?? resolveTimeoutMs("plugin.browser.cdp.command", 5000),
+      lookup: opts.lookup,
+    },
   );
 }
 

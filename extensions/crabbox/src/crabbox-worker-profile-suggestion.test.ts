@@ -1,3 +1,4 @@
+import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import * as binaryDiscovery from "./crabbox-binary.js";
 import * as managedBinary from "./crabbox-managed-binary.js";
@@ -220,6 +221,44 @@ it("hides covered backends and avoids configured profile ids", async () => {
   });
   expect(suggestions.map(({ id }) => id)).toEqual(["crabbox-hetzner", "daytona"]);
 });
+
+it.each([
+  [undefined, undefined, 30_000],
+  [750, undefined, 750],
+  [75_000, undefined, 75_000],
+  [0, undefined, 30_000],
+  [75_000, 750, 750],
+  [750, 75_000, 75_000],
+  [750, 30_000, 30_000],
+] as const)(
+  "uses the current backend readiness limit on refresh (setting: %s, caller: %s)",
+  async (setting, checkTimeoutMs, expected) => {
+    const { listing, runCommand } = fixture();
+    const params = { profiles: {}, id: "aws" };
+    await listing({ ...params, refresh: true });
+    runCommand.mockClear();
+    await withEnvAsync(
+      {
+        OPENCLAW_TIMEOUTS: JSON.stringify({
+          "gateway.cloud-backend-check": setting,
+          "plugin.crabbox.console.doctor": 2_000,
+          "plugin.crabbox.config-show": 3_000,
+          "plugin.crabbox.machine-catalog": 4_000,
+          "gateway.cloud-suggestions": 100,
+        }),
+      },
+      async () => {
+        await listing({ ...params, refresh: true, checkTimeoutMs });
+        await listing(params);
+      },
+    );
+    expect(runCommand.mock.calls.map(([argv, options]) => [argv[1], options.timeoutMs])).toEqual([
+      ["config", 3_000],
+      ["providers", 4_000],
+      ["doctor", expected],
+    ]);
+  },
+);
 
 it("reports a stalled readiness check without hiding the backend", async () => {
   const { discover, runCommand } = fixture();

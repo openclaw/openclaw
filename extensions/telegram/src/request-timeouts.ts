@@ -1,9 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Transformer } from "grammy";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   finiteSecondsToTimerSafeMilliseconds,
   MAX_TIMER_TIMEOUT_MS,
+  MAX_TIMER_TIMEOUT_SECONDS,
 } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
+
+export type TelegramTimeoutConfig = Pick<OpenClawConfig, "timeouts">;
 
 export const TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS = 45_000;
 const TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -12,7 +17,7 @@ const TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS = 5;
 const TELEGRAM_UPLOAD_ASSUMED_BYTES_PER_SECOND = 2 * 1024 * 1024;
 const TELEGRAM_UPLOAD_RESPONSE_MARGIN_MS = 15_000;
 const TELEGRAM_UPLOAD_MAX_TIMEOUT_MS = 30 * 60_000;
-export const TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS = TELEGRAM_UPLOAD_MAX_TIMEOUT_MS / 1000 + 60;
+const TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS = TELEGRAM_UPLOAD_MAX_TIMEOUT_MS / 1000 + 60;
 
 const TELEGRAM_REQUEST_TIMEOUTS_MS = {
   deletemycommands: 15_000,
@@ -63,19 +68,40 @@ export function resolveTelegramRequestTimeoutMs(
   method: string | null,
   timeoutSeconds?: unknown,
   uploadBytes?: number,
+  cfg?: TelegramTimeoutConfig,
 ): number | undefined {
   if (!method) {
     return undefined;
   }
   if (method === "getupdates") {
-    return TELEGRAM_REQUEST_TIMEOUTS_MS.getupdates;
+    return resolveTimeoutMs(
+      "plugin.telegram.get-updates-request",
+      TELEGRAM_REQUEST_TIMEOUTS_MS.getupdates,
+      cfg,
+    );
   }
   const baseTimeoutMs =
     TELEGRAM_REQUEST_TIMEOUTS_MS[method as keyof typeof TELEGRAM_REQUEST_TIMEOUTS_MS] ??
     TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS;
-  return resolveConfiguredTimeoutMs(
-    timeoutSeconds,
-    Math.max(baseTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes)),
+  const methodTimeoutMs =
+    typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds)
+      ? resolveConfiguredTimeoutMs(timeoutSeconds, baseTimeoutMs)
+      : resolveTimeoutMs("plugin.telegram.api-request", baseTimeoutMs, cfg);
+  return Math.max(methodTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes));
+}
+
+export function resolveTelegramClientBackstopSeconds(cfg?: TelegramTimeoutConfig): number {
+  const longestRequestMs = Math.max(
+    resolveTimeoutMs("plugin.telegram.api-request", 0, cfg),
+    resolveTimeoutMs("plugin.telegram.get-updates-request", 0, cfg),
+  );
+  return resolveTimeoutSeconds(
+    "plugin.telegram.client-backstop",
+    Math.min(
+      MAX_TIMER_TIMEOUT_SECONDS,
+      Math.max(TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS, Math.ceil(longestRequestMs / 1000) + 60),
+    ),
+    cfg,
   );
 }
 
@@ -118,19 +144,35 @@ export function getTelegramUploadBytes(): number | undefined {
   return telegramUploadBytesStore.getStore();
 }
 
-export function resolveTelegramLongPollTimeoutSeconds(timeoutSeconds: unknown): number {
+export function resolveTelegramLongPollTimeoutSeconds(
+  timeoutSeconds: unknown,
+  cfg?: TelegramTimeoutConfig,
+  requestTimeoutMs = resolveTimeoutMs(
+    "plugin.telegram.get-updates-request",
+    TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS,
+    cfg,
+  ),
+): number {
   const maxLongPollTimeoutSeconds = Math.max(
-    1,
-    Math.floor(TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS / 1000) -
-      TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS,
+    0,
+    Math.floor(requestTimeoutMs / 1000) - TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS,
   );
   const configuredTimeoutSeconds =
     typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds)
       ? Math.max(1, Math.floor(timeoutSeconds))
-      : TELEGRAM_DEFAULT_LONG_POLL_TIMEOUT_SECONDS;
+      : resolveTimeoutSeconds(
+          "plugin.telegram.long-poll",
+          TELEGRAM_DEFAULT_LONG_POLL_TIMEOUT_SECONDS,
+          cfg,
+        );
   return Math.min(configuredTimeoutSeconds, maxLongPollTimeoutSeconds);
 }
 
-export function resolveTelegramStartupProbeTimeoutMs(timeoutSeconds: unknown): number {
-  return resolveConfiguredTimeoutMs(timeoutSeconds, TELEGRAM_REQUEST_TIMEOUTS_MS.getme);
+export function resolveTelegramStartupProbeTimeoutMs(
+  timeoutSeconds: unknown,
+  cfg?: TelegramTimeoutConfig,
+): number {
+  return typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds)
+    ? resolveConfiguredTimeoutMs(timeoutSeconds, TELEGRAM_REQUEST_TIMEOUTS_MS.getme)
+    : resolveTimeoutMs("plugin.telegram.startup-probe", TELEGRAM_REQUEST_TIMEOUTS_MS.getme, cfg);
 }

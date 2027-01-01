@@ -1,6 +1,7 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Response } from "playwright-core";
 import { currentBrowserObservationSource } from "./cdp-observation-source.js";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
@@ -27,7 +28,10 @@ export async function responseBodyViaPlaywright(
 }> {
   const pattern = opts.url;
   const maxChars = Math.max(1, Math.min(5_000_000, Math.floor(opts.maxChars ?? 200_000)));
-  const timeout = normalizeTimeoutMs(opts.timeoutMs, 20_000);
+  const timeout = normalizeTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.browser.response-body", 20_000),
+  );
   const maxBytes = maxChars * 4;
 
   opts.signal?.throwIfAborted();

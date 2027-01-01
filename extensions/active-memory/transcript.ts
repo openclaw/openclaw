@@ -1,4 +1,3 @@
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { asPositiveFiniteNumber, resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { rethrowIncognitoSessionError } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptRawDelta } from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -141,36 +140,6 @@ export function readMemoryResultFromSessionRecord(
       hasUsableMemoryResult(toolName, details, message?.content),
     terminalUnavailable,
   };
-}
-
-type ActiveMemoryHookDeadline = {
-  arm: (timeoutMs: number, onTimeout: () => void) => void;
-  promise: Promise<symbol>;
-  remainingMs: () => number;
-  stop: () => void;
-};
-
-export function createActiveMemoryHookDeadline(): ActiveMemoryHookDeadline {
-  const timeoutSentinel = Symbol("active-memory-hook-timeout");
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  let deadlineAt = 0;
-  const { promise, resolve: resolveTimeout } = createDeferred<symbol>();
-  const stop = () => {
-    clearTimeout(timeoutId);
-    timeoutId = undefined;
-  };
-  const arm = (timeoutMs: number, onTimeout: () => void) => {
-    stop();
-    deadlineAt = performance.now() + timeoutMs;
-    timeoutId = setTimeout(() => {
-      onTimeout();
-      resolveTimeout(timeoutSentinel);
-    }, timeoutMs);
-    timeoutId.unref?.();
-  };
-  const remainingMs = () =>
-    timeoutId ? Math.max(0, Math.floor(deadlineAt - performance.now())) : 0;
-  return { arm, promise, remainingMs, stop };
 }
 
 function hasExpandedSummary(details: Record<string, unknown> | undefined): boolean {

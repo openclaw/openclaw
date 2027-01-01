@@ -16,6 +16,7 @@ import {
 import { iterateSseFrames } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   assertMinimaxBaseResp,
   normalizeMinimaxHexAudio,
@@ -112,7 +113,9 @@ export function buildMinimaxMusicGenerationProvider(
         throw new Error("MiniMax music generation currently supports mp3 output only.");
       }
 
-      const operationTimeoutMs = req.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
+      const configuredBudgetMs = resolveTimeoutMs("plugin.minimax.music-generation", 0, req.cfg);
+      const defaultOperationTimeoutMs = configuredBudgetMs || DEFAULT_OPERATION_TIMEOUT_MS;
+      const operationTimeoutMs = req.timeoutMs ?? defaultOperationTimeoutMs;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveMinimaxMediaRequestConfig({
           cfg: req.cfg,
@@ -176,7 +179,7 @@ export function buildMinimaxMusicGenerationProvider(
             timeoutMs: () =>
               resolveProviderOperationTimeoutMs({
                 deadline,
-                defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
+                defaultTimeoutMs: deadline.timeoutMs ?? defaultOperationTimeoutMs,
               }),
             onTimeout: () => createProviderOperationTimeoutError(deadline),
             onOverflow: ({ maxBytes: limit }) => createGeneratedMusicTooLargeError(limit),
@@ -288,7 +291,7 @@ export function buildMinimaxMusicGenerationProvider(
         if (!isStreamingResponse && !audioUrl && !inlineAudio) {
           resolveProviderOperationTimeoutMs({
             deadline,
-            defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
+            defaultTimeoutMs: deadline.timeoutMs ?? defaultOperationTimeoutMs,
           });
           throw new Error("MiniMax music generation stream ended without completion");
         }
@@ -296,11 +299,16 @@ export function buildMinimaxMusicGenerationProvider(
         const track = audioUrl
           ? await downloadGeneratedMusicAsset({
               candidate: { url: audioUrl },
-              timeoutMs:
-                resolveProviderOperationTimeoutMs({
-                  deadline,
-                  defaultTimeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-                }) ?? DEFAULT_TIMEOUT_MS,
+              timeoutMs: resolveProviderOperationTimeoutMs({
+                deadline,
+                defaultTimeoutMs:
+                  req.timeoutMs ??
+                  resolveTimeoutMs(
+                    "plugin.minimax.music-download",
+                    configuredBudgetMs || DEFAULT_TIMEOUT_MS,
+                    req.cfg,
+                  ),
+              }),
               fetchFn: fetch,
               provider: "MiniMax",
               requestFailedMessage: "MiniMax generated music download failed",

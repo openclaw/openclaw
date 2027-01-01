@@ -1,12 +1,13 @@
 import {
-  addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
-  BROWSER_ACTION_TRANSPORT_SLACK_MS,
+  type BrowserHookPath,
   resolveBrowserActRequestTimeoutMs,
-  resolveBrowserNavigationTimeoutMs,
+  resolveBrowserHookRequestTimeoutMs,
+  resolveBrowserNavigationRequest,
 } from "./act-policy.js";
 import type {
   BrowserActionOk,
@@ -22,10 +23,7 @@ import {
   requestBrowserJson,
   type BrowserClientTarget,
 } from "./client-request.js";
-import {
-  DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
-  DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
-} from "./constants.js";
+import { DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS } from "./constants.js";
 import type { BrowserDownloadResult } from "./download-types.js";
 import type {
   BrowserConsoleMessage,
@@ -55,12 +53,6 @@ type BrowserActionOptions = {
 
 type BrowserTimedActionOptions = BrowserActionOptions & { timeoutMs?: number };
 
-export function resolveBrowserOperationRequestTimeoutMs(timeoutMs: unknown): number {
-  const operationTimeoutMs =
-    clampPositiveTimerTimeoutMs(timeoutMs) ?? DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS;
-  return addTimerTimeoutGraceMs(operationTimeoutMs, BROWSER_ACTION_TRANSPORT_SLACK_MS) ?? 1;
-}
-
 function projectBrowserOptions<Options extends object>(opts: Options, fields: (keyof Options)[]) {
   return Object.fromEntries(fields.map((key) => [key, opts[key]]));
 }
@@ -71,35 +63,37 @@ export async function browserNavigate(
     url: string;
   },
 ): Promise<BrowserActionTabResult> {
-  const timeoutMs = resolveBrowserNavigationTimeoutMs(opts.timeoutMs);
+  const { timeoutMs, requestTimeoutMs } = resolveBrowserNavigationRequest(opts.timeoutMs);
   return await postBrowserJson(
     baseUrl,
     "/navigate",
-    { url: opts.url, targetId: opts.targetId, timeoutMs },
-    resolveBrowserOperationRequestTimeoutMs(timeoutMs),
+    { url: opts.url, targetId: opts.targetId, ...(timeoutMs !== undefined && { timeoutMs }) },
+    requestTimeoutMs,
     opts,
   );
 }
 
 function createBrowserOperation<Options extends BrowserTimedActionOptions, Result>(
-  path: string,
+  path: BrowserHookPath,
   fields: (keyof Options)[],
   timeoutScope: "local" | "all",
 ) {
-  return async (baseUrl: BrowserClientTarget, opts: Options): Promise<Result> =>
-    await postBrowserJson(
+  return async (baseUrl: BrowserClientTarget, opts: Options): Promise<Result> => {
+    const requestTimeoutMs = resolveBrowserHookRequestTimeoutMs(
+      path,
+      opts.timeoutMs,
+      baseUrl ? "unknown" : "local",
+    );
+    return await postBrowserJson(
       baseUrl,
       path,
       projectBrowserOptions(opts, fields),
       timeoutScope === "local"
-        ? browserClientTimeout(
-            baseUrl,
-            undefined,
-            resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
-          )
-        : resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
+        ? browserClientTimeout(baseUrl, undefined, requestTimeoutMs)
+        : requestTimeoutMs,
       opts,
     );
+  };
 }
 
 export const browserArmDialog = createBrowserOperation<
@@ -130,12 +124,14 @@ export const browserDownload = createBrowserOperation<
 export async function browserAct(
   baseUrl: BrowserClientTarget,
   req: BrowserActRequest,
-  opts?: { profile?: string; timeoutMs?: number; signal?: AbortSignal },
+  opts?: { profile?: string; timeoutMs?: number; defaultTimeoutMs?: number; signal?: AbortSignal },
 ): Promise<BrowserActResponse> {
   return await postBrowserJson(
     baseUrl,
     "/act",
-    req,
+    opts?.defaultTimeoutMs === undefined
+      ? req
+      : { ...req, defaultTimeoutMs: opts.defaultTimeoutMs },
     resolveTimerTimeoutMs(opts?.timeoutMs, resolveBrowserActRequestTimeoutMs(req)),
     opts,
   );
@@ -152,7 +148,9 @@ export async function browserScreenshotAction(
   },
 ): Promise<BrowserActionPathResult> {
   const timeoutMs = clampPositiveTimerTimeoutMs(opts.timeoutMs);
-  const effectiveTimeoutMs = timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS;
+  const effectiveTimeoutMs =
+    timeoutMs ??
+    resolveTimeoutMs("plugin.browser.screenshot", DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS);
   return await postBrowserJson(
     baseUrl,
     "/screenshot",
@@ -182,7 +180,11 @@ function readBrowserPageJson<T>(
   return requestBrowserJson(baseUrl, path, {
     query,
     profile: opts.profile,
-    timeoutMs: browserClientTimeout(baseUrl, undefined, 20000),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      undefined,
+      resolveTimeoutMs("plugin.browser.client.read-page", 20000),
+    ),
     signal: opts.signal,
   });
 }
@@ -252,7 +254,11 @@ export async function browserEmulateSetting(
     baseUrl,
     `/set/${opts.setting}`,
     opts.body,
-    browserClientTimeout(baseUrl, undefined, 20000),
+    browserClientTimeout(
+      baseUrl,
+      undefined,
+      resolveTimeoutMs("plugin.browser.client.emulate", 20000),
+    ),
     opts,
   );
 }
@@ -265,7 +271,7 @@ export async function browserPdfSave(
     baseUrl,
     "/pdf",
     { targetId: opts.targetId },
-    browserClientTimeout(baseUrl, undefined, 20000),
+    browserClientTimeout(baseUrl, undefined, resolveTimeoutMs("plugin.browser.client.pdf", 20000)),
     opts,
   );
 }

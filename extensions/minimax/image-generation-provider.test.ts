@@ -5,8 +5,12 @@ import {
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
 import * as providerHttp from "openclaw/plugin-sdk/provider-http";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 import { buildMinimaxImageGenerationProvider } from "./image-generation-provider.js";
 
@@ -119,6 +123,30 @@ describe("minimax image-generation provider", () => {
     );
   });
 
+  it.each([
+    ["image-01", undefined, 900_000, undefined],
+    ["MiniMax-H3-Image", undefined, 900_000, 900_000],
+    ["MiniMax-H3-Image", undefined, undefined, 52_000],
+    ["MiniMax-H3-Image-Highspeed", 5_000, 900_000, 5_000],
+  ] as const)(
+    "passes the timeout for %s with per-call budget %s and request setting %s",
+    async (model, timeoutMs, request, expectedMs) => {
+      const key = "plugin.minimax.h3-image-generation";
+      setRuntimeConfigSnapshot({ timeouts: { [key]: 52_000 } });
+      onTestFinished(clearRuntimeConfigSnapshot);
+      const post = vi.spyOn(providerHttp, "postJsonResponse");
+      const timeouts: Record<string, number> =
+        request === undefined ? { "plugin.unrelated": 1_000 } : { [key]: request };
+      await generateImage(
+        { model, timeoutMs, cfg: { timeouts } },
+        model === "image-01"
+          ? undefined
+          : { data: [{ b64_json: Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64") }] },
+      );
+      expect(post.mock.calls[0]?.[0].timeoutMs).toBe(expectedMs);
+    },
+  );
+
   it("advertises H3 per-model capabilities without changing image-01 defaults", () => {
     const provider = buildMinimaxImageGenerationProvider();
     expect(provider.defaultModel).toBe("image-01");
@@ -228,6 +256,7 @@ describe("minimax image-generation provider", () => {
       expect(postJsonResponse).toHaveBeenCalledOnce();
       expect(postJsonResponse.mock.calls[0]?.[0]).toMatchObject({
         url: `https://api.minimax.io${path}`,
+        timeoutMs: 610_000,
         body: {
           model,
           prompt: "draw a cat",

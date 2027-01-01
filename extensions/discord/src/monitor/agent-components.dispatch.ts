@@ -346,7 +346,11 @@ export async function dispatchDiscordComponentEvent(params: {
           onReplyStart: async () => {
             try {
               const { sendTyping } = await loadTypingRuntime();
-              await sendTyping({ rest: feedbackRest, channelId: interactionCtx.channelId });
+              await sendTyping({
+                cfg: ctx.cfg,
+                rest: feedbackRest,
+                channelId: interactionCtx.channelId,
+              });
             } catch (err) {
               logVerbose(`discord: typing failed for component reply: ${String(err)}`);
             }

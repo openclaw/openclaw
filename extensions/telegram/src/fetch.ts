@@ -4,6 +4,7 @@ import {
   resolveEffectiveDebugProxyUrl,
 } from "openclaw/plugin-sdk/proxy-capture";
 import { createTelegramTransport, type TelegramTransport } from "./fetch-transport.js";
+import type { TelegramTimeoutConfig } from "./request-timeouts.js";
 
 export {
   isTelegramDownloadConnectionReset,
@@ -14,7 +15,7 @@ export type { TelegramTransport } from "./fetch-transport.js";
 
 export function resolveTelegramTransport(
   proxyFetch?: typeof fetch,
-  options?: { network?: TelegramNetworkConfig },
+  options?: { network?: TelegramNetworkConfig; cfg?: TelegramTimeoutConfig },
 ): TelegramTransport {
   return createTelegramTransport(proxyFetch, {
     ...options,
@@ -24,7 +25,7 @@ export function resolveTelegramTransport(
 
 export function resolveTelegramFetch(
   proxyFetch?: typeof fetch,
-  options?: { network?: TelegramNetworkConfig },
+  options?: { network?: TelegramNetworkConfig; cfg?: TelegramTimeoutConfig },
 ): typeof fetch {
   return resolveTelegramTransport(proxyFetch, options).fetch;
 }

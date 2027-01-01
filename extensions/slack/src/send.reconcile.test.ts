@@ -19,7 +19,10 @@ type Post = (request: SlackPostMessagePayload) => Promise<Record<string, unknown
 type Lookup = (request: Record<string, unknown>) => Promise<Record<string, unknown>>;
 type SendOptions = Partial<Parameters<typeof sendMessageSlack>[2]> & { to?: string; text?: string };
 const cfg = { channels: { slack: { botToken: "xoxb-test" } } };
-const tokenCfg = { channels: { slack: { botToken: "xoxb-write", userToken: "xoxp-read" } } };
+const tokenCfg = {
+  timeouts: { "plugin.slack.web-api.read": 600 },
+  channels: { slack: { botToken: "xoxb-write", userToken: "xoxp-read" } },
+};
 const ts = "1782584647.000002";
 const postResult = (id = ts, channel = "C123") => ({ ok: true, channel, ts: id });
 const partIds = (count: number) =>
@@ -81,20 +84,25 @@ describe("Slack durable reconciliation", () => {
     clients.createSlackReadClient.mockReset().mockReturnValue(client);
     clients.getSlackWriteClient.mockReset().mockReturnValue(client);
   });
-  it("uses workspace-scoped read and write clients for qualified reconciliation", async () => {
-    const writer = createClient();
-    const metadata = await marker({ to: "team:T123:channel:C123" });
+  it("stops after the preferred workspace read finds the delivery", async () => {
+    const to = "team:T123:channel:C123";
+    const metadata = await marker({ to });
     client.conversations.history.mockResolvedValueOnce(history(metadata));
-    clients.getSlackWriteClient.mockReturnValue(writer);
-    await expect(reconcile({ cfg: tokenCfg, to: "team:T123:channel:C123" })).resolves.toMatchObject(
-      { status: "sent", messageId: ts },
-    );
-    expect(clients.createSlackReadClient).toHaveBeenCalledWith("xoxp-read", { teamId: "T123" });
-    expect(clients.getSlackWriteClient).toHaveBeenCalledWith("xoxb-write", { teamId: "T123" });
-    expect(client.conversations.history).toHaveBeenCalledWith(
+    await expect(reconcile({ cfg: tokenCfg, to })).resolves.toMatchObject({
+      status: "sent",
+      messageId: ts,
+    });
+    expect(clients.createSlackReadClient).toHaveBeenCalledExactlyOnceWith("xoxp-read", {
+      cfg: tokenCfg,
+      teamId: "T123",
+    });
+    expect(clients.getSlackWriteClient).toHaveBeenCalledExactlyOnceWith("xoxb-test", {
+      teamId: "T123",
+    });
+    expect(client.conversations.history).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ channel: "C123" }),
     );
-    expect(writer.conversations.history).not.toHaveBeenCalled();
+    expect(client.chat.postMessage).toHaveBeenCalledOnce();
   });
 
   it("returns a terminal unresolved result for bare Enterprise reconciliation", async () => {
@@ -204,17 +212,49 @@ describe("Slack durable reconciliation", () => {
     expect(order).toEqual(["open", "dispatch", "post"]);
   });
 
-  it("checks the write token after read-token missing_scope", async () => {
-    const reader = createClient();
-    const metadata = await marker({ to: "user:U123" });
-    reader.conversations.history.mockRejectedValueOnce(new Error("missing_scope"));
-    client.conversations.history.mockResolvedValueOnce(history(metadata));
-    clients.createSlackReadClient.mockReturnValue(reader);
-    await expect(reconcile({ cfg: tokenCfg, to: "U123" })).resolves.toMatchObject({
-      status: "sent",
+  it.each([
+    { method: "history", to: "U123", teamId: undefined, threadId: undefined },
+    { method: "replies", to: "team:T123:user:U123", teamId: "T123", threadId: "1782584644.377229" },
+  ] as const)(
+    "uses a scoped reader for alternate $method after missing_scope",
+    async ({ method, to, teamId, threadId }) => {
+      const metadata = await marker({ to: "channel:D123", threadTs: threadId });
+      const preferred = createClient();
+      const writer = createClient();
+      preferred.conversations[method].mockRejectedValueOnce(new Error("missing_scope"));
+      client.conversations[method].mockResolvedValueOnce(history(metadata));
+      clients.createSlackReadClient.mockReturnValueOnce(preferred);
+      clients.getSlackWriteClient.mockReturnValue(writer);
+      await expect(reconcile({ cfg: tokenCfg, to, threadId })).resolves.toMatchObject({
+        status: "sent",
+        messageId: ts,
+      });
+      expect(clients.getSlackWriteClient).toHaveBeenCalledExactlyOnceWith("xoxb-write", { teamId });
+      expect(writer.conversations.open).toHaveBeenCalledExactlyOnceWith({ users: "U123" });
+      expect(clients.createSlackReadClient.mock.calls).toEqual([
+        ["xoxp-read", { cfg: tokenCfg, teamId }],
+        ["xoxb-write", { cfg: tokenCfg, teamId }],
+      ]);
+      expect(preferred.conversations[method]).toHaveBeenCalledOnce();
+      expect(client.conversations[method]).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ channel: "D123", ...(threadId ? { ts: threadId } : {}) }),
+      );
+      expect(writer.conversations[method]).not.toHaveBeenCalled();
+      expect(writer.chat.postMessage).not.toHaveBeenCalled();
+      expect(client.chat.postMessage).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps partial delivery evidence if alternate reader creation fails", async () => {
+    const part = await marker({ textLimit: 5 });
+    client.conversations.history.mockResolvedValueOnce(history(part));
+    clients.createSlackReadClient.mockReturnValueOnce(client).mockImplementationOnce(() => {
+      throw new Error("alternate unavailable");
     });
-    expect(client.conversations.open).toHaveBeenCalledWith({ users: "U123" });
-    expect(reader.conversations.history).toHaveBeenCalledOnce();
+    await expect(reconcile({ cfg: tokenCfg })).resolves.toEqual(
+      unresolved("Slack history contains an incomplete durable delivery marker set"),
+    );
+    expect(clients.createSlackReadClient).toHaveBeenCalledTimes(2);
     expect(client.conversations.history).toHaveBeenCalledOnce();
   });
 
@@ -223,6 +263,8 @@ describe("Slack durable reconciliation", () => {
     const error = "Slack history contains no exact durable delivery marker";
     await expect(reconcile()).resolves.toEqual(unresolved(error));
     await expect(reconcile({ retryCount: 2 })).resolves.toEqual(unresolved(error, false));
+    expect(client.conversations.history).toHaveBeenCalledTimes(2);
+    expect(clients.createSlackReadClient).toHaveBeenCalledTimes(2);
   });
 
   it("reconciles the persisted exact thread reply", async () => {

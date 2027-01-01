@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
-import { DISCORD_ACTIVITY_SHELL_JS } from "./shell.js";
+import { renderDiscordActivityShellJs } from "./shell.js";
 
 const browserGlobals = { AbortController, AbortSignal: {}, Response, URL, URLSearchParams };
 
@@ -21,9 +21,11 @@ class TestElement {
 }
 
 it.each([
-  { request: "token", phase: "fetch", timeoutMs: 35_000 },
-  { request: "widget", phase: "body", timeoutMs: 20_000 },
-] as const)("bounds a hung $request $phase", async ({ request, phase, timeoutMs }) => {
+  { request: "token", phase: "fetch", configured: 75, timeoutMs: 75 },
+  { request: "widget", phase: "body", configured: 80_000, timeoutMs: 80_000 },
+  { request: "token", configured: undefined, phase: "fetch", timeoutMs: 35_000 },
+  { request: "widget", configured: undefined, phase: "body", timeoutMs: 20_000 },
+] as const)("bounds a hung $request $phase", async ({ request, phase, timeoutMs, configured }) => {
   const app = new TestElement();
   class DiscordSDK {
     customId = "widget-1";
@@ -62,10 +64,11 @@ it.each([
   });
 
   runInNewContext(
-    DISCORD_ACTIVITY_SHELL_JS.replace(
-      'import { DiscordSDK } from "./vendor/embedded-app-sdk.mjs";\n\n',
-      "",
-    ),
+    renderDiscordActivityShellJs(
+      configured
+        ? { timeouts: { [`plugin.discord.activity-${request}-request`]: configured } }
+        : {},
+    ).replace('import { DiscordSDK } from "./vendor/embedded-app-sdk.mjs";\n\n', ""),
     {
       ...browserGlobals,
       DiscordSDK,

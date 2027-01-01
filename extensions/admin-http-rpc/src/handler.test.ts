@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { connect, Socket } from "node:net";
 import { Readable } from "node:stream";
 import { createMockServerResponse, withServer } from "openclaw/plugin-sdk/test-env";
+import * as guards from "openclaw/plugin-sdk/webhook-request-guards";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleAdminHttpRpcRequest } from "./handler.js";
 
@@ -118,6 +119,42 @@ describe("admin-http-rpc plugin handler", () => {
     expect(dispatchGatewayMethod).toHaveBeenCalledWith("config.get", { path: "gateway" });
     expect(result.res.statusCode).toBe(statusCode);
     expect(result.json).toEqual({ id: "cfg", ...response });
+  });
+
+  it("reloads the response-first budget for each admin request", async ({ onTestFinished }) => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("openclaw/plugin-sdk/runtime-config-snapshot");
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const read = vi.spyOn(guards, "readJsonBodyWithLimit");
+    onTestFinished(() => {
+      read.mockRestore();
+    });
+    for (const [configured, expected] of [
+      [undefined, 30_000],
+      [450, 450],
+      [45_000, 45_000],
+      [undefined, 30_000],
+    ] as const) {
+      setRuntimeConfigSnapshot(
+        configured === undefined
+          ? {}
+          : {
+              timeouts: { "webhook.body.response-first": configured },
+            },
+      );
+      const req = createRequest({ method: "commands.list" });
+      expect((await invokeRequest(req)).res.statusCode).toBe(200);
+      expect(read.mock.lastCall).toEqual([
+        req,
+        {
+          maxBytes: 1024 * 1024,
+          timeoutMs: expected,
+          destroyOnLimit: false,
+          emptyObjectOnEmpty: false,
+        },
+      ]);
+    }
+    expect(dispatchGatewayMethod).not.toHaveBeenCalled();
   });
 
   it("rejects methods outside the admin HTTP RPC allowlist", async () => {

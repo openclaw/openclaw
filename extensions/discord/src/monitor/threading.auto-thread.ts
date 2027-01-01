@@ -9,6 +9,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { ChannelType, createThread, getChannelMessage } from "../internal/discord.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
 import { resolveDiscordReplyDeliveryPlan, sanitizeDiscordThreadName } from "./threading.starter.js";
@@ -269,7 +270,11 @@ export async function maybeCreateDiscordAutoThread(
                 userMessage,
                 prompt: DISCORD_THREAD_TITLE_SYSTEM_PROMPT,
                 ...(modelRef ? { modelRef } : {}),
-                timeoutMs: DEFAULT_THREAD_TITLE_TIMEOUT_MS,
+                timeoutMs: resolveTimeoutMs(
+                  "plugin.discord.thread-title",
+                  DEFAULT_THREAD_TITLE_TIMEOUT_MS,
+                  cfg,
+                ),
                 maxLength: MAX_THREAD_TITLE_SOURCE_CHARS,
               });
               generated = label ? normalizeGeneratedThreadTitle(label) : null;

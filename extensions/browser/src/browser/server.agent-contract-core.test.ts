@@ -156,6 +156,32 @@ type ActionCase = [input: Record<string, unknown>, normalized?: Record<string, u
 describe("browser control server", () => {
   installAgentContractHooks();
 
+  it.each(["openclaw", "existing-session"] as const)(
+    "validates only the selected /act timeout before dispatch on %s",
+    async (driver) => {
+      if (driver === "existing-session") {
+        setBrowserControlServerProfiles({ openclaw: { color: "#FF4500", driver } });
+      }
+      const base = await startServerAndBase();
+      const { clickChromeMcpElement } = await import("./chrome-mcp.js");
+      const click = { kind: "click", ref: "1" };
+      for (const [timing, field] of [
+        [{ defaultTimeoutMs: 0 }, "defaultTimeoutMs"],
+        [{ defaultTimeoutMs: "1e3" }, "defaultTimeoutMs"],
+        [{ timeoutMs: -1, defaultTimeoutMs: 1200 }, "timeoutMs"],
+      ] as const) {
+        const response = await postResponse(base, "/act", { ...click, ...timing });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({
+          code: "ACT_INVALID_REQUEST",
+          error: `${field} must be a positive integer.`,
+        });
+      }
+      expect(pw("executeActViaPlaywright")).not.toHaveBeenCalled();
+      expect(clickChromeMcpElement).not.toHaveBeenCalled();
+    },
+  );
+
   it("returns ACT_EXISTING_SESSION_UNSUPPORTED for unsupported existing-session actions", async () => {
     setBrowserControlServerProfiles({
       openclaw: { color: "#FF4500", driver: "existing-session" },
@@ -414,6 +440,14 @@ describe("browser control server", () => {
         ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
       }),
     );
+    const click = { kind: "click", ref: "1" };
+    for (const [timing, expected] of [
+      [{ defaultTimeoutMs: "1200" }, { defaultTimeoutMs: 1200 }],
+      [{ timeoutMs: 750, defaultTimeoutMs: 0 }, { timeoutMs: 750 }],
+    ] as const) {
+      expect(await post("/act", { ...click, ...timing })).toMatchObject({ ok: true });
+      expectLastAction({ ...click, ...expected });
+    }
     const actions: ActionCase[] = [
       [
         {

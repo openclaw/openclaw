@@ -2,8 +2,12 @@ import type { ImageGenerationRequest } from "openclaw/plugin-sdk/image-generatio
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import * as providerHttp from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { jsonResponse, mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { googleImageGenerationProvider } from "./image-generation-provider.js";
 
 function generateImage(overrides: Partial<ImageGenerationRequest> = {}) {
@@ -70,6 +74,15 @@ beforeEach(() => {
     source: "env",
     mode: "api-key",
   });
+});
+
+it("retains its installed image timeout for an unrelated request key", async () => {
+  setRuntimeConfigSnapshot({ timeouts: { "plugin.google.image-generation": 52_000 } });
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const post = vi.spyOn(providerHttp, "postJsonResponse");
+  installGoogleFetchMock();
+  await generateImage({ cfg: { timeouts: { "plugin.unrelated": 1_000 } } });
+  expect(post.mock.calls[0]?.[0].timeoutMs).toBe(52_000);
 });
 
 it("names an untyped JPEG from its bytes", async () => {

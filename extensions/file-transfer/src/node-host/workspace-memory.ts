@@ -81,7 +81,7 @@ export async function handleWorkspaceCommand(
     let workerRequest = request.request;
     if (kind === "skills" && params.operation === "applyRoot") {
       const input = JSON.parse(request.request);
-      source = await prepareSkillSource(request.workspaceDir, input.sourceArchive);
+      source = await prepareSkillSource(request.workspaceDir, input.sourceArchive, api.config);
       const { sourceArchive: _archive, ...files } = input;
       workerRequest = JSON.stringify({
         ...files,

@@ -7,6 +7,7 @@ import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { fetchWithSsrFGuard, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { normalizeGithubCopilotDomain, PUBLIC_GITHUB_COPILOT_DOMAIN } from "./domain.js";
 
 const CLIENT_ID = "Iv1.b507a08c87ecfe98";
@@ -153,7 +154,10 @@ export async function runGitHubCopilotDeviceFlow(
       requireHttps: true,
       policy: githubAuthSsrfPolicy(host),
       auditContext: "github-copilot-device-flow",
-      timeoutMs: GITHUB_DEVICE_FLOW_REQUEST_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.github-copilot.device-login-request",
+        GITHUB_DEVICE_FLOW_REQUEST_TIMEOUT_MS,
+      ),
     });
     try {
       if (!response.ok) {

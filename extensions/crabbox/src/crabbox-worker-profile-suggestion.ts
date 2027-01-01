@@ -3,6 +3,7 @@ import type {
   WorkerProfileSuggestionsDiscovery,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { findCrabboxBinary } from "./crabbox-binary.js";
 import { findManagedCrabboxBinary } from "./crabbox-managed-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
@@ -286,7 +287,7 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
     refresh,
     profiles,
     id: requestedId,
-    checkTimeoutMs = CRABBOX_DOCTOR_TIMEOUT_MS,
+    checkTimeoutMs = resolveTimeoutMs("gateway.cloud-backend-check", CRABBOX_DOCTOR_TIMEOUT_MS),
   }) => {
     const catalog = await loadCatalog(refresh);
     if (!catalog) {

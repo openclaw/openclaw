@@ -109,6 +109,10 @@ sign-in)** during `openclaw onboard`, with `/login` in chat, or on the Models pa
 
 ## Provider catalogs
 
+Zen and Go share a model metadata feed. For a slow feed, set `plugin-sdk.provider-catalog-live-acquisition-internal` in the [operation timeout map](/gateway/configuration-reference#operation-timeouts). A standalone refresh defaults to 15 seconds. During catalog discovery, the refresh inherits the discovery budget unless you set a shorter limit. Fetching the models available to your account is a separate request.
+
+For a slow account model list, set `plugin.opencode.model-discovery` for Zen or `plugin.opencode-go.model-discovery` for Go. Each defaults to 5,000 ms. The list and metadata requests use the settings for the current call. A shorter overall discovery deadline still applies.
+
 ### Zen
 
 | Property         | Value                                                                    |

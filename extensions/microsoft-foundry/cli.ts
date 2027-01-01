@@ -5,6 +5,7 @@ import {
   normalizeStringifiedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { AzAccessToken, AzAccount } from "./shared.js";
 import { COGNITIVE_SERVICES_RESOURCE } from "./shared.js";
 
@@ -48,7 +49,7 @@ export function execAz(args: string[]): string {
     normalizeOptionalString(
       execFileSync("az", args, {
         encoding: "utf-8",
-        timeout: 30_000,
+        timeout: resolveTimeoutMs("plugin.microsoft-foundry.az-cli-command", 30_000),
         shell: process.platform === "win32",
         killSignal: "SIGKILL",
       }),
@@ -58,7 +59,10 @@ export function execAz(args: string[]): string {
 
 async function execAzAsync(args: string[]): Promise<string> {
   try {
-    const { stdout } = await runExec("az", args, { logOutput: false, timeoutMs: 30_000 });
+    const { stdout } = await runExec("az", args, {
+      logOutput: false,
+      timeoutMs: resolveTimeoutMs("plugin.microsoft-foundry.az-cli-command", 30_000),
+    });
     return normalizeStringifiedOptionalString(stdout) ?? "";
   } catch (error) {
     const commandError = error instanceof Error ? error : new Error(String(error));
@@ -156,7 +160,7 @@ export async function azLoginDeviceCodeWithOptions(params: {
     ...(params.allowNoSubscriptions ? ["--allow-no-subscriptions"] : []),
   ];
   const result = await runUtf8CommandWithTimeout(["az", ...args], {
-    timeoutMs: AZ_LOGIN_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.microsoft-foundry.az-cli-sign-in", AZ_LOGIN_TIMEOUT_MS),
     killProcessTree: true,
     outputCapture: "tail",
     maxOutputBytes: 8_000,

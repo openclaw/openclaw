@@ -3,6 +3,7 @@ import {
   formatInboundMediaUnavailableText,
   formatLocationText,
 } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
@@ -56,6 +57,8 @@ function logMediaMaterializationFailure(params: {
 }
 
 export async function enrichWhatsAppInboundMessage(params: {
+  cfg?: OpenClawConfig;
+  signal?: AbortSignal;
   msg: WAMessage;
   revoke?: boolean;
   skipMedia?: (parentId: string | undefined, kind: "image" | "video") => Promise<boolean>;
@@ -114,9 +117,12 @@ export async function enrichWhatsAppInboundMessage(params: {
         sock,
         maxBytes,
         messageProjection[0],
+        params.cfg,
+        params.signal,
       ),
     );
   } catch (error) {
+    params.signal?.throwIfAborted();
     logMediaMaterializationFailure({
       messageId: msg.key?.id,
       mediaKind,
@@ -132,11 +138,18 @@ export async function enrichWhatsAppInboundMessage(params: {
   if (!header && !mediaPath && !mediaKind && replyContext?.media) {
     try {
       saveInboundMedia(
-        await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes),
+        await downloadQuotedInboundMedia(
+          msg as proto.IWebMessageInfo,
+          sock,
+          maxBytes,
+          params.cfg,
+          params.signal,
+        ),
       );
       mediaKind = replyContext.media.kind ?? undefined;
       mediaType = mediaType ?? replyContext.media.contentType ?? undefined;
     } catch (error) {
+      params.signal?.throwIfAborted();
       logMediaMaterializationFailure({
         messageId: msg.key?.id,
         mediaKind: replyContext.media.kind ?? undefined,

@@ -17,10 +17,14 @@ import {
   buildOpenAICompletionsParams as buildParams,
   failTransportStream,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   discoverServer: vi.fn(),
@@ -134,7 +138,11 @@ it("starts the load mode probe with the signal that ends with its Gateway servic
     probe?.start({ config: fixture.config, scheduler: { signal } } as never),
   );
   await vi.waitFor(() =>
-    expect(mocks.startDirectIoProbe).toHaveBeenCalledWith(fixture.providerConfig, signal),
+    expect(mocks.startDirectIoProbe).toHaveBeenCalledWith(
+      fixture.providerConfig,
+      signal,
+      fixture.config,
+    ),
   );
 });
 
@@ -220,6 +228,78 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.discoverServer).not.toHaveBeenCalled();
   });
 
+  const timeoutKey = "plugin.llama-cpp.inference";
+  const timeoutCases: [
+    string,
+    { map?: number; installed?: number; env?: number; providerSeconds?: number; modelMs?: number },
+    number | undefined,
+  ][] = [
+    ["inherits idle timing with a ten-minute first event", {}, undefined],
+    ["ignores invalid limits", { map: 0, installed: -1, env: 2_147_000_001 }, undefined],
+    ["honors a shorter limit", { map: 12_000 }, 12_000],
+    ["honors an explicit ten minutes", { map: 600_000 }, 600_000],
+    ["prefers a longer request map", { map: 1_200_000, installed: 90_000, env: 8_000 }, 1_200_000],
+    ["ignores a newly published limit", { installed: 90_000 }, undefined],
+    ["uses the environment over a newly published limit", { installed: 90_000, env: 8_000 }, 8_000],
+    ["uses the environment", { env: 8_000 }, 8_000],
+    ["leaves provider timing to the host", { providerSeconds: 600, map: 12_000 }, undefined],
+    [
+      "preserves the resolved provider limit",
+      { providerSeconds: 600, modelMs: 600_000, map: 12_000 },
+      600_000,
+    ],
+    ["preserves an explicit model limit", { modelMs: 42_000, map: 1_200_000 }, 42_000],
+  ];
+
+  it.each(timeoutCases)("sizes the managed recipe and %s", (_label, limits, expected) => {
+    onTestFinished(() => {
+      clearRuntimeConfigSnapshot();
+      vi.unstubAllEnvs();
+    });
+    const { config, model, providerConfig } = fixture;
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      limits.env === undefined ? undefined : JSON.stringify({ [timeoutKey]: limits.env }),
+    );
+    setRuntimeConfigSnapshot({
+      timeouts: limits.installed === undefined ? {} : { [timeoutKey]: limits.installed },
+    });
+    if (limits.providerSeconds !== undefined) {
+      providerConfig.timeoutSeconds = limits.providerSeconds;
+    }
+    const normalize = expectDefined(registerTextProvider().normalizeResolvedModel, "model hook");
+    const selected = {
+      ...model,
+      compat: undefined,
+      params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
+      ...(limits.modelMs !== undefined && { requestTimeoutMs: limits.modelMs }),
+    };
+    const resolved = normalize({
+      config: {
+        ...config,
+        timeouts: limits.map === undefined ? undefined : { [timeoutKey]: limits.map },
+      },
+      provider: PROVIDER_ID,
+      modelId: model.id,
+      model: selected,
+      phase: "configured",
+    });
+    expect(resolved).toMatchObject({
+      parameterCount: 7_518_069_290,
+      params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
+    });
+    if (expected === undefined && limits.providerSeconds === undefined) {
+      expect(resolved).toHaveProperty("firstEventTimeoutMs", 600_000);
+    } else {
+      expect(resolved).not.toHaveProperty("firstEventTimeoutMs");
+    }
+    if (expected === undefined) {
+      expect(resolved).not.toHaveProperty("requestTimeoutMs");
+    } else {
+      expect(resolved).toHaveProperty("requestTimeoutMs", expected);
+    }
+  });
+
   it("uses the managed recipe source for size before the first stream", () => {
     const normalize = expectDefined(registerTextProvider().normalizeResolvedModel, "model hook");
     const { config, model, providerConfig } = fixture;
@@ -227,12 +307,14 @@ describe("llama.cpp provider plugin", () => {
     const selected = {
       ...model,
       compat: undefined,
+      requestTimeoutMs: 42_000,
       params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
     };
     const configured = { ...base, model: selected, phase: "configured" as const };
     const count = () => normalize(configured)?.parameterCount;
 
     expect(count()).toBe(7_518_069_290);
+    expect(normalize(configured)?.requestTimeoutMs).toBe(42_000);
     expect(selected).not.toHaveProperty("parameterCount");
     const pinnedDefault = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${DEFAULT_LLAMA_CPP_MODEL_REVISION}`;
     selected.params.modelPath = pinnedDefault;
@@ -276,6 +358,13 @@ describe("llama.cpp provider plugin", () => {
     expect(count()).toBeUndefined();
     delete providerConfig.localService;
     expect(count()).toBeUndefined();
+    expect(
+      normalize({
+        ...configured,
+        config: { ...config, timeouts: { [timeoutKey]: 12_000 } },
+        model: { ...selected, requestTimeoutMs: undefined },
+      }),
+    ).toBeUndefined();
     expect(mocks.ensureModel).not.toHaveBeenCalled();
     expect(mocks.ensureChat).not.toHaveBeenCalled();
     expect(mocks.discoverServer).not.toHaveBeenCalled();
@@ -437,7 +526,9 @@ describe("llama.cpp provider plugin", () => {
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {
-    const acquireLocalService = vi.fn(async () => ({ release: vi.fn() }));
+    const acquireLocalService = vi.fn<OpenClawPluginApi["runtime"]["llm"]["acquireLocalService"]>(
+      async () => ({ release: vi.fn() }),
+    );
     const options = { ...fixture.options, acquireLocalService };
     const provider = fixture.providerConfig;
     provider.baseUrl = "http://127.0.0.1:29434/v1";
@@ -455,9 +546,15 @@ describe("llama.cpp provider plugin", () => {
       "acquireLocalService"
     >;
     const target = { providerId: PROVIDER_ID, baseUrl: "http://127.0.0.1:19432/v1" };
-    await forwarded.acquireLocalService?.(target);
+    const { signal } = new AbortController();
+    await forwarded.acquireLocalService?.(target, signal);
     expect(acquireLocalService).toHaveBeenCalledWith(
-      { ...target, reconcile: mocks.reconcileServer },
+      { ...target, reconcile: expect.any(Function) },
+      signal,
+    );
+    await acquireLocalService.mock.calls[0]?.[0].reconcile?.({ baseUrl: target.baseUrl, signal });
+    expect(mocks.reconcileServer).toHaveBeenCalledWith(
+      { config: options.config, baseUrl: target.baseUrl, signal },
       undefined,
     );
   });

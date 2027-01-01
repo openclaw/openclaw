@@ -12,12 +12,14 @@ import {
   type MSTeamsDelegatedTokens,
 } from "./oauth.shared.js";
 import { exchangeMSTeamsCodeForTokens } from "./oauth.token.js";
+import type { MSTeamsTimeoutSettings } from "./request-timeout.js";
 
 export type { MSTeamsDelegatedOAuthContext, MSTeamsDelegatedTokens };
 
 export async function loginMSTeamsDelegated(
   ctx: MSTeamsDelegatedOAuthContext,
   params: {
+    cfg?: MSTeamsTimeoutSettings;
     tenantId: string;
     clientId: string;
     clientSecret: string;
@@ -62,6 +64,7 @@ export async function loginMSTeamsDelegated(
   const { code } = parseOAuthAuthorizationInput(callbackInput, { state });
   ctx.progress.update("Exchanging authorization code for tokens...");
   return exchangeMSTeamsCodeForTokens({
+    cfg: params.cfg,
     tenantId: params.tenantId,
     clientId: params.clientId,
     clientSecret: params.clientSecret,

@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { convertPcmToMulaw8k } from "openclaw/plugin-sdk/realtime-voice";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { VoiceCallTtsConfig } from "./config.js";
 
 export type TelephonyTtsRuntime = Pick<
@@ -11,7 +12,14 @@ export type TelephonyTtsRuntime = Pick<
 
 export type TelephonyTtsProvider = Awaited<ReturnType<typeof createTelephonyTtsProvider>>;
 
-export const TELEPHONY_DEFAULT_TTS_TIMEOUT_MS = 8000;
+const TELEPHONY_DEFAULT_TTS_TIMEOUT_MS = 8_000;
+
+export function resolveTelephonyTtsTimeoutMs(cfg: OpenClawConfig): number {
+  return resolveTimerTimeoutMs(
+    cfg.tts?.timeoutMs,
+    resolveTimeoutMs("plugin.voice-call.tts.synthesis", TELEPHONY_DEFAULT_TTS_TIMEOUT_MS, cfg),
+  );
+}
 
 export async function createTelephonyTtsProvider(params: {
   coreConfig: OpenClawConfig;
@@ -27,13 +35,11 @@ export async function createTelephonyTtsProvider(params: {
     override: ttsOverride,
     text: "",
   });
-  const synthesisTimeoutMs = resolveTimerTimeoutMs(
-    preparedConfig.cfg.tts?.timeoutMs,
-    TELEPHONY_DEFAULT_TTS_TIMEOUT_MS,
-  );
 
   return {
-    synthesisTimeoutMs,
+    get synthesisTimeoutMs() {
+      return resolveTelephonyTtsTimeoutMs(preparedConfig.cfg);
+    },
     synthesizeForTelephony: async (text: string, callTts?: VoiceCallTtsConfig) => {
       const prepared = await runtime.prepareTtsRequest({
         cfg: preparedConfig.cfg,
@@ -49,9 +55,14 @@ export async function createTelephonyTtsProvider(params: {
       const cleanText = directives.hasDirective
         ? directives.ttsText?.trim() || directives.cleanedText.trim()
         : text;
+      const timeoutMs = resolveTelephonyTtsTimeoutMs(prepared.cfg);
       const result = await runtime.textToSpeechTelephony({
         text: cleanText,
-        cfg: prepared.cfg,
+        cfg:
+          prepared.cfg.tts?.timeoutMs === undefined &&
+          timeoutMs !== TELEPHONY_DEFAULT_TTS_TIMEOUT_MS
+            ? { ...prepared.cfg, tts: { ...prepared.cfg.tts, timeoutMs } }
+            : prepared.cfg,
         overrides: directives.overrides,
       });
 

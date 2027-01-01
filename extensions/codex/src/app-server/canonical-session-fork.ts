@@ -8,7 +8,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { readCodexSessionMeta } from "../session-catalog-provenance.js";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import { codexUpstreamBaseline } from "../session-upstream-marker.js";
-import { CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS } from "./attempt-client-cleanup.js";
+import { resolveCodexUnsubscribeTimeoutMs } from "./attempt-client-cleanup.js";
 import { prepareCanonicalCodexFork } from "./canonical-fork-preparation.js";
 import { claimCodexAppServerLiveThread, hasCodexAppServerLiveThread } from "./client-runtime.js";
 import { wasCodexAppServerThreadClosed } from "./client-thread-closure.js";
@@ -37,7 +37,11 @@ type Boundary = Extract<CodexUpstreamForkBoundaryResult, { ok: true }> & {
   canonical: NonNullable<Extract<CodexUpstreamForkBoundaryResult, { ok: true }>["canonical"]>;
 };
 
-function waitForCodexForkUnload(client: CodexAppServerClient, threadId: string): Promise<boolean> {
+function waitForCodexForkUnload(
+  client: CodexAppServerClient,
+  threadId: string,
+  config: OpenClawConfig,
+): Promise<boolean> {
   return new Promise((resolve) => {
     const finish = (unloaded: boolean) => {
       clearTimeout(timer);
@@ -45,7 +49,7 @@ function waitForCodexForkUnload(client: CodexAppServerClient, threadId: string):
       stopClose();
       resolve(unloaded);
     };
-    const timer = setTimeout(() => finish(false), CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(false), resolveCodexUnsubscribeTimeoutMs(config));
     const stopNotifications = client.addNotificationHandler((notification) => {
       if (
         notification.method === "thread/closed" &&
@@ -333,7 +337,7 @@ export async function forkCanonicalCodexSession(params: {
             historyCoveredThrough: new Date().toISOString(),
           });
           assertCurrent();
-          const unloaded = waitForCodexForkUnload(context.client, freshThreadId);
+          const unloaded = waitForCodexForkUnload(context.client, freshThreadId, config);
           await ownership.release(freshThreadId, () => {
             fork.assertCurrent();
             initialization.assertCurrent();

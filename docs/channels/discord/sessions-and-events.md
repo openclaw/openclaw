@@ -40,6 +40,8 @@ How Discord threads map to sessions, which events wake an agent, and how OpenCla
     | `channels.discord.guilds.<guild>.channels.<channel>.autoArchiveDuration`  | `60`      | Minutes of inactivity before Discord archives an auto-thread: `60`, `1440`, `4320`, or `10080`.                                      |
     | `channels.discord.guilds.<guild>.channels.<channel>.includeThreadStarter` | `true`    | Set `false` to leave the thread starter message out of context.                                                                      |
 
+    For generated thread names, `timeouts["plugin.discord.thread-title"]` sets the wait per model attempt in milliseconds (default `60000`). A fallback model gets its own attempt. If no model returns a title, the thread keeps its initial name. `timeouts["session-title"]` does not control Discord thread names.
+
     Channel topics reach the model as **untrusted** context. Allowlists control who can trigger the agent; they do not redact supplemental context.
 
   </Accordion>

@@ -1,4 +1,5 @@
 import type { AudioPlayer, AudioResource } from "@discordjs/voice";
+import type { DiscordAudioWorkerOptions } from "./audio-worker-protocol.js";
 import { loadDiscordVoiceSdk } from "./sdk-runtime.js";
 
 export const DISCORD_REALTIME_PLAYBACK_IDLE_MS = 2_000;
@@ -31,7 +32,10 @@ export class DiscordRealtimePlayer {
     }
   };
 
-  constructor(private readonly player: AudioPlayer) {
+  constructor(
+    private readonly player: AudioPlayer,
+    readonly timeoutConfig?: Pick<DiscordAudioWorkerOptions, "timeouts">,
+  ) {
     const stop = player.stop.bind(player);
     player.stop = (force) => {
       const request = this.current;

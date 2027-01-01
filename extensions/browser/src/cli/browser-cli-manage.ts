@@ -6,6 +6,8 @@ import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveBrowserOpenTabRequestTimeoutMs } from "../browser/act-policy.js";
 import { formatBrowserGraphicsSummary } from "../browser/chrome.graphics.js";
 import type {
   BrowserCreateProfileResult,
@@ -32,14 +34,29 @@ import {
 
 const BROWSER_MANAGE_REQUEST_TIMEOUT_MS = 45_000;
 
-function resolveBrowserManagementTimeout(
-  command: Command,
-  fallbackMs = BROWSER_MANAGE_REQUEST_TIMEOUT_MS,
-): number {
+function resolveCommandTimeout(command: Command): number | undefined {
   const timeout = inheritOptionFromParent<string>(command, "timeout", "cli");
   return timeout === undefined
-    ? fallbackMs
+    ? undefined
     : parseBrowserPositiveIntegerOption(timeout, "--timeout");
+}
+
+function managementOptions(
+  command: Command,
+  parent: BrowserParentOpts,
+  estimateMs = BROWSER_MANAGE_REQUEST_TIMEOUT_MS,
+): BrowserParentOpts {
+  const limit =
+    resolveCommandTimeout(command) ?? resolveTimeoutMs("plugin.browser.cli.management", 0);
+  return {
+    ...parent,
+    timeout: String(limit || estimateMs),
+    timeoutSource: limit ? "explicit" : "inferred",
+  };
+}
+
+function resolveTabOpenManagementTimeout(): number {
+  return Math.max(BROWSER_MANAGE_REQUEST_TIMEOUT_MS, resolveBrowserOpenTabRequestTimeoutMs());
 }
 
 type BrowserDoctorCheck = {
@@ -60,11 +77,11 @@ async function fetchBrowserManagement<T>(
   path: string,
   query?: Parameters<typeof callBrowserRequest>[1]["query"],
 ): Promise<T> {
-  return await callBrowserRequest<T>(
-    parent,
-    { method: "GET", path, query },
-    { timeoutMs: resolveBrowserManagementTimeout(command) },
-  );
+  return await callBrowserRequest<T>(managementOptions(command, parent), {
+    method: "GET",
+    path,
+    query,
+  });
 }
 
 async function runBrowserToggle(
@@ -82,9 +99,9 @@ async function runBrowserToggle(
     query: resolveProfileQuery(profile, params.query),
   });
   const status = await callBrowserRequest<BrowserStatus>(
-    parent,
+    managementOptions(command, parent),
     { method: "GET", path: "/", query: resolveProfileQuery(profile) },
-    { timeoutMs: resolveBrowserManagementTimeout(command), interruptible: false },
+    { interruptible: false },
   );
   if (printJsonResult(parent, status)) {
     return;
@@ -243,17 +260,21 @@ async function runBrowserDoctor(
 
   if (deep && status.running) {
     await probe("live-snapshot", async () => {
+      const snapshotMs = resolveTimeoutMs("plugin.browser.cli.doctor-snapshot", 10_000);
       const result = await callBrowserRequest<
         | { ok: true; format: "aria"; nodes?: unknown[] }
         | { ok: true; format: "ai"; snapshot?: string }
       >(
-        parent,
+        {
+          ...parent,
+          timeout: String(Math.min(snapshotMs, resolveCommandTimeout(command) ?? snapshotMs)),
+          timeoutSource: "explicit",
+        },
         {
           method: "GET",
           path: "/snapshot",
           query: resolveProfileQuery(profile, { format: "aria", limit: 25 }),
         },
-        { timeoutMs: 10_000 },
       );
       const count =
         result.format === "aria"
@@ -306,12 +327,11 @@ export function registerBrowserManageCommands(
 ) {
   const runManagementRequest = <T = unknown>(
     command: Command,
-    params: Omit<Parameters<typeof runBrowserCliRequest<T>>[0], "parent" | "timeoutMs">,
+    { timeoutMs, ...params }: Omit<Parameters<typeof runBrowserCliRequest<T>>[0], "parent">,
   ) =>
     runBrowserCliRequest<T>({
-      parent: parentOpts(command),
+      parent: managementOptions(command, parentOpts(command), timeoutMs),
       ...params,
-      timeoutMs: resolveBrowserManagementTimeout(command),
     });
 
   browser
@@ -451,6 +471,7 @@ export function registerBrowserManageCommands(
     .action(async (opts: { label?: string }, cmd) => {
       await runManagementRequest<{ tab?: BrowserTab }>(cmd, {
         path: "/tabs/action",
+        timeoutMs: resolveTabOpenManagementTimeout(),
         body: { action: "new", label: opts.label },
         successMessage: ({ tab: opened }) =>
           opened?.tabId
@@ -493,10 +514,9 @@ export function registerBrowserManageCommands(
           return;
         }
         await runBrowserCliRequest({
-          parent,
+          parent: managementOptions(cmd, parent),
           path: "/tabs/action",
           body: { action, index: index === undefined ? undefined : index - 1 },
-          timeoutMs: resolveBrowserManagementTimeout(cmd),
           successMessage: action === "select" ? `selected tab ${index}` : "closed tab",
         });
       });
@@ -510,6 +530,7 @@ export function registerBrowserManageCommands(
     .action(async (url: string, opts: { label?: string }, cmd) => {
       await runManagementRequest<BrowserTab>(cmd, {
         path: "/tabs/open",
+        timeoutMs: resolveTabOpenManagementTimeout(),
         body: { url, ...(opts.label ? { label: opts.label } : {}) },
         successMessage: (tabLocal) =>
           `opened: ${tabLocal.url}\n${tabLocal.tabId ? `tab: ${tabLocal.tabId}\n` : ""}${tabLocal.label ? `label: ${tabLocal.label}\n` : ""}id: ${tabLocal.targetId}`,
@@ -613,7 +634,9 @@ export function registerBrowserManageCommands(
             into: opts.into,
             domains,
           },
-          timeoutMs: resolveBrowserManagementTimeout(cmd, 120_000),
+          timeoutMs:
+            resolveCommandTimeout(cmd) ??
+            resolveTimeoutMs("plugin.browser.profile-import", 120_000),
           successMessage: (result) =>
             info(
               `Imported cookies into "${result.into}": ${result.cookies.imported}/${result.cookies.total} imported, ${result.cookies.failed} failed, ${result.cookies.skipped} skipped; ${result.domains.length} domains`,

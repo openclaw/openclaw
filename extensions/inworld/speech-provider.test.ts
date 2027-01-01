@@ -205,6 +205,7 @@ it.each([
     ? await provider.synthesizeTelephony?.(req)
     : await provider.synthesize({ ...req, target: "voice-note" });
   expect(inworldTTSMock).toHaveBeenCalledWith({
+    cfg: {},
     text: "Hello",
     apiKey: "key",
     baseUrl: "https://api.inworld.ai",

@@ -1,4 +1,5 @@
 import type { Server } from "node:http";
+import type { BrowserNavigationTiming } from "./act-policy.js";
 import type { OperatorBrowserPagesOption } from "./cdp-target-filter.js";
 import type { ChromeMcpPageProbe } from "./chrome-mcp-contracts.js";
 import type { RunningChrome } from "./chrome.js";
@@ -77,13 +78,14 @@ export type ProfileContext = {
   listTabs: (options?: BrowserOperationOptions) => Promise<BrowserTab[]>;
   openTab: (
     url: string,
-    opts?: OperatorBrowserPagesOption & {
-      label?: string;
-      signal?: AbortSignal;
-      timeoutMs?: number;
-      requireDurableOwnership?: boolean;
-      muted?: boolean;
-    },
+    opts?: OperatorBrowserPagesOption &
+      BrowserNavigationTiming & {
+        label?: string;
+        signal?: AbortSignal;
+        chromeMcpDeadline?: number;
+        requireDurableOwnership?: boolean;
+        muted?: boolean;
+      },
   ) => Promise<BrowserOpenResult>;
   labelTab: (targetId: string, label: string) => Promise<BrowserTab>;
   focusTab: (targetId: string, options?: BrowserTabTargetOptions) => Promise<void>;

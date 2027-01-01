@@ -1,6 +1,7 @@
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { RealtimeTranscriptionProviderPlugin } from "openclaw/plugin-sdk/realtime-transcription-session";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   XAI_TRANSCRIPTION_ENCODINGS,
   createXaiRealtimeTranscriptionProviderMetadata,
@@ -97,8 +98,8 @@ export function buildXaiRealtimeTranscriptionProvider(
           }
           return { Authorization: `Bearer ${apiKey}`, ...xaiUserAgentHeaderFor(baseUrl) };
         },
-        connectTimeoutMs: 10_000,
-        closeTimeoutMs: 5_000,
+        connectTimeoutMs: resolveTimeoutMs("plugin.xai.transcription-connect", 10_000, req.cfg),
+        closeTimeoutMs: resolveTimeoutMs("plugin.xai.transcription-close", 5_000, req.cfg),
         maxReconnectAttempts: 5,
         reconnectDelayMs: 1000,
         maxQueuedBytes: 2 * 1024 * 1024,

@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { WebAPIRateLimitedError, type RetryOptions, type WebClientOptions } from "@slack/web-api";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   addActiveManagedProxyTlsOptions,
   createHttp1EnvHttpProxyAgent,
@@ -11,6 +12,7 @@ import { isDebugProxyGlobalFetchPatchInstalled } from "openclaw/plugin-sdk/proxy
 import { parseRetryAfterHeaderSeconds, retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithRuntimeDispatcher } from "openclaw/plugin-sdk/runtime-fetch";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { EnvHttpProxyAgent as SlackSocketModeEnvHttpProxyAgent } from "undici";
 
 export type SlackProxyDispatcher = ReturnType<typeof createHttp1EnvHttpProxyAgent>;
@@ -18,7 +20,7 @@ export type SlackSocketModeDispatcher = SlackSocketModeEnvHttpProxyAgent;
 export type SlackLookupClientOptions = Pick<
   WebClientOptions,
   "fetch" | "slackApiUrl" | "teamId" | "timeout"
->;
+> & { cfg?: OpenClawConfig };
 
 export const SLACK_DEFAULT_RETRY_OPTIONS: RetryOptions = {
   retries: 2,
@@ -32,7 +34,9 @@ export const SLACK_WRITE_RETRY_OPTIONS: RetryOptions = {
   retries: 0,
 };
 
-export const SLACK_READ_TIMEOUT_MS = 30_000;
+export function resolveSlackReadTimeoutMs(cfg?: OpenClawConfig) {
+  return resolveTimeoutMs("plugin.slack.web-api.read", 30_000, cfg);
+}
 
 const SLACK_LOOKUP_RETRY_OPTIONS: RetryOptions = {
   retries: 0,
@@ -190,12 +194,12 @@ export function resolveSlackWebClientOptions(
 }
 
 export function resolveSlackReadClientOptions(
-  options: WebClientOptions = {},
+  { cfg, ...options }: WebClientOptions & { cfg?: OpenClawConfig } = {},
   dispatcher = resolveSlackProxyDispatcher(),
   assertDirectAdapterHandoff?: () => void,
 ): WebClientOptions {
   const resolved = resolveSlackWebClientOptions(options, dispatcher, assertDirectAdapterHandoff);
-  resolved.timeout ??= SLACK_READ_TIMEOUT_MS;
+  resolved.timeout ??= resolveSlackReadTimeoutMs(cfg);
   return resolved;
 }
 
@@ -245,13 +249,13 @@ export function resolveSlackWriteClientOptions(
 }
 
 export function resolveSlackLookupClientOptions(
-  options: SlackLookupClientOptions = {},
+  { cfg, ...options }: SlackLookupClientOptions = {},
   dispatcher = resolveSlackProxyDispatcher(),
   assertDirectAdapterHandoff?: () => void,
 ): WebClientOptions {
   const resolved = resolveSlackClientOptions(options, dispatcher, assertDirectAdapterHandoff);
   resolved.rejectRateLimitedCalls = true;
   resolved.retryConfig = SLACK_LOOKUP_RETRY_OPTIONS;
-  resolved.timeout ??= SLACK_READ_TIMEOUT_MS;
+  resolved.timeout ??= resolveSlackReadTimeoutMs(cfg);
   return resolved;
 }

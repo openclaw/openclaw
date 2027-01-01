@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
+import type {
+  describeImagesWithModelPayloadTransform,
+  MediaUnderstandingProvider,
+} from "openclaw/plugin-sdk/media-understanding";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createCapturedPluginRegistration,
@@ -11,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { applyProviderAuthConfigPatch } from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import { buildGuardedModelFetch } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -19,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   ensureModel: vi.fn(),
   install: vi.fn(),
   prepare: vi.fn(),
-  inference: vi.fn(),
+  inference: vi.fn<typeof describeImagesWithModelPayloadTransform>(),
 }));
 vi.mock("./hardware.js", async (original) => ({
   ...(await original<typeof import("./hardware.js")>()),
@@ -50,6 +54,7 @@ const GIB = 1024 ** 3;
 let root: string;
 let preset: string;
 let registeredMedia: MediaUnderstandingProvider;
+let registeredProvider: ProviderPlugin;
 let setup: ProviderPlugin["auth"][number]["run"];
 let ordinarySetup: ProviderPlugin["auth"][number]["run"];
 let ctx: ProviderAuthContext;
@@ -174,8 +179,9 @@ beforeEach(async () => {
   const media = captured.mediaUnderstandingProviders.at(-1);
   const method = provider?.auth.find((entry) => entry.id === "local-media");
   const ordinary = provider?.auth.find((entry) => entry.id === "local");
-  assert(method && ordinary && media, "Missing production local media registration");
+  assert(provider && method && ordinary && media, "Missing production local media registration");
   registeredMedia = media;
+  registeredProvider = provider;
   setup = method.run;
   ordinarySetup = ordinary.run;
   ctx = context();
@@ -185,6 +191,16 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+
+function expectMediaReadiness(expected: number) {
+  expect(
+    mocks.inference.mock.calls
+      .slice(-2)
+      .map(
+        ([request]) => request.cfg.models?.providers?.["llama-cpp"]?.localService?.readyTimeoutMs,
+      ),
+  ).toEqual([expected, expected]);
+}
 
 it.each([
   [false, "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf"],
@@ -198,12 +214,136 @@ it.each([
     }
     const result = await unchangedSetup(ctx);
     const configured = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+    expectMediaReadiness(30_000);
+    expect(configured.models?.providers?.["llama-cpp"]?.localService).not.toHaveProperty(
+      "readyTimeoutMs",
+    );
     expect(configured.memory?.search?.local?.modelPath).toBe(expected);
     const repaired = normalizeCompatibilityConfig({ cfg: configured });
     expect(repaired.changes).toEqual([]);
     expect(
       resolveLlamaCppEmbeddingModel(repaired.config.memory?.search?.local).canonicalSource,
     ).toBe(expected);
+  },
+);
+
+async function reopenSavedConfig(config: typeof ctx.config) {
+  const file = path.join(root, "saved-config.json");
+  await fs.writeFile(file, JSON.stringify(config));
+  ctx.config = JSON.parse(await fs.readFile(file, "utf8"));
+}
+
+it.each(["local", "local-media"] as const)(
+  "keeps inherited deadlines live after saving and reopening %s setup",
+  async (method) => {
+    hardware(16, 14);
+    const run = method === "local" ? ordinarySetup : setup;
+    const reopen = async () => {
+      const result = await unchangedSetup(ctx, run);
+      const generated = result.configPatch?.models?.providers?.["llama-cpp"];
+      assert(generated?.localService);
+      expect(generated).not.toHaveProperty("timeoutSeconds");
+      expect(generated.localService).not.toHaveProperty("readyTimeoutMs");
+      const config = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+      await reopenSavedConfig(config);
+      const saved = ctx.config.models?.providers?.["llama-cpp"];
+      assert(saved?.localService);
+      expect(saved).not.toHaveProperty("timeoutSeconds");
+      expect(saved.localService).not.toHaveProperty("readyTimeoutMs");
+      return saved;
+    };
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+    ctx.config.timeouts = { "plugin.llama-cpp.server-ready": 45_000 };
+    const saved = await reopen();
+    if (method === "local-media") {
+      expectMediaReadiness(45_000);
+    }
+    const definition = saved.models[0];
+    assert(definition && saved.baseUrl && registeredProvider.normalizeResolvedModel);
+    const model = {
+      id: definition.id,
+      name: definition.name,
+      api: "openai-completions" as const,
+      provider: "llama-cpp",
+      baseUrl: saved.baseUrl,
+      input: ["text" as const],
+      reasoning: false,
+      contextWindow: 8_192,
+      maxTokens: 2_048,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const normalize = registeredProvider.normalizeResolvedModel;
+    const normalizedModel = () =>
+      normalize({
+        provider: "llama-cpp",
+        modelId: model.id,
+        model,
+        config: ctx.config,
+        phase: "configured",
+      });
+    const expectManagedDefault = () => {
+      const resolved = normalizedModel();
+      expect(resolved).toHaveProperty("firstEventTimeoutMs", 600_000);
+      expect(resolved).not.toHaveProperty("requestTimeoutMs");
+    };
+    expectManagedDefault();
+    ctx.config.timeouts["plugin.llama-cpp.inference"] = 900_000;
+    expect(normalizedModel()?.requestTimeoutMs).toBe(900_000);
+    ctx.config.timeouts = {
+      "plugin.llama-cpp.inference": 1_200_000,
+      "plugin.llama-cpp.server-ready": 75_000,
+    };
+    expect(normalizedModel()?.requestTimeoutMs).toBe(1_200_000);
+    await reopen();
+    if (method === "local-media") {
+      expectMediaReadiness(75_000);
+    }
+    const resolved = normalizedModel();
+    assert(resolved);
+    expect(resolved.requestTimeoutMs).toBe(1_200_000);
+    const stop = new Error("Stopped at request deadline allocation");
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      throw stop;
+    });
+    const requestModel = { ...model, requestTimeoutMs: resolved.requestTimeoutMs };
+    await expect(
+      buildGuardedModelFetch(requestModel)(model.baseUrl, { signal: AbortSignal.abort(stop) }),
+    ).rejects.toBe(stop);
+    expect(timeout).toHaveBeenCalledWith(1_200_000);
+    timeout.mockRestore();
+    delete ctx.config.timeouts;
+    expectManagedDefault();
+  },
+);
+
+it.each([
+  [600, 30_000],
+  [900, 45_000],
+])(
+  "retains explicit inference %s and readiness %s across managed setup",
+  async (seconds, ready) => {
+    const provider = managedProvider();
+    assert(provider.localService);
+    provider.timeoutSeconds = seconds;
+    provider.localService.readyTimeoutMs = ready;
+    ctx.config.models = { providers: { "llama-cpp": provider } };
+    for (const [inference, readiness] of [
+      [900_000, 45_000],
+      [1_200_000, 75_000],
+    ] as const) {
+      ctx.config.timeouts = {
+        "plugin.llama-cpp.inference": inference,
+        "plugin.llama-cpp.server-ready": readiness,
+      };
+      const result = await unchangedSetup(ctx);
+      expectMediaReadiness(ready);
+      const config = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+      await reopenSavedConfig(config);
+      expect(ctx.config.models?.providers?.["llama-cpp"]).toMatchObject({
+        timeoutSeconds: seconds,
+        localService: { readyTimeoutMs: ready },
+      });
+    }
   },
 );
 
@@ -360,7 +500,7 @@ it.each(["failure", "cancellation"])(
         expect(request.signal).toBe(controller.signal);
         if (!request.model.startsWith("glm")) {
           controller.abort();
-          request.signal.throwIfAborted();
+          controller.signal.throwIfAborted();
         }
       }
       return {
@@ -379,6 +519,25 @@ it.each(["failure", "cancellation"])(
   },
 );
 
+it.each([
+  [undefined, 600],
+  [7, 7],
+  [650, 650],
+] as const)(
+  "uses the image setting %s for both verification and the installed route",
+  async (timeoutSeconds, expected) => {
+    const describeImage = vi.spyOn(registeredMedia, "describeImage");
+    ctx.config.timeouts = { "plugin.llama-cpp.image-inference": 1_250 };
+    ctx.config.tools = { media: { image: { timeoutSeconds } } };
+    const { configPatch: patch } = await unchangedSetup(ctx);
+    expect(describeImage.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+      expected * 1000,
+      expected * 1000,
+    ]);
+    expect(patch?.tools?.media?.image?.timeoutSeconds).toBe(expected);
+  },
+);
+
 it("preserves chat defaults, inventory, embeddings, provider settings and audio/video routes", async () => {
   const describeImage = vi.spyOn(registeredMedia, "describeImage");
   const provider = managedProvider();
@@ -390,6 +549,7 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
     provider.localService.args?.push("--image-max-tokens", "512", "-c", "4096", "-np", "1");
   }
   ctx.config = {
+    timeouts: { "plugin.llama-cpp.image-inference": 1_250 },
     models: { providers: { "llama-cpp": provider } },
     agents: {
       defaults: {
@@ -400,7 +560,7 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
     memory: { search: { provider: "local", local: { modelPath: "/old/embedding.gguf" } } },
     tools: {
       media: {
-        image: { timeoutSeconds: 30 },
+        image: { timeoutSeconds: 650 },
         models: [
           { provider: "openai", model: "multimodal", capabilities: ["image", "audio", "video"] },
           { provider: "anthropic", model: "vision", capabilities: ["image"] },
@@ -410,7 +570,9 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
   };
   const before = structuredClone(ctx.config);
   const { configPatch: patch } = await unchangedSetup(ctx);
-  expect(describeImage.mock.calls.map(([request]) => request.timeoutMs)).toEqual([30_000, 30_000]);
+  expect(describeImage.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+    650_000, 650_000,
+  ]);
   expect(patch?.agents?.defaults?.model).toEqual(before.agents?.defaults?.model);
   expect(patch?.models?.providers?.["llama-cpp"]?.models?.[0]).toEqual(provider.models[0]);
   expect(patch?.models?.providers?.["llama-cpp"]).toMatchObject({
@@ -419,6 +581,7 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
     localService: { env: { CUSTOM_SETTING: "retained" }, cwd: root },
   });
   expect(patch?.memory).toBeUndefined();
+  expect(patch?.tools?.media?.image?.timeoutSeconds).toBe(650);
   expect(patch?.agents?.defaults?.imageModel).toEqual({
     primary: "llama-cpp/smolvlm2-2.2b-instruct-q4_k_m",
     fallbacks: [],

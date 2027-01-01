@@ -12,7 +12,10 @@ import { resolveMSTeamsRuntimeAccount } from "./accounts.js";
 import { PUBLIC_GRAPH_ORIGIN, resolveGraphOrigin } from "./attachments/shared.js";
 import { resolveMSTeamsSdkCloudOptions } from "./cloud.js";
 import {
+  MSTEAMS_REQUEST_TIMEOUT_MS,
   resolveMSTeamsRequestTimeoutMs,
+  pickMSTeamsTimeoutSettings,
+  type MSTeamsTimeoutSettings,
   type MSTeamsRequestDeadline,
   withMSTeamsRequestDeadline,
 } from "./request-timeout.js";
@@ -54,7 +57,7 @@ export type GraphChannel = Pick<GraphUser, "id" | "displayName">;
 
 export type GraphResponse<T> = { value?: T[]; "@odata.nextLink"?: string };
 
-export type MSTeamsGraphToken = { accessToken: string; origin: string };
+export type MSTeamsGraphToken = MSTeamsTimeoutSettings & { accessToken: string; origin: string };
 
 export function escapeOData(value: string): string {
   return value.replace(/'/g, "''");
@@ -70,13 +73,22 @@ async function requestGraph(params: {
   body?: unknown;
   errorPrefix?: string;
   deadline?: MSTeamsRequestDeadline;
-}): Promise<Response> {
+}) {
   const assertReadAuthority = captureChannelReadAuthority();
   const assertRequestCurrent = captureGraphRequestCurrentness(assertReadAuthority);
   assertRequestCurrent?.();
   const hasBody = params.body !== undefined;
   const url =
     params.absoluteUrl ?? `${params.token.origin}/${params.beta ? "beta" : "v1.0"}${params.path}`;
+  const timeoutMs = resolveMSTeamsRequestTimeoutMs(
+    params.deadline,
+    params.token.timeouts ? params.token : undefined,
+  );
+  const chunkTimeoutMs = params.deadline
+    ? params.deadline.chunkTimeoutMs
+    : timeoutMs !== MSTEAMS_REQUEST_TIMEOUT_MS
+      ? timeoutMs
+      : undefined;
   const { response, release } = await fetchWithSsrFGuard({
     url,
     init: {
@@ -90,7 +102,7 @@ async function requestGraph(params: {
       body: hasBody ? JSON.stringify(params.body) : undefined,
     },
     auditContext: params.absoluteUrl ? "msteams.graph.absolute" : "msteams.graph",
-    timeoutMs: resolveMSTeamsRequestTimeoutMs(params.deadline),
+    timeoutMs,
     beforeRequest: assertRequestCurrent,
   });
   let releaseInFinally = true;
@@ -103,7 +115,7 @@ async function requestGraph(params: {
       );
     }
     releaseInFinally = false;
-    return responseWithRelease(response, release);
+    return { response: responseWithRelease(response, release), chunkTimeoutMs };
   } finally {
     if (releaseInFinally) {
       await release();
@@ -111,11 +123,14 @@ async function requestGraph(params: {
   }
 }
 
-async function readOptionalGraphJson<T>(res: Response, label: string): Promise<T> {
+async function readOptionalGraphJson<T>(
+  { response: res, chunkTimeoutMs }: Awaited<ReturnType<typeof requestGraph>>,
+  label: string,
+): Promise<T> {
   if (res.status === 204 || res.headers.get("content-length") === "0") {
     return undefined as T;
   }
-  return await readProviderJsonResponse<T>(res, label);
+  return await readProviderJsonResponse<T>(res, label, { chunkTimeoutMs });
 }
 
 export async function mutateGraphJson<T>(params: {
@@ -168,7 +183,9 @@ export async function fetchGraphAbsoluteUrl<T>(params: {
       path: params.url,
       absoluteUrl: params.url,
     });
-    return await readProviderJsonResponse<T>(response, `Graph ${params.url} failed`);
+    return await readProviderJsonResponse<T>(response.response, `Graph ${params.url} failed`, {
+      chunkTimeoutMs: response.chunkTimeoutMs,
+    });
   } finally {
     assertReadAuthority?.();
   }
@@ -253,6 +270,7 @@ export async function resolveGraphToken(
 
   if (options?.preferDelegated && msteamsCfg?.delegatedAuth?.enabled && creds.type === "secret") {
     const delegated = await resolveDelegatedAccessToken({
+      ...(openClawCfg.timeouts ? { cfg: pickMSTeamsTimeoutSettings(openClawCfg) } : {}),
       tenantId: creds.tenantId,
       clientId: creds.appId,
       clientSecret: creds.appPassword,
@@ -260,14 +278,22 @@ export async function resolveGraphToken(
     });
     assertRequestCurrent?.();
     if (delegated) {
-      return { accessToken: delegated, origin: PUBLIC_GRAPH_ORIGIN };
+      return {
+        accessToken: delegated,
+        origin: PUBLIC_GRAPH_ORIGIN,
+        ...pickMSTeamsTimeoutSettings(openClawCfg),
+      };
     }
   }
 
-  const { app } = await loadMSTeamsSdkWithAuth(creds, resolveMSTeamsSdkCloudOptions(msteamsCfg));
+  const { app } = await loadMSTeamsSdkWithAuth(creds, {
+    ...resolveMSTeamsSdkCloudOptions(msteamsCfg),
+    ...pickMSTeamsTimeoutSettings(openClawCfg),
+  });
   assertRequestCurrent?.();
   const tokenProvider = createMSTeamsTokenProvider(app);
   const accessToken = await withMSTeamsRequestDeadline({
+    cfg: openClawCfg,
     label: "MS Teams Graph token",
     work: () => tokenProvider.getAccessToken("https://graph.microsoft.com"),
   });
@@ -275,7 +301,11 @@ export async function resolveGraphToken(
   if (!accessToken) {
     throw new Error("MS Teams graph token unavailable");
   }
-  return { accessToken, origin: resolveGraphOrigin(tokenProvider) };
+  return {
+    accessToken,
+    origin: resolveGraphOrigin(tokenProvider),
+    ...pickMSTeamsTimeoutSettings(openClawCfg),
+  };
 }
 
 export async function listTeamsByNameWithPageInfo(
@@ -298,7 +328,7 @@ export async function deleteGraphRequest(params: {
     method: "DELETE",
     errorPrefix: "Graph DELETE",
   });
-  await response.body?.cancel().catch(() => undefined);
+  await response.response.body?.cancel().catch(() => undefined);
 }
 
 export async function listChannelsForTeamWithPageInfo(

@@ -16,12 +16,12 @@ import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const OAUTH_BASE_URL = "https://auth.stencil.so/oauth";
 // Public client id Stencil issued for OpenClaw, limited to the scopes below.
 const CLIENT_ID = "openclaw";
 const SCOPE = "openid profile offline_access inference";
-const REQUEST_TIMEOUT_MS = 30_000;
 const ACCOUNT_LOOKUP_WINDOW_MS = 60_000;
 
 class StencilOAuthError extends Error {
@@ -60,7 +60,7 @@ async function requestOAuthJson(
           },
     signal,
     beforeRequest,
-    timeoutMs: REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.stencil.oauth-request", 30_000),
     requireHttps: true,
     policy: { hostnameAllowlist: ["auth.stencil.so"] },
     auditContext: `stencil.oauth.${endpoint}`,

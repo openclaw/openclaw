@@ -5,7 +5,11 @@ import {
   requireFirstPostJsonRecordRequest,
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildOpenRouterImageGenerationProvider } from "./image-generation-provider.js";
 
 const { postJsonRequestMock, resolveApiKeyForProviderMock, resolveProviderHttpRequestConfigMock } =
@@ -122,6 +126,14 @@ describe("openrouter image generation provider", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it("retains its installed image timeout for an unrelated request key", async () => {
+    setRuntimeConfigSnapshot({ timeouts: { "plugin.openrouter.image-generation": 52_000 } });
+    onTestFinished(clearRuntimeConfigSnapshot);
+    respond({ data: [{ b64_json: "cG5n" }] });
+    await generateImage({ cfg: { timeouts: { "plugin.unrelated": 1_000 } } });
+    expect(postRequest().timeoutMs).toBe(52_000);
+  });
+
   it("applies configured image request transport without weakening private-network policy", async () => {
     const requestPolicy = {
       allowPrivateNetwork: true,
@@ -139,10 +151,16 @@ describe("openrouter image generation provider", () => {
       images: [{ image_url: { url: "data:image/png;base64,cG5n" } }],
     });
 
-    const result = await generateImage({ cfg: customConfig(requestPolicy) });
+    const result = await generateImage({
+      cfg: {
+        ...customConfig(requestPolicy),
+        timeouts: { "plugin.openrouter.image-generation": 240_000 },
+      },
+    });
 
     const request = postRequest();
     const headers = requireHeaders(request.headers);
+    expect(request.timeoutMs).toBe(240_000);
     expect(headers.get("authorization")).toBe("Bearer override-image-token");
     expect(headers.get("x-openrouter-trace")).toBe("image-trace");
     expect(request).toMatchObject({

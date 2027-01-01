@@ -259,6 +259,7 @@ function projection(
 async function operate(params: {
   action: WindowsManagementRequest["action"];
   store: WindowsManagementRequest["store"];
+  timeoutMs?: number;
   pluginRoot?: string;
   executable?: string;
   extensionIds?: string[];
@@ -288,6 +289,7 @@ async function operate(params: {
     started = true;
     const response = await runWindowsManagement(executable, request, {
       signal: params.signal,
+      timeoutMs: params.timeoutMs,
     });
     params.signal?.throwIfAborted();
     let browserProfile: string | undefined;
@@ -314,6 +316,7 @@ async function operate(params: {
   }
 }
 export async function installWindowsNativeHost(params: {
+  timeoutMs?: number;
   pluginRoot: string;
   executable?: string;
   extensionIds: string[];
@@ -330,6 +333,7 @@ export async function installWindowsNativeHost(params: {
 }
 export async function inspectWindowsNativeHosts(
   params: {
+    timeoutMs?: number;
     pluginRoot?: string;
     executable?: string;
     extensionIds?: string[];

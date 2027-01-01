@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOpenAICompatibleLiveModels,
@@ -10,6 +11,7 @@ import {
   type ProjectedUpstreamProviderCatalogModel as OpencodeZenModelDefinition,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const PROVIDER_ID = "opencode";
@@ -74,7 +76,8 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
   metadataEndpoint: OPENCODE_UPSTREAM_CATALOG_ENDPOINT,
   modelsEndpoint: OPENCODE_ZEN_MODELS_ENDPOINT,
   anthropicBaseUrl: OPENCODE_ZEN_ANTHROPIC_BASE_URL,
-  timeoutMs: OPENCODE_ZEN_MODELS_TIMEOUT_MS,
+  timeoutMs: (config) =>
+    resolveTimeoutMs("plugin.opencode.model-discovery", OPENCODE_ZEN_MODELS_TIMEOUT_MS, config),
   ttlMs: OPENCODE_ZEN_MODELS_CACHE_TTL_MS,
   auditContext: "opencode-zen-model-discovery",
   starterModelAuditContext: "opencode-zen-onboarding-model-discovery",
@@ -94,8 +97,9 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
 
 export async function prepareOpencodeZenModel(params: {
   modelId: string;
+  config?: Pick<OpenClawConfig, "timeouts">;
 }): Promise<ProviderRuntimeModel | undefined> {
-  const snapshot = await opencodeZenCatalog.refreshMetadata({});
+  const snapshot = await opencodeZenCatalog.refreshMetadata({ config: params.config });
   return toProjectedCatalogRuntimeModel(snapshot?.get(params.modelId.trim().toLowerCase())?.model);
 }
 

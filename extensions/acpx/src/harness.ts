@@ -3,10 +3,9 @@ import type {
   AgentHarnessCompactParams,
   AgentHarnessV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
-import { resolveAcpxPluginConfig } from "./config.js";
+import { resolveAcpxOperationTimeoutMs, resolveAcpxPluginConfig } from "./config.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
@@ -155,22 +154,20 @@ function isAuthRequiredError(error: unknown): boolean {
 }
 
 function agentInspectionOptions(
-  rawConfig: unknown,
+  api: OpenClawPluginApi,
   agentCommand: string[],
   signal: AbortSignal,
-  workspaceDir?: string,
+  workspaceDir: string | undefined,
+  timeoutMs: number,
 ) {
-  const config = resolveAcpxPluginConfig({ rawConfig, workspaceDir });
+  const config = resolveAcpxPluginConfig({ rawConfig: api.pluginConfig, workspaceDir });
   return {
     agentCommand,
     cwd: workspaceDir ?? config.cwd,
     signal,
     agentProcessEnvAllow: config.agentProcessEnvAllow,
     agentProcessEnvBlock: config.agentProcessEnvBlock,
-    timeoutMs:
-      config.timeoutSeconds === undefined
-        ? undefined
-        : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
+    timeoutMs,
   };
 }
 
@@ -178,6 +175,8 @@ export type AcpNativeSessionChat = Record<
   "agentId" | "sessionId" | "sessionKey" | "workspaceDir" | "cwd",
   string
 >;
+
+export type AcpNativeSessionBudget = { commandSignal: AbortSignal; requestTimeoutMs: number };
 
 export function createAcpNativeSessionControls(params: {
   agent: keyof typeof NATIVE_TOOL_REQUIREMENTS;
@@ -220,17 +219,29 @@ export function createAcpNativeSessionControls(params: {
         params.bindings?.reserve(resource(chat), { expectedRevision, operationId }, assertCurrent),
       ),
     installed: () => inspect()?.launch.kind === "installed",
-    async list(chat: AcpNativeSessionChat, signal: AbortSignal, cursor?: string) {
+    async list(chat: AcpNativeSessionChat, budget: AcpNativeSessionBudget, cursor?: string) {
       const { listAgentSessions } = await import("acpx/runtime");
       return await listAgentSessions({
-        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, chat.cwd),
+        ...agentInspectionOptions(
+          params.api,
+          launch(),
+          budget.commandSignal,
+          chat.cwd,
+          budget.requestTimeoutMs,
+        ),
         cursor,
       });
     },
-    async fork(chat: AcpNativeSessionChat, sessionId: string, signal: AbortSignal) {
+    async fork(chat: AcpNativeSessionChat, sessionId: string, budget: AcpNativeSessionBudget) {
       const { forkAgentSession } = await import("acpx/runtime");
       return await forkAgentSession({
-        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, chat.cwd),
+        ...agentInspectionOptions(
+          params.api,
+          launch(),
+          budget.commandSignal,
+          chat.cwd,
+          budget.requestTimeoutMs,
+        ),
         sessionId,
       });
     },
@@ -299,10 +310,19 @@ export function createAcpAgentHarness(params: {
     agentCommand: string[],
     signal: AbortSignal,
     workspaceDir?: string,
-  ) => agentInspectionOptions(params.api.pluginConfig, agentCommand, signal, workspaceDir);
+    config = params.api.config,
+  ) =>
+    agentInspectionOptions(
+      params.api,
+      agentCommand,
+      signal,
+      workspaceDir,
+      resolveAcpxOperationTimeoutMs(params.api.pluginConfig, config),
+    );
   const inspectModels = async <T>(
     options: ReturnType<typeof modelInspectionOptions>,
     run: (options: ReturnType<typeof modelInspectionOptions>) => Promise<T>,
+    config = params.api.config,
   ): Promise<T> => {
     if (!contained) {
       return await run(options);
@@ -311,6 +331,7 @@ export function createAcpAgentHarness(params: {
     return await withAgyThrowawayGeminiDir(
       {
         command: options.agentCommand,
+        timeouts: config.timeouts,
         agentProcessEnvAllow: options.agentProcessEnvAllow,
         agentProcessEnvBlock: options.agentProcessEnvBlock,
       },
@@ -464,11 +485,17 @@ export function createAcpAgentHarness(params: {
       try {
         const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
         const entries = await inspectModels(
-          modelInspectionOptions(inspection.launch.argv, generation.signal, input.workspaceDir),
+          modelInspectionOptions(
+            inspection.launch.argv,
+            generation.signal,
+            input.workspaceDir,
+            input.config,
+          ),
           async (options) =>
             await inspectNativeModelCatalog(params.agent, options, (value) =>
               params.api.runtime.agent.normalizeThinkingLevel(value),
             ),
+          input.config,
         );
         generation.signal.throwIfAborted();
         return {

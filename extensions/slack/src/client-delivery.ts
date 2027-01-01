@@ -1,6 +1,7 @@
 import type { MessageMetadata } from "@slack/types";
 import type { Block, ChatPostMessageResponse, KnownBlock, WebClient } from "@slack/web-api";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   extractErrorCode,
   PlatformMessageNotDispatchedError,
@@ -20,6 +21,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { formatSlackError, getSlackWebApiErrorData } from "./errors.js";
 import { buildSlackLiteralText } from "./literal-text.js";
 import {
@@ -45,7 +47,6 @@ const SLACK_GOV_UPLOAD_SSRF_POLICY = {
   hostnameAllowlist: [SLACK_GOV_UPLOAD_HOSTNAME],
   allowRfc2544BenchmarkRange: true,
 } satisfies SsrFPolicy;
-const SLACK_UPLOAD_POST_TIMEOUT_MS = 120_000;
 const SLACK_DNS_RETRY_CODES = new Set(["EAI_AGAIN", "ENOTFOUND", "UND_ERR_DNS_RESOLVE_FAILED"]);
 const SLACK_DNS_RETRY_ATTEMPTS = 2;
 const SLACK_DNS_RETRY_BASE_DELAY_MS = 250;
@@ -323,6 +324,7 @@ export async function postSlackMessageBestEffort(params: {
 }
 
 export async function uploadSlackFile(params: {
+  cfg?: OpenClawConfig;
   client: WebClient;
   completionClient?: WebClient;
   channelId: string;
@@ -364,8 +366,9 @@ export async function uploadSlackFile(params: {
     uploadUrl: uploadUrlResp.upload_url,
     slackApiUrl: params.client.slackApiUrl,
   });
+  const timeoutMs = resolveTimeoutMs("plugin.slack.media.upload", 120_000, params.cfg);
   const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = buildTimeoutAbortSignal({
-    timeoutMs: SLACK_UPLOAD_POST_TIMEOUT_MS,
+    timeoutMs,
     operation: "slack-upload-file",
     url: resolveSlackUploadTimeoutLogUrl(uploadUrlResp.upload_url),
   });
@@ -378,7 +381,7 @@ export async function uploadSlackFile(params: {
           ...(contentType ? { headers: { "Content-Type": contentType } } : {}),
           body: new Blob([bufferToBlobPart(buffer)]),
         },
-        timeoutMs: SLACK_UPLOAD_POST_TIMEOUT_MS,
+        timeoutMs,
         signal: uploadTimeoutSignal,
         beforeRequest: params.assertDirectAdapterHandoff,
         requireHttps: uploadTransport.requireHttps,

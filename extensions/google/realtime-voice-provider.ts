@@ -46,6 +46,7 @@ import {
   asSafeIntegerInRange,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
@@ -1204,7 +1205,7 @@ async function createGoogleRealtimeBrowserSession(
     apiKey,
     httpOptions: {
       apiVersion,
-      timeout: 30_000,
+      timeout: resolveTimeoutMs("plugin.google.realtime-token-request", 30_000, req.cfg),
     },
   });
   const token = await ai.authTokens.create({

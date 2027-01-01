@@ -3,7 +3,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { cdpNetworkLogs } from "./cdp-network-log.js";
 import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
@@ -204,7 +204,7 @@ async function closeTrackedPlaywrightConnection(connection: ConnectedBrowser): P
 async function withPlaywrightCloseTimeout(task: Promise<void>): Promise<void> {
   await raceWithTimeout(
     task,
-    PLAYWRIGHT_CONNECTION_CLOSE_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.browser.playwright.close", PLAYWRIGHT_CONNECTION_CLOSE_TIMEOUT_MS),
     () => {
       throw new Error("Playwright adapter disconnect timed out.");
     },
@@ -376,7 +376,10 @@ export async function connectBrowser(
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const timeout = 5000 + attempt * 2000;
+        const timeout = resolveTimeoutMs(
+          "plugin.browser.playwright.connect",
+          5000 + attempt * 2000,
+        );
         let endpointDiscoveryError: unknown;
         const resolvedEndpoint = relay
           ? null

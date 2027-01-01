@@ -3,6 +3,7 @@ import type { GatewayControlUiIngressFactoryV2 } from "openclaw/plugin-sdk/gatew
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { ownsGrant, relayPrincipalForDisplay, type RelayCaller } from "./caller.js";
 import type { GatewayRequest } from "./gateway-request.js";
@@ -384,7 +385,7 @@ export class RelayService {
     const armPongDeadline = () =>
       connection.schedule({
         id: "pong-deadline",
-        delayMs: 60_000,
+        delayMs: resolveTimeoutMs("plugin.mcp-relay.pong", 60_000),
         run: () => {
           if (current()) {
             socket.close(1001, "Relay keepalive timed out");
@@ -609,7 +610,7 @@ export class RelayService {
     return new Promise((resolve, reject) => {
       const timer = connection.schedule({
         id: `timeout:${id}`,
-        delayMs: 15_000,
+        delayMs: resolveTimeoutMs("plugin.mcp-relay.response", 15_000),
         run: () => {
           this.#pending.delete(id);
           reject(

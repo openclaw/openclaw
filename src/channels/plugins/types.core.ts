@@ -111,6 +111,7 @@ export type ChannelAccountSnapshot = SchemaContract<
     | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
+  activeTransportRequest?: { startedAt: number; deadlineAt: number };
   lastDirectDispatchAt?: number | null;
   stateReason?: string;
   healthState?: string;

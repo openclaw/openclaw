@@ -7,6 +7,7 @@ import {
   resolveRuntimeWorkerArgv,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { RealtimeVoiceAudioOutputPort } from "openclaw/plugin-sdk/realtime-voice";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import {
   QUICKSILVER_SOCKET_AUDIO_BATCH_BYTES,
@@ -30,17 +31,20 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     const workerUrl = resolveRuntimeWorkerUrl(
       createPluginRuntimeProcessEntrypoint("openAiRealtimeSocket", import.meta.url),
     );
+    const socketCloseTimeoutMs = resolveTimeoutMs("plugin.openai.quicksilver-socket-close", 1_000);
     const worker = createCpuTrackedWorker(workerUrl, {
       workerData: {
         url,
         options: { headers: options.headers, maxPayload: options.maxPayload },
         ...media,
+        socketCloseTimeoutMs,
       },
       execArgv: resolveRuntimeWorkerArgv(workerUrl).slice(0, -1),
     });
     return new OpenAIQuicksilverWorkerSocket(
       worker,
       callbacks,
+      socketCloseTimeoutMs,
       media.audioFormat?.encoding === "g711_ulaw",
     );
   }
@@ -63,6 +67,7 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
   private constructor(
     private readonly worker: Worker,
     private readonly callbacks: QuicksilverSocketCallbacks,
+    private readonly socketCloseTimeoutMs: number,
     private readonly telephony: boolean,
   ) {
     super();
@@ -160,9 +165,15 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     if (this.closeTimer || this.exited) {
       return;
     }
-    this.closeTimer = setTimeout(() => {
-      void this.worker.terminate();
-    }, 2_000);
+    this.closeTimer = setTimeout(
+      () => {
+        void this.worker.terminate();
+      },
+      resolveTimeoutMs(
+        "plugin.openai.quicksilver-worker-close",
+        Math.max(2_000, this.socketCloseTimeoutMs + 1_000),
+      ),
+    );
     this.closeTimer.unref();
   }
 

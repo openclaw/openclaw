@@ -6,7 +6,9 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { checkServerIdentity } from "node:tls";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { type ClientOptions, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { resolveCodexAppServerUserHomeDir, type CodexAppServerStartOptions } from "./config.js";
 import type { CodexAppServerTransport } from "./transport.js";
 import { codexWebSocketDataToBuffer } from "./websocket-data.js";
@@ -31,6 +33,7 @@ export function isCodexWebSocketOpenFailure(error: unknown): boolean {
 
 export function createWebSocketTransport(
   options: CodexAppServerStartOptions,
+  config?: CodexTimeoutConfig,
 ): CodexAppServerTransport {
   if (!options.url) {
     throw new Error(
@@ -48,7 +51,13 @@ export function createWebSocketTransport(
     headers,
     perMessageDeflate: false,
     ...(options.transport === "websocket"
-      ? { handshakeTimeout: WEBSOCKET_HANDSHAKE_TIMEOUT_MS }
+      ? {
+          handshakeTimeout: resolveTimeoutMs(
+            "plugin.codex.transport.websocket-handshake",
+            WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
+            config,
+          ),
+        }
       : {}),
   };
   if (options.tlsPeerCertificate !== undefined) {
@@ -110,16 +119,19 @@ export function createWebSocketTransport(
 
     const payload = Buffer.from(`openclaw-codex-${++heartbeatSequence}`);
     expectedPong = payload;
-    pongTimeout = setTimeout(() => {
-      pongTimeout = undefined;
-      expectedPong = undefined;
-      consecutiveMissedPongs += 1;
-      if (consecutiveMissedPongs >= MAX_CONSECUTIVE_MISSED_WEBSOCKET_PONGS) {
-        socket.terminate();
-        return;
-      }
-      sendHeartbeatPing();
-    }, WEBSOCKET_PONG_TIMEOUT_MS);
+    pongTimeout = setTimeout(
+      () => {
+        pongTimeout = undefined;
+        expectedPong = undefined;
+        consecutiveMissedPongs += 1;
+        if (consecutiveMissedPongs >= MAX_CONSECUTIVE_MISSED_WEBSOCKET_PONGS) {
+          socket.terminate();
+          return;
+        }
+        sendHeartbeatPing();
+      },
+      resolveTimeoutMs("plugin.codex.transport.websocket-pong", WEBSOCKET_PONG_TIMEOUT_MS, config),
+    );
     pongTimeout.unref();
     socket.ping(payload, undefined, (error) => {
       if (error) {

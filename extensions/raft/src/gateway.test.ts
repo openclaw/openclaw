@@ -19,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/temp-path";
 import { createFixtureLifetime, postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import * as guards from "openclaw/plugin-sdk/webhook-request-guards";
 import { afterEach, expect, it, vi } from "vitest";
 import { startRaftGatewayAccount } from "./gateway.js";
 import { dispatchRaftWake } from "./inbound.js";
@@ -265,6 +266,36 @@ it("keeps a disabled account quiescent until shutdown", () =>
     await setTimeout(0);
     expect(settled).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
+  }));
+
+it("reloads the response-first budget for each authenticated wake", ({ onTestFinished }) =>
+  runScenario(async (scope) => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("openclaw/plugin-sdk/runtime-config-snapshot");
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const { post } = await startGateway(scope);
+    const read = vi.spyOn(guards, "readJsonBodyWithLimit");
+    let sequence = 0;
+    for (const [configured, expected] of [
+      [undefined, 30_000],
+      [450, 450],
+      [45_000, 45_000],
+      [undefined, 30_000],
+    ] as const) {
+      setRuntimeConfigSnapshot(
+        configured === undefined
+          ? {}
+          : {
+              timeouts: { "webhook.body.response-first": configured },
+            },
+      );
+      expect(await post({ eventId: `reload-${++sequence}` })).toMatchObject({ accepted: true });
+      expect(read.mock.lastCall?.[1]).toEqual({
+        maxBytes: 16 * 1024,
+        timeoutMs: expected,
+        destroyOnLimit: false,
+      });
+    }
   }));
 
 it("keeps delivering 413 for an over-limit wake payload and closing the connection", () =>

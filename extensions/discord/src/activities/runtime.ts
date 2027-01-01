@@ -82,8 +82,7 @@ export class DiscordActivitiesRuntime {
     return accounts.length === 1 ? (accounts[0] ?? null) : null;
   }
 
-  hasEnabledAccounts(): boolean {
-    const cfg = this.currentConfig();
+  hasEnabledAccounts(cfg = this.currentConfig()): boolean {
     return listDiscordAccountIds(cfg).some(
       (accountId) => this.resolveAccount(accountId, cfg) !== null,
     );

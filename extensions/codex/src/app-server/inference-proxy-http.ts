@@ -6,8 +6,6 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { rejectWebSocketUpgrade } from "openclaw/plugin-sdk/websocket-runtime";
 import { transportFailureReason } from "./inference-transport.js";
 
-export const REQUEST_TIMEOUT_MS = 30_000;
-
 export type CodexInferenceTransportStage =
   | "request"
   | "admission"
@@ -126,8 +124,9 @@ export async function relayCodexCatalogRequest(
   policy: Parameters<typeof fetchWithSsrFGuard>[0]["policy"],
   requestSignal: AbortSignal,
   assertCurrent: () => void,
+  timeoutMs: number,
 ): Promise<void> {
-  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]);
   const guarded = await fetchWithSsrFGuard({
     url: target.toString(),
     init: { method: "GET", headers: relayHeaders(request.headers), signal },

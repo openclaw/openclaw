@@ -3,6 +3,7 @@ import { access, readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const NATIVE_PROTOCOL = "NATIVE_PROTOCOL_VERSION=1";
 const NATIVE_DIRS = [
@@ -128,7 +129,7 @@ export async function ensureHelperArtifacts(params: {
   const installation = await resolveNativeInstall();
   const stageScript = resolve(params.pluginRoot, "scripts", "stage-helper.sh");
   const result = await params.runCommandWithTimeout(["/bin/bash", stageScript, "--if-needed"], {
-    timeoutMs: 120_000,
+    timeoutMs: resolveTimeoutMs("plugin.facetime.helper-stage", 120_000),
   });
   if (result.code !== 0) {
     throw new Error(

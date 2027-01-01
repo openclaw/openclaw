@@ -1,7 +1,12 @@
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
-import { resolveBrowserOperationRequestTimeoutMs } from "./client-actions.js";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import type { BrowserRequestTimeoutSource } from "../browser-proxy-timeouts.js";
+import {
+  resolveOptionalBrowserOpenTabTimeoutMs,
+  resolveBrowserOpenTabRequestTimeoutMs,
+  resolveBrowserSnapshotRequestDefaultMs,
+} from "./act-policy.js";
 import {
   browserClientTimeout,
   postBrowserJson,
@@ -16,7 +21,6 @@ import type {
   ProfileStatus,
   SnapshotAriaNode,
 } from "./client.types.js";
-import { DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
 import type { BrowserDoctorReport } from "./doctor.js";
 import type { RoleSnapshotResult } from "./pw-role-snapshot.js";
 import type { AnnotationItem } from "./screenshot-annotate.js";
@@ -60,7 +64,11 @@ async function sendProfilePost(
   await requestBrowserJson(baseUrl, path, {
     profile: opts?.profile,
     method: "POST",
-    timeoutMs: browserClientTimeout(baseUrl, opts?.timeoutMs, 15000),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      opts?.timeoutMs,
+      resolveTimeoutMs("plugin.browser.client.profile-management", 15000),
+    ),
     signal: opts?.signal,
   });
 }
@@ -105,7 +113,11 @@ export async function browserStatus(
 ): Promise<BrowserStatus> {
   return await requestBrowserJson<BrowserStatus>(baseUrl, "/", {
     profile: opts?.profile,
-    timeoutMs: browserClientTimeout(baseUrl, opts?.timeoutMs, BROWSER_STATUS_REQUEST_TIMEOUT_MS),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      opts?.timeoutMs,
+      resolveTimeoutMs("plugin.browser.client.status", BROWSER_STATUS_REQUEST_TIMEOUT_MS),
+    ),
     signal: opts?.signal,
   });
 }
@@ -120,7 +132,12 @@ export async function browserDoctor(
     timeoutMs: browserClientTimeout(
       baseUrl,
       undefined,
-      opts?.deep ? BROWSER_DEEP_DOCTOR_REQUEST_TIMEOUT_MS : BROWSER_DOCTOR_REQUEST_TIMEOUT_MS,
+      opts?.deep
+        ? resolveTimeoutMs(
+            "plugin.browser.client.deep-doctor",
+            BROWSER_DEEP_DOCTOR_REQUEST_TIMEOUT_MS,
+          )
+        : resolveTimeoutMs("plugin.browser.client.doctor", BROWSER_DOCTOR_REQUEST_TIMEOUT_MS),
     ),
     signal: opts?.signal,
   });
@@ -131,7 +148,11 @@ export async function browserProfiles(
   opts?: BrowserClientTimeoutOptions,
 ): Promise<ProfileStatus[]> {
   const res = await requestBrowserJson<{ profiles: ProfileStatus[] }>(baseUrl, "/profiles", {
-    timeoutMs: browserClientTimeout(baseUrl, opts?.timeoutMs, 3000),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      opts?.timeoutMs,
+      resolveTimeoutMs("plugin.browser.client.enumerate", 3000),
+    ),
     signal: opts?.signal,
   });
   return res.profiles ?? [];
@@ -145,7 +166,11 @@ export async function browserSystemProfiles(
     baseUrl,
     "/system-profiles",
     {
-      timeoutMs: browserClientTimeout(baseUrl, opts?.timeoutMs, 3000),
+      timeoutMs: browserClientTimeout(
+        baseUrl,
+        opts?.timeoutMs,
+        resolveTimeoutMs("plugin.browser.client.enumerate", 3000),
+      ),
       signal: opts?.signal,
     },
   );
@@ -167,7 +192,7 @@ export async function browserImportProfile(
       into: opts.into,
       domains: opts.domains,
     },
-    120_000,
+    resolveTimeoutMs("plugin.browser.profile-import", 120_000),
     { signal: opts.signal },
   );
 }
@@ -220,7 +245,11 @@ export async function browserTabs(
 ): Promise<BrowserTabsResult> {
   const res = await requestBrowserJson<BrowserTabsResult>(baseUrl, "/tabs", {
     profile: opts?.profile,
-    timeoutMs: browserClientTimeout(baseUrl, opts?.timeoutMs, 3000),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      opts?.timeoutMs,
+      resolveTimeoutMs("plugin.browser.client.enumerate", 3000),
+    ),
     signal: opts?.signal,
   });
   return normalizeBrowserTabsResult(res);
@@ -239,8 +268,7 @@ export async function browserOpenTab(
     requestTimeoutMs?: number;
   },
 ): Promise<BrowserOpenResult> {
-  const timeoutMs =
-    opts?.timeoutMs === undefined ? undefined : resolveBrowserNavigationTimeoutMs(opts.timeoutMs);
+  const timeoutMs = resolveOptionalBrowserOpenTabTimeoutMs(opts?.timeoutMs);
   return await postBrowserJson(
     baseUrl,
     "/tabs/open",
@@ -253,7 +281,7 @@ export async function browserOpenTab(
     },
     Math.max(
       clampPositiveTimerTimeoutMs(opts?.requestTimeoutMs) ?? 0,
-      resolveBrowserOperationRequestTimeoutMs(timeoutMs ?? 30_000),
+      resolveBrowserOpenTabRequestTimeoutMs(timeoutMs),
     ),
     opts,
   );
@@ -268,7 +296,11 @@ export async function browserFocusTab(
     baseUrl,
     "/tabs/focus",
     { targetId },
-    browserClientTimeout(baseUrl, opts?.timeoutMs, 5000),
+    browserClientTimeout(
+      baseUrl,
+      opts?.timeoutMs,
+      resolveTimeoutMs("plugin.browser.client.tab-control", 5000),
+    ),
     opts,
   );
 }
@@ -282,7 +314,11 @@ export async function browserCloseTab(
   return await requestBrowserJson(baseUrl, path, {
     profile: opts?.profile,
     method: "DELETE",
-    timeoutMs: browserClientTimeout(baseUrl, opts?.timeoutMs, 5000),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      opts?.timeoutMs,
+      resolveTimeoutMs("plugin.browser.client.tab-control", 5000),
+    ),
     signal: opts?.signal,
   });
 }
@@ -305,11 +341,12 @@ export async function browserSnapshot(
     mode?: "efficient";
     profile?: string;
     timeoutMs?: number;
+    timeoutSource?: BrowserRequestTimeoutSource;
     signal?: AbortSignal;
   },
 ): Promise<SnapshotResult> {
-  const resolvedTimeoutMs =
-    clampPositiveTimerTimeoutMs(opts.timeoutMs) ?? DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS;
+  const requestedMs = clampPositiveTimerTimeoutMs(opts.timeoutMs);
+  const resolvedTimeoutMs = requestedMs ?? resolveBrowserSnapshotRequestDefaultMs();
   return await requestBrowserJson<SnapshotResult>(baseUrl, "/snapshot", {
     query: {
       ...(opts.format ? { format: opts.format } : {}),
@@ -330,9 +367,13 @@ export async function browserSnapshot(
       ...(opts.urls === true ? { urls: "1" } : {}),
       ...(opts.mode ? { mode: opts.mode } : {}),
       timeoutMs: resolvedTimeoutMs,
+      ...((requestedMs === undefined || opts.timeoutSource === "inferred") && {
+        timeoutSource: "inferred",
+      }),
     },
     profile: opts.profile,
     timeoutMs: resolvedTimeoutMs,
+    timeoutSource: opts.timeoutSource,
     signal: opts.signal,
   });
 }

@@ -48,6 +48,7 @@ import {
   resolveCatalogOwnedModelCompat,
 } from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
+import { withLocalServiceReadiness } from "../provider-local-service-configured.js";
 import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
@@ -764,7 +765,11 @@ export function applyConfiguredProviderOverrides(params: {
         } as Model, // SAFETY: Runtime models allow an omitted unknown output cap.
         providerRequest,
       ),
-      configuredLocalService(providerConfig),
+      withLocalServiceReadiness(
+        configuredLocalService(providerConfig),
+        params.provider,
+        params.cfg,
+      ),
     ),
     params.providerMetadataOwners,
   );

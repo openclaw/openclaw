@@ -3,8 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { setTimeout as waitForLogTick } from "node:timers/promises";
 import { proto } from "baileys";
+import { observeChannelIngressQueueWrite } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -15,6 +17,10 @@ import {
   mockIsJidGroup,
 } from "../../../test/mocks/baileys.js";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
+import {
+  createWhatsAppDurableInboundQueue,
+  type WhatsAppDurableInboundQueue,
+} from "./inbound/durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
 import type { WebInboundCallbackMessage } from "./inbound/types.js";
 import { lookupInboundMessageMeta } from "./quoted-message.js";
@@ -331,17 +337,27 @@ async function expectFailureDiagnostics(
 }
 
 describe("web inbound media saves with extension", () => {
-  async function startMediaCase(mediaMaxMb?: number, whatsappConfig: Record<string, unknown> = {}) {
+  async function startMediaCase(
+    mediaMaxMb?: number,
+    whatsappConfig: Record<string, unknown> = {},
+    options?: { queue: WhatsAppDurableInboundQueue; downloadTimeoutMs: number },
+  ) {
     const onMessage = vi.fn();
     onMessage.mockImplementation(async (msg: WebInboundCallbackMessage) => {
       await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
     });
     const listener = await monitorWebInbox({
-      cfg: { channels: { whatsapp: { allowFrom: ["*"], ...whatsappConfig } } },
+      cfg: {
+        channels: { whatsapp: { allowFrom: ["*"], ...whatsappConfig } },
+        timeouts: options
+          ? { "plugin.whatsapp.inbound-media-download": options.downloadTimeoutMs }
+          : undefined,
+      },
       verbose: false,
       onMessage,
       onPendingWorkChanged: inboundWork.trackListener(),
       accountId: "default",
+      durableInboundQueue: options?.queue,
       authDir: path.join(HOME, "wa-auth"),
       ...(mediaMaxMb === undefined ? {} : { mediaMaxMb }),
     });
@@ -478,6 +494,59 @@ describe("web inbound media saves with extension", () => {
     expect(onMessage).toHaveBeenCalledTimes(2);
     expect(downloadMediaMessageMock).toHaveBeenCalledOnce();
   });
+
+  it.each(["direct", "quoted"])(
+    "discards a late %s stream after ingress retires the claim and delivers the retry once",
+    async (kind) => {
+      const started = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<PassThrough>();
+      downloadMediaMessageMock.mockImplementationOnce(() => {
+        started.resolve();
+        return response.promise;
+      });
+      const message =
+        kind === "direct"
+          ? photo
+          : quotedReply("inspect this", {
+              stanzaId: "quoted-retry",
+              participant: "222@s.whatsapp.net",
+              quotedMessage: photo,
+            });
+      const stream = new PassThrough();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const queue = createWhatsAppDurableInboundQueue(kind);
+        const released = observeChannelIngressQueueWrite(queue, "release");
+        const completed = observeChannelIngressQueueWrite(queue, "complete");
+        const { onMessage, send } = await startMediaCase(
+          undefined,
+          {},
+          { queue, downloadTimeoutMs: 600_000 },
+        );
+        send(`retired-${kind}`, message);
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(300_000);
+        response.resolve(stream);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stream.destroyed).toBe(true);
+        expect(saveMediaStreamSpy).not.toHaveBeenCalled();
+        expect(onMessage).not.toHaveBeenCalled();
+        expect(await released).toBe(true);
+        await inboundWork.waitForDrained();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await completed).toBe(true);
+        const delivered = await waitForMessage(onMessage);
+        expect(delivered.event.id).toBe(`retired-${kind}`);
+        expect(delivered.payload.media?.path).toBeTruthy();
+        expect(downloadMediaMessageMock).toHaveBeenCalledTimes(2);
+        expect(saveMediaStreamSpy).toHaveBeenCalledOnce();
+      } finally {
+        response.resolve(stream);
+        stream.destroy();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("stores image extension and keeps document filename", async () => {
     const { onMessage, send } = await startMediaCase(1);

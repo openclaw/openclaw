@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecoverableOAuthRefreshFailure } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { resolveGoogleMeetConfig, type GoogleMeetConfig } from "./config.js";
@@ -25,7 +26,7 @@ function lineageOf(oauth: OAuthConfig): string {
     oauth.accessToken,
     oauth.expiresAt,
   ]);
-  return createHash("sha256").update(grant).digest("hex");
+  return sha256Hex(grant);
 }
 
 export async function resolveManagedGoogleMeetAccessToken(
@@ -34,7 +35,8 @@ export async function resolveManagedGoogleMeetAccessToken(
 ) {
   const lineage = lineageOf(oauth);
   const assertCurrent = () => {
-    const entry = runtime.config.current().plugins?.entries?.["google-meet"];
+    const fullConfig = runtime.config.current();
+    const entry = fullConfig.plugins?.entries?.["google-meet"];
     const current = resolveGoogleMeetConfig(entry?.config);
     if (entry?.enabled === false || !current.enabled) {
       throw new Error("Google Meet is disabled; enable it before using its OAuth grant");
@@ -42,6 +44,7 @@ export async function resolveManagedGoogleMeetAccessToken(
     if (lineageOf(current.oauth) !== lineage) {
       throw new Error("Google Meet OAuth account changed; retry with its current configuration");
     }
+    return fullConfig;
   };
   assertCurrent();
   const pending = tasks.get(runtime)?.get(lineage);
@@ -119,13 +122,14 @@ export async function resolveManagedGoogleMeetAccessToken(
       }
       assertCurrent();
     };
-    assertCurrent();
+    const fullConfig = assertCurrent();
     let refreshed: Awaited<ReturnType<typeof refreshGoogleMeetAccessToken>>;
     try {
       refreshed = await refreshGoogleMeetAccessToken({
         clientId: oauth.clientId,
         clientSecret: oauth.clientSecret,
         refreshToken: credential.refreshToken,
+        fullConfig,
       });
     } catch (error) {
       if (isRecoverableOAuthRefreshFailure(error)) {

@@ -60,6 +60,7 @@ type LlmTimeoutParams = {
   cfg?: OpenClawConfig;
   runTimeoutMs?: number;
   modelRequestTimeoutMs?: number;
+  modelFirstEventTimeoutMs?: number;
   model?: { baseUrl?: string; id?: string; provider?: string };
 };
 
@@ -118,9 +119,10 @@ function resolveLlmTimeoutMs(
   }
   if (phase === "first-event") {
     const defaultTimeoutMs =
-      isLocalRuntimeModel || isSelfHostedRuntimeModel
+      asPositiveFiniteNumber(params?.modelFirstEventTimeoutMs) ??
+      (isLocalRuntimeModel || isSelfHostedRuntimeModel
         ? LOCAL_LLM_FIRST_EVENT_TIMEOUT_MS
-        : CLOUD_LLM_FIRST_EVENT_TIMEOUT_MS;
+        : CLOUD_LLM_FIRST_EVENT_TIMEOUT_MS);
     return clampTimeoutMs(Math.min(defaultTimeoutMs, ...timeoutBounds));
   }
 

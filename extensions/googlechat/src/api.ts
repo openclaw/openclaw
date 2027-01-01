@@ -1,5 +1,6 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import {
   MediaFetchError,
@@ -9,17 +10,16 @@ import {
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupText } from "./approval-card-actions.js";
 import { getGoogleChatAccessToken } from "./auth.js";
 import type { GoogleChatCardV2, GoogleChatSpace } from "./types.js";
 
 const CHAT_API_BASE = "https://chat.googleapis.com/v1";
-const GOOGLECHAT_API_TIMEOUT_MS = 30_000;
 const GOOGLECHAT_MEDIA_TIMEOUT_GRACE_MS = 30_000;
 const GOOGLECHAT_MEDIA_MIN_BYTES_PER_SECOND = 256 * 1024;
 const GOOGLECHAT_MEDIA_MAX_TIMEOUT_MS = 15 * 60_000;
-const GOOGLECHAT_RESPONSE_READ_IDLE_TIMEOUT_MS = 30_000;
 const GOOGLECHAT_JSON_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 const GOOGLECHAT_ERROR_BODY_MAX_BYTES = 16 * 1024;
 
@@ -43,14 +43,17 @@ function resolveGoogleChatMediaTimeoutMs(maxBytes: number): number {
   return Math.min(GOOGLECHAT_MEDIA_TIMEOUT_GRACE_MS + transferMs, GOOGLECHAT_MEDIA_MAX_TIMEOUT_MS);
 }
 
-async function readGoogleChatErrorResponse(response: Response): Promise<string> {
+async function readGoogleChatErrorResponse(
+  response: Response,
+  chunkTimeoutMs: number,
+): Promise<string> {
   const text =
     (await readResponseTextSnippet(response, {
       maxBytes: GOOGLECHAT_ERROR_BODY_MAX_BYTES,
       maxChars: GOOGLECHAT_ERROR_BODY_MAX_BYTES,
-      chunkTimeoutMs: GOOGLECHAT_RESPONSE_READ_IDLE_TIMEOUT_MS,
-      onIdleTimeout: ({ chunkTimeoutMs }) =>
-        new Error(`Google Chat API error response stalled after ${chunkTimeoutMs}ms`),
+      chunkTimeoutMs,
+      onIdleTimeout: ({ chunkTimeoutMs: idleMs }) =>
+        new Error(`Google Chat API error response stalled after ${idleMs}ms`),
     }).catch(formatErrorMessage)) ?? "";
   return redactToolPayloadText(text);
 }
@@ -62,7 +65,9 @@ async function withGoogleChatResponse<T>(
     init?: Pick<RequestInit, "method" | "body"> & { headers?: Record<string, string> };
     auditContext: string;
     timeoutMs?: number;
-    handleResponse: (response: Response) => Promise<T>;
+    signal?: AbortSignal;
+    defaultIdleMs?: number;
+    handleResponse: (response: Response, chunkTimeoutMs: number) => Promise<T>;
   },
 ): Promise<T> {
   const {
@@ -70,17 +75,32 @@ async function withGoogleChatResponse<T>(
     url,
     init,
     auditContext,
-    timeoutMs = GOOGLECHAT_API_TIMEOUT_MS,
     handleResponse,
     assertDirectAdapterHandoff,
     onPlatformSendDispatch,
   } = params;
   assertDirectAdapterHandoff?.();
+  const deadline =
+    params.signal && params.timeoutMs ? performance.now() + params.timeoutMs : undefined;
   const token = await getGoogleChatAccessToken(account);
+  params.signal?.throwIfAborted();
   if (onPlatformSendDispatch) {
     assertDirectAdapterHandoff?.();
     await onPlatformSendDispatch();
   }
+  const timeoutMs =
+    deadline === undefined
+      ? (params.timeoutMs ??
+        resolveTimeoutMs("plugin.googlechat.api-request", 30_000, account.timeoutConfig))
+      : Math.ceil(deadline - performance.now());
+  if (deadline !== undefined && timeoutMs <= 0) {
+    throw new Error("Google Chat probe timed out");
+  }
+  const chunkTimeoutMs = resolveTimeoutMs(
+    "plugin.googlechat.response-idle",
+    params.defaultIdleMs ?? timeoutMs,
+    account.timeoutConfig,
+  );
   const { response, release } = await fetchWithSsrFGuard({
     url,
     init: {
@@ -92,17 +112,18 @@ async function withGoogleChatResponse<T>(
     },
     auditContext,
     timeoutMs,
+    signal: params.signal,
     beforeRequest: assertDirectAdapterHandoff,
   });
   try {
     if (!response.ok) {
-      const text = await readGoogleChatErrorResponse(response);
+      const text = await readGoogleChatErrorResponse(response, chunkTimeoutMs);
       throw new GoogleChatApiError(
         response.status,
         `Google Chat API ${response.status}: ${text || response.statusText}`,
       );
     }
-    return await handleResponse(response);
+    return await handleResponse(response, chunkTimeoutMs);
   } finally {
     if (!response.bodyUsed) {
       void response.body?.cancel().catch(() => undefined);
@@ -115,7 +136,7 @@ async function fetchJson<T>(
   account: ResolvedGoogleChatAccount,
   url: string,
   init: Pick<RequestInit, "method" | "body">,
-  hooks?: GoogleChatRequestHooks,
+  hooks?: GoogleChatRequestHooks & { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<T> {
   return await withGoogleChatResponse({
     ...hooks,
@@ -128,14 +149,12 @@ async function fetchJson<T>(
       },
     },
     auditContext: "googlechat.api.json",
-    handleResponse: async (response) =>
+    handleResponse: async (response, chunkTimeoutMs) =>
       await readProviderJsonResponse<T>(response, "Google Chat API request failed", {
         maxBytes: GOOGLECHAT_JSON_RESPONSE_MAX_BYTES,
-        chunkTimeoutMs: GOOGLECHAT_RESPONSE_READ_IDLE_TIMEOUT_MS,
-        onIdleTimeout: ({ chunkTimeoutMs }) =>
-          new Error(
-            `Google Chat API request failed: response body stalled after ${chunkTimeoutMs}ms`,
-          ),
+        chunkTimeoutMs,
+        onIdleTimeout: ({ chunkTimeoutMs: idleMs }) =>
+          new Error(`Google Chat API request failed: response body stalled after ${idleMs}ms`),
       }),
   });
 }
@@ -151,8 +170,17 @@ export async function downloadGoogleChatMedia(params: {
     account,
     url,
     auditContext: "googlechat.api.buffer",
-    timeoutMs: resolveGoogleChatMediaTimeoutMs(maxBytes),
-    handleResponse: async (res) => {
+    timeoutMs: resolveTimeoutMs(
+      "plugin.googlechat.media-download",
+      resolveGoogleChatMediaTimeoutMs(maxBytes),
+      account.timeoutConfig,
+    ),
+    defaultIdleMs: resolveTimeoutMs(
+      "plugin.googlechat.media-download",
+      30_000,
+      account.timeoutConfig,
+    ),
+    handleResponse: async (res, chunkTimeoutMs) => {
       const lengthHeader = res.headers.get("content-length");
       if (lengthHeader) {
         const length = parseMediaContentLength(lengthHeader);
@@ -164,7 +192,7 @@ export async function downloadGoogleChatMedia(params: {
         }
       }
       const buffer = await readResponseWithLimit(res, maxBytes, {
-        chunkTimeoutMs: GOOGLECHAT_RESPONSE_READ_IDLE_TIMEOUT_MS,
+        chunkTimeoutMs,
         onOverflow: () =>
           new MediaFetchError("max_bytes", `Google Chat media exceeds max bytes (${maxBytes})`),
       });
@@ -286,22 +314,35 @@ export async function getGoogleChatSpace(params: {
   );
 }
 
-export async function probeGoogleChat(account: ResolvedGoogleChatAccount): Promise<{
+export async function probeGoogleChat(
+  account: ResolvedGoogleChatAccount,
+  timeoutMs?: number,
+): Promise<{
   ok: boolean;
   status?: number;
   error?: string;
 }> {
+  const deadline = buildTimeoutAbortSignal({ timeoutMs, logTimeout: false });
   try {
     const url = new URL(`${CHAT_API_BASE}/spaces`);
     url.searchParams.set("pageSize", "1");
-    await fetchJson<Record<string, unknown>>(account, url.toString(), {
-      method: "GET",
-    });
+    await racePromiseWithAbortSignal(
+      fetchJson<Record<string, unknown>>(
+        account,
+        url.toString(),
+        { method: "GET" },
+        { timeoutMs, signal: deadline.signal },
+      ),
+      deadline.signal,
+      (signal) => signal.reason,
+    );
     return { ok: true };
   } catch (err) {
     return {
       ok: false,
       error: formatErrorMessage(err),
     };
+  } finally {
+    deadline.cleanup();
   }
 }

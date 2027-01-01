@@ -8,11 +8,11 @@ import {
   normalizeBoundedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveWebhookPreAuthTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveRequestClientIp } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   readJsonBodyWithLimit,
   sendHttpRequestRejection,
-  WEBHOOK_BODY_READ_DEFAULTS,
 } from "openclaw/plugin-sdk/webhook-request-guards";
 import { WIDGET_CDN_ORIGINS } from "openclaw/plugin-sdk/widget-html";
 import { parseDiscordActivityCustomId } from "../component-custom-id.js";
@@ -27,7 +27,7 @@ import {
   DISCORD_ACTIVITY_ROUTE_PREFIX,
   DISCORD_ACTIVITY_SHELL_CSP,
   DISCORD_ACTIVITY_SHELL_HTML,
-  DISCORD_ACTIVITY_SHELL_JS,
+  renderDiscordActivityShellJs,
 } from "./shell.js";
 import { DiscordActivityStore, openDiscordActivityStores } from "./store.js";
 
@@ -175,7 +175,6 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
     ? path.join(path.dirname(api.runtimeSource), sdkAsset)
     : api.resolvePath(sdkAsset);
   const limiter = new TokenRateLimiter();
-  const bodyTimeoutMs = WEBHOOK_BODY_READ_DEFAULTS.preAuth.timeoutMs;
   let vendorAsset: Promise<Buffer> | undefined;
   let pendingLaunchFailureLogged = false;
 
@@ -209,12 +208,13 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
     ) =>
       fetchDiscordJson({
         ...params,
+        cfg,
         fetchImpl: account.proxyFetch,
         endpointRuntime,
       }).catch(() => undefined);
     const bodyResult = await readJsonBodyWithLimit(req, {
       maxBytes: BODY_MAX_BYTES,
-      timeoutMs: bodyTimeoutMs,
+      timeoutMs: resolveWebhookPreAuthTimeoutMs(),
       emptyObjectOnEmpty: true,
       destroyOnLimit: false,
     });
@@ -304,12 +304,14 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
     }
     const customId = url.searchParams.get("custom_id")?.trim() ?? "";
     const instanceId = normalizeInstanceId(url.searchParams.get("instance_id"));
-    const account = runtime.resolveAccount(session.accountId);
+    const cfg = runtime.currentConfig();
+    const account = runtime.resolveAccount(session.accountId, cfg);
     let channelId: string | undefined;
     if (instanceId && account) {
       const discordUserId = session.discordUserId;
       const endpointRuntime = getDiscordEndpointRuntime() ?? null;
       const result = await fetchDiscordJson({
+        cfg,
         fetchImpl: account.proxyFetch,
         url: `https://discord.com/api/v10/applications/${encodeURIComponent(account.applicationId)}/activity-instances/${encodeURIComponent(instanceId)}`,
         init: { headers: { Authorization: `Bot ${account.botAuth}` } },
@@ -416,7 +418,8 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
       ) {
         return false;
       }
-      if (!runtime.hasEnabledAccounts()) {
+      const cfg = runtime.currentConfig();
+      if (!runtime.hasEnabledAccounts(cfg)) {
         return false;
       }
       const relative = url.pathname.slice(DISCORD_ACTIVITY_ROUTE_PREFIX.length) || "/";
@@ -426,7 +429,12 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
         });
       }
       if (req.method === "GET" && relative === "/shell.js") {
-        return respond(res, 200, DISCORD_ACTIVITY_SHELL_JS, "text/javascript; charset=utf-8");
+        return respond(
+          res,
+          200,
+          renderDiscordActivityShellJs(cfg),
+          "text/javascript; charset=utf-8",
+        );
       }
       if (req.method === "GET" && relative === "/vendor/embedded-app-sdk.mjs") {
         const pendingAsset = (vendorAsset ??= fs.readFile(vendorAssetPath));

@@ -55,7 +55,18 @@ function isHostMissing(error) {
   return RETRYABLE_HOST_ERRORS.some((candidate) => message.includes(candidate));
 }
 
-function sendNativeBootstrap(chromeApi, request) {
+export async function readNativeBootstrapTimeoutMs() {
+  let configuredMs;
+  try {
+    const settings = await chrome.storage?.local?.get?.(["nativeBootstrapTimeoutMs"]);
+    configuredMs = settings?.nativeBootstrapTimeoutMs;
+  } catch {}
+  return Number.isSafeInteger(configuredMs) && configuredMs > 0 && configuredMs <= 2_147_000_000
+    ? configuredMs
+    : NATIVE_MESSAGE_TIMEOUT_MS;
+}
+
+function sendNativeBootstrap(chromeApi, request, timeoutMs) {
   return new Promise((resolve, reject) => {
     const port = chromeApi.runtime.connectNative(NATIVE_HOST_NAME);
     let settled = false;
@@ -68,10 +79,7 @@ function sendNativeBootstrap(chromeApi, request) {
       port.disconnect();
       callback(value);
     };
-    const timeoutId = setTimeout(
-      () => finish(reject, NATIVE_MESSAGE_TIMEOUT),
-      NATIVE_MESSAGE_TIMEOUT_MS,
-    );
+    const timeoutId = setTimeout(() => finish(reject, NATIVE_MESSAGE_TIMEOUT), timeoutMs);
     port.onMessage.addListener((response) => finish(resolve, response));
     port.onDisconnect.addListener(() => {
       const message = chromeApi.runtime.lastError?.message;
@@ -85,9 +93,9 @@ function sendNativeBootstrap(chromeApi, request) {
   });
 }
 
-export async function requestRelayEnsure(relayPort) {
+export async function requestRelayEnsure(relayPort, timeoutMs) {
   const nonce = randomRelayBase64Url(crypto, 16);
-  await sendNativeBootstrap(chrome, { v: 1, op: "ensure_relay", nonce, relayPort });
+  await sendNativeBootstrap(chrome, { v: 1, op: "ensure_relay", nonce, relayPort }, timeoutMs);
 }
 
 export function createNativeBootstrapController({ getPairing, applyPairing }) {
@@ -135,21 +143,20 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
         await writeState("ready");
         return { status: "existing" };
       }
-      const state = await readState();
-      if (disabledNow) {
-        return { status: "disabled" };
+      const [state, timeoutMs] = await Promise.all([readState(), readNativeBootstrapTimeoutMs()]);
+      if (!isCurrent()) {
+        return { status: disabledNow ? "disabled" : "superseded" };
       }
       if (state.state === "manual_required") {
         return { status: "manual_required", code: state.failureCode };
       }
       const bootstrap = async (modern) => {
         const nonce = randomRelayBase64Url(crypto, 16);
-        const response = await sendNativeBootstrap(chrome, {
-          v: 1,
-          op: "bootstrap",
-          nonce,
-          ...(modern && { authVersion: 3 }),
-        });
+        const response = await sendNativeBootstrap(
+          chrome,
+          { v: 1, op: "bootstrap", nonce, ...(modern && { authVersion: 3 }) },
+          timeoutMs,
+        );
         return nativeResponse(response, nonce);
       };
       let parsed;

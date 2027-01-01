@@ -144,10 +144,9 @@ function createLazyXaiRealtimeTranscriptionSession(
 }
 
 export function createLazyXaiImageGenerationProvider(): ImageGenerationProvider {
-  return {
-    ...createXaiImageGenerationProviderMetadata(),
+  return Object.assign(createXaiImageGenerationProviderMetadata(), {
     generateImage: async (req) => (await loadXaiImageGenerationProvider()).generateImage(req),
-  };
+  } satisfies Pick<ImageGenerationProvider, "generateImage">);
 }
 
 export function createLazyXaiMediaUnderstandingProvider(): MediaUnderstandingProvider {
@@ -161,10 +160,9 @@ export function createLazyXaiMediaUnderstandingProvider(): MediaUnderstandingPro
 export function createLazyXaiVideoGenerationProvider(
   context: Pick<PluginCapabilityCatalogHostContext, "isProviderApiKeyConfiguredAsync">,
 ): VideoGenerationProvider {
-  return {
-    ...createXaiVideoGenerationProviderMetadata(context),
+  return Object.assign(createXaiVideoGenerationProviderMetadata(context), {
     generateVideo: async (req) => (await loadXaiVideoGenerationProvider()).generateVideo(req),
-  };
+  } satisfies Pick<VideoGenerationProvider, "generateVideo">);
 }
 
 export function createLazyXaiSpeechProvider(

@@ -7,7 +7,6 @@ import * as processRunner from "./crabbox-process.js";
 import { openWarmImageStore } from "./crabbox-state.test-support.js";
 import { stopCrabboxLease, type CrabboxCommandRunner } from "./crabbox-worker-command.js";
 import { commandResult } from "./crabbox-worker-provider.test-support.js";
-import { CRABBOX_STOP_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 import {
   checkpointResult,
   createWarmProvider,
@@ -16,6 +15,8 @@ import {
   provisionWarmProfile,
   tempDirs,
 } from "./crabbox-worker-warm-image.test-support.js";
+
+const DEFAULT_STOP_TIMEOUT_MS = 1_005_000;
 
 const HELD_STOP = `
   const fs = require("node:fs");
@@ -139,7 +140,7 @@ it.each(["capture", "stop", "retirement"] as const)(
 );
 
 it.each(
-  [60_000, CRABBOX_STOP_TIMEOUT_MS].flatMap((elapsedMs) =>
+  [60_000, DEFAULT_STOP_TIMEOUT_MS].flatMap((elapsedMs) =>
     [-90_000, 90_000].map((clockStepMs) => ({ elapsedMs, clockStepMs })),
   ),
 )(
@@ -163,17 +164,17 @@ it.each(
     vi.spyOn(processRunner, "runCrabboxProcess").mockImplementation(runCommand);
     try {
       const stopped = stopCrabboxLease(azureStop);
-      if (elapsedMs < CRABBOX_STOP_TIMEOUT_MS) {
+      if (elapsedMs < DEFAULT_STOP_TIMEOUT_MS) {
         await expect(stopped).resolves.toBeUndefined();
         expect(runCommand).toHaveBeenCalledTimes(2);
-        expect(runCommand.mock.calls[1]?.[1].timeoutMs).toBe(CRABBOX_STOP_TIMEOUT_MS - elapsedMs);
+        expect(runCommand.mock.calls[1]?.[1].timeoutMs).toBe(DEFAULT_STOP_TIMEOUT_MS - elapsedMs);
         expect(runCommand.mock.calls[1]?.[0]).toEqual([...azureStopArgs, "--force"]);
       } else {
         await expect(stopped).rejects.toThrow("timed out before Azure fixed-lease recovery");
         expect(runCommand).toHaveBeenCalledOnce();
       }
       expect(runCommand.mock.calls[0]?.[0]).toEqual(azureStopArgs);
-      expect(runCommand.mock.calls[0]?.[1].timeoutMs).toBe(CRABBOX_STOP_TIMEOUT_MS);
+      expect(runCommand.mock.calls[0]?.[1].timeoutMs).toBe(DEFAULT_STOP_TIMEOUT_MS);
     } finally {
       wallClock.mockRestore();
       clock.mockRestore();

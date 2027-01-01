@@ -30,7 +30,6 @@ it("resolves state independently of the session working directory", () => {
     stateDir: path.join(stateDir, "acpx"),
     permissionMode: "approve-reads",
     nonInteractivePermissions: "fail",
-    timeoutSeconds: 120,
     probeAgent: undefined,
   });
   expect(resolved.agents).toStrictEqual({});
@@ -50,6 +49,7 @@ it.each([
 it.each([
   [{ agents: { custom: { command: "node 'unfinished argument" } } }, "unterminated quote"],
   [{ probeAgent: "" }, /probeAgent must be a non-empty string/],
+  [{ timeoutSeconds: 0 }, /timeoutSeconds must be a number >= 0.001/],
 ] as const)("rejects invalid config %j", (config, error) => {
   expect(() => resolve(config)).toThrow(error);
 });

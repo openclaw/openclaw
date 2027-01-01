@@ -2,18 +2,18 @@ import { renderQrTerminal } from "openclaw/plugin-sdk/media-runtime";
 import { createSetupTranslator } from "openclaw/plugin-sdk/setup";
 import type { ChannelSetupWizard } from "openclaw/plugin-sdk/setup";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveTelegramApiBase } from "./fetch.js";
 import { createTelegramLinkCode } from "./link-code.js";
 import {
-  readTelegramDiagnosticJson,
+  createTelegramDiagnosticBudget,
+  fetchTelegramDiagnosticJson,
   resolveProbeTransport,
   type TelegramProbeOptions,
 } from "./probe.js";
+import { resolveTelegramLongPollTimeoutSeconds } from "./request-timeouts.js";
 
 const t = createSetupTranslator();
-const POLL_SECONDS = 5;
-const REQUEST_TIMEOUT_MS = 20_000;
 const UPDATE_BATCH_LIMIT = 100;
 
 type WizardPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
@@ -54,6 +54,7 @@ export async function linkTelegramOwner(params: {
   prompter: WizardPrompter;
 }): Promise<string | undefined> {
   const { token, botUsername, connection, prompter } = params;
+  connection.abortSignal?.throwIfAborted();
   const wanted = await prompter.confirm({
     message: t("wizard.telegram.linkOffer", { bot: botUsername }),
     initialValue: true,
@@ -65,17 +66,28 @@ export async function linkTelegramOwner(params: {
   const url = `https://t.me/${botUsername}?start=${code}`;
   const fetcher = resolveProbeTransport(token, connection).fetch;
   const findSender = async () => {
-    const response = await fetchWithTimeout(
+    const budget = createTelegramDiagnosticBudget(
+      resolveTimeoutMs("plugin.telegram.owner-link-request", 0, connection.cfg),
+      20_000,
+    );
+    const { response, reply } = await fetchTelegramDiagnosticJson(
       `${resolveTelegramApiBase(connection.apiRoot)}/bot${token}/getUpdates`,
       {
+        signal: connection.abortSignal,
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ timeout: POLL_SECONDS, limit: UPDATE_BATCH_LIMIT }),
+        body: JSON.stringify({
+          timeout: resolveTelegramLongPollTimeoutSeconds(
+            resolveTimeoutSeconds("plugin.telegram.owner-link-long-poll", 5, connection.cfg),
+            connection.cfg,
+            budget.timeoutMs,
+          ),
+          limit: UPDATE_BATCH_LIMIT,
+        }),
       },
-      REQUEST_TIMEOUT_MS,
+      budget,
       fetcher,
     );
-    const reply = await readTelegramDiagnosticJson(response, REQUEST_TIMEOUT_MS);
     if (!isRecord(reply) || !Array.isArray(reply.result)) {
       const reason = isRecord(reply) && typeof reply.description === "string" && reply.description;
       return { problem: reason || `HTTP ${response.status}` };
@@ -87,12 +99,14 @@ export async function linkTelegramOwner(params: {
     return { sender };
   };
 
+  connection.abortSignal?.throwIfAborted();
   await showTelegramLink(prompter, url);
   if (!prompter.openUrl) {
     await prompter.note(t("wizard.telegram.linkOpen", { url }), t("wizard.telegram.linkTitle"));
   }
   let sender: ReturnType<typeof readLinkedSender>;
   while (!sender) {
+    connection.abortSignal?.throwIfAborted();
     const answer = await prompter.select<"tapped" | "skip">({
       message: t("wizard.telegram.linkPrompt", { bot: botUsername }),
       options: [
@@ -105,6 +119,7 @@ export async function linkTelegramOwner(params: {
       return undefined;
     }
     const check = await findSender().catch(() => ({ problem: t("wizard.telegram.linkNoReply") }));
+    connection.abortSignal?.throwIfAborted();
     if ("problem" in check) {
       await prompter.note(
         t("wizard.telegram.linkCheckFailed", { reason: check.problem }),
@@ -129,5 +144,6 @@ export async function linkTelegramOwner(params: {
     }),
     initialValue: true,
   });
+  connection.abortSignal?.throwIfAborted();
   return allowed ? sender.id : undefined;
 }

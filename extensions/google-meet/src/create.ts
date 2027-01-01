@@ -81,6 +81,7 @@ export function hasGoogleMeetOAuth(
 
 export async function createMeetFromParams(params: {
   config: GoogleMeetConfig;
+  fullConfig?: OpenClawPluginApi["config"];
   runtime: OpenClawPluginApi["runtime"];
   raw: Record<string, unknown>;
   createViaBrowser?: () => ReturnType<GoogleMeetRuntime["createViaBrowser"]>;
@@ -105,7 +106,11 @@ export async function createMeetFromParams(params: {
   }
   const browser = await (params.createViaBrowser
     ? params.createViaBrowser()
-    : createMeetWithBrowserProxyOnNode({ runtime: params.runtime, config: params.config }));
+    : createMeetWithBrowserProxyOnNode({
+        runtime: params.runtime,
+        config: params.config,
+        fullConfig: params.fullConfig,
+      }));
   return {
     source: browser.source,
     meetingUri: browser.meetingUri,

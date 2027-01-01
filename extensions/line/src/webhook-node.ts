@@ -4,6 +4,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sendJsonWithoutCharset as sendLineWebhookJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { danger, logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSingleWebhookTarget } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   isRequestBodyLimitError,
@@ -68,7 +69,10 @@ export function createLineNodeWebhookHandler(params: {
 
       const rawBody = await readRequestBodyWithLimit(req, {
         maxBytes: LINE_WEBHOOK_PREAUTH_MAX_BODY_BYTES,
-        timeoutMs: LINE_WEBHOOK_PREAUTH_BODY_TIMEOUT_MS,
+        timeoutMs: Math.min(
+          LINE_WEBHOOK_PREAUTH_BODY_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.line.webhook-read", LINE_WEBHOOK_PREAUTH_BODY_TIMEOUT_MS),
+        ),
         destroyOnLimit: false,
       });
 

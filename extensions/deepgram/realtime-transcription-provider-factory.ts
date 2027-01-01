@@ -11,6 +11,7 @@ import {
   parseBooleanValue as readBoolean,
   parseFiniteNumber as readFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { DEFAULT_DEEPGRAM_AUDIO_BASE_URL, DEFAULT_DEEPGRAM_AUDIO_MODEL } from "./audio.js";
 import { DEEPGRAM_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 
@@ -33,7 +34,6 @@ type DeepgramRealtimeTranscriptionEvent = {
 
 const DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS = 5_000;
 const DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES = 256 * 1024;
-const DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS = DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS - 100;
 
 function readNestedDeepgramConfig(rawConfig: RealtimeTranscriptionProviderConfig) {
   const raw = readRecord(rawConfig);
@@ -253,6 +253,11 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         }
       };
 
+      const closeTimeoutMs = resolveTimeoutMs(
+        "plugin.deepgram.realtime-close",
+        DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS,
+        req.cfg,
+      );
       return createRealtimeTranscriptionWebSocketSession<DeepgramRealtimeTranscriptionEvent>({
         providerId: "deepgram",
         callbacks: config,
@@ -295,7 +300,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           return { Authorization: `Token ${apiKey}` };
         },
         readyOnOpen: true,
-        closeTimeoutMs: DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS,
+        closeTimeoutMs,
         connectTimeoutMessage: "Deepgram realtime transcription connection timeout",
         connectClosedBeforeReadyMessage:
           "Deepgram realtime transcription connection closed before ready",
@@ -315,17 +320,20 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         },
         onClose: (transport) => {
           closing = true;
-          finalizeFallbackTimer = setTimeout(() => {
-            try {
-              flushTurn();
-            } catch (error) {
+          finalizeFallbackTimer = setTimeout(
+            () => {
               try {
-                config.onError?.(error instanceof Error ? error : new Error(String(error)));
-              } catch {}
-            } finally {
-              transport.closeNow();
-            }
-          }, DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS);
+                flushTurn();
+              } catch (error) {
+                try {
+                  config.onError?.(error instanceof Error ? error : new Error(String(error)));
+                } catch {}
+              } finally {
+                transport.closeNow();
+              }
+            },
+            closeTimeoutMs - Math.min(100, Math.floor(closeTimeoutMs / 2)),
+          );
           transport.sendJson({ type: "Finalize" });
         },
         onMessage: handleEvent,

@@ -19,6 +19,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createOpenAIAuthorizationCodeForm,
   OPENAI_CODEX_CLIENT_ID,
@@ -184,7 +185,9 @@ async function requestOpenAIToken(
   options: TokenRequestOptions = {},
   existingRefreshToken?: string,
 ): Promise<TokenResult> {
-  const timeoutMs = options.timeoutMs ?? TOKEN_REQUEST_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs ??
+    resolveTimeoutMs("plugin.openai.oauth-token-request", TOKEN_REQUEST_TIMEOUT_MS);
   try {
     throwIfOAuthLoginAborted(options.signal);
     const { response: tokenResponse, text } = await withOpenAIOAuthResponse(

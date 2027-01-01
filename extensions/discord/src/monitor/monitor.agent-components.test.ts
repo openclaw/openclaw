@@ -12,7 +12,11 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { stampAgentControls } from "openclaw/plugin-sdk/interactive-runtime";
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { discordPlugin } from "../../channel-plugin-api.js";
 import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { clearDiscordComponentEntriesForTest } from "../components-registry.test-support.js";
@@ -344,6 +348,7 @@ it.each([
 const lobby = async () => ({ type: ChannelType.GuildText, name: "lobby" });
 
 async function tapInThread(params: {
+  timeouts?: OpenClawConfig["timeouts"];
   parentId?: string;
   parent?: { name: string };
   guild: object;
@@ -353,6 +358,7 @@ async function tapInThread(params: {
   components?: ReturnType<typeof sendMarked>;
 }) {
   const cfg: OpenClawConfig = {
+    timeouts: params.timeouts,
     channels: { discord: { groupPolicy: "allowlist", guilds: { "145": params.guild } } },
   };
   const components =
@@ -648,34 +654,56 @@ it("keeps the wildcard entry's prompt and command rights for an accepted button"
   expect(payload).toMatchObject({ GroupSystemPrompt: "Wildcard", CommandAuthorized: false });
 });
 
-it("accepts the next click after the parent channel loaded too slowly", async () => {
-  const load = createDeferred<unknown>();
-  const fetchChannel = vi.fn(() => load.promise);
-  const params = {
-    parentId: "9001",
-    guild: { channels: { "*": {}, lobby: deny } },
-    fetchChannel,
-    components: sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]),
-  };
-  vi.useFakeTimers();
-  try {
-    const pending = tapInThread(params);
-    await vi.waitFor(() => expect(fetchChannel).toHaveBeenCalledOnce());
-    await vi.advanceTimersByTimeAsync(1_000);
-    const first = await pending;
-    expect(first.update).not.toHaveBeenCalled();
-    expect(first.reply).toHaveBeenCalledExactlyOnceWith({ content: tryAgain, ephemeral: true });
-  } finally {
-    vi.useRealTimers();
-  }
-  load.resolve(await lobby());
-  await load.promise;
-  const { policy } = await tapInThread(params);
+it.each([
+  [undefined, undefined, 1_000],
+  [undefined, 84, 1_000],
+  [97, 420, 97],
+  [1_800, 56, 1_800],
+] as const)(
+  "accepts the next click after the parent channel loaded too slowly (scoped %s ms, published %i ms)",
+  async (local, published, expected) => {
+    const key = "plugin.discord.interaction-policy";
+    setRuntimeConfigSnapshot(published === undefined ? {} : { timeouts: { [key]: published } });
+    onTestFinished(() => clearRuntimeConfigSnapshot());
+    const entered = createDeferred<void>();
+    const load = createDeferred<unknown>();
+    const fetchChannel = vi.fn(() => {
+      entered.resolve();
+      return load.promise;
+    });
+    const params = {
+      parentId: "9001",
+      timeouts: local === undefined ? undefined : { [key]: local },
+      guild: { channels: { "*": {}, lobby: deny } },
+      fetchChannel,
+      components: sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]),
+    };
+    vi.useFakeTimers();
+    try {
+      const done = vi.fn();
+      const pending = tapInThread(params).finally(done);
+      await entered.promise;
+      expect(fetchChannel).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toHaveBeenCalledOnce();
+      const first = await pending;
+      expect(first.update).not.toHaveBeenCalled();
+      expect(first.reply).toHaveBeenCalledExactlyOnceWith({ content: tryAgain, ephemeral: true });
+    } finally {
+      vi.useRealTimers();
+    }
+    load.resolve(await lobby());
+    await load.promise;
+    expect(dispatchReplyMock).not.toHaveBeenCalled();
+    const { policy } = await tapInThread(params);
 
-  expect(dispatchReplyMock).toHaveBeenCalledOnce();
-  expect(policy).toEqual(deny.tools);
-  expect(fetchChannel).toHaveBeenCalledTimes(1);
-});
+    expect(dispatchReplyMock).toHaveBeenCalledOnce();
+    expect(policy).toEqual(deny.tools);
+    expect(fetchChannel).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("keeps the button usable when access changes while the parent channel loads", async () => {
   let current = true;

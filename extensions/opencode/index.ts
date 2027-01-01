@@ -61,6 +61,7 @@ async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
   }
   const defaultModel = await resolveOpencodeZenStarterModel({
     apiKey: credentials.access,
+    config: ctx.config,
     preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
     ...(ctx.signal ? { signal: ctx.signal } : {}),
   });
@@ -129,9 +130,10 @@ export default defineSingleProviderPluginEntry({
       promptMessage: "Enter OpenCode API key",
       profileIds: ["opencode:default", "opencode-go:default"],
       defaultModel: OPENCODE_ZEN_DEFAULT_MODEL_REF,
-      resolveDefaultModel: async ({ apiKey, signal }) =>
+      resolveDefaultModel: async ({ apiKey, config, signal }) =>
         await resolveOpencodeZenStarterModel({
           apiKey,
+          config,
           preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
           ...(signal ? { signal } : {}),
         }),
@@ -187,7 +189,9 @@ export default defineSingleProviderPluginEntry({
         process.env.OPENCODE_API_KEY?.trim() ||
         process.env.OPENCODE_ZEN_API_KEY?.trim(),
       );
-      return configured ? await prepareOpencodeZenModel({ modelId: ctx.modelId }) : undefined;
+      return configured
+        ? await prepareOpencodeZenModel({ modelId: ctx.modelId, config: ctx.config })
+        : undefined;
     },
     catalog: {
       order: "simple",
@@ -220,6 +224,8 @@ export default defineSingleProviderPluginEntry({
             provider: await buildOpencodeZenLiveProviderConfig({
               apiKey: auth.apiKey ?? auth.discoveryApiKey,
               discoveryApiKey: auth.discoveryApiKey,
+              config: { timeouts: ctx.config.timeouts },
+              signal: ctx.signal,
             }),
           }),
         });

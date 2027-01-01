@@ -1,6 +1,8 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   fetchLiveProviderModelRows,
+  getCachedLiveProviderModelRows,
   readLiveModelCatalogStringField,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -21,6 +23,7 @@ import {
   isRecord,
   normalizeBoundedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const NVIDIA_DEFAULT_MODEL_ID = "nvidia/nemotron-3-ultra-550b-a55b";
@@ -77,7 +80,9 @@ export function buildNvidiaProvider(): ModelProviderConfig {
   };
 }
 
-export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
+export async function buildLiveNvidiaProvider(
+  config?: Pick<OpenClawConfig, "timeouts">,
+): Promise<ModelProviderConfig> {
   const provider = buildNvidiaProvider();
   const [inventory, featured] = await Promise.allSettled([
     getCachedLiveCatalogValue({
@@ -104,36 +109,7 @@ export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
         });
       },
     }),
-    getCachedLiveCatalogValue({
-      keyParts: ["nvidia", "featured-models", NVIDIA_FEATURED_MODELS_URL],
-      ttlMs: FEATURED_MODEL_CACHE_TTL_MS,
-      load: async (signal) => {
-        const rows = await fetchLiveProviderModelRows({
-          providerId: "nvidia",
-          endpoint: NVIDIA_FEATURED_MODELS_URL,
-          timeoutMs: FEATURED_MODEL_FETCH_TIMEOUT_MS,
-          requireHttps: true,
-          signal,
-          policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(NVIDIA_FEATURED_MODELS_URL),
-          lookupFn: lookupNvidiaFeaturedModelHostname,
-          auditContext: "nvidia-featured-model-catalog",
-          readRows: (payload) => {
-            if (!isRecord(payload) || !Array.isArray(payload["featured-models"])) {
-              throw new Error("NVIDIA featured catalog must contain featured-models[]");
-            }
-            return payload["featured-models"];
-          },
-        });
-        const models = rows
-          .slice(0, FEATURED_MODEL_MAX_ROWS)
-          .map(parseNvidiaFeaturedModel)
-          .filter((model) => model !== null);
-        if (rows.length > 0 && models.length === 0) {
-          throw new Error("NVIDIA featured catalog contains no usable model metadata");
-        }
-        return models;
-      },
-    }),
+    getNvidiaFeaturedModels(config),
   ]);
   if (inventory.status === "rejected") {
     throw inventory.reason;
@@ -173,7 +149,41 @@ export async function buildLiveNvidiaProvider(): Promise<ModelProviderConfig> {
   };
 }
 
-function parseNvidiaFeaturedModel(row: unknown): ModelDefinitionConfig | null {
+async function getNvidiaFeaturedModels(config?: Pick<OpenClawConfig, "timeouts">) {
+  let remainingRows = FEATURED_MODEL_MAX_ROWS;
+  const rows = await getCachedLiveProviderModelRows({
+    providerId: "nvidia",
+    endpoint: NVIDIA_FEATURED_MODELS_URL,
+    cacheKeyParts: ["nvidia", "featured-models", NVIDIA_FEATURED_MODELS_URL],
+    ttlMs: FEATURED_MODEL_CACHE_TTL_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.nvidia.featured-model-discovery",
+      FEATURED_MODEL_FETCH_TIMEOUT_MS,
+      config,
+    ),
+    requireHttps: true,
+    policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(NVIDIA_FEATURED_MODELS_URL),
+    lookupFn: lookupNvidiaFeaturedModelHostname,
+    auditContext: "nvidia-featured-model-catalog",
+    readRows: (payload) => {
+      if (!isRecord(payload) || !Array.isArray(payload["featured-models"])) {
+        throw new Error("NVIDIA featured catalog must contain featured-models[]");
+      }
+      const page = payload["featured-models"].slice(0, remainingRows);
+      remainingRows -= page.length;
+      return page.map(readNvidiaFeaturedMetadata).filter((model) => model !== null);
+    },
+    shouldCacheRows: (candidateRows) => {
+      if (remainingRows < FEATURED_MODEL_MAX_ROWS && candidateRows.length === 0) {
+        throw new Error("NVIDIA featured catalog contains no usable model metadata");
+      }
+      return true;
+    },
+  });
+  return rows.map(buildNvidiaFeaturedModel);
+}
+
+function readNvidiaFeaturedMetadata(row: unknown) {
   const entry = asOptionalObjectRecord(row);
   const id = normalizeBoundedOptionalString(entry?.model, FEATURED_MODEL_MAX_ID_LENGTH);
   const name = normalizeBoundedOptionalString(
@@ -197,6 +207,19 @@ function parseNvidiaFeaturedModel(row: unknown): ModelDefinitionConfig | null {
     INVALID_FEATURED_MODEL_NAME_CHARS.test(name)
   ) {
     return null;
+  }
+  return { id, name, contextWindow, maxTokens };
+}
+
+function buildNvidiaFeaturedModel(row: unknown): ModelDefinitionConfig {
+  const { id, name, contextWindow, maxTokens } = asOptionalObjectRecord(row) ?? {};
+  if (
+    typeof id !== "string" ||
+    typeof name !== "string" ||
+    typeof contextWindow !== "number" ||
+    typeof maxTokens !== "number"
+  ) {
+    throw new Error("NVIDIA featured catalog has invalid cached metadata");
   }
   return {
     id: id.includes("/") ? id : `nvidia/${id}`,

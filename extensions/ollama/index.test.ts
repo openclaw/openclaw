@@ -494,13 +494,15 @@ describe("ollama plugin", () => {
       await expect(validate(ctx)).resolves.toBe(true);
     }
     if (customBaseUrl?.endsWith("/")) {
-      expect(modelsMock).toHaveBeenCalledWith("http://ollama-host:11434");
+      expect(modelsMock).toHaveBeenCalledWith("http://ollama-host:11434", { config: ctx.config });
     }
     if (cloud === "confirmed") {
       expect(guardedFetchMock).toHaveBeenCalledWith(
         expect.objectContaining({ url: "http://ollama-host:11434/api/me" }),
       );
-      expect(showMock).toHaveBeenCalledWith("http://ollama-host:11434", "kimi-k2.5:cloud");
+      expect(showMock).toHaveBeenCalledWith("http://ollama-host:11434", "kimi-k2.5:cloud", {
+        config: ctx.config,
+      });
     }
     if (cloud === "unauthenticated") {
       expect(showMock).not.toHaveBeenCalled();
@@ -624,7 +626,7 @@ describe("ollama plugin", () => {
       config: {},
       env: { OPENCLAW_DOCKER_SETUP: "1" },
     });
-    expect(modelsMock).toHaveBeenCalledWith("http://host.docker.internal:11434", {});
+    expect(modelsMock).toHaveBeenCalledWith("http://host.docker.internal:11434", { config: {} });
   });
 
   it("does not auto-detect installed models that are not loaded", async () => {
@@ -674,6 +676,7 @@ describe("ollama plugin", () => {
       expect(prepared?.contextWindow).toBe(262_144);
       expect(prepared?.contextTokens).toBe(contextTokens);
       expect(showMock).toHaveBeenCalledWith("https://ollama.com.example", "qwen-tool", {
+        config,
         apiKey: "fixture-access",
       });
       expect(loadedMock).not.toHaveBeenCalled();
@@ -724,7 +727,7 @@ describe("ollama plugin", () => {
       | { apiKey?: string; quiet?: boolean }
       | undefined;
     expect(options?.apiKey).toBeUndefined();
-    expect(loadedMock).toHaveBeenCalledWith(localBaseUrl, {});
+    expect(loadedMock).toHaveBeenCalledWith(localBaseUrl, { config: {} });
   });
 
   it("honors the Ollama discovery opt-out during app-guided detection", async () => {
@@ -747,12 +750,13 @@ describe("ollama plugin", () => {
     async (enabled) => {
       const provider = registerProvider({ discovery: { enabled: false } });
       mockDiscovery([{ id: "llama3.2", name: "Llama 3.2" }]);
+      const config = discoveryConfig(enabled);
       const result = await runCatalog(
         provider,
         enabled
           ? { apiKey: "profile-key", discoveryApiKey: "profile-key" }
           : { apiKey: "", discoveryApiKey: "" },
-        discoveryConfig(enabled),
+        config,
         { OLLAMA_API_KEY: "cloud-key" },
       );
       if (!enabled) {
@@ -762,6 +766,7 @@ describe("ollama plugin", () => {
       }
       expect(discoveryMock).toHaveBeenCalledOnce();
       expect(discoveryMock).toHaveBeenCalledWith(undefined, {
+        config,
         onListedModels: expect.any(Function),
         discoveryMode: "strict",
         apiKey: "profile-key",
@@ -802,6 +807,7 @@ describe("ollama plugin", () => {
     expect(resolved?.api).toBe("openai-completions");
     expect(resolved?.baseUrl).toBe("https://ollama.example.com/v1");
     expect(discoveryMock).toHaveBeenCalledWith("https://ollama.example.com/v1", {
+      config,
       quiet: true,
       selectModel: expect.any(Function),
       apiKey: "ollama-live",
@@ -849,11 +855,13 @@ describe("ollama plugin", () => {
     completeDiscovery[0]?.(discoveredFor("First tenant model"));
     await expect(firstPrepared).resolves.toMatchObject({ id: modelId, name: "First tenant model" });
     expect(discoveryMock).toHaveBeenNthCalledWith(1, baseUrl, {
+      config: configFor("first-tenant-access"),
       quiet: true,
       selectModel: expect.any(Function),
       apiKey: "first-tenant-access",
     });
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
+      config: configFor("second-tenant-access"),
       quiet: true,
       selectModel: expect.any(Function),
       apiKey: "second-tenant-access",
@@ -879,11 +887,13 @@ describe("ollama plugin", () => {
     const resolved = await provider.prepareDynamicModel?.(context as never);
     expect(resolved?.id).toBe("secretref-dynamic-model");
     expect(discoveryMock).toHaveBeenCalledWith(baseUrl, {
+      config,
       quiet: true,
       selectModel: expect.any(Function),
       apiKey: secretValue,
     });
     expect(showMock).toHaveBeenCalledWith(baseUrl, "secretref-dynamic-model", {
+      config,
       apiKey: secretValue,
     });
   });
@@ -923,6 +933,7 @@ describe("ollama plugin", () => {
     });
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
+      config,
       quiet: true,
       selectModel: expect.any(Function),
       apiKey: "rotated-managed-access",
@@ -953,7 +964,7 @@ describe("ollama plugin", () => {
         { provider: "ollama", id: "same", name: "Same", baseUrl: compatible },
       ],
     });
-    expect(showMock.mock.calls).toEqual([[localBaseUrl, "same", {}]]);
+    expect(showMock.mock.calls).toEqual([[localBaseUrl, "same", { config }]]);
     expect(rows).toMatchObject([
       { id: "same", baseUrl: compatible, api: "openai-completions", parameterCount: 500_000_000 },
     ]);
@@ -978,8 +989,9 @@ describe("ollama plugin", () => {
       baseUrl: `${localBaseUrl}/v1`,
     };
     showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const config = configuredRefs("ollama/explicit");
     const rows = await augmentCatalog(registerProvider(), {
-      config: configuredRefs("ollama/explicit"),
+      config,
       entries: [
         { ...complete, id: "first-complete" },
         { ...compatible, id: "first-incomplete" },
@@ -992,7 +1004,7 @@ describe("ollama plugin", () => {
       ],
     });
     const expected = ["explicit", "first-incomplete", "first-complete", "two-incomplete"];
-    expect(showMock.mock.calls).toEqual(expected.map((id) => [localBaseUrl, id, {}]));
+    expect(showMock.mock.calls).toEqual(expected.map((id) => [localBaseUrl, id, { config }]));
     expect(rows).toMatchObject(
       expected.map((id) => {
         const { name, api, baseUrl } = id === "explicit" ? complete : compatible;
@@ -1007,16 +1019,17 @@ describe("ollama plugin", () => {
       parameterCount: 4_000_000_000,
       capabilities: ["completion", "tools", "thinking", "vision"],
     });
-    const rows = await augmentCatalog(registerProvider(), {
-      config: {
-        agents: {
-          defaults: {
-            heartbeat: { model: "ollama/heartbeat:cloud" },
-            model: { primary: "openai/gpt-5.5", fallbacks: ["ollama/global-fallback:cloud"] },
-          },
-          entries: { ops: { model: { primary: "ollama/per-agent:cloud@work" } } },
+    const config = {
+      agents: {
+        defaults: {
+          heartbeat: { model: "ollama/heartbeat:cloud" },
+          model: { primary: "openai/gpt-5.5", fallbacks: ["ollama/global-fallback:cloud"] },
         },
+        entries: { ops: { model: { primary: "ollama/per-agent:cloud@work" } } },
       },
+    };
+    const rows = await augmentCatalog(registerProvider(), {
+      config,
       entries: [
         {
           provider: "ollama",
@@ -1043,7 +1056,7 @@ describe("ollama plugin", () => {
       ["per-agent:cloud", "per-agent:cloud", "ollama"],
       ["minimax-m3:cloud", "Configured Minimax M3", "openai-completions"],
     ];
-    expect(showMock.mock.calls).toEqual(expected.map(([id]) => [localBaseUrl, id, {}]));
+    expect(showMock.mock.calls).toEqual(expected.map(([id]) => [localBaseUrl, id, { config }]));
     expect(rows).toEqual(
       expected.map(([id, name, api]) =>
         expect.objectContaining({
@@ -1110,21 +1123,24 @@ describe("ollama plugin", () => {
     const provider =
       entry.providerId === "ollama" ? registerProvider() : registerOllamaCloudProvider();
     mockShow(entry.capabilities);
+    const config = {
+      ...configuredRefs(`${entry.providerId}/${entry.modelId}`),
+      ...(entry.baseUrl
+        ? ollamaConfig({ baseUrl: entry.baseUrl, api: "ollama", apiKey: entry.configuredKey })
+        : {}),
+    };
     const rows = await augmentCatalog(provider, {
-      config: {
-        ...configuredRefs(`${entry.providerId}/${entry.modelId}`),
-        ...(entry.baseUrl
-          ? ollamaConfig({ baseUrl: entry.baseUrl, api: "ollama", apiKey: entry.configuredKey })
-          : {}),
-      },
+      config,
       env: entry.env,
       resolveProviderApiKey: () => entry.resolved,
     });
     const baseUrl = entry.baseUrl ?? (entry.providerId === "ollama" ? localBaseUrl : cloudBaseUrl);
     expect(showMock.mock.calls).toEqual([
-      entry.expectedKey
-        ? [baseUrl, entry.modelId, { apiKey: entry.expectedKey }]
-        : [baseUrl, entry.modelId, {}],
+      [
+        baseUrl,
+        entry.modelId,
+        { config, ...(entry.expectedKey ? { apiKey: entry.expectedKey } : {}) },
+      ],
     ]);
     expect(rows).toMatchObject([
       { provider: entry.providerId, id: entry.modelId, contextWindow: 1_048_576 },
@@ -1316,17 +1332,20 @@ describe("ollama plugin", () => {
       if (!listed) {
         mockShow(["completion", "thinking", "tools"], 1_000_000);
       }
+      const config = {
+        agents: { defaults: { model: { primary: "ollama-cloud/glm-5.2" } } },
+        timeouts: { "plugin.ollama.model-list": listed ? 250 : 12_000 },
+      };
       const result = await runCatalog(
         provider,
         {
           apiKey: listed ? "OLLAMA_API_KEY" : "secretref-managed",
           discoveryApiKey: "cloud-key",
         },
-        {
-          agents: { defaults: { model: { primary: "ollama-cloud/glm-5.2" } } },
-        },
+        config,
       );
       expect(discoveryMock).toHaveBeenCalledWith(cloudBaseUrl, {
+        config,
         apiKey: "cloud-key",
         discoveryMode: "strict",
       });
@@ -1338,6 +1357,7 @@ describe("ollama plugin", () => {
         return;
       }
       expect(showMock).toHaveBeenCalledWith(cloudBaseUrl, "glm-5.2", {
+        config,
         apiKey: "cloud-key",
       });
       expect(result?.provider.models).toContainEqual(

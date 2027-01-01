@@ -109,8 +109,7 @@
       },
       "timeoutSeconds": {
         "type": "number",
-        "minimum": 0.001,
-        "default": 120
+        "minimum": 0.001
       },
       "agentProcessEnvAllow": {
         "type": "array",

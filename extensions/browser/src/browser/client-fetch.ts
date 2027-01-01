@@ -9,6 +9,7 @@ import {
   normalizeOptionalString,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { withTimeout } from "../sdk-node-runtime.js";
 import { getBridgeAuthForPort } from "./bridge-auth-registry.js";
 import { resolveBrowserConfig, resolveProfile } from "./config.js";
@@ -356,9 +357,12 @@ async function fetchHttpJson<T>(
 
 export async function fetchBrowserJson<T>(
   url: string,
-  init?: RequestInit & { timeoutMs?: number },
+  init?: RequestInit & { timeoutMs?: number; timeoutSource?: "inferred" },
 ): Promise<T> {
-  const timeoutMs = resolveTimerTimeoutMs(init?.timeoutMs, 5000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    init?.timeoutMs,
+    resolveTimeoutMs("plugin.browser.client.fetch", 5000),
+  );
   const scope = getBrowserRequestScope();
   let isDispatcherPath = false;
   try {
@@ -375,6 +379,9 @@ export async function fetchBrowserJson<T>(
     const query: Record<string, unknown> = {};
     for (const [key, value] of parsed.searchParams.entries()) {
       query[key] = value;
+    }
+    if (init?.timeoutSource === "inferred") {
+      query.timeoutSource = init.timeoutSource;
     }
     if (scope?.managedOnly) {
       query.managedOnly = true;

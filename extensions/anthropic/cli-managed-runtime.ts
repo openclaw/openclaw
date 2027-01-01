@@ -1,5 +1,6 @@
 import type { CliBackendPlugin } from "openclaw/plugin-sdk/cli-backend";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseClaudeCodeVersion } from "./claude-code-version-requirement.js";
 
 export const assertClaudeManagedRuntimeSupported: NonNullable<
@@ -11,7 +12,7 @@ export const assertClaudeManagedRuntimeSupported: NonNullable<
       cwd,
       preparedEnv: env,
       signal: abortSignal,
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("plugin.anthropic.cli-version-validation", 5_000),
       killProcessTree: true,
       maxOutputBytes: { stdout: 1_024, stderr: 1_024 },
       terminateOnOutputLimit: true,

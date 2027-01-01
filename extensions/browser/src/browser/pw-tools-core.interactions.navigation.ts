@@ -35,6 +35,7 @@ export type InteractionTargetOptions = CurrentDocumentPolicy & {
 export type NavigationTargetOptions = InteractionTargetOptions & BrowserNavigationPolicyOptions;
 export type GuardedInteractionOptions = NavigationTargetOptions & {
   signal?: AbortSignal;
+  defaultTimeoutMs?: number;
   failOnDeniedSubframe?: boolean;
 };
 export type ElementInteractionOptions = GuardedInteractionOptions & {

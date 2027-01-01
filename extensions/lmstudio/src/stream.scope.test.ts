@@ -1,5 +1,6 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { afterEach, expect, it, vi } from "vitest";
 import { wrapLmstudioInferencePreload } from "./stream.js";
 import { listedModel, streamModel } from "./stream.test-support.js";
@@ -10,10 +11,15 @@ vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal)
 }));
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-function createScenario(name: string, failure: "credential" | "load" | false) {
+function createScenario(
+  name: string,
+  failure: "credential" | "load" | false,
+  config?: OpenClawConfig,
+) {
   const key = "qwen3.5-0.8b";
   const baseUrl = `http://${name}.localhost:1234/v1`;
   const requests: Array<{ path: string; headers: Headers }> = [];
@@ -46,6 +52,7 @@ function createScenario(name: string, failure: "credential" | "load" | false) {
   const model = streamModel(baseUrl, { id: key });
   const wrap = (agentDir?: string) =>
     wrapLmstudioInferencePreload({
+      config,
       provider: "lmstudio",
       modelId: key,
       agentDir,
@@ -55,6 +62,17 @@ function createScenario(name: string, failure: "credential" | "load" | false) {
     wrap(agentDir)({ ...model, headers: { "X-Route": route } }, { messages: [] }, options);
   return { run, requests, dispatched, loads: () => loads };
 }
+
+it("uses the configured load budget on both preload requests unless the caller overrides it", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+  const scenario = createScenario("load-budgets", false, {
+    timeouts: { "plugin.lmstudio.model-load": 240_000 },
+  });
+  await scenario.run("route", { apiKey: "fixture-valid" });
+  await scenario.run("route", { apiKey: "fixture-valid", timeoutMs: 2000 });
+  expect(timeout.mock.calls).toEqual([[240_000], [240_000], [2000], [2000]]);
+  expect(scenario.loads()).toBe(2);
+});
 
 it.each(["credential", "headers", "timeout", "agent"] as const)(
   "does not apply another %s scope's failed preload cooldown",

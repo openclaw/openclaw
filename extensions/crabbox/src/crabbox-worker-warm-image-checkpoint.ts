@@ -3,6 +3,7 @@ import {
   isRecord,
   normalizeOptionalString as nonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   crabboxCommandError,
   crabboxCommandOutput,
@@ -212,11 +213,14 @@ function assertCurrent(context: CheckpointContext | MaintenanceContext) {
   context.signal?.throwIfAborted();
 }
 
+export const resolveWarmImageCommandTimeoutMs = () =>
+  resolveTimeoutMs("plugin.crabbox.warm-image-command", WARM_IMAGE_COMMAND_TIMEOUT_MS);
+
 export async function checkpointCommand(
   context: CheckpointContext,
   action: "create" | "delete" | "fork" | "inspect" | "list" | "scrub",
   args: string[],
-  timeoutMs = WARM_IMAGE_COMMAND_TIMEOUT_MS,
+  timeoutMs = resolveWarmImageCommandTimeoutMs(),
   input?: string,
 ): Promise<string> {
   assertCurrent(context);

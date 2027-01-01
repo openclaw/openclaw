@@ -8,6 +8,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   queryBuzzDirectoryProfiles,
   queryBuzzDirectoryRooms,
@@ -143,7 +144,9 @@ export async function sendBuzzTextOneShot(params: {
   const secretKey = decodeBuzzPrivateKey(params.privateKey);
   const mentionSyntax = inspectBuzzMentionSyntax(params.text);
   const needsDirectory = mentionSyntax.hasAtMention || mentionSyntax.hasExplicitIdentity;
-  const signal = needsDirectory ? AbortSignal.timeout(30_000) : undefined;
+  const signal = needsDirectory
+    ? AbortSignal.timeout(resolveTimeoutMs("plugin.buzz.directory-startup", 30_000))
+    : undefined;
   const publicKey = needsDirectory ? resolveBuzzPublicKey(params.privateKey) : "";
   const connection = {
     relayUrl: params.relayUrl,

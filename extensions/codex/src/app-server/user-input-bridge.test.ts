@@ -204,6 +204,23 @@ describe("Codex app-server user input bridge", () => {
     expectCancelled(gateway);
   });
 
+  it.each([
+    [5_000, 5_000],
+    [115_000, 90_000],
+  ] as const)(
+    "bounds blocking questions by input setting %i and the turn",
+    async (configured, expected) => {
+      const gateway = createGatewayStub(() => ({
+        status: "answered",
+        answers: { answers: { choice: ["Deep"] } },
+      }));
+      const { params, request } = setup({ gatewayCall: gateway.call });
+      params.config = { timeouts: { "plugin.codex.user-input.blocking": configured } };
+      await request("blocking", requestParams({ isBlocking: true }));
+      expect(gateway.calls[0]?.params).toMatchObject({ timeoutMs: expected });
+    },
+  );
+
   it("auto-resolves nonblocking gateway questions after exactly 120 seconds", async () => {
     vi.useFakeTimers();
     const gateway = createGatewayStub(

@@ -2,12 +2,14 @@ import { resolveAgentDir, resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/a
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveRememberAcrossConversations } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { getMemoryCapabilityRegistration } from "openclaw/plugin-sdk/memory-host-core";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizePluginsConfig,
   resolveLivePluginConfigObject,
 } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { rethrowIncognitoSessionError } from "openclaw/plugin-sdk/session-store-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   applyCliRuntimeRecallTimeoutDefault,
   hasDeprecatedModelFallbackPolicy,
@@ -40,7 +42,7 @@ import {
   resolveStatusUpdateAgentId,
   type ActiveMemorySessionSnapshot,
 } from "./session.js";
-import { createActiveMemoryHookDeadline } from "./transcript.js";
+import { createActiveMemoryHookDeadline, hookRecoveryGraceMs } from "./timeouts.js";
 import {
   forgetTriggerRecallRun,
   resolveTriggerRecall,
@@ -48,7 +50,6 @@ import {
 } from "./trigger-recall.js";
 import {
   ACTIVE_MEMORY_STATUS_PREFIX,
-  HOOK_TIMEOUT_RECOVERY_GRACE_MS,
   MAX_SETUP_GRACE_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   TRIGGER_LOOKUP_SETTLE_RESERVE_MS,
@@ -208,8 +209,6 @@ export default definePluginEntry({
       },
     });
 
-    const beforePromptBuildTimeoutMs =
-      MAX_TIMEOUT_MS + MAX_SETUP_GRACE_TIMEOUT_MS + HOOK_TIMEOUT_RECOVERY_GRACE_MS * 2;
     const logRecallSkipped = (reason: string) => {
       api.logger.info?.(`active-memory: recall skipped reason=${reason}`);
     };
@@ -227,53 +226,85 @@ export default definePluginEntry({
         refreshLiveConfigFromRuntime();
         const liveConfig = readCurrentConfig();
         const timeoutAgentId = resolveStatusUpdateAgentId(ctx);
-        const timeoutModelRef =
-          (timeoutAgentId
-            ? getModelRef(liveConfig, timeoutAgentId, config, {
-                modelProviderId: ctx.modelProviderId,
-                modelId: ctx.modelId,
-              })
-            : { provider: ctx.modelProviderId, model: ctx.modelId }) ?? {};
-        const cliDispatchEligibility =
-          await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync({
-            provider: timeoutModelRef.provider,
-            model: timeoutModelRef.model,
-            config: liveConfig,
-            ...(timeoutAgentId
-              ? {
-                  agentId: timeoutAgentId,
-                  agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
-                  workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
-                }
-              : {}),
-          });
-        const invocationConfig = applyCliRuntimeRecallTimeoutDefault(
-          config,
-          cliDispatchEligibility !== undefined,
+        const currentConfig = config;
+        const configuredRecallMs = resolveTimeoutMs("plugin.active-memory.recall", 0, liveConfig);
+        const recoveryGraceMs = hookRecoveryGraceMs(liveConfig);
+        const preflightMs = resolveTimeoutMs(
+          "plugin.active-memory.preflight",
+          recoveryGraceMs,
+          liveConfig,
         );
-        const authorityAllowedRecallTools = invocationConfig.toolsAllow.filter((toolName) =>
-          toolAuthority.allows(toolName),
+        const hookMaximumMs = Math.min(
+          MAX_TIMER_TIMEOUT_MS,
+          Math.max(MAX_TIMEOUT_MS, configuredRecallMs) +
+            MAX_SETUP_GRACE_TIMEOUT_MS +
+            recoveryGraceMs +
+            preflightMs,
         );
-        const liveRecallTimeoutMs =
-          invocationConfig.timeoutMs +
-          invocationConfig.setupGraceTimeoutMs +
-          HOOK_TIMEOUT_RECOVERY_GRACE_MS;
-        const deadlineController = new AbortController();
-        const hookDeadline = createActiveMemoryHookDeadline();
-        const armHookDeadline = (timeoutMs: number, phase: "preflight" | "recall") => {
-          hookDeadline.arm(timeoutMs, () => {
-            deadlineController.abort(
-              new Error(`active-memory ${phase} timeout after ${timeoutMs}ms`),
-            );
+        const hookDeadline = createActiveMemoryHookDeadline(
+          resolveTimeoutMs("plugin.active-memory.before-prompt-hook", hookMaximumMs, liveConfig),
+          ctx.hookInvocation?.signal,
+          (phase, timeoutMs) =>
             api.logger.warn?.(
               `active-memory: before_prompt_build ${phase} timed out after ${String(timeoutMs)}ms; skipping memory lookup`,
+            ),
+        );
+        try {
+          return await racePromiseWithAbortSignal(async () => {
+            const authorityAllowedRecallTools = currentConfig.toolsAllow.filter((toolName) =>
+              toolAuthority.allows(toolName),
             );
-          });
-        };
-        armHookDeadline(HOOK_TIMEOUT_RECOVERY_GRACE_MS, "preflight");
-        const handlerPromise = (async () => {
-          try {
-            const resolvedAgentId = resolveStatusUpdateAgentId(ctx);
+            let eligibleForCliDefault = false;
+            if (
+              currentConfig.timeoutMsIsDefault &&
+              !configuredRecallMs &&
+              currentConfig.enabled &&
+              currentConfig.mode !== "off" &&
+              authorityAllowedRecallTools.length > 0 &&
+              isEligibleInteractiveSession(ctx) &&
+              (event.currentUserMessage === undefined || event.currentUserMessage.trim()) &&
+              (!ctx.sessionKey || isAllowedChatId(currentConfig, ctx)) &&
+              (!timeoutAgentId ||
+                isEnabledForAgent(currentConfig, timeoutAgentId) ||
+                resolveRememberAcrossConversations(liveConfig, timeoutAgentId))
+            ) {
+              const timeoutModelRef =
+                (timeoutAgentId
+                  ? getModelRef(liveConfig, timeoutAgentId, currentConfig, {
+                      modelProviderId: ctx.modelProviderId,
+                      modelId: ctx.modelId,
+                    })
+                  : { provider: ctx.modelProviderId, model: ctx.modelId }) ?? {};
+              const eligibility = await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync(
+                {
+                  provider: timeoutModelRef.provider,
+                  model: timeoutModelRef.model,
+                  config: liveConfig,
+                  ...(timeoutAgentId
+                    ? {
+                        agentId: timeoutAgentId,
+                        agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
+                        workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
+                      }
+                    : {}),
+                },
+              );
+              eligibleForCliDefault = eligibility !== undefined;
+            }
+            hookDeadline.assertActive();
+            ctx.hookInvocation?.assertActive();
+            toolAuthority.assertActive();
+            const invocationConfig = applyCliRuntimeRecallTimeoutDefault(
+              currentConfig,
+              eligibleForCliDefault,
+              configuredRecallMs,
+            );
+            const liveRecallTimeoutMs = Math.min(
+              MAX_TIMER_TIMEOUT_MS,
+              invocationConfig.timeoutMs + invocationConfig.setupGraceTimeoutMs + recoveryGraceMs,
+            );
+            hookDeadline.arm(preflightMs, "preflight");
+            const resolvedAgentId = timeoutAgentId;
             const storePath = api.runtime.agent.session.resolveStorePath(
               liveConfig.session?.store,
               {
@@ -289,6 +320,7 @@ export default definePluginEntry({
                 sessionId: ctx.sessionId,
                 storePath,
               });
+              hookDeadline.assertActive();
               resolvedSessionKey = preparedSession.sessionKey;
             }
             const effectiveAgentId =
@@ -298,7 +330,7 @@ export default definePluginEntry({
               if (!prependContext) {
                 return undefined;
               }
-              deadlineController.signal.throwIfAborted();
+              hookDeadline.assertActive();
               toolAuthority.assertActive();
               ctx.hookInvocation?.assertActive();
               ctx.assertMemoryAudienceCurrent?.();
@@ -323,6 +355,7 @@ export default definePluginEntry({
                   storePath,
                 })
               : { entry: undefined, readFailed: false };
+            hookDeadline.assertActive();
             if (shouldSkipActiveMemoryForHarnessSession(preparedSession)) {
               logRecallSkipped("harness-session");
               return undefined;
@@ -332,12 +365,13 @@ export default definePluginEntry({
               agentId: effectiveAgentId,
               sessionKey: resolvedSessionKey,
             });
+            hookDeadline.assertActive();
             toolAuthority.assertActive();
             const sessionDisabled = await isSessionActiveMemoryDisabled({
               api,
               sessionKey: resolvedSessionKey,
             });
-            deadlineController.signal.throwIfAborted();
+            hookDeadline.assertActive();
             toolAuthority.assertActive();
             if (sessionDisabled) {
               logRecallSkipped("session-disabled");
@@ -406,9 +440,9 @@ export default definePluginEntry({
                         sandboxed: ctx.sandboxed === true,
                         audience: ctx.memoryAudience,
                       },
-                      signal: deadlineController.signal,
+                      signal: hookDeadline.signal,
                       assertCurrent() {
-                        deadlineController.signal.throwIfAborted();
+                        hookDeadline.assertActive();
                         toolAuthority.assertActive();
                         ctx.hookInvocation?.assertActive();
                         ctx.assertMemoryAudienceCurrent?.();
@@ -439,7 +473,7 @@ export default definePluginEntry({
                   query: searchQuery,
                   message: currentUserMessage,
                   activeProjectKeys: ctx.activeProjectKeys,
-                  signal: triggerDeadline,
+                  signal: AbortSignal.any([triggerDeadline, hookDeadline.signal]),
                   runId: ctx.runId,
                   requestKey,
                   authorityFingerprint: toolAuthority.fingerprint,
@@ -458,6 +492,7 @@ export default definePluginEntry({
                   );
                   return { hasStrongHit: false, injectedCount: 0 };
                 });
+                hookDeadline.assertActive();
                 toolAuthority.assertActive();
                 if (laneOne.context && laneOne.injectedCount > 0 && invocationConfig.logging) {
                   api.logger.info?.(
@@ -559,9 +594,9 @@ export default definePluginEntry({
               recentTurns,
               config: recallConfig,
             });
-            armHookDeadline(liveRecallTimeoutMs, "recall");
+            hookDeadline.arm(liveRecallTimeoutMs, "recall");
             const { maybeResolveActiveRecall } = await import("./recall.js");
-            deadlineController.signal.throwIfAborted();
+            hookDeadline.assertActive();
             toolAuthority.assertActive();
             const result = await maybeResolveActiveRecall({
               api,
@@ -581,7 +616,7 @@ export default definePluginEntry({
               currentModelProviderId: ctx.modelProviderId,
               currentModelId: ctx.modelId,
               conversationRecall,
-              abortSignal: deadlineController.signal,
+              abortSignal: hookDeadline.signal,
               runId: ctx.runId,
               authorityFingerprint: toolAuthority.fingerprint,
               memorySlot: memorySlot ?? undefined,
@@ -595,26 +630,22 @@ export default definePluginEntry({
                 ? buildRecallOutcomePrefix(result.status)
                 : undefined;
             return publishPrependContext([laneOne.context, recallContext]);
-          } catch (error) {
-            rethrowIncognitoSessionError(error);
-            if (deadlineController.signal.aborted) {
-              return undefined;
-            }
-            const message = toSingleLineErrorMessage(error);
-            api.logger.warn?.(
-              `active-memory: before_prompt_build failed, skipping memory lookup: ${message}`,
-            );
+          }, hookDeadline.signal);
+        } catch (error) {
+          rethrowIncognitoSessionError(error);
+          if (hookDeadline.signal.aborted) {
             return undefined;
           }
-        })();
-        try {
-          const result = await Promise.race([handlerPromise, hookDeadline.promise]);
-          return typeof result === "symbol" ? undefined : result;
+          const message = toSingleLineErrorMessage(error);
+          api.logger.warn?.(
+            `active-memory: before_prompt_build failed, skipping memory lookup: ${message}`,
+          );
+          return undefined;
         } finally {
           hookDeadline.stop();
         }
       },
-      { timeoutMs: beforePromptBuildTimeoutMs, requiresToolAuthority: true },
+      { timeoutMs: MAX_TIMER_TIMEOUT_MS, requiresToolAuthority: true },
     );
     api.on("agent_end", (event, ctx) => {
       const runId = event.runId ?? ctx.runId;

@@ -82,6 +82,7 @@ export type ProviderPolicySurface = ProviderModelProfilePolicy & {
 };
 
 export type BundledProviderPolicySurface = ProviderPolicySurface & {
+  resolveLocalServiceReadyTimeoutMs?: (config?: OpenClawConfig) => number;
   supportsNativeAudioInput?: (ctx: {
     provider: string;
     modelId: string;

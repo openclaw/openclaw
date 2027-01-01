@@ -6,6 +6,7 @@ import {
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { redactCdpErrorText, withCdpSocket } from "./cdp.helpers.js";
 import { getChromeWebSocketEndpoint, type RunningChrome } from "./chrome.js";
 import type { BrowserGraphicsAcceleration, BrowserGraphicsDiagnostics } from "./client.types.js";
@@ -60,7 +61,11 @@ async function inspectChromeGraphicsDiagnostics(
 ): Promise<BrowserGraphicsDiagnostics> {
   const observedAt = Date.now();
   try {
-    const endpoint = await getChromeWebSocketEndpoint(cdpUrl, 300, ssrfPolicy);
+    const endpoint = await getChromeWebSocketEndpoint(
+      cdpUrl,
+      resolveTimeoutMs("plugin.browser.graphics.discovery", 300),
+      ssrfPolicy,
+    );
     if (!endpoint) {
       return {
         status: "unavailable",
@@ -72,8 +77,8 @@ async function inspectChromeGraphicsDiagnostics(
       endpoint.url,
       async (send) => await send("SystemInfo.getInfo"),
       {
-        handshakeTimeoutMs: 600,
-        commandTimeoutMs: 1_000,
+        handshakeTimeoutMs: resolveTimeoutMs("plugin.browser.graphics.handshake", 600),
+        commandTimeoutMs: resolveTimeoutMs("plugin.browser.graphics.command", 1_000),
         handshakeRetries: 0,
         lookup: endpoint.lookup,
       },

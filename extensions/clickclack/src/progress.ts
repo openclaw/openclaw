@@ -3,7 +3,7 @@ import {
   isCompleteAgentPreamble,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClickClackClient } from "./http-client.js";
 
 export type ClickClackItemEventPayload = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];
@@ -90,7 +90,6 @@ type QueuedProgressFrame = {
 };
 
 const CLICKCLACK_PROGRESS_UPDATE_INTERVAL_MS = 100;
-const CLICKCLACK_PROGRESS_FINALIZE_GRACE_MS = 1_000;
 
 export function createClickClackAgentProgressPublisher(params: {
   client: Pick<ClickClackClient, "publishEphemeral">;
@@ -264,7 +263,7 @@ export function createClickClackAgentProgressPublisher(params: {
       enqueue({ op: "clear" });
       const drained = await raceWithTimeout(
         drain().then(() => true),
-        CLICKCLACK_PROGRESS_FINALIZE_GRACE_MS,
+        resolveTimeoutMs("plugin.clickclack.progress-drain", 1_000),
         () => false,
       );
       if (!drained) {

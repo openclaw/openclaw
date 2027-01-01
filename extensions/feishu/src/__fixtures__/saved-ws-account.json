@@ -1,0 +1,15 @@
+{
+  "channels": {
+    "feishu": {
+      "defaultAccount": "ops",
+      "accounts": {
+        "ops": {
+          "appId": "cli_0123456789abcdef",
+          "appSecret": "fixture-only",
+          "connectionMode": "websocket",
+          "httpTimeoutMs": 1000
+        }
+      }
+    }
+  }
+}

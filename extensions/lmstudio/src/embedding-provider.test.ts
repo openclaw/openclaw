@@ -338,6 +338,7 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
     };
     const options = {
       config: {
+        timeouts: { "plugin.lmstudio.embedding-inline-batch": 750_000 },
         models: {
           providers: {
             "lmstudio-spark": {
@@ -361,6 +362,7 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
       throw new Error("expected LM Studio embedding provider");
     }
     await expect(provider.embed("hello", { inputType: "query" })).resolves.toEqual([1, 0]);
+    expect(result.runtime?.inlineBatchTimeoutMs).toBe(750_000);
     expect(result.runtime?.cacheKeyData).toMatchObject({
       provider: "lmstudio-spark",
       baseUrl: "http://spark.local:1234/v1",
@@ -368,7 +370,7 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
     });
 
     expect(prepareLmstudioModelForInferenceMock).toHaveBeenCalledWith(
-      expect.objectContaining({ apiKey: "spark-key" }),
+      expect.objectContaining({ apiKey: "spark-key", config: options.config }),
     );
     expect(resolveLmstudioRuntimeApiKeyMock).not.toHaveBeenCalled();
     expect(acquireLocalService).toHaveBeenCalledTimes(2);

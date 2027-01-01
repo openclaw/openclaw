@@ -3,6 +3,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { writeJsonWithoutCharset } from "openclaw/plugin-sdk/http-response-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   WEBHOOK_RATE_LIMIT_DEFAULTS,
   createAuthRateLimiter,
@@ -150,7 +151,10 @@ async function handleWebhookRequest(
     }
     body = await readRequestBodyWithLimit(req, {
       maxBytes: PREAUTH_WEBHOOK_MAX_BODY_BYTES,
-      timeoutMs: PREAUTH_WEBHOOK_BODY_TIMEOUT_MS,
+      timeoutMs: Math.min(
+        PREAUTH_WEBHOOK_BODY_TIMEOUT_MS,
+        resolveTimeoutMs("plugin.nextcloud-talk.webhook-read", PREAUTH_WEBHOOK_BODY_TIMEOUT_MS),
+      ),
       destroyOnLimit: false,
     });
     const matchesSignature = (entry: RegisteredNextcloudTalkWebhookTarget) =>

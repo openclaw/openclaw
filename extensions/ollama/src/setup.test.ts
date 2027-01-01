@@ -51,8 +51,12 @@ function createDefaultOllamaConfig(primary: string) {
   };
 }
 
-function ensurePulled(model: string, prompter: WizardPrompter) {
-  return ensureOllamaModelPulled({ config: createDefaultOllamaConfig(model), model, prompter });
+function ensurePulled(model: string, prompter: WizardPrompter, timeouts?: Record<string, number>) {
+  return ensureOllamaModelPulled({
+    config: { ...createDefaultOllamaConfig(model), timeouts },
+    model,
+    prompter,
+  });
 }
 
 function pendingResponse(signal: AbortSignal | null | undefined, message: string) {
@@ -521,11 +525,18 @@ describe("ollama setup", () => {
         vi.useRealTimers();
       });
 
-      function startPull(fetchMock: ReturnType<typeof createOllamaFetchMock>) {
+      function startPull(
+        fetchMock: ReturnType<typeof createOllamaFetchMock>,
+        timeouts?: Record<string, number>,
+      ) {
         const progress = { update: vi.fn(), stop: vi.fn() };
         const prompter = { progress: vi.fn(() => progress) } as unknown as WizardPrompter;
         vi.stubGlobal("fetch", fetchMock);
-        return { progress, fetchMock, run: () => ensurePulled("ollama/gemma4", prompter) };
+        return {
+          progress,
+          fetchMock,
+          run: () => ensurePulled("ollama/gemma4", prompter, timeouts),
+        };
       }
 
       it("pulls model when not available locally", async () => {
@@ -545,30 +556,37 @@ describe("ollama setup", () => {
         expect(pullInit?.signal?.aborted).toBe(false);
       });
 
-      it("fails stalled model pull streams after an idle timeout", async () => {
-        const { progress, fetchMock, run } = startPull(
-          vi.fn(async (input: string | URL | Request) => {
-            const url = requestUrl(input);
-            if (url.endsWith("/api/tags")) {
-              return jsonResponse({ models: [] });
-            }
-            if (url.endsWith("/api/pull")) {
-              return new Response(new ReadableStream<Uint8Array>(), { status: 200 });
-            }
-            throw new Error(`Unexpected fetch: ${url}`);
-          }),
-        );
-        const pullPromise = run().catch((err: unknown) => err);
-        await vi.waitFor(() => expect(mockCallArg(fetchMock, 1)).toContain("/api/pull"));
-        await vi.advanceTimersByTimeAsync(300_000);
-        const pullError = await pullPromise;
-        expect(pullError).toBeInstanceOf(Error);
-        expect((pullError as Error).name).toBe("WizardCancelledError");
-        expect((pullError as Error).message).toBe("Failed to download selected Ollama model");
-        expect(progress.stop).toHaveBeenCalledWith(
-          "Failed to download gemma4: Ollama pull stalled: no data received for 300s",
-        );
-      });
+      it.each([
+        { timeouts: undefined, seconds: 300 },
+        { timeouts: { "plugin.ollama.pull-idle": 420_000 }, seconds: 420 },
+      ])(
+        "fails stalled model pull streams at the $seconds second idle timeout",
+        async ({ timeouts, seconds }) => {
+          const { progress, fetchMock, run } = startPull(
+            vi.fn(async (input: string | URL | Request) => {
+              const url = requestUrl(input);
+              if (url.endsWith("/api/tags")) {
+                return jsonResponse({ models: [] });
+              }
+              if (url.endsWith("/api/pull")) {
+                return new Response(new ReadableStream<Uint8Array>(), { status: 200 });
+              }
+              throw new Error(`Unexpected fetch: ${url}`);
+            }),
+            timeouts,
+          );
+          const pullPromise = run().catch((err: unknown) => err);
+          await vi.waitFor(() => expect(mockCallArg(fetchMock, 1)).toContain("/api/pull"));
+          await vi.advanceTimersByTimeAsync(seconds * 1000);
+          const pullError = await pullPromise;
+          expect(pullError).toBeInstanceOf(Error);
+          expect((pullError as Error).name).toBe("WizardCancelledError");
+          expect((pullError as Error).message).toBe("Failed to download selected Ollama model");
+          expect(progress.stop).toHaveBeenCalledWith(
+            `Failed to download gemma4: Ollama pull stalled: no data received for ${seconds}s`,
+          );
+        },
+      );
     });
 
     it.each([

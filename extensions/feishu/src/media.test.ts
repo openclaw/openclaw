@@ -218,6 +218,31 @@ describe("sendMediaFeishu msg_type routing", () => {
     },
   );
 
+  it.each([
+    [undefined, 120_000],
+    [3_000, 3_000],
+    [165_000, 165_000],
+  ] as const)(
+    "isolates the media budget %s from ordinary account and environment timeouts",
+    async (configured, expected) => {
+      resolveFeishuAccountMock.mockReturnValue({ ...account, config: { httpTimeoutMs: 1_000 } });
+      vi.stubEnv("OPENCLAW_FEISHU_HTTP_TIMEOUT_MS", "2000");
+      try {
+        await sendMediaFeishu({
+          to: "ou_target",
+          mediaUrl: "https://example.test/file.pdf",
+          cfg:
+            configured === undefined
+              ? {}
+              : { timeouts: { "plugin.feishu.media-http": configured } },
+        });
+        expect(createFeishuClientMock.mock.calls[0]?.[1]).toBe(expected);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("rejects images exceeding the platform image-upload limit before contacting Feishu", async () => {
     const oversizedImage = Buffer.alloc(10 * 1024 * 1024 + 1);
     validPngImage.copy(oversizedImage);
@@ -353,24 +378,39 @@ describe("sendMediaFeishu msg_type routing", () => {
     },
   );
 
-  it("delivers a file when the cover upload stalls", async () => {
-    const started = createDeferred<void>();
-    imageCreateMock.mockImplementationOnce(() => {
-      started.resolve();
-      return new Promise(() => {});
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const sending = sendMedia({ mediaBuffer: Buffer.from("video"), fileName: "clip.mp4" });
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(5_000);
-      await sending;
-      expect(messageData().msg_type).toBe("file");
-      expect(JSON.parse(messageData().content)).toEqual({ file_key: "file_key_1" });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([undefined, 75, 15_000])(
+    "delivers a file when the cover upload stalls (budget %s)",
+    async (budget) => {
+      const started = createDeferred<void>();
+      imageCreateMock.mockImplementationOnce(() => {
+        started.resolve();
+        return new Promise(() => {});
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const expected = budget ?? 5_000;
+        const sending = sendMediaFeishu({
+          cfg:
+            budget === undefined
+              ? emptyConfig
+              : { timeouts: { "plugin.feishu.video-cover-upload": budget } },
+          to: "ou_target",
+          mediaBuffer: Buffer.from("video"),
+          fileName: "clip.mp4",
+        });
+        await started.promise;
+        expect(createFeishuClientMock.mock.lastCall?.[1]).toBe(expected);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(messageCreateMock).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await sending;
+        expect(messageData().msg_type).toBe("file");
+        expect(JSON.parse(messageData().content)).toEqual({ file_key: "file_key_1" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("rechecks send authority after extracting a cover", async () => {
     const controller = new AbortController();

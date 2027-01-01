@@ -5,6 +5,7 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ProviderAuthContext, ProviderAuthResult } from "openclaw/plugin-sdk/provider-auth";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const DEFAULT_MODEL = "meta/muse-spark-1.3";
 const INSTALL_COMMAND = "curl -fsSL https://dev.meta.ai/install.sh | bash";
@@ -37,7 +38,7 @@ async function loginAttempt(ctx: ProviderAuthContext, binaryPath: string): Promi
   const abort = () => stop(ctx.signal?.reason ?? new Error("Muse sign-in cancelled."));
   const timer = setTimeout(
     () => stop(new Error("Muse sign-in timed out. Start sign-in again.")),
-    10 * 60_000,
+    resolveTimeoutMs("plugin.meta.muse-login", 10 * 60_000, ctx.config),
   );
   timer.unref();
   if (ctx.assertCurrent) {

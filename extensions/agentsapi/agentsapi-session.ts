@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   AgentsApiClient,
   isAgentsApiTerminalTurn,
@@ -17,12 +19,14 @@ import { readAgentsApiFinalText } from "./agentsapi-text.js";
 import type { AgentsApiToolExecutionResult } from "./agentsapi-tools.js";
 
 export function createAgentsApiSession(options: {
+  config?: OpenClawConfig;
   client: AgentsApiClient;
   cleanupClient: AgentsApiClient;
   sessionId: string;
   signal: AbortSignal;
   assertCurrent: () => void;
   initialInputSubmitted?: true;
+  onFirstEvent?: () => void;
   countUndeliveredInputs?: (turn: Turn) => Promise<number>;
   onEvent: (event: AgentsApiEvent) => void | Promise<void>;
   onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
@@ -62,7 +66,17 @@ export function createAgentsApiSession(options: {
   let usageTurns: Promise<Turn[]> | undefined;
   let terminatedByTool = false;
   let reconciliationPending = options.initialInputSubmitted ?? false;
+  let pendingHistory: Promise<void> | undefined;
 
+  const submissionSignal = () =>
+    AbortSignal.timeout(resolveTimeoutMs("plugin.agentsapi.submission", 60_000, options.config));
+  const cancelRemote = () =>
+    cleanupClient.cancel(
+      sessionId,
+      AbortSignal.timeout(
+        resolveTimeoutMs("plugin.agentsapi.cancellation", 30_000, options.config),
+      ),
+    );
   const isAvailable = () =>
     submitted && !inputAdmissionClosed && !stopped && !settled && !rootTurn && !signal.aborted;
   const submit = (text: string, persistInput?: () => Promise<void>) => {
@@ -84,7 +98,7 @@ export function createAgentsApiSession(options: {
       }
       admittedMessageCount++;
       submitted = true;
-      admittedSubmission = client.message(sessionId, text, AbortSignal.timeout(60_000));
+      admittedSubmission = client.message(sessionId, text, submissionSignal());
       return admittedSubmission;
     });
     void submission.catch(() => {});
@@ -103,7 +117,7 @@ export function createAgentsApiSession(options: {
       } catch (error) {
         submissionError = error;
       }
-      await cleanupClient.cancel(sessionId, AbortSignal.timeout(30_000));
+      await cancelRemote();
       settled = true;
       if (submissionError !== undefined) {
         throw submissionError instanceof Error
@@ -146,6 +160,7 @@ export function createAgentsApiSession(options: {
   };
 
   const history = createAgentsApiSessionHistory({
+    config: options.config,
     sessionId,
     cleanupClient,
     getBaselineTurnId: () => baselineTurnId,
@@ -164,15 +179,15 @@ export function createAgentsApiSession(options: {
     wasSubmitted: () => submitted,
     isSettled: () => settled,
     queueMessage: submit,
-    readUsageTurns() {
+    readUsageTurns(readSignal = signal) {
       if (!submitted || !settled) {
         return Promise.resolve([]);
       }
-      return (usageTurns ??= history.readUsageTurns());
+      return (usageTurns ??= history.readUsageTurns(readSignal));
     },
     async run(prompt: string, persistInput: () => Promise<void>, onSubmitted: () => void) {
       signal.throwIfAborted();
-      let joinsRunningTurn = false;
+      let joinedTurnId: string | undefined;
       let alreadyAnswered = false;
       if (!options.initialInputSubmitted) {
         const latest = (await client.turns(sessionId, signal, undefined, true))[0];
@@ -201,15 +216,15 @@ export function createAgentsApiSession(options: {
               : !isAgentsApiTerminalTurn(latest.status) &&
                 last?.phase === "final_answer" &&
                 last.status === "completed");
-          joinsRunningTurn = alreadyAnswered || !isAgentsApiTerminalTurn(latest.status);
-          if (joinsRunningTurn) {
+          if (alreadyAnswered || !isAgentsApiTerminalTurn(latest.status)) {
+            joinedTurnId = latest.id;
             baselineTurnId = turns[latestIndex - 1]?.id;
           }
           if (alreadyAnswered) {
             submitted = true;
             reconciliationPending = true;
             admittedMessageCount = inputs.length;
-          } else if (joinsRunningTurn) {
+          } else if (joinedTurnId) {
             for (const item of inputs) {
               priorInputItemIds.add(item.id);
             }
@@ -220,12 +235,13 @@ export function createAgentsApiSession(options: {
           excludedTurnIds.add(baselineTurnId);
         }
       }
+      const needsInputEvidence = Boolean(baselineTurnId || joinedTurnId);
       const callAdmissions = new Map<string, { inputCount: number; relayed: boolean }>();
       const relayFunctions = async (): Promise<void> => {
         assertCurrent();
         signal.throwIfAborted();
         let submissionFence = submission;
-        await awaitReceipt(submissionFence);
+        await bufferUntil(submissionFence);
         assertCurrent();
         const inputCount = admittedMessageCount;
         const calls = await client.pendingFunctionCalls(sessionId, signal);
@@ -280,17 +296,12 @@ export function createAgentsApiSession(options: {
           submission = submission.then(() => {
             assertCurrent();
             signal.throwIfAborted();
-            admittedSubmission = client.toolResult(
-              sessionId,
-              call,
-              result,
-              AbortSignal.timeout(60_000),
-            );
+            admittedSubmission = client.toolResult(sessionId, call, result, submissionSignal());
             return admittedSubmission;
           });
           void submission.catch(() => {});
           const acknowledgementFence = submission;
-          await awaitReceipt(acknowledgementFence);
+          await bufferUntil(acknowledgementFence);
           submissionFence = acknowledgementFence;
           await options.onFunctionResult?.(call, result);
           assertCurrent();
@@ -299,7 +310,7 @@ export function createAgentsApiSession(options: {
               inputAdmissionClosed = false;
               return relayFunctions();
             }
-            await cleanupClient.cancel(sessionId, AbortSignal.timeout(30_000));
+            await cancelRemote();
             terminatedByTool = true;
             await settleFromSavedState();
             if (
@@ -320,10 +331,30 @@ export function createAgentsApiSession(options: {
         sessionId,
         AbortSignal.any([signal, streamController.signal]),
       );
-      let nextEvent = events.next();
-      void nextEvent.catch(() => {});
+      const progressProbe = new AbortController();
+      let onFirstEvent = options.onFirstEvent;
+      const markFirstEvent = () => {
+        assertCurrent();
+        onFirstEvent?.();
+        onFirstEvent = undefined;
+        progressProbe.abort();
+      };
+      if (alreadyAnswered) {
+        markFirstEvent();
+      }
       const bufferedEvents: AgentsApiEvent[] = [];
-      let missedEvents = Boolean(options.initialInputSubmitted) || joinsRunningTurn;
+      const readUntilSubmission = async () => {
+        while (true) {
+          const chunk = await events.next();
+          if (chunk.done || submitted) {
+            return chunk;
+          }
+          bufferedEvents.push(chunk.value);
+        }
+      };
+      let nextEvent = readUntilSubmission();
+      void nextEvent.catch(() => {});
+      let missedEvents = Boolean(options.initialInputSubmitted || joinedTurnId);
       const reconnectEvents = async () => {
         reconciliationPending = true;
         missedEvents = true;
@@ -363,71 +394,7 @@ export function createAgentsApiSession(options: {
         }
         return { done: true, value: undefined };
       };
-      const awaitReceipt = async (receipt: Promise<void>) => {
-        const acknowledged = receipt.then(
-          () => ({ kind: "acknowledged" as const }),
-          (error: unknown) => ({ kind: "failed" as const, error }),
-        );
-        while (true) {
-          signal.throwIfAborted();
-          let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof acknowledged>;
-          try {
-            chunk = await Promise.race([acknowledged, nextEvent]);
-          } catch (error) {
-            chunk = disconnectedEvent(error);
-          }
-          if ("kind" in chunk) {
-            if (chunk.kind === "failed") {
-              throw chunk.error;
-            }
-            return;
-          }
-          if (chunk.done) {
-            await reconnectEvents();
-            continue;
-          }
-          bufferedEvents.push(chunk.value);
-          nextEvent = events.next();
-          void nextEvent.catch(() => {});
-        }
-      };
-      const settleFromSavedState = async (recover = false): Promise<void> => {
-        const submissionFence = submission;
-        await awaitReceipt(submissionFence);
-        assertCurrent();
-        const admittedCount = admittedMessageCount;
-        const snapshot = await history.readSavedState(client, signal);
-        assertCurrent();
-        const session = await client.session(sessionId, signal);
-        assertCurrent();
-        if (session.status === "failed") {
-          throw new Error(session.error ?? "Agents API session failed");
-        }
-        if (session.status === "requires_action") {
-          await history.projectSavedState(snapshot.entries, signal);
-          assertCurrent();
-          await relayFunctions();
-          if (settled) {
-            return;
-          }
-        }
-        settled = Boolean(
-          rootTurn &&
-          rootTurn.id === snapshot.turns.at(-1)?.id &&
-          session.status === "idle" &&
-          submissionFence === submission &&
-          admittedCount === admittedMessageCount &&
-          observedInputItems.size === admittedCount,
-        );
-        if (settled) {
-          options.onSettled?.();
-        }
-        if (settled || recover) {
-          await history.projectSavedState(snapshot.entries, signal);
-          assertCurrent();
-        }
-      };
-      const belongsToAttempt = async (event: AgentsApiEvent) => {
+      const eventIdentity = (event: AgentsApiEvent) => {
         if (event.item && event.item_id && event.item.id !== event.item_id) {
           throw new Error("Agents API event contains different item identities");
         }
@@ -443,7 +410,204 @@ export function createAgentsApiSession(options: {
         if (turnIds.size > 1) {
           throw new Error("Agents API event contains different turn identities");
         }
-        const turnId = turnIds.values().next().value;
+        return { itemId, turnId: turnIds.values().next().value };
+      };
+      const isNewInput = (item: AgentsApiItem) =>
+        item.type === "message" &&
+        item.role === "user" &&
+        item.id.length > 0 &&
+        !priorInputItemIds.has(item.id);
+      const hasNewSessionInput = async (readSignal: AbortSignal, event?: AgentsApiEvent) => {
+        const identity = event ? eventIdentity(event) : undefined;
+        let turnId = identity?.turnId;
+        if (turnId && excludedTurnIds.has(turnId)) {
+          return false;
+        }
+        if (turnId && turnId === joinedTurnId && event?.item && isNewInput(event.item)) {
+          return true;
+        }
+        if (!identity && !needsInputEvidence) {
+          return true;
+        }
+        let items: AgentsApiItem[] | undefined;
+        if (!turnId && identity?.itemId) {
+          items = await client.items(sessionId, undefined, readSignal);
+          readSignal.throwIfAborted();
+          assertCurrent();
+          turnId = items.find((item) => item.id === identity.itemId)?.turn_id;
+          if (!turnId) {
+            return false;
+          }
+        }
+        const turns = await client.turns(sessionId, readSignal, baselineTurnId);
+        readSignal.throwIfAborted();
+        assertCurrent();
+        const turn = turnId ? turns.find((entry) => entry.id === turnId) : turns.at(-1);
+        if (!turn) {
+          return false;
+        }
+        if (turn.id !== joinedTurnId) {
+          return true;
+        }
+        items ??= await client.items(sessionId, turn.id, readSignal);
+        return items.some((item) => item.turn_id === turn.id && isNewInput(item));
+      };
+      const hasCurrentWork = (turnId?: string) =>
+        (turnId !== undefined && turnId !== joinedTurnId) || observedInputItems.size > 0;
+      const readSignal = AbortSignal.any([signal, progressProbe.signal]);
+      const observeActivity = async (event?: AgentsApiEvent) => {
+        const confirmed = await racePromiseWithAbortSignal(
+          () => hasNewSessionInput(readSignal, event),
+          readSignal,
+        ).catch(() => false);
+        if (confirmed && !readSignal.aborted && onFirstEvent) {
+          markFirstEvent();
+        }
+      };
+      const createActivityObserver = () => {
+        const pending = new Map<string | undefined, AgentsApiEvent | undefined>();
+        let checking: Promise<void> | undefined;
+        const check = async () => {
+          for (const [id, event] of pending) {
+            if (readSignal.aborted) {
+              break;
+            }
+            pending.delete(id);
+            await observeActivity(event);
+          }
+          checking = undefined;
+        };
+        return (event?: AgentsApiEvent, id?: string) => {
+          pending.set(id, event);
+          if (!checking) {
+            checking = check();
+            void checking.catch(() => {});
+          }
+        };
+      };
+      const checkStatus = createActivityObserver();
+      const checkJoinedTurn = createActivityObserver();
+      const checkNewTurn = createActivityObserver();
+      const checkItem = createActivityObserver();
+      const observeProgress = async (event: AgentsApiEvent, afterReceipt: boolean) => {
+        if (!submitted || !onFirstEvent) {
+          return;
+        }
+        if (event.type === "agent.session.idle") {
+          if (afterReceipt) {
+            checkStatus();
+          }
+          return;
+        }
+        const turnId = event.turn?.id ?? event.turn_id ?? event.item?.turn_id;
+        if (turnId && turnId === joinedTurnId) {
+          if (event.item && isNewInput(event.item)) {
+            await observeActivity(event);
+          } else {
+            checkJoinedTurn(event);
+          }
+        } else if (turnId) {
+          checkNewTurn(event, turnId);
+        } else if (event.item || event.item_id) {
+          checkItem(event, event.item?.id ?? event.item_id);
+        } else if (
+          event.type === "agent.session.in_progress" ||
+          event.type === "agent.session.requires_action"
+        ) {
+          checkStatus();
+        }
+      };
+      const bufferUntil = async (
+        pending: Promise<void>,
+        phase: "receipt" | "history" = "receipt",
+      ) => {
+        const ready = pending.then(
+          () => ({ kind: "ready" as const }),
+          (error: unknown) => ({ kind: "failed" as const, error }),
+        );
+        while (true) {
+          if (phase === "history" && !onFirstEvent) {
+            break;
+          }
+          signal.throwIfAborted();
+          let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof ready>;
+          try {
+            chunk = await Promise.race([ready, nextEvent]);
+          } catch (error) {
+            chunk = disconnectedEvent(error);
+          }
+          if ("kind" in chunk) {
+            if (chunk.kind === "failed") {
+              throw chunk.error;
+            }
+            return;
+          }
+          if (phase === "history" && !onFirstEvent) {
+            break;
+          }
+          if (chunk.done) {
+            await reconnectEvents();
+            continue;
+          }
+          const event = chunk.value;
+          if (phase === "history") {
+            eventIdentity(event);
+          }
+          bufferedEvents.push(event);
+          await observeProgress(event, phase === "history");
+          nextEvent = events.next();
+          void nextEvent.catch(() => {});
+        }
+        await pending;
+      };
+      const settleFromSavedState = async (recover = false): Promise<void> => {
+        const submissionFence = submission;
+        await bufferUntil(submissionFence);
+        assertCurrent();
+        const admittedCount = admittedMessageCount;
+        const snapshot = await history.readSavedState(client, signal);
+        assertCurrent();
+        const latest = snapshot.turns.at(-1);
+        if (
+          onFirstEvent &&
+          needsInputEvidence &&
+          latest &&
+          !isAgentsApiTerminalTurn(latest.status) &&
+          hasCurrentWork(latest.id)
+        ) {
+          markFirstEvent();
+        }
+        const session = await client.session(sessionId, signal);
+        assertCurrent();
+        if (session.status === "failed") {
+          throw new Error(session.error ?? "Agents API session failed");
+        }
+        if (session.status === "requires_action") {
+          await history.projectSavedState(snapshot.entries, signal);
+          assertCurrent();
+          await relayFunctions();
+          if (settled) {
+            return;
+          }
+        }
+        settled = Boolean(
+          rootTurn &&
+          rootTurn.id === latest?.id &&
+          session.status === "idle" &&
+          submissionFence === submission &&
+          admittedCount === admittedMessageCount &&
+          observedInputItems.size === admittedCount,
+        );
+        if (settled) {
+          options.onSettled?.();
+        }
+        if (settled || recover) {
+          await history.projectSavedState(snapshot.entries, signal);
+          assertCurrent();
+        }
+      };
+      const admitEvent = async (event: AgentsApiEvent) => {
+        const { itemId, turnId } = eventIdentity(event);
         if (!turnId) {
           if (itemId) {
             if (excludedItemIds.has(itemId)) {
@@ -455,14 +619,12 @@ export function createAgentsApiSession(options: {
               excludedItemIds.add(itemId);
               return false;
             }
-            await history.projectSavedState(snapshot.entries, signal);
-            assertCurrent();
-            return true;
+            return { turnId: itemTurnIds.get(itemId), snapshot };
           }
           if (event.item || event.type === "agent.output.command_execution_output.delta") {
             throw new Error("Agents API output event is missing its turn ID");
           }
-          return true;
+          return { turnId };
         }
         if (excludedTurnIds.has(turnId)) {
           if (itemId) {
@@ -484,42 +646,57 @@ export function createAgentsApiSession(options: {
         if (event.item) {
           rememberItemTurn(event.item.id, turnId);
         }
-        return true;
+        return { turnId };
       };
       try {
         await persistInput();
         assertCurrent();
         signal.throwIfAborted();
-        const priorHistory = history.reconcilePriorHistory(
-          client,
-          AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-        );
-        void priorHistory.catch(() => {});
+        pendingHistory = history.reconcilePriorHistory(client, signal).catch((error: unknown) => {
+          if (!signal.aborted) {
+            options.onPriorHistoryError?.(error);
+          }
+        });
         if (!options.initialInputSubmitted && !alreadyAnswered) {
-          await awaitReceipt(submit(prompt));
+          await bufferUntil(submit(prompt));
         }
         onSubmitted();
-        await priorHistory.catch((error: unknown) => {
-          signal.throwIfAborted();
-          options.onPriorHistoryError?.(error);
-        });
         assertCurrent();
+        if (!needsInputEvidence) {
+          progressProbe.abort();
+        } else if (onFirstEvent) {
+          for (const event of bufferedEvents) {
+            eventIdentity(event);
+            await observeProgress(event, true);
+          }
+          await bufferUntil(pendingHistory, "history");
+          pendingHistory = undefined;
+          signal.throwIfAborted();
+          assertCurrent();
+        }
         while (true) {
           if (settled) {
             break;
           }
-          if (missedEvents) {
+          if (missedEvents && !pendingHistory) {
             missedEvents = false;
             await settleFromSavedState(true);
             continue;
           }
           let chunk: IteratorResult<AgentsApiEvent> | undefined;
-          let consumedBufferedEvent = false;
+          const buffered = bufferedEvents.shift();
           try {
-            const buffered = bufferedEvents.shift();
             if (buffered) {
-              consumedBufferedEvent = true;
               chunk = { done: false, value: buffered };
+            } else if (pendingHistory) {
+              const next = await Promise.race([pendingHistory, nextEvent]);
+              if (!next) {
+                pendingHistory = undefined;
+                signal.throwIfAborted();
+                assertCurrent();
+                continue;
+              }
+              chunk = next;
             } else if (reconciliationPending) {
               chunk = await waitForAgentsApiEventOrRecovery(nextEvent, signal);
             } else {
@@ -537,19 +714,40 @@ export function createAgentsApiSession(options: {
             continue;
           }
           const event = chunk.value;
-          if (!consumedBufferedEvent) {
+          if (!buffered) {
             nextEvent = events.next();
             void nextEvent.catch(() => {});
           }
           assertCurrent();
-          if (!(await belongsToAttempt(event))) {
+          const admission = await admitEvent(event);
+          if (!admission) {
             continue;
           }
-          assertCurrent();
+          if (onFirstEvent) {
+            if (!needsInputEvidence || hasCurrentWork(admission.turnId)) {
+              markFirstEvent();
+            } else if (!buffered) {
+              await observeProgress(event, true);
+            }
+          }
+          if (pendingHistory) {
+            await pendingHistory;
+            pendingHistory = undefined;
+            signal.throwIfAborted();
+            assertCurrent();
+            if (missedEvents) {
+              bufferedEvents.unshift(event);
+              continue;
+            }
+          }
+          if (admission.snapshot) {
+            await history.projectSavedState(admission.snapshot.entries, signal);
+            assertCurrent();
+          }
           await options.onEvent(event);
           assertCurrent();
           if (
-            (joinsRunningTurn || reconciliationPending) &&
+            (joinedTurnId || reconciliationPending) &&
             event.type === "agent.session.turn.item.done" &&
             event.item?.type === "command_execution" &&
             event.item.output == null
@@ -565,10 +763,8 @@ export function createAgentsApiSession(options: {
           if (
             (event.type === "agent.session.turn.item.added" ||
               event.type === "agent.session.turn.item.done") &&
-            event.item?.type === "message" &&
-            event.item.role === "user" &&
-            event.item.id &&
-            !priorInputItemIds.has(event.item.id) &&
+            event.item &&
+            isNewInput(event.item) &&
             !observedInputItems.has(event.item.id)
           ) {
             observedInputItems.add(event.item.id);
@@ -626,6 +822,7 @@ export function createAgentsApiSession(options: {
           }
         }
       } finally {
+        progressProbe.abort();
         streamController.abort();
         await events.return(undefined);
       }
@@ -651,6 +848,9 @@ export function createAgentsApiSession(options: {
       cleanupSignal.throwIfAborted();
       if (session.status !== "idle" && session.status !== "failed") {
         throw new Error("Agents API session cleanup requires native work to be retired");
+      }
+      if (pendingHistory) {
+        await racePromiseWithAbortSignal(pendingHistory, cleanupSignal);
       }
       const snapshot = await history.readSavedState(cleanupClient, cleanupSignal);
       await history.projectSavedState(snapshot.entries, cleanupSignal);

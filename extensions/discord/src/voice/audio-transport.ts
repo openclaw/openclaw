@@ -8,7 +8,7 @@ import type {
 import { toErrorObject, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   restoreDiscordAudioError,
   type DiscordAudioCommand,
@@ -81,7 +81,14 @@ export class DiscordAudioTransport extends EventEmitter<{
   private stopTask?: Promise<void>;
   private readonly physicalStopped = createDeferred<void>();
 
-  constructor(options: DiscordAudioWorkerOptions, adapterCreator: DiscordGatewayAdapterCreator) {
+  get captureSilenceGraceMs(): number {
+    return this.options.captureSilenceGraceMs;
+  }
+
+  constructor(
+    private readonly options: DiscordAudioWorkerOptions,
+    adapterCreator: DiscordGatewayAdapterCreator,
+  ) {
     super();
     void this.ready.catch(() => {});
     this.worker = createDiscordAudioWorkerThread(options);
@@ -215,7 +222,12 @@ export class DiscordAudioTransport extends EventEmitter<{
     this.send({ type: "stop" });
     const drained = (async () => {
       try {
-        await raceWithTimeout(this.exited, STOP_GRACE_MS, () => this.worker.terminate());
+        const graceMs = resolveTimeoutMs(
+          "plugin.discord.voice-worker-stop",
+          STOP_GRACE_MS,
+          this.options,
+        );
+        await raceWithTimeout(this.exited, graceMs, () => this.worker.terminate());
       } finally {
         this.finish(new Error("Discord voice session stopped."));
       }

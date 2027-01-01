@@ -9,7 +9,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import { parseCrabboxJson } from "./crabbox-worker-command.js";
 import type { parseCrabboxProfile } from "./crabbox-worker-profile.js";
-import { CRABBOX_MACHINE_CATALOG_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
+import { resolveCrabboxMachineCatalogTimeoutMs } from "./crabbox-worker-timeouts.js";
 
 export function prepareCrabboxRetention(
   profile: ReturnType<typeof parseCrabboxProfile>,
@@ -43,7 +43,7 @@ export async function assertCrabboxRetentionSupport(params: {
   const result = await runCrabboxProcess([params.binary, "providers", "--json"], {
     maxOutputBytes: 1024 * 1024,
     killProcessTree: true,
-    timeoutMs: CRABBOX_MACHINE_CATALOG_TIMEOUT_MS,
+    timeoutMs: resolveCrabboxMachineCatalogTimeoutMs(),
     ...(params.signal ? { signal: params.signal } : {}),
   });
   params.signal?.throwIfAborted();

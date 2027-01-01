@@ -70,7 +70,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
 import {
   assertAgyDefaultMode,
@@ -942,7 +942,13 @@ export async function runAcpHarnessAttempt(params: {
           (userWaits > 0 ||
             tools.commandRunning() ||
             Date.now() - lastActivityAtMs <
-              (tools.running() ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)))),
+              (tools.running()
+                ? resolveTimeoutMs("plugin.acpx.tool-liveness", ACP_QUIET_TOOL_MS, input.config)
+                : resolveTimeoutMs(
+                    "plugin.acpx.activity-grace",
+                    ACP_ACTIVITY_GRACE_MS,
+                    input.config,
+                  ))))),
     isCompacting: () => compacting,
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
@@ -1241,7 +1247,11 @@ export async function runAcpHarnessAttempt(params: {
       params.containment &&
       (input.pluginHarnessToolPolicyRestricted === true ||
         Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
-        ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
+        ? await prepareAgyContainedLaunch({
+            ...params.containment,
+            command: params.command,
+            ...(input.config?.timeouts && { timeouts: input.config.timeouts }),
+          })
         : undefined;
     assertActive();
     const resolveBootstrap = () =>
@@ -1760,7 +1770,7 @@ export async function runAcpHarnessAttempt(params: {
       try {
         assertActive();
         const decision = await resolveAcpPermissionRequest({
-          approvals: hostCapabilityApprovals(input.hostCapabilities),
+          approvals: hostCapabilityApprovals(input.hostCapabilities, input.config),
           label: params.label,
           request,
           signal: AbortSignal.any([signal, context.signal]),
@@ -2165,10 +2175,12 @@ export async function runAcpHarnessAttempt(params: {
       }
       if (notice.kind === "quota") {
         const { countdown, retryAfterSeconds } = notice;
+        const recordFailure = toolUpdates.size > 0;
+        const resetAt = retryAfterSeconds > 0 ? Date.now() + retryAfterSeconds * 1000 : undefined;
         return {
           retry: false,
-          recordFailure: toolUpdates.size > 0,
-          retryAfterMs: retryAfterSeconds * 1000,
+          recordFailure,
+          resetAt,
           error: Object.assign(
             new Error(
               `429 Antigravity individual subscription quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
@@ -2176,8 +2188,14 @@ export async function runAcpHarnessAttempt(params: {
             {
               status: 429,
               code: "RESOURCE_EXHAUSTED",
-              ...(retryAfterSeconds > 0
-                ? { headers: { "retry-after": String(retryAfterSeconds) } }
+              ...(resetAt !== undefined
+                ? {
+                    headers: {
+                      "retry-after": recordFailure
+                        ? new Date(resetAt).toUTCString()
+                        : String(retryAfterSeconds),
+                    },
+                  }
                 : {}),
             },
           ),
@@ -2328,7 +2346,7 @@ export async function runAcpHarnessAttempt(params: {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usageBudgetMs = Math.min(
-      ACP_FINAL_USAGE_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.acpx.final-usage", ACP_FINAL_USAGE_TIMEOUT_MS, input.config),
       Math.floor((startedAtMs + input.timeoutMs - Date.now()) / 2),
     );
     const usageSignal = AbortSignal.any([
@@ -2420,6 +2438,8 @@ export async function runAcpHarnessAttempt(params: {
         ...(contextUsage ? { contextUsage } : {}),
       };
     }
+    const resetAt = backendError?.resetAt;
+    const timestamp = Date.now();
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -2437,8 +2457,8 @@ export async function runAcpHarnessAttempt(params: {
             ? "length"
             : "stop",
       ...(generationFailure ? { errorMessage: generationFailure.message } : {}),
-      ...(backendError?.retryAfterMs ? { retryAfterMs: backendError.retryAfterMs } : {}),
-      timestamp: Date.now(),
+      ...(resetAt !== undefined ? { retryAfterMs: Math.max(0, resetAt - timestamp) } : {}),
+      timestamp,
       usage: {
         input: inputTokens,
         output: outputTokens,
@@ -2472,7 +2492,16 @@ export async function runAcpHarnessAttempt(params: {
     if (written?.message.role !== "assistant") {
       throw new Error("ACP assistant transcript was not committed");
     }
-    assistant = { ...written.message, content: assistant.content };
+    const committed = { ...written.message, content: assistant.content };
+    assistant =
+      resetAt === undefined
+        ? committed
+        : {
+            ...committed,
+            get retryAfterMs() {
+              return Math.max(0, resetAt - Date.now());
+            },
+          };
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
     failure = generationFailure;

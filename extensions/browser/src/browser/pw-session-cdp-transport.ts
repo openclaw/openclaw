@@ -4,6 +4,7 @@ import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { Browser, ConnectOverCDPTransport } from "playwright-core";
@@ -106,11 +107,14 @@ async function openCdpTransportSocket(
     send: (message) => ws.send(JSON.stringify(message)),
     close: () => {
       ws.close();
-      setTimeout(() => {
-        if (ws.readyState !== WebSocket.CLOSED) {
-          ws.terminate();
-        }
-      }, 100).unref();
+      setTimeout(
+        () => {
+          if (ws.readyState !== WebSocket.CLOSED) {
+            ws.terminate();
+          }
+        },
+        resolveTimeoutMs("plugin.browser.playwright.socket-close", 100),
+      ).unref();
     },
   };
   ws.on("message", (raw) => {
@@ -246,7 +250,11 @@ export async function connectOverCdpTransport(
           const params = asOptionalRecord(command?.params);
           const downloadPath = readStringField(params, "downloadPath");
           if (downloadPath) {
-            void runExec("wslpath", ["-w", downloadPath], 1000)
+            void runExec(
+              "wslpath",
+              ["-w", downloadPath],
+              resolveTimeoutMs("plugin.browser.playwright.wslpath", 1000),
+            )
               .then(
                 ({ stdout }) => ({
                   ...command,

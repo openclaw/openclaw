@@ -2,7 +2,7 @@ import {
   awaitAgentEndSideEffects,
   runAgentEndSideEffectsAsync,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { raceWithTimeout, withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { toCopilotError } from "./attempt-config.js";
 import {
   BACKGROUND_COMPACTION_CANCEL_TIMEOUT_MS,
@@ -164,6 +164,6 @@ async function cancelBackgroundCompactionBeforeTeardown(session: SessionLike): P
   }
   await withTimeout(
     Promise.resolve().then(() => cancelBackgroundCompaction()),
-    BACKGROUND_COMPACTION_CANCEL_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.copilot.compaction-cancel", BACKGROUND_COMPACTION_CANCEL_TIMEOUT_MS),
   ).catch(() => undefined);
 }

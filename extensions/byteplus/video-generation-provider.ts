@@ -18,6 +18,7 @@ import {
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { VideoGenerationProvider } from "openclaw/plugin-sdk/video-generation";
 import { BYTEPLUS_BASE_URL } from "./models.js";
 
@@ -120,6 +121,9 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         timeoutMs: req.timeoutMs,
         label: "BytePlus video generation",
       });
+      const defaultTimeoutMs =
+        deadline.timeoutMs ??
+        resolveTimeoutMs("plugin.byteplus.video-request", DEFAULT_TIMEOUT_MS, req.cfg);
       const resolvedModel = normalizeOptionalString(req.model) || DEFAULT_BYTEPLUS_VIDEO_MODEL;
 
       const content: Array<Record<string, unknown>> = [{ type: "text", text: req.prompt }];
@@ -183,7 +187,7 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         body,
         timeoutMs: resolveProviderOperationTimeoutMs({
           deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs,
         }),
         fetchFn,
         allowPrivateNetwork,
@@ -201,11 +205,11 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         deadline: createProviderOperationDeadline({
           timeoutMs: resolveProviderOperationTimeoutMs({
             deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+            defaultTimeoutMs,
           }),
           label: `BytePlus video generation task ${taskId}`,
         }),
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs,
         fetchFn,
         maxAttempts: MAX_POLL_ATTEMPTS,
         ssrfPolicy: { allowPrivateNetwork },
@@ -227,9 +231,9 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         url: videoUrl,
         timeoutMs: createProviderOperationTimeoutResolver({
           deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs,
         }),
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultTimeoutMs,
         fetchFn,
         provider: "byteplus",
         taskId,

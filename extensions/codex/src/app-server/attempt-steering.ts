@@ -6,9 +6,10 @@ import {
   type setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { hasPromptImageInput } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isCodexAppServerIndeterminateRequestCancellationError,
   isCodexAppServerIndeterminateTransportError,
@@ -130,6 +131,7 @@ export function createCodexSteeringQueue(params: {
   threadId: string;
   turnId: string;
   requestTimeoutMs: number;
+  config?: OpenClawConfig;
   signal: AbortSignal;
   assertActive: () => void;
   withCurrent?: (write: () => void) => Promise<void>;
@@ -548,9 +550,18 @@ export function createCodexSteeringQueue(params: {
         return undefined;
       }
       terminalDrain ??= createDeferred<void>();
-      return raceWithTimeout(terminalDrain.promise, CODEX_STEER_TERMINAL_DRAIN_MS, () => {}, {
-        ref: false,
-      }).then(cancelQueue);
+      return raceWithTimeout(
+        terminalDrain.promise,
+        resolveTimeoutMs(
+          "plugin.codex.turn.steering-drain",
+          CODEX_STEER_TERMINAL_DRAIN_MS,
+          params.config,
+        ),
+        () => {},
+        {
+          ref: false,
+        },
+      ).then(cancelQueue);
     },
     cancel: cancelQueue,
   };

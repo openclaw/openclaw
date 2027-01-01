@@ -7,6 +7,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { execBrowserProbe, WINDOWS_VERSION_DIR_RE } from "./chrome.executable-probe.js";
 import type { BrowserExecutable } from "./chrome.executable-types.js";
 import { findPlaywrightChromiumExecutable } from "./chrome.playwright-cache.js";
@@ -108,7 +109,7 @@ function detectDefaultChromiumExecutable(platform: NodeJS.Platform): BrowserExec
     const handlersRaw = execBrowserProbe(
       "/usr/bin/plutil",
       ["-extract", "LSHandlers", "json", "-o", "-", "--", plistPath],
-      2000,
+      resolveTimeoutMs("plugin.browser.executable.launch-services", 2000),
       5 * 1024 * 1024,
     );
     if (!handlersRaw) {
@@ -244,7 +245,13 @@ function detectDefaultChromiumExecutable(platform: NodeJS.Platform): BrowserExec
     if (!cleaned) {
       return null;
     }
-    const resolved = cleaned.startsWith("/") ? cleaned : execBrowserProbe("which", [cleaned], 800);
+    const resolved = cleaned.startsWith("/")
+      ? cleaned
+      : execBrowserProbe(
+          "which",
+          [cleaned],
+          resolveTimeoutMs("plugin.browser.executable.which", 800),
+        );
     if (!resolved || !isExecutable(resolved, "linux")) {
       return null;
     }

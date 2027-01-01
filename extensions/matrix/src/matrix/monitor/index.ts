@@ -219,6 +219,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
   let monitorLifecycleSignal = opts.abortSignal;
   let threadBindingManager: { accountId: string; stop: () => Promise<void> } | null = null;
   const monitorTaskRunner = createMatrixMonitorTaskRunner({
+    cfg,
     logger,
     logVerboseMessage,
   });
@@ -555,6 +556,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
     void monitorTaskRunner.runDetachedTask("deviceId backfill", async () => {
       const taskSignal = getMatrixMonitorTaskSignal();
       await backfillMatrixAuthDeviceIdAfterStartup({
+        cfg,
         auth,
         env: process.env,
         abortSignal:

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { shouldUseEnvHttpProxyForUrl } from "openclaw/plugin-sdk/fetch-runtime";
 import type {
@@ -451,6 +452,7 @@ function createRawOllamaStreamFn(
   defaultHeaders?: ModelRequestHeaders,
   providerService?: OllamaLocalService,
   allowCloudProviderHint = true,
+  config?: OpenClawConfig,
 ): StreamFn {
   const providerChatUrl = resolveOllamaChatUrl(providerBaseUrl);
   return (model, context, options?: OllamaStreamOptions) => {
@@ -592,6 +594,7 @@ function createRawOllamaStreamFn(
         let receivedHeaders = false;
         const requestObservation = providerRequestObservation.get(options);
         const { response, release, refreshTimeout } = await openOllamaChatResponse({
+          config,
           request: {
             url: chatUrl,
             onDispatch: requestObservation?.onDispatch,
@@ -1011,6 +1014,7 @@ export function createOllamaStreamFn(
 }
 
 export function createConfiguredOllamaStreamFn(params: {
+  config?: OpenClawConfig;
   model: Pick<Partial<ProviderRuntimeModel>, "baseUrl" | "headers">;
   localService?: OllamaLocalService;
   providerBaseUrl?: string;
@@ -1029,6 +1033,7 @@ export function createConfiguredOllamaStreamFn(params: {
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,
         params.allowCloudProviderHint,
+        params.config,
       ),
     ),
   );

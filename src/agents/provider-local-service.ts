@@ -43,12 +43,13 @@ import {
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
 import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
-import type {
-  AcquireConfiguredProviderLocalService,
-  ProviderLocalServiceLease,
-  ProviderLocalServiceTarget,
+import {
+  type AcquireConfiguredProviderLocalService,
+  type ConfiguredProviderLocalServiceTarget,
+  type ProviderLocalServiceLease,
+  type ProviderLocalServiceTarget,
+  readConfiguredLocalService,
 } from "./provider-local-service-target.js";
-import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
 import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 
@@ -103,11 +104,37 @@ function syncServiceLifecycle() {
   );
 }
 
+async function resolveLocalServiceReadiness(
+  service: NonNullable<ProviderLocalServiceTarget["service"]>,
+  providerId: string,
+  config?: OpenClawConfig,
+): Promise<ProviderLocalServiceTarget["service"]> {
+  if (service.readyTimeoutMs !== undefined) {
+    return service;
+  }
+  const { withLocalServiceReadiness } = await import("./provider-local-service-configured.js");
+  return withLocalServiceReadiness(service, providerId, config);
+}
+
+export async function resolveConfiguredProviderLocalServiceTarget(
+  config: OpenClawConfig,
+  target: ConfiguredProviderLocalServiceTarget,
+): Promise<ProviderLocalServiceTarget | undefined> {
+  const service = readConfiguredLocalService(config, target);
+  if (!service) {
+    return undefined;
+  }
+  return {
+    ...target,
+    service: await resolveLocalServiceReadiness(service, target.providerId, config),
+  };
+}
+
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
 ): AcquireConfiguredProviderLocalService {
   return async (target, signal) => {
-    const resolved = resolveConfiguredProviderLocalServiceTarget(getConfig(), target);
+    const resolved = await resolveConfiguredProviderLocalServiceTarget(getConfig(), target);
     return resolved ? await ensureProviderLocalService(resolved, signal) : undefined;
   };
 }
@@ -132,7 +159,10 @@ export async function ensureModelProviderLocalService(
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
-  const service = getModelProviderLocalService(model);
+  const configured = getModelProviderLocalService(model);
+  const service = configured
+    ? await resolveLocalServiceReadiness(configured, model.provider)
+    : undefined;
   const diagnosticHeaders = service ? new Headers(headers) : undefined;
   if (diagnosticHeaders) {
     const platform = process.platform.toLowerCase();

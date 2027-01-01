@@ -21,13 +21,7 @@ import {
   nodeEnrollmentFixture,
   OPENCLAW_ROOT,
 } from "./crabbox-worker-provider.test-support.js";
-import {
-  CRABBOX_WARMUP_TIMEOUT_MS,
-  CRABBOX_LIFECYCLE_TIMEOUT_MS,
-  CRABBOX_MACHINE_CATALOG_TIMEOUT_MS,
-  CRABBOX_STOP_TIMEOUT_MS,
-  resolveCrabboxProvisionBaseTimeoutMs,
-} from "./crabbox-worker-timeouts.js";
+import { resolveCrabboxProvisionBaseTimeoutMs } from "./crabbox-worker-timeouts.js";
 
 // mock-isolation: Exercise provider lifecycle without downloading or executing a managed binary.
 vi.mock("./crabbox-managed-binary.js", () => ({ ensureManagedCrabboxBinary: vi.fn() }));
@@ -263,8 +257,8 @@ it.each([
   const runCommand = vi
     .fn<CrabboxCommandRunner>()
     .mockImplementationOnce(async (_argv, options) => {
-      expect(options.timeoutMs).toBe(CRABBOX_MACHINE_CATALOG_TIMEOUT_MS);
-      expect(options.timeoutMs).toBeLessThan(CRABBOX_LIFECYCLE_TIMEOUT_MS);
+      expect(options.timeoutMs).toBe(5_000);
+      expect(options.timeoutMs).toBeLessThan(120_000);
       return failure;
     })
     .mockResolvedValue(
@@ -274,10 +268,12 @@ it.each([
     );
   const provider = providerWithRawRunner(runCommand, warn);
   expect(await provider.listMachineOptions?.(PROFILE)).toEqual([]);
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.crabbox.machine-catalog": 12_000 }));
   const recovered = [{ os: "linux", id: "standard", label: "Standard", cpu: 8, default: true }];
   expect(await provider.listMachineOptions?.(PROFILE)).toEqual(recovered);
   expect(await provider.listMachineOptions?.(PROFILE)).toEqual(recovered);
   expect(runCommand).toHaveBeenCalledTimes(2);
+  expect(runCommand.mock.lastCall?.[1].timeoutMs).toBe(12_000);
   expect(warn).toHaveBeenCalledTimes(1);
 });
 
@@ -633,6 +629,38 @@ it.each(["preparation", "setup", "completion", "diagnostics"] as const)(
   },
 );
 
+it.each([
+  { wait: 8_000, lifecycle: 13_000, expectedWait: "8000ms" },
+  { wait: 360_000, lifecycle: 580_000, expectedWait: "360000ms" },
+  { wait: 60_000, lifecycle: 20_000, expectedWait: "20000ms" },
+  { wait: -1, lifecycle: 0, expectedWait: "240000ms" },
+])(
+  "passes the readiness budget to the CLI within the lifecycle deadline: $expectedWait",
+  async ({ wait, lifecycle, expectedWait }) => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const runCommand = vi
+      .fn<CrabboxCommandRunner>()
+      .mockImplementation(async (argv) =>
+        commandResult({ stdout: argv[1] === "status" ? inspectJson() : "" }),
+      );
+    const provider = providerWithRunner(runCommand);
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.crabbox.machine0-ready-wait": wait,
+        "plugin.crabbox.machine0-lifecycle": lifecycle,
+        "plugin.crabbox.warmup": 73_000,
+      }),
+    );
+    await provider.provision({ ...PROFILE, provider: "machine0" });
+    const warmup = runCommand.mock.calls.find(([argv]) => argv[1] === "warmup");
+    expect(warmup?.[1].timeoutMs).toBe(73_000);
+    const status = runCommand.mock.calls.find(([argv]) => argv[1] === "status");
+    expect(status?.[0].slice(-4)).toEqual(["--wait", "--wait-timeout", expectedWait, "--json"]);
+    expect(status?.[1].timeoutMs).toBe(lifecycle || 300_000);
+  },
+);
+
 it.each([false, true])("preserves readiness budgets with wall clock rewind=%s", async (rewind) => {
   let elapsedMs = 0;
   const inspectTimeouts: number[] = [];
@@ -643,7 +671,7 @@ it.each([false, true])("preserves readiness budgets with wall clock rewind=%s", 
   }
   const provider = providerWithRunner(async (argv, options) => {
     if (argv[1] === "warmup") {
-      elapsedMs = rewind ? CRABBOX_WARMUP_TIMEOUT_MS + 60_000 : 50 * 60_000;
+      elapsedMs = rewind ? 51 * 60_000 : 50 * 60_000;
       return commandResult();
     }
     if (argv[1] === "inspect" || argv[1] === "status") {
@@ -666,7 +694,7 @@ it.each([false, true])("preserves readiness budgets with wall clock rewind=%s", 
   if (rewind) {
     expect(inspectTimeouts.length).toBeGreaterThan(0);
     for (const timeoutMs of inspectTimeouts) {
-      expect(timeoutMs).toBe(CRABBOX_LIFECYCLE_TIMEOUT_MS - 60_000);
+      expect(timeoutMs).toBe(60_000);
     }
   } else {
     expect(inspectTimeouts.slice(0, 2)).toEqual([5 * 60_000, 5 * 60_000]);
@@ -713,7 +741,7 @@ it("reserves the granted window, diagnostics, and full AWS cleanup after late en
       message: expect.stringContaining("stop did not exit normally (timeout)"),
     },
   });
-  expect(commandTimeouts).toEqual([15 * 60_000, 60_000, CRABBOX_STOP_TIMEOUT_MS]);
+  expect(commandTimeouts).toEqual([15 * 60_000, 60_000, 1_005_000]);
   expect(provider.resolveProvisionTimeoutMs?.(PROFILE, budget)).toBeGreaterThanOrEqual(elapsedMs);
 });
 
@@ -975,10 +1003,12 @@ it("renews before idle expiry", async () => {
     ],
     expect.objectContaining({ timeoutMs: 500 }),
   );
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.crabbox.heartbeat": 125 }));
   await vi.advanceTimersByTimeAsync(499);
   expect(heartbeat).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);
   expect(heartbeat).toHaveBeenCalledTimes(2);
+  expect(heartbeat.mock.lastCall?.[1].timeoutMs).toBe(125);
 });
 
 it("fences heartbeat before a delayed or failed teardown binary acquisition", async () => {
@@ -1060,7 +1090,7 @@ it("keeps inspection and teardown available for persisted setupEnv leases withou
     setupEnv: ["ARTIFACT_TOKEN"],
   };
 
-  expect(provider.resolveDestroyTimeoutMs?.(profile)).toBe(CRABBOX_STOP_TIMEOUT_MS + 20_000);
+  expect(provider.resolveDestroyTimeoutMs?.(profile)).toBe(1_025_000);
   await expect(provider.inspect(lifecycleLease(LEASE_ID, profile))).resolves.toEqual(active);
   await provider.destroy(lifecycleLease(LEASE_ID, profile));
   expectActions(calls, "inspect stop");

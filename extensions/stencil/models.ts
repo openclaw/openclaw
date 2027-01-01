@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildOpenAICompatibleLiveModels } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   buildManifestModelProviderConfig,
@@ -8,6 +9,7 @@ import type {
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const STENCIL_CATALOG = manifest.modelCatalog.providers.stencil;
@@ -112,8 +114,10 @@ function projectStencilModels(
   );
 }
 
-export const STENCIL_MODEL_DISCOVERY_OPTIONS = {
-  timeoutMs: 10_000,
-  ttlMs: 60_000,
-  projectRows: projectStencilModels,
-} as const;
+export function buildStencilModelDiscoveryOptions(config?: Pick<OpenClawConfig, "timeouts">) {
+  return {
+    timeoutMs: resolveTimeoutMs("plugin.stencil.model-discovery", 10_000, config),
+    ttlMs: 60_000,
+    projectRows: projectStencilModels,
+  } as const;
+}

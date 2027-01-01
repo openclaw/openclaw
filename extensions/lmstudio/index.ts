@@ -15,6 +15,7 @@ import {
   normalizeOptionalSecretInput,
 } from "openclaw/plugin-sdk/provider-auth";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import lmstudioProviderDiscovery from "./provider-discovery.js";
 import { createLmstudioChatStream, resolveLmstudioReplyLimit } from "./src/chat.js";
 import { LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, LMSTUDIO_PROVIDER_LABEL } from "./src/defaults.js";
@@ -52,7 +53,13 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
       provider,
       runtime: {
         id: "lmstudio",
-        inlineBatchTimeoutMs: 10 * 60_000,
+        get inlineBatchTimeoutMs() {
+          return resolveTimeoutMs(
+            "plugin.lmstudio.embedding-inline-batch",
+            10 * 60_000,
+            options.config,
+          );
+        },
         cacheKeyData,
         // Older indexes used a mutable instance name. It can be reassigned,
         // so rebuild from source instead of reusing its vectors as an alias.
