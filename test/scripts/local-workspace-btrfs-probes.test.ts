@@ -135,12 +135,33 @@ describe.runIf(process.platform === "linux")("Btrfs diagnostic commands", () => 
     expect(stderr).toContain("FAILED (exit 130)");
     expect(readdirSync(root).filter((file) => !file.endsWith(".strace"))).toEqual([]);
   });
+  it("drains a stalled tracer and removes its capture before exiting", async () => {
+    const { root, bun, env, args, tool } = fixture();
+    const started = join(env.HOME, "stalled");
+    tool("strace", 'shift 7\n"$@"\nprintf ready > "$HOME/stalled"\nexec /bin/sleep 15');
+    const probe = spawn(bun, args, { env, timeout: 10000 });
+    const finished = once(probe, "close");
+    let output = "";
+    probe.stdout.setEncoding("utf8").on("data", (data) => {
+      output += data;
+    });
+    try {
+      await expect.poll(() => existsSync(started), { timeout: 5000 }).toBe(true);
+      expect(existsSync(join(root, "capture-control-0"))).toBe(true);
+    } finally {
+      probe.kill("SIGTERM");
+      await finished;
+    }
+    expect(probe.exitCode).toBe(143);
+    expect(output).not.toContain('"isolation":"passed"');
+    expect(readdirSync(root)).toEqual([]);
+  });
   it("cleans the source and the new capture if the traced command fails", () => {
     const { run, tool, root } = fixture();
     tool("strace", 'shift 7\n"$@"\nexit 44');
     const result = run();
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("strace failed: 44");
+    expect(result.stderr).toContain("strace failed (44)");
     expect(readdirSync(root)).toEqual([]);
   });
   it("rejects a capture that shares changes with its source", () => {

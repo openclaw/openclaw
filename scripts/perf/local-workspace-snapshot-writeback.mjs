@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { setImmediate as yieldToSignals, setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { syncfs } from "./local-workspace-syncfs.mjs";
+import { createPodmanMeasurement } from "./sandbox-podman-measure.mjs";
 
 const name = "local-workspace-snapshot-writeback";
 const usage =
@@ -151,14 +152,13 @@ async function main() {
   );
   const steady = nearestEven((bytesPerHour * interval) / 3600);
   assert(steady <= bytes, "Steady writes exceed the fixture size");
-  const cancellation = new AbortController();
+  const { run: capture, stop: cancellation } = createPodmanMeasurement([]);
   for (const [signal, status] of [
     ["SIGINT", 130],
     ["SIGTERM", 143],
   ]) {
     process.once(signal, () => {
       process.exitCode = status;
-      cancellation.abort();
     });
   }
   mkdirSync(root, { mode: 0o700 });
@@ -196,24 +196,29 @@ async function main() {
       const cpu = process.cpuUsage();
       let captured, snapshotCpuMs, dirtyAfterKiB, removeStarted;
       try {
-        const childCpu = run(
-          "strace",
-          "-qq",
-          "-tt",
-          "-T",
-          "-e",
-          "trace=ioctl,fsync,fdatasync,syncfs",
-          "-o",
-          trace,
-          "btrfs",
-          "subvolume",
-          "snapshot",
-          source,
-          target,
+        const childCpu = { user: 0, system: 0 };
+        await capture(
+          [
+            "strace",
+            "-qq",
+            "-tt",
+            "-T",
+            "-e",
+            "trace=ioctl,fsync,fdatasync,syncfs",
+            "-o",
+            trace,
+            "btrfs",
+            "subvolume",
+            "snapshot",
+            source,
+            target,
+          ],
+          childCpu,
         );
+        cancellation.signal.throwIfAborted();
         captured = performance.now();
         const { user, system } = process.cpuUsage(cpu);
-        snapshotCpuMs = (user + system) / 1_000 + childCpu;
+        snapshotCpuMs = (user + system + childCpu.user + childCpu.system) / 1_000;
         dirtyAfterKiB = dirtyKiB();
         writeFileSync(paths.at(-1), "changed after snapshot");
         assert(

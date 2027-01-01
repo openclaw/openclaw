@@ -146,6 +146,7 @@ export const vitestDeclaredInputs = [
     "scripts/perf/local-workspace-checkpoint-subreaper.mjs",
     "scripts/perf/local-workspace-snapshot-writeback.mjs",
     "scripts/perf/local-workspace-syncfs.mjs",
+    "scripts/perf/sandbox-podman-measure.mjs",
   ].map((input) => ["test/scripts/local-workspace-btrfs-probes.test.ts", input] as const),
   ...[
     "scripts/perf/sandbox-tmpfs-retention-measure.mjs",
