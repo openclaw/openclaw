@@ -929,6 +929,7 @@ function selectCliForkHistoryTurns(
   messages: Extract<AgentMessage, { role: "user" | "assistant" | "toolResult" }>[],
   through: number,
   currentTurn: Parameters<typeof classifyTranscriptForModel>[1],
+  provider: string | undefined,
 ): CliBackendForkHistoryTurn[] {
   const visibility = classifyTranscriptForModel(messages, currentTurn);
   const turns: CliBackendForkHistoryTurn[] = [];
@@ -946,6 +947,7 @@ function selectCliForkHistoryTurns(
       startedAt = message.timestamp;
     } else if (
       message.role === "assistant" &&
+      message.provider === provider &&
       message.stopReason === "stop" &&
       visibility[index] === "replay" &&
       startedAt !== undefined &&
@@ -1266,7 +1268,12 @@ export async function loadCliSessionPromptContext(
             const through = inherited && Date.parse(inherited.timestamp);
             const turns =
               typeof through === "number" && Number.isFinite(through)
-                ? selectCliForkHistoryTurns(transcriptHistory, through, currentTurn)
+                ? selectCliForkHistoryTurns(
+                    transcriptHistory,
+                    through,
+                    currentTurn,
+                    params.provider,
+                  )
                 : [];
             if (binding && turns.length) {
               for (const turn of turns) {
