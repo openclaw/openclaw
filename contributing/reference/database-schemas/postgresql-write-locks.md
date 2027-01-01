@@ -91,25 +91,23 @@ A single-statement hint does not skip PostgreSQL transaction admission.
 Group completed writer requests by their existing [request class](../../../src/infra/sqlite-worker-request-class.ts).
 For example, compare `session.entry.patch.commit` with `session.turn.commit`.
 The [broker](../../../src/infra/sqlite-worker-broker-reply.ts) selects the request
-engine. A SQLite-owned request keeps its SQLite lock and commit timings even
-when it also executes PostgreSQL statements. On a PostgreSQL-owned request,
-[worker timing](../../../src/infra/sqlite-store.worker.ts) sums the available
-PostgreSQL phases in milliseconds, including failed attempts:
+engine. [Worker timing](../../../src/infra/sqlite-store.worker.ts) reports each
+engine's measurements independently. For example, deleting a native binding
+can write an agent entry in one engine and shared state in the other. The
+request keeps the same owner and the SQLite admission, lock, commit and native
+commit fields keep their SQLite values in either direction.
 
-- `lockWaitMs` measures the single round trip containing `BEGIN` and all blocking
-  advisory lock calls. It includes bridge, network and transaction-start costs,
-  not just time blocked inside the server. It excludes the host queue and
-  application statements. Compare with an uncontended run of the same path.
-- `commitMs` measures the outer write commit, not the host's commit approval.
-- `statementMs` covers other observed PostgreSQL calls, including savepoints,
-  rollback and nonblocking source-fence probes. Row-lock waits inside a query
-  stay here. Read-only snapshots and savepoints do not add advisory lock time.
-  A pre-reserved write reports its statements and commit without inventing a
-  blocking lock wait.
+The following PostgreSQL phases sum elapsed milliseconds per request, including
+failed attempts. They use the existing `openclaw.sqlite.request_class` label.
 
-The request span uses `openclaw.sqlite.request_class` and the corresponding
-`openclaw.sqlite.lock_wait_ms`, `openclaw.sqlite.statement_ms` and
-`openclaw.sqlite.commit_ms` fields even for PostgreSQL. These numeric totals
-are a breakdown, not additional elapsed time. Do not add them to the inclusive
-execution time or to individual SQL spans. No session, store ID, key or SQL text
-is used as a timing label.
+| Worker timing         | Request span attribute             | What it measures                                                                                                                                                                                                |
+| --------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `postgresLockWaitMs`  | `openclaw.postgresql.lock_wait_ms` | The round trip containing `BEGIN` and blocking advisory lock calls. Includes bridge, network and startup costs, not the host queue or application statements. Compare with an uncontended run of the same path. |
+| `postgresStatementMs` | `openclaw.postgresql.statement_ms` | Other PostgreSQL calls, including savepoints, rollback, nonblocking source-fence probes and row-lock waits inside queries.                                                                                      |
+| `postgresCommitMs`    | `openclaw.postgresql.commit_ms`    | The outer PostgreSQL write commit, excluding host commit approval.                                                                                                                                              |
+
+Read-only snapshots and savepoints do not acquire the writer lock. A pre-reserved
+write can report statements and commit without a blocking lock wait. The totals
+are a breakdown, not additional time. Do not add them to inclusive execution
+time or individual SQL spans. No session ID, store ID, key or SQL text is a
+timing label.

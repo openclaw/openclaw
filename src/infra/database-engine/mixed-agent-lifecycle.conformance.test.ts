@@ -170,13 +170,13 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       if (agentEngine === "postgres") {
         for (const { request, timing } of writes) {
           if (request === "session.turn.prepare") {
-            expect(timing?.lockWaitMs).toBeUndefined();
+            expect(timing?.postgresLockWaitMs).toBeUndefined();
             continue;
           }
           expect(timing).toMatchObject({
-            lockWaitMs: expect.any(Number),
-            statementMs: expect.any(Number),
-            commitMs: expect.any(Number),
+            postgresLockWaitMs: expect.any(Number),
+            postgresStatementMs: expect.any(Number),
+            postgresCommitMs: expect.any(Number),
           });
         }
         for (const { postgres } of writes.slice(1)) {
@@ -267,22 +267,27 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
           sample();
           await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
         });
+        const deletion = writes.find(({ request }) => request === "session.nativeBindings.delete");
+        expect(deletion?.owner?.engine).toBe(agentEngine);
         if (stateEngine === "postgres") {
-          const deletion = writes.find(
-            ({ request }) => request === "session.nativeBindings.delete",
-          );
-          expect(deletion?.owner?.engine).toBe(agentEngine);
           expect(deletion?.postgres?.statements.some(({ store }) => store === "state")).toBe(true);
+        }
+        if (stateEngine === "sqlite" || agentEngine === "sqlite") {
           expect(deletion?.timing).toMatchObject({
+            admissionWaitMs: expect.any(Number),
             lockWaitMs: expect.any(Number),
             commitMs: expect.any(Number),
+            nativeCommitMs: expect.any(Number),
           });
-          if (agentEngine === "sqlite") {
-            expect(deletion?.timing?.statementMs).toBeUndefined();
-            expect(deletion?.timing?.nativeCommitMs).toEqual(expect.any(Number));
-          } else {
-            expect(deletion?.timing?.statementMs).toEqual(expect.any(Number));
-          }
+        }
+        if (stateEngine === "postgres" || agentEngine === "postgres") {
+          expect(deletion?.timing).toMatchObject({
+            postgresLockWaitMs: expect.any(Number),
+            postgresStatementMs: expect.any(Number),
+            postgresCommitMs: expect.any(Number),
+          });
+        } else {
+          expect(deletion?.timing?.postgresLockWaitMs).toBeUndefined();
         }
         expect(fixture.readEntry()).toBeUndefined();
         expect(fixture.readBinding()).toBeUndefined();

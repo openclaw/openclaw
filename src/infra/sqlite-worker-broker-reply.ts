@@ -270,9 +270,6 @@ export async function dispatchSqliteWorkerJob(
       job.request.databaseAdmissions = databaseAdmissions;
     }
     job.request.timing = job.observation.timing;
-    if (job.request.timing) {
-      job.request.timingEngine = job.observation.databaseEngine;
-    }
     job.request.requestCustody = job.custody.descriptor;
     const request = prepareSqliteWorkerRequest(job);
     assertDispatchable();

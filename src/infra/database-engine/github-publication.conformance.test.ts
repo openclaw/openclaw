@@ -117,8 +117,8 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
             expect(writes).toContainEqual({
               request: "execute",
               timing: expect.objectContaining({
-                statementMs: expect.any(Number),
-                commitMs: expect.any(Number),
+                postgresStatementMs: expect.any(Number),
+                postgresCommitMs: expect.any(Number),
               }),
             });
           }

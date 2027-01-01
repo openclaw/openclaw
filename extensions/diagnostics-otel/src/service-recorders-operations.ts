@@ -273,12 +273,16 @@ export function createOperationsRecorders(
           delivery_ms: between(timing.posted, timing.received),
           admission_wait_ms: timing.admissionWaitMs,
           lock_wait_ms: timing.lockWaitMs,
-          statement_ms: timing.statementMs,
           execute_ms: between(timing.executeStarted, timing.executeFinished),
           commit_ms: timing.commitMs,
           native_commit_ms: timing.nativeCommitMs,
           wal_checkpoint_ms: timing.walCheckpointMs,
           wal_checkpoint_overlap_ms: timing.walCheckpointOverlapMs,
+        });
+        assignOptionalNumberAttrs(attrs, "openclaw.postgresql.", {
+          lock_wait_ms: timing.postgresLockWaitMs,
+          statement_ms: timing.postgresStatementMs,
+          commit_ms: timing.postgresCommitMs,
         });
       }
       if (evt.lockHolderOperation) {
