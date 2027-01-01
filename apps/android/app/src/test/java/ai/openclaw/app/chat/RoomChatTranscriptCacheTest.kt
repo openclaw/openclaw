@@ -125,7 +125,7 @@ class RoomChatTranscriptCacheTest {
     }
 
   @Test
-  fun completedWorkKeepsExplicitAnswersAndUnresolvedErrorsAfterOfflineReload() =
+  fun completedWorkKeepsAnswersQuestionsAndUnresolvedErrorsAfterOfflineReload() =
     runTest {
       val controller =
         createChatController { method, _ ->
@@ -133,6 +133,8 @@ class RoomChatTranscriptCacheTest {
             """{"messages":[
             {"role":"user","content":"Check the draft","timestamp":1000},
             {"role":"assistant","content":"Checking","phase":"commentary","timestamp":2000},
+            {"role":"assistant","content":"Comparing versions","openclawAsyncDelivery":{"itemId":"note-1"},"timestamp":2100},
+            {"role":"assistant","content":"Which version should I send?","openclawAsyncDelivery":{"itemId":"ask-1","questions":[{"title":"Which version should I send?","options":["Short","Long"]}]},"timestamp":2200},
             {"role":"assistant","content":[{"type":"text","text":"Draft is ready","textSignature":"{\"v\":1,\"phase\":\"final_answer\"}"}],"timestamp":3000},
             {"role":"assistant","content":"Finishing notes","phase":"commentary","timestamp":4000},
             {"role":"assistant","content":"The follow-up failed","stopReason":"error","timestamp":5000}
@@ -149,45 +151,10 @@ class RoomChatTranscriptCacheTest {
         val timeline =
           prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
         assertEquals(
-          listOf("The follow-up failed", "Draft is ready", "Check the draft"),
+          listOf("The follow-up failed", "Draft is ready", "Which version should I send?", "Check the draft"),
           timeline.items.filterIsInstance<ChatTimelineItem.Message>().map {
             it.message.content
               .first()
-              .text
-          },
-        )
-        assertEquals(1, timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
-      }
-    }
-
-  @Test
-  fun questionAskedWithoutWaitingStaysOutsideFoldedWorkAfterOfflineReload() =
-    runTest {
-      val controller =
-        createChatController { method, _ ->
-          if (method == "chat.history") {
-            """{"messages":[
-            {"role":"user","content":"Deploy the build","timestamp":1000},
-            {"role":"assistant","content":"Looking at the build","openclawAsyncDelivery":{"itemId":"note-1"},"timestamp":2000},
-            {"role":"assistant","content":"Where should I deploy?","openclawAsyncDelivery":{"itemId":"ask-1","questions":[{"title":"Where should I deploy?","options":["Staging","Production"]}]},"timestamp":3000},
-            {"role":"assistant","content":"Running the tests meanwhile","timestamp":4000}
-          ]}"""
-          } else {
-            emptyChatGatewayResponse(method)
-          }
-        }
-      controller.load("agent:main:dashboard:test")
-      advanceUntilIdle()
-      val live = controller.messages.value
-      saveTranscript(live)
-      for (history in listOf(live, loadTranscript())) {
-        val timeline =
-          prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
-        assertEquals(
-          listOf("Running the tests meanwhile", "Where should I deploy?", "Deploy the build"),
-          timeline.items.filterIsInstance<ChatTimelineItem.Message>().map {
-            it.message.content
-              .single()
               .text
           },
         )
