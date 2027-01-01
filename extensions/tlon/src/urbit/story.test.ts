@@ -78,6 +78,10 @@ it.each<[string, Story]>([
   ],
   ["see https://example.com/a:( sad", inline("see ", link("https://example.com/a"), ":( sad")],
   ["> see ![chart](https://example.com/chart.png)", [...inline({ blockquote: ["see "] }), chart]],
+  ["~zod...please reply", inline({ ship: "~zod" }, "...please reply")],
+  ["~zod.txt", plain("~zod.txt")],
+  ["~~zod", plain("~~zod")],
+  ["~~~zod~~", inline({ strike: [{ ship: "~zod" }] })],
   [
     "ask ~sampel-palnet, ~marzod or (~zod)",
     inline(

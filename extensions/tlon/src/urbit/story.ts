@@ -67,7 +67,7 @@ function matchMarkdownDestination(text: string, image: boolean): InlineMatch | n
 
 function matchShip(text: string): InlineMatch | null {
   const match =
-    /^(~(?:[a-z]{6}(?:--?[a-z]{6})*|[a-z]{3}))(?![\p{L}\p{M}\p{N}_/]|[-.:@]+[\p{L}\p{N}])/u.exec(
+    /^(~(?:[a-z]{6}(?:--?[a-z]{6})*|[a-z]{3}))(?![\p{L}\p{M}\p{N}_/]|(?:\.(?!\.)|[-:@])+[\p{L}\p{N}])/u.exec(
       text,
     );
   return match?.[1] && valid("p", match[1]) ? match : null;
@@ -172,7 +172,7 @@ function parseInlineMarkdown(text: string): StoryInline[] {
     }
     result.push(inline);
     insideWord =
-      typeof inline === "string" && /[\p{L}\p{N}_/]\p{M}*$/u.test(remaining.slice(0, consumed));
+      typeof inline === "string" && /[\p{L}\p{N}_/~]\p{M}*$/u.test(remaining.slice(0, consumed));
     remaining = remaining.slice(consumed);
   }
   return mergeAdjacentStrings(result);
