@@ -479,7 +479,7 @@ describe("reset-generation session search visibility", () => {
       const key = "agent:main:telegram:direct:friend";
       combinedSessionStore[key] = directEntry("replacement", 3);
       const deleted = `previous.jsonl.deleted.${stamp}`;
-      vi.mocked(engineSessions.loadArchivedSessionsAsync).mockResolvedValue([
+      vi.mocked(engineSessions.loadArchivedSessionIdentitiesAsync).mockResolvedValue([
         { ...archiveRecord(deleted, "previous"), sessionKey: key },
       ]);
       const reset = searchHit(`sessions/main/current.jsonl.reset.${stamp}`, "sessions", "reset");
