@@ -112,6 +112,11 @@ describe("edit tool", () => {
     ["fi\n\uFB03\tbar\n", "fi ", "done", "done\n\uFB03\tbar\n"],
     ["foo\t\u0085bar\n", "foo ", "baz ", "baz \t\u0085bar\n"],
     ["foo\tbar\n", "foo ", "baz\u00a0", "baz\u00a0bar\n"],
+    ["foo\u0600\nfoo\u0600 bar\n", "foo\u0600\t", "baz", "baz\nfoo\u0600 bar\n"],
+    ["foo\t\fbar\n", "foo ", "baz ", "baz \t\fbar\n"],
+    ["foo\t\u000Bbar\n", "foo ", "baz ", "baz \t\u000Bbar\n"],
+    ["foo\tbar\n", "foo ", "baz\u2000", "baz\u2000bar\n"],
+    ["foo\tbar\n", "foo ", "baz\u2001", "baz\u2001bar\n"],
   ])("respects fuzzy whitespace in %j", async (original, oldText, newText, expected) => {
     await expectEdit(original, [{ oldText, newText }], expected);
   });
