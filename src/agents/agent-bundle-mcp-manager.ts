@@ -48,6 +48,7 @@ const sessionMcpRuntimeLoader = createLazyImportLoader(
   () => import("./agent-bundle-mcp-runtime.js"),
 );
 
+// Peeking and retiring sessions need the manager, not its transport implementation.
 const createSessionMcpRuntimeLazy: CreateSessionMcpRuntime = async (params) => {
   const runtime = await sessionMcpRuntimeLoader.load();
   return runtime.createSessionMcpRuntime(params);
@@ -126,6 +127,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         throw error;
       } finally {
         settleClaim(ownsResource);
+        // Retirement may wait for this queue; complete it only after leaving it.
         if (!acquired) {
           await manager.completeDeferredRetirement(params.sessionId);
         }
@@ -213,6 +215,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
   ) => {
     const fullConfig = loadSessionMcpConfig({ ...params, logDiagnostics: false });
     const partition = partitionMcpServersByConnectionScope(fullConfig.loaded.mcpServers);
+    // Full-set names stay stable when only some requester connections resolve.
     const { safeServerNamesByServer } = fullConfig;
     const requester = params.requester;
     const advertisedCatalogConfigFingerprint = JSON.stringify([
@@ -230,6 +233,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
             safeServerNamesByServer,
           }).fingerprint,
     ]);
+    // Static admissions can be projections; requester discovery owns this binding.
     if (scope === "requester" || (requester && partition.requesterScopedServerNames.length > 0)) {
       const preparesCatalog =
         requester !== undefined && partition.requesterScopedServerNames.length > 0;
@@ -262,6 +266,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         try {
           assertCurrent?.();
         } catch {
+          // An ambiguous or ended turn grants no personal partition. Shared MCP is independent.
           return undefined;
         }
         const lease = await withGuardedFetchRequestAuthority(assertCurrent, () =>
@@ -326,6 +331,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
       onCapacityRefusal(error, requesterConnect) {
         return Object.assign(createUnavailableRuntime(params, error, params.runtimeKey), {
           requesterScope,
+          // This facade has no revocation owner; retain sign-in schemas, never callbacks.
           requesterConnect: requesterConnect && {
             ...requesterConnect,
             createExecute: () => undefined,
@@ -421,6 +427,8 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
     }),
     acquireRequesterScoped: acquireCurrent("requester", async (params) => {
       const configReloadAtAdmission = store.configReload;
+      // Anonymous turns own no requester runtime; reconcile first so a cached
+      // catalog cannot survive a senderless harness turn.
       const {
         advertisedCatalogConfigFingerprint,
         requesterScopedServerNames,
@@ -470,6 +478,8 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         }
       }
       if (expectedRuntimes.size === 0 && !catalogsAreCurrent) {
+        // An idle sweep unpublishes its runtime before closing the transport. A delayed
+        // abort must join that disposal even if its session key has since been reused.
         const closing = captureClosingRuntimes(runtimeKeys);
         return (
           closing && {
@@ -502,6 +512,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
       if (!release) {
         return undefined;
       }
+      // An idle close may have unpublished the original runtime while a successor waits to install.
       const closing = captureClosingRuntimes(lifecycle.runtimeKeysForSessionId(sessionId));
       return async (source) => {
         if (release(source)) {
@@ -539,6 +550,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         return false;
       }
       const deferred = store.deferredRetirementSessionIds.has(sessionId);
+      // A late acquisition can settle after its last idle-sweep owner stopped.
       const unmaintained = !deferred && store.scheduler.signal.aborted;
       const released = !deferred && !unmaintained ? store.storeClaims.ready(sessionId) : undefined;
       if (!deferred && !unmaintained && !released) {
@@ -564,9 +576,13 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         .map((runtimeKey) => store.runtimeWorkChains.get(runtimeKey))
         .filter((work) => work !== undefined);
       if (pendingWork.length > 0) {
+        // Acquisition can clear ordinary intent or take a replacement lease.
+        // Recheck after success or failure; neither may strand required retirement.
         await Promise.allSettled(pendingWork);
         return await manager.completeDeferredRetirement(sessionId, runtime);
       }
+      // Retirement belongs to the session. Reuse clears ordinary intent; required
+      // intent survives replacement and completes when its last transferred lease releases.
       await lifecycle.disposeManagedRuntimes(sessionId, {
         preserveRequiredRetirement: store.requiredRetirementSessionIds.has(sessionId),
         requireStoppedScheduler: unmaintained,
@@ -592,6 +608,7 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
         }
       }
       lifecycle.ensureIdleSweepTimer();
+      // In-flight creation checks this publication before it can expose its runtime.
       await Promise.all(
         [...store.runtimesBySessionId].map(async ([runtimeKey, runtime]) => {
           const owner = sessionMcpRuntimeOwners.get(runtime);

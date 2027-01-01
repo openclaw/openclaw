@@ -14,6 +14,7 @@ type RuntimePart = SessionMcpRuntime & {
   resetStartupBackoff: () => void;
 };
 
+/** Config publication selects parts; each supplied server owner retains its transports. */
 export function createSessionMcpRuntimeParts<T extends RuntimePart>(
   params: Parameters<CreateSessionMcpRuntime>[0],
   createServerMcpRuntime: (
@@ -96,6 +97,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
   let pendingDisposal = Promise.resolve();
   let cleanupFailure: PromiseRejectedResult | undefined;
   const disposeParts = (parts: SessionMcpRuntime[]) => {
+    // Replacement must join cleanup already started by config publication.
     pendingDisposal = Promise.allSettled([
       pendingDisposal,
       ...parts.map(async (part) => {
@@ -113,6 +115,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
   const runtime = createCombinedSessionMcpRuntime({
     ...params,
     parts: [...owned.values()],
+    // Admitted views keep routing to transferred servers; ownership alone moves.
     serverOwners: new Map(owned),
   });
   runtime.configFingerprint = params.configFingerprint ?? config.fingerprint;
@@ -186,6 +189,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
       if (retired.length === 0) {
         return;
       }
+      // Reacquisition can discover new members while transferring healthy survivors.
       invalidated = true;
       await disposeParts(retired);
       if (cleanupFailure) {
@@ -232,6 +236,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
           retired.push(part);
         }
       }
+      // Disposal revokes the changed owner synchronously, before transport cleanup yields.
       await disposeParts(retired);
     },
   });

@@ -1,18 +1,19 @@
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { startMcpLifecycleServer } from "./agent-bundle-mcp-lifecycle.test-support.js";
 import { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import { refreshMcpCatalog, snapshotMcpTools } from "./agent-bundle-mcp-recovery.test-support.js";
 import type { BundleMcpToolRuntime } from "./agent-bundle-mcp-types.js";
-import { createEnteredGate } from "./entered-gate.test-support.js";
 
 it.for(["none", "name", "schema"] as const)(
   "keeps a subagent's first-send snapshot while refresh is held (change=%s)",
   async (change, { signal }) => {
     const scheduler = createTestGatewayScheduler();
     const manager = createSessionMcpRuntimeManager({ scheduler });
-    const refreshingGate = createEnteredGate();
+    const refreshing = createDeferred();
+    const release = createDeferred();
     let lists = 0;
     const serverOptions = {
       toolName: "probe",
@@ -20,7 +21,8 @@ it.for(["none", "name", "schema"] as const)(
       text: () => "called",
       async onList() {
         if (++lists > 1) {
-          await refreshingGate.hold();
+          refreshing.resolve();
+          await release.promise;
         }
       },
     };
@@ -50,7 +52,7 @@ it.for(["none", "name", "schema"] as const)(
       });
       let prepared: BundleMcpToolRuntime | undefined;
       preparing = materializeBundleMcpToolsForRun(acquired).then((result) => (prepared = result));
-      await refreshingGate.entered;
+      await refreshing.promise;
       expect(prepared?.tools.map((tool) => tool.name)).toEqual(["fixture__probe"]);
       expect(prepared?.diagnostics).toBeUndefined();
       const refreshed = refreshMcpCatalog(acquired.runtime, signal);
@@ -59,7 +61,7 @@ it.for(["none", "name", "schema"] as const)(
       } else if (change === "schema") {
         serverOptions.inputSchema.properties.query.type = "integer";
       }
-      refreshingGate.release();
+      release.resolve();
       await refreshed;
       expect(lists).toBe(2);
       const next = await snapshotMcpTools({ runtime: acquired.runtime });
@@ -80,7 +82,7 @@ it.for(["none", "name", "schema"] as const)(
         content: [{ type: "text", text: "called" }],
       });
     } finally {
-      refreshingGate.release();
+      release.resolve();
       await (await preparing)?.dispose();
       await manager.disposeAll();
       await scheduler.stop();
@@ -94,14 +96,16 @@ it.for(["endpoint", "headers", "agentDir"] as const)(
   async (change) => {
     const scheduler = createTestGatewayScheduler();
     const manager = createSessionMcpRuntimeManager({ scheduler });
-    const listingGate = createEnteredGate();
+    const listing = createDeferred();
+    const release = createDeferred();
     let lists = 0;
     const server = await startMcpLifecycleServer({
       toolName: "probe",
       text: () => "called",
       async onList() {
         if (++lists > 1) {
-          await listingGate.hold();
+          listing.resolve();
+          await release.promise;
         }
       },
     });
@@ -139,12 +143,12 @@ it.for(["endpoint", "headers", "agentDir"] as const)(
           },
         }),
       ).then((result) => (prepared = result));
-      await listingGate.entered;
+      await listing.promise;
       expect(prepared).toBeUndefined();
-      listingGate.release();
+      release.resolve();
       expect((await preparing).tools.map((tool) => tool.name)).toEqual(["fixture__probe"]);
     } finally {
-      listingGate.release();
+      release.resolve();
       await (await preparing)?.dispose();
       await manager.disposeAll();
       await scheduler.stop();
@@ -156,13 +160,15 @@ it.for(["endpoint", "headers", "agentDir"] as const)(
 it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy tools", async () => {
   const scheduler = createTestGatewayScheduler();
   const manager = createSessionMcpRuntimeManager({ scheduler });
-  const listedGate = createEnteredGate();
+  const listed = createDeferred();
+  const release = createDeferred();
   const server = await startMcpLifecycleServer({
     toolName: "probe",
     text: () => "called",
     async onList(endpoint) {
       if (endpoint === "/hung") {
-        await listedGate.hold();
+        listed.resolve();
+        await release.promise;
       }
     },
   });
@@ -184,7 +190,8 @@ it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy 
     });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     preparing = materializeBundleMcpToolsForRun(acquired);
-    await listedGate.entered;
+    await listed.promise;
+    // Let the healthy listing finish before advancing the hung server's deadline.
     await acquired.runtime.listTools!("healthy");
     await vi.advanceTimersByTimeAsync(10_000);
     const prepared = await preparing;
@@ -197,7 +204,7 @@ it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy 
     ]);
   } finally {
     vi.useRealTimers();
-    listedGate.release();
+    release.resolve();
     await (await preparing)?.dispose();
     await manager.disposeAll();
     await scheduler.stop();

@@ -6,21 +6,22 @@ import {
   resolveSkillsPrompt,
 } from "../../skills/loading/workspace-skill-prompt.js";
 import {
-  resolveSkillEnv,
-  resolveSkillEnvFromSnapshot,
-  type SkillEnv,
+  applySkillEnvOverrides,
+  applySkillEnvOverridesFromSnapshot,
 } from "../../skills/runtime/env-overrides.js";
 import { prepareSkillReadResources } from "../../skills/runtime/skill-read-index.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { resolveSessionSkillResourceSnapshot } from "../session-placement-skill-resources.js";
-import { canReadInstalledSkills } from "../tool-policy-shared.js";
+import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import { prepareRuntimeSkillEntries } from "./skills-prompt.js";
 
+/** Prepares readable skills and owns environment rollback until the caller takes custody. */
 export async function prepareEmbeddedSkills(params: {
-  resolveSkillEnvironment?: boolean;
+  /** Prompt-only callers can skip process-wide environment overrides. */
+  applySkillEnvironment?: boolean;
   assertCurrent?: () => void;
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -40,15 +41,19 @@ export async function prepareEmbeddedSkills(params: {
   sessionAgentId: string;
   includeCodeModeSkills: boolean;
 }) {
+  const executionAllow = params.attempt.toolExecutionAllow;
+  // Retained schemas are not execution permission. An unreadable skill catalog
+  // creates impossible prerequisites and exposes an ungated Code Mode reader.
+  // Detached tool-free raw requests consume neither skills nor their environment.
   if (
     params.attempt.operation === "settled-tool-finalization" ||
     (params.attempt.sessionPersistence === "detached" &&
       params.attempt.disableTools === true &&
       (params.attempt.modelRun === true || params.attempt.promptMode === "none")) ||
-    !canReadInstalledSkills(params.attempt.toolExecutionAllow)
+    (executionAllow && !isToolExecutionAllowed(executionAllow, "read"))
   ) {
     return {
-      skillEnv: undefined,
+      restoreSkillEnv: () => {},
       skillUsagePaths: undefined,
       skillsPrompt: "",
       skillsSnapshotForRun: undefined,
@@ -80,69 +85,83 @@ export async function prepareEmbeddedSkills(params: {
     agentId: params.sessionAgentId,
     executionWorkspaceDir: params.effectiveWorkspace,
   });
-  const promptSkillEntries = mapEntries(shouldLoadSkillEntries ? skillEntries : undefined);
-  const skillsSnapshot =
-    preparedSnapshot ??
-    (await buildSkillSnapshot(skillsPromptWorkspaceDir, {
-      entries: promptSkillEntries ?? [],
-      config: params.attempt.config,
-      agentId: params.sessionAgentId,
-      eligibility: skillsEligibility,
-      preserveEntryOrder,
+  let restoreSkillEnv = () => {};
+  try {
+    const promptSkillEntries = mapEntries(shouldLoadSkillEntries ? skillEntries : undefined);
+    const skillsSnapshot =
+      preparedSnapshot ??
+      (await buildSkillSnapshot(skillsPromptWorkspaceDir, {
+        entries: promptSkillEntries ?? [],
+        config: params.attempt.config,
+        agentId: params.sessionAgentId,
+        eligibility: skillsEligibility,
+        preserveEntryOrder,
+        assertCurrent: params.assertCurrent,
+      }));
+    const [skillsPrompt, libraryEntries] = await settleCurrentReadPreparations([
+      resolveSkillsPrompt({
+        assertCurrent: params.assertCurrent,
+        contextTokenBudget: params.attempt.contextTokenBudget,
+        skillsSnapshot,
+        entries: promptSkillEntries,
+        loadEntries: async () => mapEntries(await loadSkillEntries()) ?? [],
+        config: params.attempt.config,
+        workspaceDir: skillsPromptWorkspaceDir,
+        agentId: params.sessionAgentId,
+        eligibility: skillsEligibility,
+        preserveEntryOrder,
+      }),
+      params.sandbox?.enabled
+        ? []
+        : prepareSkillLibrarySelection(
+            skillsSnapshot.librarySelections ?? [],
+            {},
+            params.assertCurrent ?? (() => {}),
+          ),
+    ] as const);
+    params.assertCurrent?.();
+    // Preparation may yield to abort/revocation. Apply process-wide overrides only
+    // once all filesystem work has settled and this caller can take custody.
+    restoreSkillEnv =
+      params.applySkillEnvironment === false
+        ? () => {}
+        : preparedSnapshot
+          ? applySkillEnvOverridesFromSnapshot({
+              snapshot: preparedSnapshot,
+              config: params.attempt.config,
+            })
+          : applySkillEnvOverrides({
+              skills: skillEntries,
+              config: params.attempt.config,
+            });
+    const installedSkills = prepareInstalledSkillCatalog({
+      snapshot: skillsSnapshot,
+      workspaceDir: skillsWorkspaceDir,
+      sandbox: params.sandbox,
       assertCurrent: params.assertCurrent,
-    }));
-  const [skillsPrompt, libraryEntries] = await settleCurrentReadPreparations([
-    resolveSkillsPrompt({
-      assertCurrent: params.assertCurrent,
-      contextTokenBudget: params.attempt.contextTokenBudget,
-      skillsSnapshot,
-      entries: promptSkillEntries,
-      loadEntries: async () => mapEntries(await loadSkillEntries()) ?? [],
-      config: params.attempt.config,
-      workspaceDir: skillsPromptWorkspaceDir,
-      agentId: params.sessionAgentId,
-      eligibility: skillsEligibility,
-      preserveEntryOrder,
-    }),
-    params.sandbox?.enabled
-      ? []
-      : prepareSkillLibrarySelection(
-          skillsSnapshot.librarySelections ?? [],
-          {},
-          params.assertCurrent ?? (() => {}),
-        ),
-  ] as const);
-  params.assertCurrent?.();
-  const skillEnv: SkillEnv | undefined =
-    params.resolveSkillEnvironment === false
+    });
+    const codeModeSkills = params.includeCodeModeSkills ? installedSkills : [];
+    // Host read exceptions use exact eligible resources without changing model visibility.
+    // Sandboxes keep their existing materialized paths; never resolve host library pins there.
+    const skillReadResources = params.sandbox?.enabled
       ? undefined
-      : preparedSnapshot
-        ? resolveSkillEnvFromSnapshot({
-            snapshot: preparedSnapshot,
-            config: params.attempt.config,
-          })
-        : resolveSkillEnv({ skills: skillEntries, config: params.attempt.config });
-  const installedSkills = prepareInstalledSkillCatalog({
-    snapshot: skillsSnapshot,
-    workspaceDir: skillsWorkspaceDir,
-    sandbox: params.sandbox,
-    assertCurrent: params.assertCurrent,
-  });
-  const codeModeSkills = params.includeCodeModeSkills ? installedSkills : [];
-  const skillReadResources = params.sandbox?.enabled
-    ? undefined
-    : prepareSkillReadResources(skillsSnapshot, libraryEntries);
-  return {
-    skillEnv,
-    skillReadResources,
-    skillUsagePaths,
-    skillsPrompt,
-    skillsSnapshotForRun: skillsSnapshot,
-    codeModeSkills,
-    installedSkills,
-  };
+      : prepareSkillReadResources(skillsSnapshot, libraryEntries);
+    return {
+      restoreSkillEnv,
+      skillReadResources,
+      skillUsagePaths,
+      skillsPrompt,
+      skillsSnapshotForRun: skillsSnapshot,
+      codeModeSkills,
+      installedSkills,
+    };
+  } catch (error) {
+    restoreSkillEnv();
+    throw error;
+  }
 }
 
+/** Prepares prompt-only plugin skill inputs from delivered mounts or sandbox copies. */
 export async function preparePluginHarnessSkills(
   params: Pick<
     Parameters<typeof prepareEmbeddedSkills>[0],
@@ -158,7 +177,7 @@ export async function preparePluginHarnessSkills(
   if (sandbox?.enabled && !sandbox.readOnlyResourceMounts?.length && skillsSnapshot) {
     const prepared = await prepareEmbeddedSkills({
       ...params,
-      resolveSkillEnvironment: false,
+      applySkillEnvironment: false,
       includeCodeModeSkills: false,
       attempt: { ...params.attempt, skillsSnapshot },
     });

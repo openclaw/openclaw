@@ -19,7 +19,6 @@ import {
 } from "./audit-event-writer.errors.js";
 import type { AuditWriterRequest, AuditWriterResult } from "./audit-event-writer.types.js";
 import {
-  pruneExecutionDecisionFactsAfterBatchInDatabase,
   pruneExpiredExecutionDecisionFactsInDatabase,
   recordExecutionDecisionFactInDatabase,
 } from "./execution-decision-facts.js";
@@ -33,8 +32,7 @@ import {
   recordOutboundMessageProgressInDatabase,
 } from "./message-delivery-progress-store.js";
 
-class DeferredDecisionPruneError extends Error {}
-
+// Opening can also encounter contention, so it shares the write retry boundary.
 function executeAuditAttempt(
   execute: () => AuditWriterResult,
   formatError: (error: unknown) => string,
@@ -54,6 +52,7 @@ export const auditOperations = {
     listAuditEventsInDatabase(open().db, input),
   "audit.writer.prune": (_input: undefined, context) => {
     const results: AuditWriterResult[] = [];
+    // Each family keeps its own transaction; only contention stops the ordered pass.
     for (const maintenance of [
       pruneExpiredAuditEventsInDatabase,
       pruneExpiredExecutionIdentityContextsInDatabase,
@@ -80,6 +79,7 @@ export const auditOperations = {
     if (requests.length === 0) {
       return [];
     }
+    const results: AuditWriterResult[] = [];
     try {
       const database = { ...context.stateOptions(), database: context.open() };
       const batched = requests.length > 1;
@@ -88,11 +88,7 @@ export const auditOperations = {
         requests.every(
           (request) => request.type === "record-event" && request.input.kind !== "message",
         );
-      const runBatch = (deferDecisionPrune: boolean): AuditWriterResult[] => {
-        const batchResults: AuditWriterResult[] = [];
-        let decisionInsertedCount = 0;
-        let decisionMinOccurredAt = Number.POSITIVE_INFINITY;
-        const batchDatabase = deferDecisionPrune ? { ...database, deferPrune: true } : database;
+      const process = () => {
         for (const request of requests) {
           const result = executeAuditAttempt(
             () => {
@@ -107,20 +103,9 @@ export const auditOperations = {
               } else if (request.type === "record-execution-identity") {
                 processExecutionIdentityAdmissionWorkInDatabase(request.work, database);
               } else if (request.type === "record-execution-decision-work") {
-                if (
-                  processExecutionDecisionWorkInDatabase(request.work, batchDatabase) === "inserted"
-                ) {
-                  decisionInsertedCount += 1;
-                  decisionMinOccurredAt = Math.min(
-                    decisionMinOccurredAt,
-                    request.work.receipt.occurredAt,
-                  );
-                }
-              } else if (
-                recordExecutionDecisionFactInDatabase(request.receipt, batchDatabase) === "inserted"
-              ) {
-                decisionInsertedCount += 1;
-                decisionMinOccurredAt = Math.min(decisionMinOccurredAt, request.receipt.occurredAt);
+                processExecutionDecisionWorkInDatabase(request.work, database);
+              } else {
+                recordExecutionDecisionFactInDatabase(request.receipt, database);
               }
               return { status: "settled" };
             },
@@ -130,41 +115,20 @@ export const auditOperations = {
           if (batched && !database.database.db.isTransaction) {
             throw new Error("Audit batch transaction was rolled back");
           }
-          batchResults.push(result);
+          results.push(result);
           if (result.status === "retry") {
             break;
           }
         }
-        if (deferDecisionPrune && decisionInsertedCount > 0 && database.database.db.isTransaction) {
-          try {
-            pruneExecutionDecisionFactsAfterBatchInDatabase(
-              database.database.db,
-              decisionInsertedCount,
-              decisionMinOccurredAt,
-            );
-          } catch (error) {
-            if (isOpenClawStateWriteContentionError(error)) {
-              throw error;
-            }
-            throw new DeferredDecisionPruneError("Deferred decision fact prune failed", {
-              cause: error,
-            });
-          }
-        }
-        return batchResults;
+        return results;
       };
-      if (!batched) {
-        return runBatch(false);
-      }
-      try {
-        return runOpenClawStateWriteTransaction(() => runBatch(true), database);
-      } catch (error) {
-        if (error instanceof DeferredDecisionPruneError) {
-          return runOpenClawStateWriteTransaction(() => runBatch(false), database);
-        }
-        throw error;
-      }
+      // Coalesce only queued neighbors; a lone item keeps its owner's autocommit.
+      // Multi-statement items keep savepoints; results leave only after outer commit.
+      return requests.length === 1
+        ? process()
+        : runOpenClawStateWriteTransaction(process, database);
     } catch (error) {
+      // A failed outer commit invalidates every tentative per-item settlement.
       return isOpenClawStateWriteContentionError(error)
         ? [{ status: "retry" as const }]
         : requests.map((request) => ({

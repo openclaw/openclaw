@@ -16,6 +16,7 @@ type Group = {
   released: boolean;
 };
 
+/** Runtime keys can be shared across stores. Only positive admissions can release them. */
 export function createSessionMcpStoreClaims(maxOwners: number) {
   const groups = new Map<string, Group>();
   let sequence = 0;
@@ -45,12 +46,14 @@ export function createSessionMcpStoreClaims(maxOwners: number) {
         if (source !== undefined && owner) {
           owner.pending--;
           if (installed && admitted > owner.releasedThrough) {
+            // Separate requester partitions can finish in reverse admission order.
             owner.installed = Math.max(owner.installed, admitted);
           }
           if (!owner.installed && !owner.pending && group.owners.get(source) === owner) {
             group.owners.delete(source);
           }
         } else if (installed) {
+          // Retain unknown and overflow claims until the ordinary runtime lifecycle closes.
           group.unknown = true;
         }
         if (!group.unknown && !group.released && !group.pending && !group.owners.size) {
@@ -63,6 +66,7 @@ export function createSessionMcpStoreClaims(maxOwners: number) {
       if (!group || group.unknown || !group.owners.size) {
         return undefined;
       }
+      // A scalar cutoff covers in-flight installs without copying queued callers into each capture.
       const cutoff = sequence;
       const owners = group.owners;
       return (source: SessionMcpStoreSource) => {
@@ -98,6 +102,8 @@ export function createSessionMcpStoreClaims(maxOwners: number) {
       for (const id of sessionId === undefined ? groups.keys() : [sessionId]) {
         const group = groups.get(id);
         if (group?.pending) {
+          // A fresh owner map invalidates captures from before the close. Queued installations
+          // still need their original claims when they settle.
           const pendingOwners = new Map<string, Owner>();
           for (const [key, owner] of group.owners) {
             if (owner.pending) {

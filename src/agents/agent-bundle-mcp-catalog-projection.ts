@@ -1,3 +1,4 @@
+/** Projects MCP catalog metadata without owning transport or catalog lifetime. */
 import type { Client, Tool } from "@modelcontextprotocol/client";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
@@ -89,6 +90,8 @@ export function projectBundleMcpServerCatalog({
     previousInputSchemas,
   );
   const exposedTools = normalizedTools.tools;
+  // Empty includes often mean a mistyped name. Session denials and selected
+  // resource/prompt utilities are intentional selections, not filter mistakes.
   const selectsUtility = [
     ...(capabilities.resources ? ["resources_list", "resources_read"] : []),
     ...(capabilities.prompts ? ["prompts_list", "prompts_get"] : []),
@@ -103,6 +106,8 @@ export function projectBundleMcpServerCatalog({
       `bundle-mcp: server "${serverName}" toolFilter selected none of its ${listedTools.length} advertised tools; check include/exclude entries and use raw MCP tool names or unambiguous names from "openclaw mcp probe".`,
     );
   }
+  // A server that renames a tool leaves the old exact include entry matching nothing, while
+  // the include list hides the new name. Name both so the fix needs no guessing.
   const offeredNames = [
     ...listedTools.map((tool) => tool.name.trim()),
     ...(capabilities.resources ? ["resources_list", "resources_read"] : []),

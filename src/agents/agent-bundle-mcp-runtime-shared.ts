@@ -1,5 +1,6 @@
 import type { Client, Transport, McpSubscription } from "@modelcontextprotocol/client";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
+/** Shared session MCP runtime constants and ownership contracts. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
@@ -18,6 +19,7 @@ import type { createNativeMcpClientBridge } from "./native-mcp-runtime-client.js
 
 export const SESSION_MCP_RUNTIME_MANAGER_KEY = Symbol.for("openclaw.sessionMcpRuntimeManager");
 export const SESSION_MCP_RUNTIME_SWEEP_INTERVAL_MS = 60 * 1000;
+// Includes runtimes being created or drained; idle owners yield capacity at the limit.
 export const SESSION_MCP_MAX_LIVE_RUNTIMES = 256;
 
 export type McpServerBackoffState = {
@@ -42,6 +44,7 @@ function projectBundleMcpCatalogFailure(
   };
 }
 
+/** One server's failure projection, keeping its last listed tools when known. */
 export function projectServerCatalogFailure(
   serverName: string,
   safeServerName: string,
@@ -57,6 +60,7 @@ export function projectServerCatalogFailure(
   );
 }
 
+/** Reuse known server metadata when a live catalog needs an immediate retry. */
 export function projectBundleMcpCatalogRetry(
   catalog: McpToolCatalog | undefined,
   serverName: string,
@@ -82,10 +86,12 @@ export class SessionMcpRuntimeCapacityError extends Error {
   }
 }
 
+/** TTL eviction is opt-in; capacity eviction also applies when zero. */
 export function resolveSessionMcpRuntimeIdleTtlMs(cfg?: OpenClawConfig): number {
   return Math.floor(cfg?.mcp?.sessionIdleTtlMs ?? 0);
 }
 
+/** Checks whether harness-scoped MCP can affect a turn without loading its runtime graph. */
 export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
   sessionId: string;
   requesterSenderId?: string | null;
@@ -95,6 +101,7 @@ export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
     messageProvider?: string | null;
   };
 }): boolean {
+  // This is a load hint only. The runtime requires the host's live turn capture.
   if (
     params.requesterSenderId?.trim() ||
     (params.policyContext?.operatorProfileId &&
@@ -109,10 +116,19 @@ export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
   return (manager?.getAdvertisedScopedCatalog(params.sessionId)?.tools.length ?? 0) > 0;
 }
 
+/**
+ * Last complete tool catalog per server identity, shared by every session of that
+ * identity. Sessions advertise it without starting their own server, so a server
+ * process exists only for sessions that use it.
+ */
 export type ServerMcpCatalogs = {
   get(identity: string): McpToolCatalog | undefined;
   remember(identity: string, catalog: McpToolCatalog): void;
   forget(identity: string): void;
+  /**
+   * Returns the identity's catalog. A cold identity runs `list` once; concurrent
+   * callers join it, and list for themselves only when that listing failed.
+   */
   discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
   clear(): void;
 };

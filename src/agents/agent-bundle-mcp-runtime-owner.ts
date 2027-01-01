@@ -11,6 +11,7 @@ type SessionMcpRuntimeOwner = {
   retireUnusedServers: (retainedServerNames: ReadonlySet<string>) => Promise<void>;
 };
 
+// SDK facades and the Gateway can load separate bundles of this module.
 export const sessionMcpRuntimeOwners = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionMcpRuntimeOwners"),
   () => new WeakMap<SessionMcpRuntime, SessionMcpRuntimeOwner>(),

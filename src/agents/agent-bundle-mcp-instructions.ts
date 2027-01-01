@@ -5,6 +5,7 @@ const serverInstructionsByTool = new WeakMap<
   { serverName: string; instructions: string }
 >();
 
+/** Records the upstream server guidance that accompanies a bridged MCP tool. */
 export function setBundleMcpToolServerInstructions(
   tool: AnyAgentTool,
   serverName: string,
@@ -15,6 +16,11 @@ export function setBundleMcpToolServerInstructions(
   }
 }
 
+/**
+ * Server instructions for the loopback initialize reply. A server contributes
+ * only while one of its tools is listed, so a fully denied server adds nothing;
+ * servers are ordered by name so the reply, and Claude's prompt, stay stable.
+ */
 export function resolveBundleMcpServerInstructions(
   tools: readonly AnyAgentTool[] | undefined,
   listedToolNames: ReadonlySet<string>,

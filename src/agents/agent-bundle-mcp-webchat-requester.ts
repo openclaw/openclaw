@@ -7,6 +7,7 @@ import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-autho
 import type { WebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
+/** Consume the attempt owner's capture, not caller-supplied transcript or run IDs. */
 export function readWebchatMcpRequester(run: {
   sessionKey?: string;
 }): WebchatMcpRequester | undefined {
@@ -14,52 +15,49 @@ export function readWebchatMcpRequester(run: {
   return caller?.sessionKey === run.sessionKey ? caller?.webchatMcpRequester : undefined;
 }
 
-export function captureRunMcpRequester(
-  attempt: {
-    sessionId: string;
-    gatewayUiCommandTarget?: GatewayUiCommandTarget;
-    senderId?: string | null;
-    messageChannel?: string | null;
-    messageProvider?: string | null;
-    inputProvenance?: InputProvenance;
-    spawnedBy?: string | null;
-    controlOperation?: unknown;
-    scheduledToolPolicy?: unknown;
-  },
-  params: {
-    mcpRequesterProfileId?: string;
-    operatorAuthority?: AdmittedRunOperatorAuthority;
-    assertActive: () => void;
-    participants?: ReplyTurnParticipants;
-    directBrowserTurn: boolean;
-    trigger?: string;
-  },
-): WebchatMcpRequester | undefined {
+/** Only the host's prepared tool-authority scope can supply these admission facts. */
+export function captureRunMcpRequester(params: {
+  sessionId: string;
+  mcpRequesterProfileId?: string;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  assertActive: () => void;
+  participants?: ReplyTurnParticipants;
+  directBrowserTurn: boolean;
+  gatewayUiCommandTarget?: GatewayUiCommandTarget;
+  senderId?: string | null;
+  messageChannel?: string | null;
+  messageProvider?: string | null;
+  inputProvenance?: InputProvenance;
+  spawnedBy?: string | null;
+  trigger?: string;
+  controlOperation?: unknown;
+  scheduledToolPolicy?: unknown;
+}): WebchatMcpRequester | undefined {
   const { operatorAuthority, mcpRequesterProfileId: profileId, participants } = params;
   if (
     !profileId ||
-    attempt.spawnedBy ||
+    params.spawnedBy ||
     params.trigger === "memory" ||
-    attempt.controlOperation ||
-    attempt.scheduledToolPolicy ||
-    (attempt.inputProvenance && attempt.inputProvenance.kind !== "external_user")
+    params.controlOperation ||
+    params.scheduledToolPolicy ||
+    (params.inputProvenance && params.inputProvenance.kind !== "external_user")
   ) {
     return undefined;
   }
-  const browser = attempt.gatewayUiCommandTarget;
+  const browser = params.gatewayUiCommandTarget;
   if (
     browser &&
     (!params.directBrowserTurn ||
       !participants ||
       !browser.connId ||
       browser.profileId !== profileId ||
-      attempt.senderId?.trim() ||
-      (attempt.messageChannel ?? attempt.messageProvider) !== "webchat")
+      params.senderId?.trim() ||
+      (params.messageChannel ?? params.messageProvider) !== "webchat")
   ) {
     return undefined;
   }
   return Object.freeze({
-    sessionId: attempt.sessionId,
+    sessionId: params.sessionId,
     initiatingProfile:
       browser &&
       profileId !== GATEWAY_OWNER_PROFILE_ID &&
@@ -68,8 +66,10 @@ export function captureRunMcpRequester(
         : undefined,
     requesterSenderId: profileId,
     assertCurrent: () => {
+      // Reuse the host's attempt fence for Stop and ownership, never mint a second one.
       params.assertActive();
       if (operatorAuthority?.profileId !== profileId) {
+        // A verified-profile route must never fall back to the backend sender.
         throw new Error("Personal MCP requires the current authenticated requester.");
       }
       const person = participants?.resolve();
@@ -88,6 +88,7 @@ export function captureRunMcpRequester(
   });
 }
 
+/** Profiles use the same durable principal as MCP Apps, not the transport account. */
 export function profileMcpRequesterScope(requester: WebchatMcpRequester) {
   return {
     sessionId: requester.sessionId,
