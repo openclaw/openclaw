@@ -437,6 +437,7 @@ it.each(["owner", "wrong profile", "no longer owner"])(
         internal: {
           syntheticClient: true,
           operatorRunAuthority: authority,
+          pluginSubagentToolsAllow: ["read"],
           agentToolCaller: {
             ...route,
             workerMessageOwner: kind === "wrong profile" ? "other" : profileId,
@@ -455,6 +456,7 @@ it.each(["owner", "wrong profile", "no longer owner"])(
     });
     if (kind === "owner") {
       expect(source).toHaveProperty("agentRequest.idempotencyKey", "admitted-session-run");
+      expect(source).toHaveProperty("agentRequest.toolsAllow", ["read"]);
     }
   },
 );

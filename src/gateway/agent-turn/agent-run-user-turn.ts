@@ -107,6 +107,7 @@ function captureOwnerAgentSource(
       thinking,
       timeout,
       lane,
+      toolsAllow: params.client?.internal?.pluginSubagentToolsAllow,
       deliver: false,
     },
   });
