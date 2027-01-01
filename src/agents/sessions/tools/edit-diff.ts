@@ -455,7 +455,7 @@ function consumeMatchingTrailingWhitespace(
         offset === 0 &&
         folded.length === 1 &&
         isHorizontalWhitespace(folded) &&
-        /\S/.test(rest.split(/[\r\u2028\u2029]/u)[0]!)
+        /\S/.test(rest.split(/[\r\u0085\u2028\u2029]/u)[0]!)
       ) {
         return end + segment.index + segment.segment.length;
       }
@@ -519,7 +519,11 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
         searchContent[at + length] !== untrimmedText.slice(searchText.length)
       ) {
         fuzzyFile!.boundaryAt ??= buildFuzzyBoundaryLookup(normalizedContent, fuzzyFile!.text);
-        if (fuzzyFile!.boundaryAt && fuzzyFile!.boundaryAt(at + length + 1)?.end === undefined) {
+        if (
+          fuzzyFile!.boundaryAt &&
+          (fuzzyFile!.boundaryAt(at)?.start === undefined ||
+            fuzzyFile!.boundaryAt(at + length + 1)?.end === undefined)
+        ) {
           length = 0;
         }
       }
@@ -559,7 +563,7 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
               normalizedContent,
               rawEnd,
               untrimmedText.slice(searchText.length),
-              /[ \t]$/.test(edit.newText),
+              /[ \t\u00A0\u2002-\u200A\u202F\u205F\u3000]$/.test(edit.newText),
             )
           : rawEnd;
       matchIndex = start;
