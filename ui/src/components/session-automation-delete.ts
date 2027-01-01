@@ -172,21 +172,16 @@ export async function confirmAutomationDelete(
       lost = client === scope.client && phase !== "connected";
     });
   const pauseReviewed = async () => {
-    const done: string[] = [];
     for (const job of pause) {
-      const name = job.displayName ?? job.name;
       if (canPause(job) && (await pauseAutomation(scope.client, job, reviewCurrent))) {
-        done.push(`“${name}”`);
         continue;
       }
-      const unpaused = t("sessionsView.deleteAutomationUnpaused", { name });
+      const name = job.displayName ?? job.name;
       return (
         reviewCurrent() &&
         (await showConfirmDialog({
           title: t("sessionsView.deleteAutomationStopped"),
-          message: done.length
-            ? `${unpaused} ${t("sessionsView.deleteAutomationPaused", { names: done.join(", ") })}`
-            : unpaused,
+          message: t("sessionsView.deleteAutomationUnpaused", { name }),
           confirmLabel: t("sessionsView.automationsTryAgain"),
           signal: scope.signal,
         })) &&
