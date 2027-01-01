@@ -461,6 +461,7 @@ export function createAgentsApiSession(options: {
         };
         const checkStatus = createActivityObserver();
         const checkTagged = createActivityObserver();
+        const checkItem = createActivityObserver();
         try {
           while (true) {
             signal.throwIfAborted();
@@ -483,10 +484,13 @@ export function createAgentsApiSession(options: {
             const event = chunk.value;
             bufferedEvents.push(event);
             if (submitted && onFirstEvent && event.type !== "agent.session.idle") {
-              if (event.item && isNewInput(event.item)) {
-                await Promise.race([acknowledged, observeActivity(event)]);
-              } else if (event.turn || event.turn_id || event.item || event.item_id) {
+              const turnId = event.turn?.id ?? event.turn_id ?? event.item?.turn_id;
+              if (turnId && turnId === joinedTurnId && event.item && isNewInput(event.item)) {
+                await observeActivity(event);
+              } else if (turnId) {
                 checkTagged(event);
+              } else if (event.item || event.item_id) {
+                checkItem(event);
               } else if (
                 event.type === "agent.session.in_progress" ||
                 event.type === "agent.session.requires_action"
