@@ -2,8 +2,10 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,6 +29,7 @@ internal fun TerminalSettingsScreen(
     icon = SettingsRoute.Terminal.icon,
     onBack = onBack,
     modifier = Modifier.imePadding(),
+    fullWidthContent = true,
   ) {
     val page = controlPage
     if (isConnected && page != null) {
@@ -42,6 +45,7 @@ internal fun TerminalSettingsScreen(
       ControlUiUnavailable(
         title = nativeString("Terminal needs a connected gateway"),
         detail = nativeString("Connect to your gateway to open a shell in the agent workspace."),
+        modifier = Modifier.padding(horizontal = ClawTheme.spacing.lg),
       )
     }
   }
