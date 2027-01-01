@@ -98,6 +98,7 @@ final class WatchReplyCoordinator {
     private let gateway: GatewayNodeSession
     private let messaging: any WatchMessagingServicing
     private let reportStorageWarning: @MainActor (String?) -> Void
+    private let chatChanged: @MainActor (OpenClawWatchChatDeliveryContext) -> Void
     private var tasks: [CommandKey: Task<Void, Never>] = [:]
     private var pendingResumes: Set<CommandKey> = []
     private var receiptTasks: [ReceiptKey: Task<Void, Never>] = [:]
@@ -109,12 +110,14 @@ final class WatchReplyCoordinator {
         journal: OpenClawWatchMessageJournal,
         gateway: GatewayNodeSession,
         messaging: any WatchMessagingServicing,
-        reportStorageWarning: @escaping @MainActor (String?) -> Void)
+        reportStorageWarning: @escaping @MainActor (String?) -> Void,
+        chatChanged: @escaping @MainActor (OpenClawWatchChatDeliveryContext) -> Void)
     {
         self.journal = journal
         self.gateway = gateway
         self.messaging = messaging
         self.reportStorageWarning = reportStorageWarning
+        self.chatChanged = chatChanged
     }
 
     @discardableResult
@@ -198,7 +201,7 @@ final class WatchReplyCoordinator {
     }
 
     private func start(_ entry: OpenClawWatchMessageEntry) {
-        guard [.queued, .accepted].contains(entry.phase), let command = entry.command else { return }
+        guard [.queued, .sending, .accepted].contains(entry.phase), let command = entry.command else { return }
         self.start(CommandKey(context: command.context, id: ExactOpaqueIdentifierKey(command.commandId)))
     }
 
@@ -225,7 +228,12 @@ final class WatchReplyCoordinator {
                     else { return }
                     let attempt = (self.retryAttempts[key] ?? 0) + 1
                     self.retryAttempts[key] = attempt
-                    guard attempt <= 3 else { return }
+                    guard attempt <= 3 else {
+                        if let last = try await self.journal.resumableEntry(id: key.id.rawValue, context: key.context),
+                           last.phase == .sending
+                        { await self.finish(last, outcome: Self.unconfirmedDelivery) }
+                        return
+                    }
                     try? await Task.sleep(for: .milliseconds(500 * (1 << (attempt - 1))))
                 }
             } catch {
@@ -244,41 +252,61 @@ final class WatchReplyCoordinator {
             await self.observe(entry, transport: transport)
             return false
         }
-        guard case let .available(lease) = await transport.acquireOutboxRouteLease() else { return false }
+        let lease: OpenClawChatTransportRouteLease
+        switch await transport.acquireOutboxRouteLease() {
+        case let .available(available): lease = available
+        case let .unavailable(reason, _):
+            if reason != nil, entry.phase == .sending {
+                await self.finish(entry, outcome: Self.unconfirmedDelivery)
+            }
+            return false
+        }
         do {
             guard !Task.isCancelled else { return false }
-            guard let claim = try await self.journal.claim(command, nowMs: WatchMessagingPayloadCodec.nowMs())
+            let isResend = entry.phase == .sending
+            let canResend = lease.supportsInputCustody && command.canSendAgain
+            guard canResend || !isResend else {
+                await self.finish(entry, outcome: Self.unconfirmedDelivery)
+                return false
+            }
+            guard let claim = try await self.journal.claim(
+                command, resending: isResend ? entry : nil, nowMs: WatchMessagingPayloadCodec.nowMs())
             else {
                 try await self.sendPendingReceipts()
                 return false
             }
-            guard lease.sessionRoutingContract == command.context.sessionRoutingContract else {
-                await self.finish(claim, outcome: .failed(
-                    code: "routing_changed",
-                    message: String(localized: "The Gateway delivery target changed. Review this message on iPhone.")))
+            guard lease.sessionRoutingContract.map({ $0 == command.context.sessionRoutingContract }) != false else {
+                await self.finish(claim, outcome: isResend ? Self.unconfirmedDelivery : Self.routingChanged)
                 return false
             }
             let response: OpenClawChatSendResponse
             do {
                 response = try await lease.sendMessage(
                     sessionKey: command.context.deliverySessionKey,
-                    agentID: command.context.agentId,
+                    target: OpenClawChatSendTarget(
+                        agentID: command.context.agentId,
+                        expectedSessionRoutingContract: command.context.sessionRoutingContract,
+                        expectedSessionSettings: nil),
                     message: command.text,
                     // The canonical request encoder omits an empty override for free-form chat.
                     thinking: NodeAppModel.watchThinkingOverride(for: command.kind) ?? "",
                     idempotencyKey: command.commandId,
                     attachments: [])
-            } catch OpenClawChatTransportSendError.notDispatched {
+            } catch OpenClawChatTransportSendError.notDispatched where !isResend {
                 return try await self.journal.releaseNotDispatched(claim) == .applied
+            } catch let error as GatewayResponseError
+                where error.detailsReason == OpenClawChatSessionRoutingContract.changedErrorReason
+            {
+                await self.finish(claim, outcome: isResend ? Self.unconfirmedDelivery : Self.routingChanged)
+                return false
+            } catch where canResend && (error as? GatewayResponseError).map { $0.retryable == true } != false {
+                return true
             } catch {
-                // The Gateway's native dedupe is not a durable 48-hour replay contract.
-                await self.finish(claim, outcome: .uncertain(
-                    message: String(
-                        localized: "Delivery could not be confirmed. Check Chat on iPhone before sending again.")))
+                await self.finish(claim, outcome: Self.unconfirmedDelivery)
                 return false
             }
             guard response.runId.utf8.elementsEqual(command.commandId.utf8),
-                  ["started", "in_flight", "ok"].contains(response.status)
+                  ["started", "in_flight", "accepted", "completed", "ok"].contains(response.status)
             else {
                 await self.finish(claim, outcome: .uncertain(
                     message: String(
@@ -290,11 +318,23 @@ final class WatchReplyCoordinator {
                       $0.id == entry.id && $0.attemptVersion == claim.attemptVersion
                   })
             else { return false }
+            if command.kind == .chat { self.chatChanged(command.context) }
             await self.observe(accepted, transport: transport)
         } catch {
             self.storageFailed()
         }
         return false
+    }
+
+    private static var routingChanged: OpenClawWatchChatDeliveryOutcome {
+        .failed(
+            code: "routing_changed",
+            message: String(localized: "The Gateway delivery target changed. Review this message on iPhone."))
+    }
+
+    private static var unconfirmedDelivery: OpenClawWatchChatDeliveryOutcome {
+        .uncertain(message: String(
+            localized: "Delivery could not be confirmed. Check Chat on iPhone before sending again."))
     }
 
     private func observe(_ entry: OpenClawWatchMessageEntry, transport: IOSGatewayChatTransport) async {
@@ -383,6 +423,7 @@ final class WatchReplyCoordinator {
                 return
             }
             try await self.sendPendingReceipts()
+            if let context = entry.command?.context { self.chatChanged(context) }
         } catch {
             self.storageFailed()
         }

@@ -1181,33 +1181,88 @@ describe("Ollama non-interactive onboarding", () => {
     },
   );
 
-  it("uses the smallest capable discovered model as the non-interactive default", async () => {
-    const { fetchMock, configure } = startNonInteractive({
-      fallbackCapabilities: true,
-      tags: [],
-      tagModels: [
-        { name: "qwen3:4b-instruct", size: 2_497_293_803 },
-        { name: "gemma4:latest", size: 9_608_350_718 },
-        { name: "llama3.2:latest", size: 2_019_393_189 },
-      ],
-      show: {
-        "qwen3:4b-instruct": 262_144,
-        "gemma4:latest": 131_072,
-        "llama3.2:latest": 131_072,
-      },
-      capabilities: {
-        "qwen3:4b-instruct": ["completion", "tools", "thinking"],
-        "gemma4:latest": ["completion", "tools", "thinking"],
-        "llama3.2:latest": ["completion", "tools"],
-      },
-    });
-    const result = await configure();
+  it.each([
+    { capped: [], primary: "ollama/qwen3:4b-instruct", expected: "llama3.2:latest", gemma: true },
+    {
+      capped: ["llama3.2:latest"],
+      primary: "ollama/qwen3:4b-instruct",
+      expected: "qwen3:4b-instruct",
+      gemma: true,
+    },
+    ...[true, false].map((gemma) => ({
+      capped: ["llama3.2:latest", "qwen3:4b-instruct", ...(gemma ? ["gemma4:latest"] : [])],
+      primary: gemma ? "ollama/plain-chat" : "ollama/fast",
+      expected: "plain-chat",
+      gemma,
+    })),
+    {
+      capped: ["llama3.2:latest", "qwen3:4b-instruct", "gemma4:latest"],
+      primary: "openai/gpt-4o",
+      expected: "plain-chat",
+      gemma: true,
+    },
+  ])(
+    "selects a usable automatic default from $primary with $capped capped and gemma=$gemma",
+    async ({ capped, primary, expected, gemma }) => {
+      const previousConfig = createDefaultOllamaConfig(primary);
+      const { fetchMock, configure } = startNonInteractive(
+        {
+          fallbackCapabilities: true,
+          tagModels: [
+            { name: "qwen3:4b-instruct", size: 2_497_293_803 },
+            { name: "gemma4:latest", size: 9_608_350_718 },
+            { name: "llama3.2:latest", size: 2_019_393_189 },
+            { name: "plain-chat", size: 135_000_000 },
+          ].filter((model) => gemma || model.name !== "gemma4:latest"),
+          show: {
+            "qwen3:4b-instruct": 262_144,
+            "gemma4:latest": 131_072,
+            "llama3.2:latest": 131_072,
+            "plain-chat": 8_192,
+          },
+          capabilities: {
+            "qwen3:4b-instruct": ["completion", "tools", "thinking"],
+            "gemma4:latest": ["completion", "tools", "thinking"],
+            "llama3.2:latest": ["completion", "tools"],
+            "plain-chat": ["completion"],
+          },
+        },
+        capped.length === 0
+          ? {}
+          : {
+              ...previousConfig,
+              agents: {
+                defaults: {
+                  ...previousConfig.agents.defaults,
+                  models: { "ollama/plain-chat": { alias: "fast" } },
+                },
+              },
+              models: {
+                providers: {
+                  ollama: {
+                    ...previousConfig.models.providers.ollama,
+                    models: capped.map((id) => ({
+                      ...buildOllamaModelDefinition(id, 131_072),
+                      contextTokens: 2_048,
+                    })),
+                  },
+                },
+              },
+            },
+      );
+      const result = await configure();
 
-    expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
-    expect(result.agents?.defaults?.model).toEqual({ primary: "ollama/llama3.2:latest" });
-  });
+      expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
+        "http://127.0.0.1:11434/api/pull",
+      );
+      expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
+      for (const id of capped) {
+        expect(
+          result.models?.providers?.ollama?.models.find((model) => model.id === id)?.contextTokens,
+        ).toBe(2_048);
+      }
+    },
+  );
 
   it("preserves the capabilities of an explicitly selected model beyond the discovery limit", async () => {
     const modelId = "gemma4:e2b";

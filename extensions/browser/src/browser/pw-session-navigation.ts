@@ -114,6 +114,7 @@ export function wasBrowserNavigationSourcePreservedAfterPolicyDenial(err: unknow
 export async function withPageNavigationRequestGuard<T>(
   opts: {
     action: (baselineUrl: string) => Promise<T>;
+    failOnDeniedSubframe?: boolean;
     onPolicyCheckStarted?: (check: Promise<void>) => void;
     onPolicyDenied?: (
       event:
@@ -204,8 +205,9 @@ export async function withPageNavigationRequestGuard<T>(
     route: Route,
     preserveDocument: boolean,
     requestError: unknown,
+    preserveFailed = false,
   ) => {
-    if (preserveDocument && isPolicyDenyNavigationError(requestError)) {
+    if (preserveDocument && !preserveFailed && isPolicyDenyNavigationError(requestError)) {
       deniedDocumentCount += 1;
       pendingDeniedDocumentCount += 1;
       try {
@@ -223,23 +225,49 @@ export async function withPageNavigationRequestGuard<T>(
     }
     await route.abort().catch(() => {});
   };
+  const assertCurrent = navigationPolicy.assertNavigationCurrent;
   const handleRoute = async (route: Route, request: Request) => {
     const preserveDocument = true;
     if (preserveDocument) {
+      const failsAction = opts.failOnDeniedSubframe || request.isTopLevel();
+      let revoked = false;
       const policyCheck = assertBrowserNavigationAllowed({
         url: request.url(),
         ...navigationPolicy,
+        ...(assertCurrent
+          ? {
+              assertNavigationCurrent: () => {
+                try {
+                  assertCurrent();
+                } catch (err) {
+                  revoked = true;
+                  throw err;
+                }
+              },
+            }
+          : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
-      try {
-        opts.onPolicyCheckStarted?.(policyCheck);
-      } catch {}
+      if (failsAction) {
+        try {
+          opts.onPolicyCheckStarted?.(policyCheck);
+        } catch {}
+      }
       try {
         await policyCheck;
       } catch (err) {
+        let preserveFailed = false;
+        if (!failsAction && !opts.signal?.aborted && !revoked) {
+          try {
+            await route.preserve();
+            return;
+          } catch {
+            preserveFailed = true;
+          }
+        }
         recordGuardError(err);
         notifyPolicyDeniedDetected();
-        await stopGuardedRoute(route, true, err);
+        await stopGuardedRoute(route, true, err, preserveFailed);
         return;
       }
     }

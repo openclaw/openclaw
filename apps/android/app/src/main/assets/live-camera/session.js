@@ -10,7 +10,7 @@
   let videoSender;
   let videoTransceiver;
   let camera;
-  let front = false;
+  let front = true;
   let stopped = false;
   let cameraOperation = 0;
 
@@ -65,10 +65,10 @@
       }
       preview.hidden = false;
       track.addEventListener("ended", () => { if (camera === track) void stopCamera(); });
-      state({ camera: true });
-    } catch {
+      state({ camera: true, front });
+    } catch (error) {
       await stopCamera();
-      emit({ type: "camera-error" });
+      emit({ type: "camera-error", reason: error?.name });
     }
   }
 

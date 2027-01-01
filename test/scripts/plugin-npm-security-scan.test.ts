@@ -80,6 +80,9 @@ it.each([
     "node_modules/playwright-core/lib/vite/traceViewer/assets/workbench-B9SN2Xrl.js",
   ],
   ["@openclaw/llama-cpp-provider", "dist/.setup/direct-io-default-Dnz5juhs.mjs"],
+  ["@openclaw/matrix", "node_modules/re2js/build/index.cjs"],
+  ["@openclaw/matrix", "node_modules/re2js/build/index.js"],
+  ["@openclaw/matrix", "node_modules/re2js/build/index.umd.js"],
 ])("rejects changed reviewed bytes in %s even without a critical finding", (name, path) => {
   expect(() => scan({ [path]: "export {};" }, name)).toThrow(
     "reviewed npm artifact content changed",

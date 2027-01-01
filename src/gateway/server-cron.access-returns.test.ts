@@ -35,6 +35,7 @@ const observed = vi.hoisted(() => ({
   starts: 0,
   connected: true,
   alerts: [] as string[],
+  alertRoute: {},
 }));
 const sandbox = vi.hoisted(() => ({
   resolve:
@@ -119,6 +120,7 @@ vi.mock("./server-cron-notifications.js", async (importOriginal) => {
       params: Parameters<typeof original.sendGatewayCronFailureAlert>[0],
     ) => {
       observed.alerts.push(params.payload.text ?? "");
+      observed.alertRoute = { mode: params.mode, to: params.to };
       await params.onDeliverySettled({ delivered: true, status: "delivered" });
     },
   };
@@ -179,7 +181,9 @@ async function withAutomations(
     ownerId: string;
     marker: string;
     allow: (access: Access) => void;
-    add: (job: Pick<CronJobCreate, "schedule" | "payload">) => Promise<string>;
+    add: (
+      job: Pick<CronJobCreate, "schedule" | "payload" | "delivery" | "failureAlert">,
+    ) => Promise<string>;
     pause: (id: string) => Promise<unknown>;
     resume: (id: string, state?: CronStoredJob["state"]) => Promise<unknown>;
     broadcast: ReturnType<typeof vi.fn>;
@@ -457,6 +461,75 @@ it.each(kinds)(
       expect(existsSync(marker)).toBe(false);
       const { state } = await read(id);
       expect(state.streamError ?? state.lastError).toBeTruthy();
+    }, kind === "sandbox stream");
+  },
+);
+
+it.each([
+  { kind: "stream", before: "no other alert" },
+  { kind: "stream", before: "another alert just before" },
+  { kind: "stream", before: "raising the alert threshold" },
+  { kind: "stream", before: "using one webhook for results and alerts" },
+  { kind: "sandbox stream", before: "no other alert" },
+  { kind: "sandbox stream", before: "choosing a webhook" },
+] as const)(
+  "a $kind tells someone once when its owner's profile is gone at the next start, after $before",
+  { timeout: 60_000 },
+  async ({ kind, before }) => {
+    await withAutomations(async ({ ownerId, marker, add, read, restart, until, pass }) => {
+      const webhook =
+        before === "choosing a webhook" || before === "using one webhook for results and alerts"
+          ? { mode: "webhook" as const, to: "https://alerts.example.test/cron" }
+          : undefined;
+      const id = await add({
+        ...definition(kind, marker),
+        ...(before === "raising the alert threshold" && {
+          failureAlert: { after: 20, channel: "telegram", to: "42" },
+        }),
+        ...(webhook && { failureAlert: webhook }),
+        ...(before === "using one webhook for results and alerts" && { delivery: webhook }),
+      });
+      await until(() => expect(existsSync(marker)).toBe(true));
+      const alertedAt = (await read(id)).state.streamLastStartedAtMs;
+      await restart(() => {
+        rmSync(marker);
+        runOpenClawStateWriteTransaction(({ db }) => {
+          if (before === "another alert just before") {
+            db.prepare(
+              "UPDATE cron_jobs SET state_json = json_set(state_json, '$.lastFailureAlertAtMs', ?) WHERE job_id = ?",
+            ).run(expectDefined(alertedAt, "stream start time"), id);
+          }
+          db.prepare("DELETE FROM user_profiles WHERE id = ?").run(ownerId);
+          publishUserProfilesChange(db, ownerId);
+        });
+      });
+      await until(async () =>
+        expect(waitingCause(await read(id))).toBe("automation-owner-removed"),
+      );
+      await until(() => expect(observed.alerts).toHaveLength(1));
+      expect(observed.alerts[0]).toContain(
+        kind === "stream"
+          ? "An administrator can take it over on the Automations page."
+          : "Create this automation again from your own chat.",
+      );
+      if (kind === "sandbox stream") {
+        expect(observed.alerts[0]).not.toContain("take it over");
+      }
+      if (before === "raising the alert threshold") {
+        expect(observed.alertRoute).toMatchObject({ to: "42" });
+      }
+      if (webhook) {
+        expect(observed.alertRoute).toEqual(webhook);
+      }
+      const { consecutiveErrors } = (await read(id)).state;
+      expect(consecutiveErrors).toBeGreaterThan(0);
+      const { starts } = observed;
+      await restart(() => undefined);
+      await until(() => expect(observed.starts).toBeGreaterThan(starts));
+      await pass(5);
+      expect((await read(id)).state.consecutiveErrors).toBe(consecutiveErrors);
+      expect(observed.alerts).toHaveLength(1);
+      expect(existsSync(marker)).toBe(false);
     }, kind === "sandbox stream");
   },
 );
@@ -873,9 +946,12 @@ it.each(["command", "agent task"] as const)(
         payload: kind === "command" ? shell(`echo ran > ${JSON.stringify(marker)}`) : agentTurn,
       });
       await pass(1);
-      const ended = await read(id);
-      expect(ended.state.lastStatus).toBe("error");
-      expect(ended.enabled).toBe(false);
+      const ended = await vi.waitFor(async () => {
+        const job = await read(id);
+        expect(job.state.lastStatus).toBe("error");
+        expect(job.enabled).toBe(false);
+        return job;
+      });
       expect(ended.state.nextRunAtMs).toBeUndefined();
       expect(waitingCause(ended)).toBe("role-denies");
       expect(observed.alerts).toHaveLength(1);

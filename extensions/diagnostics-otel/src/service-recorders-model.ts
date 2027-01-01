@@ -97,6 +97,7 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
       }
       for (const [key, value] of [
         ["openclaw.model_call.time_to_first_token_ms", evt.timeToFirstTokenMs],
+        ["openclaw.model_call.time_to_first_text_delta_ms", evt.timeToFirstTextDeltaMs],
         [
           "openclaw.model_call.time_to_first_token_upper_bound_ms",
           evt.timeToFirstTokenUpperBoundMs,

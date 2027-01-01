@@ -135,9 +135,9 @@ class OverviewLayoutTest {
       .assertIsDisplayed()
       .assertHasClickAction()
     composeRule.onNodeWithText("Open Talk").assertHasClickAction()
-    composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("View all"))
     composeRule
       .onNodeWithText("View all")
+      .performScrollTo()
       .assertIsDisplayed()
       .assertHasClickAction()
     composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(AndroidScreenshotFixture.primarySessionTitle))
@@ -252,7 +252,7 @@ class OverviewLayoutTest {
   fun talkSettingsStillOpensVoiceSettingsRatherThanTheTalkRow() {
     composeRule.setContent { ShellScreen(model) }
     composeRule.onNodeWithContentDescription("Talk settings").performScrollTo().performClick()
-    composeRule.onNodeWithText("Configure wake words, talk, and playback.").assertIsDisplayed()
+    composeRule.onNodeWithText("Status chimes").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Back").performClick()
     composeRule.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Overview"))).assertIsDisplayed()
   }
