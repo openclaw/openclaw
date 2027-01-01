@@ -397,6 +397,23 @@ describe("loadPluginManifestRegistry", () => {
     },
   );
 
+  it("keeps the id of a standalone file configured with different directory casing", ({ skip }) => {
+    const dir = makeTempDir();
+    writeTextFile(dir, "plugins/demo.js", "export default { register() {} };");
+    const source = path.join(dir, "PLUGINS", "demo.js");
+    if (!fs.existsSync(source)) {
+      skip("case-sensitive temp volume");
+    }
+    for (const paths of [[source], [path.dirname(source), source]]) {
+      const registry = loadPluginManifestRegistryCore({
+        config: { plugins: { load: { paths } } },
+        env: { OPENCLAW_STATE_DIR: dir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      });
+      expect(registry.diagnostics).toStrictEqual([]);
+      expect(registry.plugins.map(({ id }) => id)).toEqual(["demo"]);
+    }
+  });
+
   it("still requires manifests for explicitly configured directories", () => {
     const dir = makeTempDir();
     writeTextFile(dir, "index.ts", "export default { register() {} };");

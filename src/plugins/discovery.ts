@@ -223,8 +223,8 @@ function resolvesToSameDirectory(left: string | undefined, right: string | undef
   if (!left || !right) {
     return false;
   }
-  const leftRealPath = pluginCacheRealpathSync(left);
-  const rightRealPath = pluginCacheRealpathSync(right);
+  const leftRealPath = pluginCacheRealpathSync(resolveOnDiskSpelling(left));
+  const rightRealPath = pluginCacheRealpathSync(resolveOnDiskSpelling(right));
   if (leftRealPath && rightRealPath) {
     return leftRealPath === rightRealPath;
   }
@@ -460,7 +460,7 @@ export function resolveBundledSourceCheckoutExtensionsDir(
 
 function isHostBundledPluginRoot(dir: string, env: NodeJS.ProcessEnv): boolean {
   const bundledRoot = resolveBundledPluginsDir(env);
-  const realDir = pluginCacheRealpathSync(dir) ?? path.resolve(dir);
+  const realDir = pluginCacheRealpathSync(resolveOnDiskSpelling(dir)) ?? path.resolve(dir);
   return [bundledRoot, resolveBundledSourceCheckoutExtensionsDir(bundledRoot)].some(
     (root) => root && isPathInside(pluginCacheRealpathSync(root) ?? path.resolve(root), realDir),
   );
@@ -849,13 +849,12 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
   }
 
   function discoverInDirectory(
-    options: Omit<PluginDirectoryDiscoveryParams, "rootRealPath"> & {
+    params: Omit<PluginDirectoryDiscoveryParams, "rootRealPath"> & {
       skipRootDirKeys?: Set<string>;
       scanFiles?: boolean;
       skipDirectories?: Set<string>;
     },
   ) {
-    const params = { ...options, dir: resolveOnDiskSpelling(options.dir) };
     let entries: PluginDirectoryEntry[];
     try {
       entries = readPluginCacheDirectory(params.dir).toSorted((left, right) =>
@@ -871,6 +870,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       return;
     }
 
+    const packageParent = resolveOnDiskSpelling(params.dir);
     for (const entry of entries) {
       const fullPath = path.join(params.dir, entry.name);
       let type;
@@ -909,12 +909,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
         continue;
       }
 
-      const fullPathRealPath = pluginCacheRealpathSync(fullPath) ?? undefined;
-      const fullPathDirKey = fullPathRealPath ?? path.resolve(fullPath);
+      const packageDir = path.join(packageParent, entry.name);
+      const fullPathRealPath = pluginCacheRealpathSync(packageDir) ?? undefined;
+      const fullPathDirKey = fullPathRealPath ?? path.resolve(packageDir);
       if (
         params.origin === "bundled" &&
         !isPathInside(
-          pluginCacheRealpathSync(params.dir) ?? path.resolve(params.dir),
+          pluginCacheRealpathSync(packageParent) ?? path.resolve(packageParent),
           fullPathDirKey,
         )
       ) {
@@ -930,7 +931,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       }
       discoverPluginDirectory({
         ...params,
-        dir: fullPath,
+        dir: packageDir,
         rootRealPath: fullPathRealPath,
       });
     }
@@ -941,7 +942,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       rawPath: string;
     },
   ) {
-    const resolved = resolveOnDiskSpelling(resolveUserPath(params.rawPath, env));
+    const resolved = resolveUserPath(params.rawPath, env);
     const firstDiagnostic = diagnostics.length;
     const stat = inspectPluginLoadPath(resolved, params.origin, diagnostics);
     const missing = diagnostics
@@ -990,12 +991,13 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     }
 
     if (stat.isDirectory()) {
+      const packageDir = resolveOnDiskSpelling(resolved);
       if (
         discoverPluginDirectory({
           ...params,
           origin,
-          dir: resolved,
-          rootRealPath: pluginCacheRealpathSync(resolved) ?? undefined,
+          dir: packageDir,
+          rootRealPath: pluginCacheRealpathSync(packageDir) ?? undefined,
         })
       ) {
         return;

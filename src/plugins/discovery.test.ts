@@ -66,7 +66,14 @@ function symlinkDirectory(target: string, linkPath: string): void {
   fs.symlinkSync(target, linkPath, process.platform === "win32" ? "junction" : "dir");
 }
 
-const caseInsensitiveTemp = fs.existsSync(os.tmpdir().toUpperCase());
+const caseInsensitiveTemp = (() => {
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-case-probe-"));
+  try {
+    return fs.existsSync(path.join(path.dirname(probeDir), path.basename(probeDir).toUpperCase()));
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true });
+  }
+})();
 
 const canCreateDirectorySymlinks = (() => {
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-symlink-probe-"));
@@ -1002,6 +1009,23 @@ describe("discoverOpenClawPlugins", () => {
     },
   );
 
+  it.runIf(caseInsensitiveTemp && process.platform !== "win32")(
+    "loads a linked TypeScript plugin when its recorded paths differ only in casing",
+    () => {
+      const sourcePath = path.join(testRoot, "checkout", "linked-source");
+      writePackage(sourcePath, "@openclaw/linked-source", { extensions: ["./index.ts"] });
+      writeEntry(path.join(sourcePath, "index.ts"));
+      const installPath = path.join(testRoot, "CHECKOUT", "linked-source");
+      const result = discover({
+        installRecords: { "linked-source": installedRecord(installPath, sourcePath) },
+      });
+      expect(result.diagnostics).toEqual([]);
+      expect(result.candidates.map(({ source }) => source)).toEqual([
+        fs.realpathSync.native(path.join(sourcePath, "index.ts")),
+      ]);
+    },
+  );
+
   it.runIf(canCreateDirectorySymlinks && process.platform !== "win32")(
     "blocks an index entry symlinked outside its root in any path casing",
     () => {
@@ -1016,6 +1040,24 @@ describe("discoverOpenClawPlugins", () => {
         expect(result.candidates).toEqual([]);
         expect(result.diagnostics).toContainEqual(matchDiagnostic("source escapes plugin root"));
       }
+    },
+  );
+
+  it.runIf(caseInsensitiveTemp && process.platform !== "win32").each([
+    { casing: "link target", parent: "configured", target: "OUTSIDE" },
+    { casing: "parent directory", parent: "CONFIGURED", target: "outside" },
+  ])(
+    "blocks a configured file linked outside its parent when the $casing casing differs",
+    ({ parent, target }) => {
+      writeEntry(path.join(testRoot, "outside", "plugin.js"));
+      mkdirSafe(path.join(testRoot, "configured"));
+      fs.symlinkSync(
+        path.join(testRoot, target, "plugin.js"),
+        path.join(testRoot, "configured", "plugin.js"),
+      );
+      const result = discover({ extraPaths: [path.join(testRoot, parent, "plugin.js")] });
+      expect(result.candidates).toEqual([]);
+      expect(result.diagnostics).toContainEqual(matchDiagnostic("source escapes plugin root"));
     },
   );
 
