@@ -446,7 +446,10 @@ describe("check-workflows", () => {
         default_stages: runner === "prek" ? null : ["pre-commit"],
         ...(runner === "prek"
           ? {
-              default_language_version: { python: { request: "3.12", preference: "system" } },
+              default_language_version:
+                tool === "actionlint"
+                  ? null
+                  : { python: { request: "3.12", preference: "system" } },
             }
           : {}),
       };
@@ -455,7 +458,8 @@ describe("check-workflows", () => {
           id: tool,
           files: "(?a)/\\w+\\.yml$",
           alias: "ignored",
-          args: ["--first"],
+          args: runner === "prek" ? null : ["--first"],
+          ...(runner === "prek" ? { language: null, additional_dependencies: null } : {}),
           types: ["file", "yaml"],
         },
         {
@@ -1346,6 +1350,7 @@ describe("check-workflows", () => {
         const index = new DatabaseSync(path.join(store, "db.db"));
         try {
           index.exec("CREATE TABLE repos (repo TEXT,ref TEXT,path TEXT)");
+          expect(run()).toBe(skipped);
           index.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo.repo, repo.rev, pinned);
         } finally {
           index.close();

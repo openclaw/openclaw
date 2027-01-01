@@ -139,15 +139,15 @@ const hookSettings = z.looseObject({
   id: z.string(),
   alias: z.string().nullish(),
   stages: z.array(z.string()).nullish(),
-  args: z.array(z.string()).optional(),
-  language: z.string().optional(),
+  args: z.array(z.string()).nullish(),
+  language: z.string().nullish(),
   language_version: languageVersion.nullish(),
-  additional_dependencies: z.array(z.string()).optional(),
+  additional_dependencies: z.array(z.string()).nullish(),
 });
 
 const workflowConfig = z.looseObject({
   default_stages: z.array(z.string()).nullish(),
-  default_language_version: z.record(z.string(), languageVersion).optional(),
+  default_language_version: z.record(z.string(), languageVersion).nullish(),
   repos: z.array(
     z.looseObject({
       repo: z.string(),
@@ -290,7 +290,7 @@ function workflowPlan(
       kind: "stock" as const,
       tool,
       configText: JSON.stringify({ ...settings, repos: matches }),
-      cache: { tool, repo, revision, args: first.args },
+      cache: { tool, repo, revision, args: first.args ?? undefined },
     };
   }
   return {
@@ -312,8 +312,8 @@ function workflowPlan(
         revision,
         selected,
         requirement: hookCacheRequirement(language, selected && !skip),
-        args: hook.args,
-        dependencies: hook.additional_dependencies,
+        args: hook.args ?? undefined,
+        dependencies: hook.additional_dependencies ?? undefined,
         languageVersion:
           hook.language_version && hook.language_version !== "default"
             ? hook.language_version

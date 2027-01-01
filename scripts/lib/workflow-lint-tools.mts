@@ -1367,7 +1367,7 @@ export function resolveCachedHook(hook: HookCache, usable?: CheckHook) {
   const mode = hook.tool === "zizmor" && !hook.dependencies?.length ? "pinned-input" : "execute";
   return withHookIndex(hook, mode, (db, root) => {
     const row = hookCheckout(db, root, hook, mode);
-    return row && readCachedHook(row, root, hook, mode, usable);
+    return row && row !== "uncloned" ? readCachedHook(row, root, hook, mode, usable) : undefined;
   });
 }
 
@@ -1381,7 +1381,10 @@ function indexedCheckout(
   const row = db
     .prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?")
     .get(repoKey, revision);
-  if (typeof row?.path !== "string") {
+  if (!row) {
+    return "uncloned" as const;
+  }
+  if (typeof row.path !== "string") {
     return undefined;
   }
   const checkout = realpathSync(row.path);
@@ -1411,7 +1414,6 @@ function indexedCheckout(
   return { checkout, trusted };
 }
 
-/** Check all cloned repositories and require environments only for hooks pre-commit installs. */
 function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string) {
   if (
     !hooks.every(
@@ -1427,18 +1429,23 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
   }
   return withHookIndex({ ...first, home }, "execute", (db, root) => {
     const base = indexedCheckout(db, root, first.repo, first.revision, "execute");
-    if (!base) {
+    if (!base || (!home && base === "uncloned")) {
       return undefined;
     }
-    const manifest = join(base.checkout, ".pre-commit-hooks.yaml");
-    if (!cachePathAllowed(manifest, root) || !lstatSync(manifest).isFile()) {
-      return undefined;
+    if (base !== "uncloned") {
+      const manifest = join(base.checkout, ".pre-commit-hooks.yaml");
+      if (!cachePathAllowed(manifest, root) || !lstatSync(manifest).isFile()) {
+        return undefined;
+      }
     }
     const checkedTrees = new Set<string>();
     for (const hook of hooks) {
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
-      if (!row) {
+      if (!row || (!home && row === "uncloned")) {
         return undefined;
+      }
+      if (row === "uncloned") {
+        continue;
       }
       if (hook.requirement === "environment") {
         if (readCachedHook(row, root, hook, "execute", () => true)?.command) {
