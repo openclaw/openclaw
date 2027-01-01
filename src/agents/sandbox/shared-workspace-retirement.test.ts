@@ -30,6 +30,7 @@ import {
 import {
   readBrowserRegistry,
   readRegistryEntry,
+  removeBrowserRegistryEntry,
   updateBrowserRegistry,
   updateRegistry,
 } from "./registry.js";
@@ -1078,6 +1079,8 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
   await updateRegistry({ ...legacy(), backendTarget: previous, sessionKey: "agent:main:private" });
   const scope = createSandboxPersistentExecStore().custodyScope;
   const privateId = "7".repeat(64);
+  const otherOwnedId = "8".repeat(64);
+  let failInspection = false;
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.globalArgs?.[1] === previous.globalArgs[1]) {
@@ -1087,7 +1090,10 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
       expect(args.join(" ")).toContain("openclaw.streamStore");
       return result(
         `${"c".repeat(64)}\tother-stream\tlegacy\t${"f".repeat(64)}\t${"d".repeat(64)}\n` +
-          (listed ? `${id}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n` : ""),
+          (listed
+            ? `${id}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n` +
+              `${otherOwnedId}\tsecond-owned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n`
+            : ""),
       );
     }
     if (args[0] === "ps" && args.includes(`label=openclaw.streamStore=${scope}`)) {
@@ -1096,8 +1102,15 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
     if (args[0] === "inspect" && args.at(-1) === privateId) {
       throw new Error("unrelated private stream inspection failed");
     }
-    if (args[0] === "inspect" && args[2] === "{{json .}}" && args.at(-1) === id) {
-      return { stdout: "", stderr: `No such container: ${id}`, code: 1 };
+    if (
+      args[0] === "inspect" &&
+      args[2] === "{{json .}}" &&
+      (args.at(-1) === id || args.at(-1) === otherOwnedId)
+    ) {
+      if (failInspection) {
+        throw new Error("stream inspection unavailable");
+      }
+      return { stdout: "", stderr: `No such container: ${args.at(-1)}`, code: 1 };
     }
     return original(engine, args, options);
   });
@@ -1109,6 +1122,13 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
     false,
   );
   expect(timeout).not.toHaveBeenCalledWith(30_000);
+  await updateBrowserRegistry({ ...legacy(), containerName: "old-browser-shared", cdpPort: 0 });
+  failInspection = true;
+  await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /stream inspection unavailable.*owned-stream.*no matching registry owner.*second-owned-stream.*no matching registry owner/su,
+  );
+  await removeBrowserRegistryEntry("old-browser-shared");
   listed = false;
   await expect(prepare()).resolves.toBeDefined();
 });
@@ -1755,10 +1775,14 @@ it("retires a recorded runtime independently of a previous browser with no recor
   vi.stubEnv("DOCKER_HOST", "unix:///tmp/other-shared-test.sock");
   const scope = createSandboxPersistentExecStore().custodyScope;
   let ownedStream = true;
+  let podmanInspectionFailure = false;
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "podman") {
       if (args[0] === "inspect" && args.at(-1) === "previous-podman") {
+        if (podmanInspectionFailure) {
+          throw new Error("Podman inspection unavailable");
+        }
         return { stdout: "", stderr: "No such container: previous-podman", code: 1 };
       }
       return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
@@ -1771,7 +1795,8 @@ it("retires a recorded runtime independently of a previous browser with no recor
         return result(
           `${"c".repeat(64)}\tother-stream\tlegacy\t${"f".repeat(64)}\t${"d".repeat(64)}\n` +
             (ownedStream
-              ? `${"a".repeat(64)}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n`
+              ? `${"a".repeat(64)}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n` +
+                `${"8".repeat(64)}\tsecond-owned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n`
               : ""),
         );
       }
@@ -1794,8 +1819,14 @@ it("retires a recorded runtime independently of a previous browser with no recor
   });
   await expectSandboxWorkspaceRecovery(
     prepare(),
-    /owned-stream.*no matching registry owner.*previous-podman --original-podman-store <path>/su,
+    /previous-podman --original-podman-store <path>.*owned-stream.*no matching registry owner.*second-owned-stream.*no matching registry owner/su,
   );
+  podmanInspectionFailure = true;
+  await expectSandboxWorkspaceRecovery(
+    prepare(),
+    /Podman inspection unavailable.*owned-stream.*no matching registry owner.*second-owned-stream.*no matching registry owner/su,
+  );
+  podmanInspectionFailure = false;
   ownedStream = false;
   await expectSandboxWorkspaceRecovery(
     prepare(),
