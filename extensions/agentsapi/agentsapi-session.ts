@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   AgentsApiClient,
   isAgentsApiTerminalTurn,
@@ -64,6 +64,7 @@ export function createAgentsApiSession(options: {
   let usageTurns: Promise<Turn[]> | undefined;
   let terminatedByTool = false;
   let reconciliationPending = options.initialInputSubmitted ?? false;
+  let pendingHistory: Promise<void> | undefined;
 
   const submissionSignal = () =>
     AbortSignal.timeout(resolveTimeoutMs("plugin.agentsapi.submission", 60_000, options.config));
@@ -483,7 +484,7 @@ export function createAgentsApiSession(options: {
           await awaitReceipt(submit(prompt));
         }
         onSubmitted();
-        let pendingHistory: Promise<void> | undefined = priorHistory.catch((error: unknown) => {
+        pendingHistory = priorHistory.catch((error: unknown) => {
           if (!signal.aborted) {
             options.onPriorHistoryError?.(error);
           }
@@ -663,6 +664,9 @@ export function createAgentsApiSession(options: {
       cleanupSignal.throwIfAborted();
       if (session.status !== "idle" && session.status !== "failed") {
         throw new Error("Agents API session cleanup requires native work to be retired");
+      }
+      if (pendingHistory) {
+        await racePromiseWithAbortSignal(pendingHistory, cleanupSignal);
       }
       const snapshot = await history.readSavedState(cleanupClient, cleanupSignal);
       await history.projectSavedState(snapshot.entries, cleanupSignal);

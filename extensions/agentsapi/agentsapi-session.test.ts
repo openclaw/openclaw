@@ -351,6 +351,55 @@ describe("Agents API native session receipts", () => {
     },
   );
 
+  it.each(["release", "abort"])(
+    "orders terminal reconciliation after pending prior history on stream failure (%s)",
+    async (action) => {
+      const prior = createTurn({ id: "previous" });
+      savedTurns = [prior];
+      const reading = deferred<void>();
+      const release = deferred<void>();
+      const projected: string[] = [];
+      const { session, result } = startSession(
+        createSession({
+          onReconcileHistory: async (entries) => {
+            reading.resolve();
+            await release.promise;
+            projected.push(...entries.map(({ turn }) => turn.id));
+          },
+          onReconcile: async (turn) => {
+            projected.push(turn.id);
+          },
+        }),
+      );
+      const cleanup = new AbortController();
+      try {
+        await Promise.all([reading.promise, submitted.promise]);
+        completeSavedState();
+        savedTurns.unshift(prior);
+        void stream.send({ type: "agent.session.turn.completed", turn: prior, turn_id: "other" });
+        await expect(result).rejects.toThrow("different turn identities");
+        await session.close();
+        expect(inputTypes).toEqual(["agent.session.input.message", "agent.session.input.cancel"]);
+        const reconciled = session.reconcileAfterClose(cleanup.signal);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        if (action === "abort") {
+          cleanup.abort();
+          await expect(reconciled).rejects.toMatchObject({ name: "AbortError" });
+          expect(projected).toEqual([]);
+        } else {
+          release.resolve();
+          await reconciled;
+          expect(projected).toEqual([prior.id, "turn-fixture"]);
+        }
+      } finally {
+        release.resolve();
+        await abortSession(session, result);
+      }
+    },
+  );
+
   it("preserves a pending message acknowledgement before cancellation and waits for native idle", async () => {
     const messageRequested = deferred<void>();
     const messageAcknowledgement = deferred<Response>();
