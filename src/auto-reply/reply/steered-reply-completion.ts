@@ -242,12 +242,14 @@ export async function finishSteeredReplyCompletion(
   }
   const result = operation?.result;
   const terminal =
-    completion ??
-    (operation?.abortSignal.aborted || result?.kind === "aborted"
+    result?.kind === "aborted"
       ? { kind: "aborted" as const }
-      : result?.kind === "failed"
-        ? { kind: "failed" as const, error: "Agent run failed" }
-        : (state.completion ?? { kind: "aborted" as const }));
+      : (completion ??
+        (operation?.abortSignal.aborted
+          ? { kind: "aborted" as const }
+          : result?.kind === "failed"
+            ? { kind: "failed" as const, error: "Agent run failed" }
+            : (state.completion ?? { kind: "aborted" as const })));
   const sources = state.sources.filter((entry) => !source || entry.run === source);
   state.sources = state.sources.filter((entry) => source && entry.run !== source);
   await waitForSteeredDeliveries(

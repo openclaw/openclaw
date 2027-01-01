@@ -31,7 +31,6 @@ async function createA2aGateway(
       plugins: { allow: ["a2a", "openai"], slots: { memory: "none" } },
       tools,
       messages,
-      proxy: process.env.HTTPS_PROXY ? { proxyUrl: process.env.HTTPS_PROXY } : undefined,
       channels: {
         a2a: {
           enabled: true,
@@ -45,6 +44,15 @@ async function createA2aGateway(
       },
     },
     env: {
+      HTTP_PROXY: undefined,
+      HTTPS_PROXY: undefined,
+      ALL_PROXY: undefined,
+      http_proxy: undefined,
+      https_proxy: undefined,
+      all_proxy: undefined,
+      OPENCLAW_PROXY_URL: undefined,
+      NO_PROXY: "127.0.0.1,localhost,::1",
+      no_proxy: "127.0.0.1,localhost,::1",
       OPENCLAW_SKIP_CHANNELS: undefined,
       OPENCLAW_SKIP_PROVIDERS: undefined,
       OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
