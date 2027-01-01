@@ -1360,6 +1360,13 @@ it.each([
         },
       });
       const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
+      if (typeof expected === "object") {
+        expect(saved.delivery?.failureDestination).toStrictEqual({
+          mode: "announce",
+          channel: "telegram",
+          ...expected,
+        });
+      }
       expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
       expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
       const selected =

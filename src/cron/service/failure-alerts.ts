@@ -472,6 +472,7 @@ export function prepareDeclaredFailureAlert(
 ) {
   const { delivery, failureAlert: original } = next;
   const prior = previous.delivery?.failureDestination;
+  const priorChannel = resolveFailureAlertChannel(prior?.channel, prior?.to);
   const declared = delivery?.failureDestination;
   if (
     delivery &&
@@ -481,9 +482,10 @@ export function prepareDeclaredFailureAlert(
     prior.channel &&
     prior.to &&
     prior.accountId &&
-    resolveFailureAlertChannel(prior.channel, prior.to) !== "last"
+    priorChannel &&
+    priorChannel !== "last"
   ) {
-    return { delivery: { ...delivery, failureDestination: structuredClone(prior) } };
+    return { delivery: { ...delivery, failureDestination: { ...prior, channel: priorChannel } } };
   }
   if (!original) {
     return undefined;
