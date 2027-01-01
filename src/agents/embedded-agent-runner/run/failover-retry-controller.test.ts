@@ -159,15 +159,12 @@ it("shares the retry index between scheduled and ordinary transient failures", a
 const idleRetry = { reason: "timeout", idleTimedOut: true } satisfies RetryInput;
 
 it.each([
-  ["no fallback", false, 2],
-  ["a fallback", true, 1],
+  ["a fallback", { fallbackConfigured: true }, { isFinalFallbackAttempt: false }, 1],
+  ["a one-shot CLI run", {}, { oneShotCliRun: true }, 2],
 ] as const)(
-  "keeps idle retries separate from earlier server errors with %s",
-  async (_label, fallbackConfigured, idleRetries) => {
-    controller = createRetryController({
-      fallbackConfigured,
-      runParams: { isFinalFallbackAttempt: false },
-    });
+  "keeps idle retries few and separate from earlier server errors with %s",
+  async (_label, options, runParams, idleRetries) => {
+    controller = createRetryController({ ...options, runParams });
     await checkRetry({ reason: "server_error" });
     await checkRetry({ reason: "server_error" });
     for (let count = 0; count < idleRetries; count += 1) {
@@ -178,15 +175,29 @@ it.each([
   },
 );
 
-it("keeps idle retries inside the overall retry budget", async () => {
-  vi.spyOn(Math, "random").mockReturnValue(0);
-  for (let count = 0; count < 7; count += 1) {
-    await checkRetry({ reason: "server_error" });
+it("keeps asking a silent model with growing pauses and says so once", async () => {
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  const onWait = vi.fn();
+  const pauses: number[] = [];
+  for (let count = 0; count < 12; count += 1) {
+    const before = performance.now();
+    await checkRetry({ ...idleRetry, onRetry, onWait });
+    pauses.push((performance.now() - before) / 1000);
   }
-  await checkRetry({ ...idleRetry, onRetry });
-  expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ attempt: 1, maxRetries: 1 }));
+  expect(pauses).toEqual([1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300]);
+  expect(onWait.mock.calls.filter(([, tellPerson]) => tellPerson)).toHaveLength(1);
+  expect(onRetry).not.toHaveBeenCalled();
+});
+
+it("stops asking a silent model at the run's time limit", async () => {
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  controller = createRetryController({ runParams: { timeoutMs: 10_000 } });
+  await checkRetry(idleRetry);
+  advance(9_500);
   await checkRetry(idleRetry, false);
-  expect(controller.transientRetryCount).toBe(8);
 });
 
 const connectionRetry = {
@@ -858,14 +869,14 @@ it("waits out an outage longer than the retry window without a retry or its capa
   for (let check = 0; check < 200; check += 1) {
     mocks.isNetworkOffline.mockResolvedValueOnce(true);
   }
-  const onNetworkWait = vi.fn();
+  const onWait = vi.fn();
   const enqueue = vi.fn((task: () => Promise<unknown>) => task());
   await withReleasableExecutionCapacity(enqueue as CommandQueueEnqueueFn, () =>
-    checkRetry({ reason: "timeout", code: "ENOTFOUND", onRetry, onNetworkWait }),
+    checkRetry({ reason: "timeout", code: "ENOTFOUND", onRetry, onWait }),
   );
   expect(performance.now()).toBeGreaterThan(90_000);
   expect(enqueue).toHaveBeenCalledTimes(2);
-  expect(onNetworkWait).toHaveBeenCalledOnce();
+  expect(onWait).toHaveBeenCalledOnce();
   expect(beginWait).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
   expect(onRetry).not.toHaveBeenCalled();
@@ -916,9 +927,9 @@ it("tries the fallback before waiting, and waits once the fallback has failed", 
   modelWorkState.waitsForNetwork = true;
   mocks.isNetworkOffline.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
   controller = createRetryController(run);
-  const onNetworkWait = vi.fn();
-  await checkRetry({ ...failure, onNetworkWait });
-  expect(onNetworkWait).toHaveBeenCalledOnce();
+  const onWait = vi.fn();
+  await checkRetry({ ...failure, onWait });
+  expect(onWait).toHaveBeenCalledOnce();
 
   controller = createRetryController({ ...run, runParams: { modelWorkState, timeoutMs: 2 } });
   await checkRetry({ reason: "overloaded", failoverEligible: true }, false);

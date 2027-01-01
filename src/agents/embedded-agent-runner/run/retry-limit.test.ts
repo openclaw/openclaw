@@ -28,7 +28,7 @@ describe("embedded run retry limit", () => {
 
     expect(result.payloads).toEqual([
       {
-        text: expect.stringContaining("repeated internal retries"),
+        text: expect.stringContaining("Everything done so far is saved"),
         isError: true,
       },
     ]);

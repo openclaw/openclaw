@@ -43,7 +43,9 @@ const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
   route: "chat" | "scheduled";
+  silences?: number;
   toolOutlivesRun?: boolean;
+  limitsRetries?: boolean;
   refusal?: string;
   partialText?: readonly string[];
   answersWithTool?: boolean;
@@ -113,6 +115,7 @@ function scenarioAgent({
   primaryUnreachable,
   overloadWaitsSeconds,
   droppedConnections,
+  limitsRetries: scenarioLimitsRetries,
 }: Scenario): string {
   if (droppedConnections) {
     return backup === "none" ? "dropped-solo" : "dropped";
@@ -130,7 +133,7 @@ function scenarioAgent({
     return "answered";
   }
   if (!refusal) {
-    return backup === "none" ? "solo" : "main";
+    return backup !== "none" ? "main" : scenarioLimitsRetries ? "limited" : "solo";
   }
   return backup === "none" ? "refused-solo" : backup === "refuses" ? "refused-twice" : "refused";
 }
@@ -297,7 +300,10 @@ async function startSuite() {
               name: "exec",
               arguments: JSON.stringify(effect),
             });
-          } else if (model === BACKUP && scenario.backup === "answers") {
+          } else if (
+            (model === BACKUP && scenario.backup === "answers") ||
+            requests.length > (scenario.silences ?? Infinity) + 1
+          ) {
             writeOpenAiResponsesText(response, {
               text: ANSWER,
               messageId: "answer",
@@ -365,7 +371,7 @@ async function startSuite() {
     },
     "answered",
   );
-  for (const agentId of ["dropped", "dropped-solo"]) {
+  for (const agentId of ["dropped", "dropped-solo", "limited"]) {
     await state.writeJson(`agents/${agentId}/agent/settings.json`, {
       retry: { provider: { maxRetries: 1 } },
     });
@@ -378,6 +384,7 @@ async function startSuite() {
       entries: {
         main: {},
         solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        limited: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
@@ -612,18 +619,37 @@ it.each(["chat", "scheduled"] as const)(
   },
 );
 
-it.each(["silent", "none"] as const)(
-  "stops with one plain sentence when every model stays silent (backup: %s)",
+it.each([
+  { route: "chat", backup: "none", silences: 1 },
+  { route: "chat", backup: "none", silences: 5 },
+  { route: "chat", backup: "silent", silences: 5 },
+  { route: "scheduled", backup: "none", silences: 3 },
+] as const)(
+  "answers a $route turn once by itself after $silences silent requests (backup: $backup)",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async (backup) => {
-    const outcome = await runSilentTurn({ route: "chat", backup });
+  async (scenario) => {
+    const outcome = await runSilentTurn(scenario);
     expect(outcome.effects).toEqual(["ran"]);
-    expect(outcome.models).toEqual(
-      backup === "none"
-        ? [PRIMARY, PRIMARY, PRIMARY, PRIMARY]
-        : [PRIMARY, PRIMARY, PRIMARY, BACKUP, BACKUP, BACKUP],
-    );
-    expect(outcome.shown).toContain("The AI model stopped responding");
+    expect(outcome.models).toHaveLength(scenario.silences + 2);
+    expect(outcome.models.includes(BACKUP)).toBe(scenario.backup === "silent");
+    expect(outcome.lastBody.split('"function_call_output"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(outcome.shown).toContain(ANSWER);
+    if (scenario.route === "chat") {
+      expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    }
+    expect(outcome.shown).not.toMatch(/stopped responding|did not answer|completed work/);
+  },
+);
+
+it(
+  "ends with one plain sentence when the configured retry limit is used up",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({ route: "chat", backup: "none", limitsRetries: true });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
+    expect(outcome.shown).toContain("The AI service did not answer");
     expect(outcome.shown).not.toMatch(
       /timeoutSeconds|models\.providers|agents\.defaults|--timeout/,
     );
@@ -729,10 +755,11 @@ it(
       route: "chat",
       backup: "answers",
       toolStaysInBackground: true,
+      silences: 3,
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).not.toContain(BACKUP);
-    expect(outcome.shown).toContain("The AI model stopped responding");
+    expect(outcome.shown).toContain(ANSWER);
   },
 );
 
