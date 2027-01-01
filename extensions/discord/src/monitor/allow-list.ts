@@ -11,13 +11,12 @@ import {
   type ChannelMatchSource,
 } from "openclaw/plugin-sdk/channel-targets";
 import type { DiscordGuildEntry } from "openclaw/plugin-sdk/config-contracts";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isDiscordChannelIdKey } from "../channel-policy-state.js";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { listDiscordChannelNameKeys } from "../channel-policy-state.js";
 import type { Guild, User } from "../internal/discord.js";
 import { formatDiscordUserTag } from "./format.js";
+
+export { normalizeDiscordDisplaySlug } from "../channel-policy-state.js";
 
 export type DiscordAllowList = {
   allowAll: boolean;
@@ -83,17 +82,6 @@ export function normalizeDiscordAllowList(raw: string[] | undefined, prefixes: s
 
 export function normalizeDiscordSlug(value: string) {
   return normalizeChannelSlug(value);
-}
-
-export function normalizeDiscordDisplaySlug(value: string) {
-  return normalizeLowercaseStringOrEmpty(value)
-    .normalize("NFC")
-    .replace(/[\uFE0E\uFE0F\u20E3]/g, "")
-    .replace(/^#/, "")
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^\p{L}\p{M}\p{N}-]+/gu, "-")
-    .replace(/-{2,}/g, "-")
-    .replace(/^-+|-+$/g, "");
 }
 
 export function allowListMatches(
@@ -364,18 +352,18 @@ export function resolveDiscordChannelConfigWithFallback(params: {
   if (!hasConfiguredDiscordChannels(channels)) {
     return null;
   }
-  const resolvedParentSlug = parentSlug ?? (parentName ? normalizeDiscordSlug(parentName) : "");
-  const nameKeys = (...names: Array<string | undefined>) =>
-    names.filter((name) => !isDiscordChannelIdKey(name));
   const match = resolveChannelEntryMatchWithFallback({
     entries: channels,
     keys: buildChannelKeyCandidates(
       channelId,
-      ...(scope === "thread" ? [] : nameKeys(channelSlug, channelName)),
+      ...(scope === "thread" ? [] : listDiscordChannelNameKeys(channelName || channelSlug)),
     ),
     parentKeys:
       parentId || parentName || parentSlug
-        ? buildChannelKeyCandidates(parentId, ...nameKeys(resolvedParentSlug, parentName))
+        ? buildChannelKeyCandidates(
+            parentId,
+            ...listDiscordChannelNameKeys(parentName || parentSlug),
+          )
         : undefined,
     wildcardKey: "*",
   });

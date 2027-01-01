@@ -7,6 +7,7 @@ import {
   resolveDiscordChannelConfig,
   resolveDiscordChannelConfigWithFallback,
   resolveDiscordShouldRequireMention,
+  resolveDiscordMemberAccessState,
 } from "./allow-list.js";
 
 describe("discord slug normalization", () => {
@@ -60,6 +61,55 @@ it("matches a numeric name that is too long for an ID", () => {
     channelSlug: name,
   });
   expect(config).toMatchObject({ enabled: false, matchSource: "direct" });
+});
+
+it.each<{
+  name: string;
+  channels: DiscordGuildEntryResolved["channels"];
+  allowed?: string[];
+}>([
+  { name: "lobby", channels: { "*": {}, "#lobby": { users: ["111"] } }, allowed: ["111"] },
+  { name: "lobby", channels: { "*": {}, "#lobby": { roles: ["555"] } }, allowed: ["333"] },
+  { name: "lobby", channels: { "*": { users: ["111"] }, "#lobby": {} } },
+  { name: "General", channels: { "*": {}, General: { users: ["111"] } }, allowed: ["111"] },
+  { name: "café", channels: { caf: {}, café: { users: ["111"] } }, allowed: ["111"] },
+  { name: "café", channels: { caf: {}, "#café": { users: ["111"] } }, allowed: ["111"] },
+  { name: "café", channels: { caf: { users: ["111"] }, café: {} } },
+  { name: "café", channels: { "*": {}, caf: { users: ["111"] } }, allowed: ["111"] },
+  { name: "lobby", channels: { "246": {}, lobby: { users: ["111"] } } },
+])("admits the senders of the entry for $name: $channels", ({ name, channels, allowed }) => {
+  for (const scope of ["channel", "thread"] as const) {
+    const guildInfo: DiscordGuildEntryResolved = { channels };
+    const channelConfig = resolveDiscordChannelConfigWithFallback({
+      guildInfo,
+      scope,
+      ...(scope === "thread"
+        ? { channelId: "357", channelSlug: "", parentId: "246", parentName: name }
+        : { channelId: "246", channelName: name, channelSlug: normalizeDiscordSlug(name) }),
+    });
+    for (const id of ["111", "222", "333"]) {
+      const access = resolveDiscordMemberAccessState({
+        channelConfig,
+        guildInfo,
+        memberRoleIds: id === "333" ? ["555"] : [],
+        sender: { id },
+      });
+      expect(access, `${scope} ${id}`).toMatchObject({
+        hasAccessRestrictions: allowed !== undefined,
+        memberAllowed: allowed?.includes(id) ?? true,
+      });
+    }
+  }
+});
+
+it("blocks a channel whose # entry is disabled", () => {
+  const channelConfig = resolveDiscordChannelConfigWithFallback({
+    guildInfo: { channels: { "*": {}, "#lobby": { enabled: false } } },
+    channelId: "246",
+    channelName: "lobby",
+    channelSlug: "lobby",
+  });
+  expect(channelConfig).toMatchObject({ allowed: false, enabled: false });
 });
 
 describe("discord mention gating", () => {

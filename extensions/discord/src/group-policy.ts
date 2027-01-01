@@ -1,11 +1,13 @@
 import type { ChannelGroupContext } from "openclaw/plugin-sdk/channel-contract";
 import {
+  intersectToolPolicies,
   resolveScopeRequireMention,
   resolveScopeToolsPolicy,
   type GroupToolPolicyConfig,
   type ScopeTree,
 } from "openclaw/plugin-sdk/channel-policy";
 import type { DiscordConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeAtHashSlug as normalizeDiscordSlug } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveDiscordAccountConfig } from "./accounts.js";
@@ -13,8 +15,12 @@ import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
-  isDiscordChannelIdKey,
+  listDiscordChannelNameKeys,
+  normalizeDiscordDisplaySlug,
 } from "./channel-policy-state.js";
+
+const log = createSubsystemLogger("discord/channel-rules");
+const reportedKeys = new Set<string>();
 
 function resolveDiscordGuildKey(
   guilds: DiscordConfig["guilds"],
@@ -47,24 +53,10 @@ function resolveDiscordGuildKey(
   return guilds["*"] ? "*" : undefined;
 }
 
-function resolveDiscordChannelNameKey(
-  channelEntries: NonNullable<DiscordConfig["guilds"]>[string]["channels"],
-  groupChannel?: string | null,
-): string | undefined {
-  const channelSlug = normalizeDiscordSlug(groupChannel);
-  if (!channelEntries || !channelSlug || isDiscordChannelIdKey(channelSlug)) {
-    return undefined;
-  }
-  if (channelEntries[channelSlug]) {
-    return channelSlug;
-  }
-  return channelEntries[`#${channelSlug}`] ? `#${channelSlug}` : undefined;
-}
-
-export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
+function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   tree: ScopeTree;
   path: string[];
-  channelKey?: string;
+  stricterEntry?: ScopeTree["scopes"][string];
 } {
   const guilds =
     (params.accountId
@@ -87,20 +79,32 @@ export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
     return boundKey !== undefined && channels?.[boundKey] ? boundKey : undefined;
   };
   // A thread's own entry wins, then its parent channel's, then an unresolved name key.
-  let channelKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
-  if (channelKey === undefined) {
-    const nameKey = resolveDiscordChannelNameKey(channels, params.groupChannel);
-    channelKey =
-      nameKey !== undefined &&
-      getDiscordChannelPolicyBinding(params.accountId, guildKey, nameKey) === undefined
-        ? nameKey
-        : undefined;
+  const idKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
+  const nameKey =
+    idKey === undefined
+      ? listDiscordChannelNameKeys(params.groupChannel).find((key) =>
+          Object.hasOwn(channels ?? {}, key),
+        )
+      : undefined;
+  if (
+    nameKey !== undefined &&
+    (getDiscordChannelPolicyBinding(params.accountId, guildKey, nameKey) !== undefined ||
+      normalizeDiscordDisplaySlug(nameKey) !== normalizeDiscordDisplaySlug(params.groupChannel))
+  ) {
+    const reported = JSON.stringify([params.accountId, guildKey, nameKey]);
+    if (!reportedKeys.has(reported)) {
+      reportedKeys.add(reported);
+      log.warn(
+        `channel rule "${nameKey}" does not name exactly one channel; using the stricter tool rules`,
+      );
+    }
+    return { tree: { scopes: { guild } }, path: ["guild"], stricterEntry: channels?.[nameKey] };
   }
+  const channelKey = idKey ?? nameKey;
   const channel = channelKey !== undefined ? channels?.[channelKey] : undefined;
   return {
     tree: { scopes: { guild, ...(channel ? { channel } : {}) } },
     path: channel ? ["guild", "channel"] : ["guild"],
-    channelKey,
   };
 }
 
@@ -111,13 +115,21 @@ export function resolveDiscordGroupRequireMention(params: ChannelGroupContext): 
 export function resolveDiscordGroupToolPolicy(
   params: ChannelGroupContext,
 ): GroupToolPolicyConfig | undefined {
-  const scope = resolveDiscordPolicyScope(params);
-  return resolveScopeToolsPolicy({
-    ...scope,
-    senderPolicyMode: params.senderPolicyMode,
-    senderId: params.senderId,
-    senderName: params.senderName,
-    senderUsername: params.senderUsername,
-    senderE164: params.senderE164,
-  });
+  const { stricterEntry, ...scope } = resolveDiscordPolicyScope(params);
+  const resolveTools = (tree: ScopeTree, path: string[]) =>
+    resolveScopeToolsPolicy({
+      tree,
+      path,
+      senderPolicyMode: params.senderPolicyMode,
+      senderId: params.senderId,
+      senderName: params.senderName,
+      senderUsername: params.senderUsername,
+      senderE164: params.senderE164,
+    });
+  const policy = resolveTools(scope.tree, scope.path);
+  const entryPolicy =
+    stricterEntry && resolveTools({ scopes: { entry: stricterEntry } }, ["entry"]);
+  return entryPolicy
+    ? intersectToolPolicies(policy, { allow: entryPolicy.allow, deny: entryPolicy.deny })
+    : policy;
 }

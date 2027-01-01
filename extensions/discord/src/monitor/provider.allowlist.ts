@@ -5,14 +5,17 @@ import {
   patchAllowlistUsersInConfigEntries,
   summarizeMapping,
 } from "openclaw/plugin-sdk/allow-from";
+import { normalizeChannelSlug } from "openclaw/plugin-sdk/channel-targets";
 import type { DiscordAccountConfig, DiscordGuildEntry } from "openclaw/plugin-sdk/config-contracts";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  setDiscordPolicyBindings,
   type DiscordChannelPolicyBinding,
+  isDiscordChannelIdKey,
+  normalizeDiscordDisplaySlug,
+  setDiscordPolicyBindings,
 } from "../channel-policy-state.js";
 import { resolveDiscordChannelAllowlist } from "../resolve-channels.js";
 import { resolveDiscordUserAllowlist, type DiscordUserResolution } from "../resolve-users.js";
@@ -46,7 +49,13 @@ function collectChannelResolutionInputs(guildEntries: GuildEntries): ChannelReso
     }
     const numericGuild = /^\d+$/.test(guildKey);
     const channels = guildCfg?.channels ?? {};
-    const channelKeys = Object.keys(channels).filter((key) => key !== "*");
+    const rank = (key: string) =>
+      isDiscordChannelIdKey(key)
+        ? -1
+        : Number(normalizeDiscordDisplaySlug(key) === normalizeChannelSlug(key));
+    const channelKeys = Object.keys(channels)
+      .filter((key) => key !== "*")
+      .toSorted((a, b) => rank(a) - rank(b));
     if (channelKeys.length === 0) {
       if (!numericGuild) {
         entries.push({ input: guildKey, guildKey });
@@ -182,7 +191,15 @@ export async function resolveDiscordAllowlistConfig(params: {
             };
             if (entry.resolved && source.channelKey && entry.channelId) {
               const sourceChannel = sourceGuild.channels?.[source.channelKey];
-              if (sourceChannel) {
+              const name = normalizeDiscordDisplaySlug(source.channelKey);
+              const linkedByFullName = channelPolicyBindings.some(
+                ({ guildKey, channelId, channelKey }) =>
+                  guildKey === source.guildKey &&
+                  channelId === entry.channelId &&
+                  !isDiscordChannelIdKey(channelKey) &&
+                  normalizeDiscordDisplaySlug(channelKey) !== name,
+              );
+              if (sourceChannel && !linkedByFullName) {
                 mergedChannels = {
                   ...mergedChannels,
                   [entry.channelId]: { ...sourceChannel, ...mergedChannels[entry.channelId] },

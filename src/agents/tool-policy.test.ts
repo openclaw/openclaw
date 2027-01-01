@@ -9,6 +9,7 @@ import {
   createToolPolicyMatcher,
   isToolAllowedByPolicyName,
 } from "./tool-policy-match.js";
+import { intersectToolPolicies } from "./tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -150,6 +151,18 @@ describe("tool-policy", () => {
     const policy = pickSandboxToolPolicy({ allow, alsoAllow: ["lobster"] });
     expect(collectExplicitAllowlist([policy])).toEqual(expected);
     expect(hasRestrictiveAllowPolicy(policy)).toBe(false);
+  });
+
+  it.each([
+    [{ alsoAllow: ["lobster"] }, { deny: ["exec"] }],
+    [{ deny: ["exec"] }, { alsoAllow: ["lobster"] }],
+  ])("keeps additional tools when %j and %j are combined", (first, second) => {
+    const policy = pickSandboxToolPolicy(intersectToolPolicies(first, second));
+    expect(policy).toEqual({ allow: ["*", "lobster"], deny: ["exec"] });
+    expect(collectExplicitAllowlist([policy])).toEqual([
+      "lobster",
+      DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+    ]);
   });
 
   it("still treats explicit bounded allowlists as restrictive", () => {

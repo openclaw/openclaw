@@ -179,6 +179,84 @@ it.each(["general", "246", undefined])(
   },
 );
 
+it.each([
+  ["caf", "café"],
+  ["café", "caf"],
+  ["caf", "#café"],
+  ["#café", "caf"],
+])("links a channel to its full name with %s listed before %s", async (...keys) => {
+  vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async ({ entries }) =>
+    entries.map((input) => resolvedChannel(input, "café")),
+  );
+  const entry = (key: string) =>
+    key === "caf" ? { users: ["111"], tools: allowExec } : { tools: denyExec };
+  const guilds = { "145": { channels: Object.fromEntries(keys.map((key) => [key, entry(key)])) } };
+  const { guildEntries } = await resolve({ guildEntries: guilds });
+  expect(guildEntries?.["145"]?.channels?.["246"]).toEqual({ tools: denyExec });
+  expect(
+    resolveDiscordGroupToolPolicy({
+      accountId: "default",
+      groupSpace: "145",
+      groupId: "246",
+      groupChannel: "#café",
+      cfg: { channels: { discord: { guilds } } },
+    }),
+  ).toEqual(denyExec);
+});
+
+it.each([
+  ["#135000000000000444", "café"],
+  ["café", "#135000000000000444"],
+])("puts an entry by ID before a full name with %s listed before %s", async (...keys) => {
+  const channelId = "135000000000000444";
+  vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async ({ entries }) =>
+    entries.map((input) => resolvedChannel(input, "café", channelId)),
+  );
+  const entry = (key: string) =>
+    key === "café" ? { users: ["111"], tools: allowExec } : { enabled: false, tools: denyExec };
+  const guilds = { "145": { channels: Object.fromEntries(keys.map((key) => [key, entry(key)])) } };
+  const { guildEntries } = await resolve({ guildEntries: guilds });
+  expect(guildEntries?.["145"]?.channels?.[channelId]).toEqual({
+    enabled: false,
+    users: ["111"],
+    tools: denyExec,
+  });
+  expect(
+    resolveDiscordGroupToolPolicy({
+      accountId: "default",
+      groupSpace: "145",
+      groupId: channelId,
+      groupChannel: "#café",
+      cfg: { channels: { discord: { guilds } } },
+    }),
+  ).toEqual(denyExec);
+});
+
+it.each([
+  ["lobby", "#lobby", allowExec],
+  ["#lobby", "lobby", denyExec],
+])("combines two entries for one name with %s listed before %s", async (first, second, tools) => {
+  vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async ({ entries }) =>
+    entries.map((input) => resolvedChannel(input, "lobby")),
+  );
+  const entries: NonNullable<DiscordGuildEntry["channels"]> = {
+    lobby: { tools: allowExec },
+    "#lobby": { users: ["111"], tools: denyExec },
+  };
+  const guilds = { "145": { channels: { [first]: entries[first]!, [second]: entries[second]! } } };
+  const { guildEntries } = await resolve({ guildEntries: guilds });
+  expect(guildEntries?.["145"]?.channels?.["246"]).toEqual({ users: ["111"], tools });
+  expect(
+    resolveDiscordGroupToolPolicy({
+      accountId: "default",
+      groupSpace: "145",
+      groupId: "246",
+      groupChannel: "#lobby",
+      cfg: { channels: { discord: { guilds } } },
+    }),
+  ).toEqual(tools);
+});
+
 it("keeps the resolved guild restrictions over wildcard policy when a channel is missing", async () => {
   const ops = { users: ["222"], tools: denyExec, channels: { missing: { tools: denyExec } } };
   vi.mocked(channels.resolveDiscordChannelAllowlist).mockResolvedValueOnce([
