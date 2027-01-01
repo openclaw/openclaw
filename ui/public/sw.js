@@ -73,13 +73,18 @@ self.addEventListener("message", (event) => {
 
 const OFFLINE_SHELL_URL = new URL(`${SCOPE_PATH}__offline_shell__`, SCOPE_URL).href;
 
+function permitsHttpStorage(response) {
+  return (
+    !response.redirected &&
+    !/(?:^|,)\s*no-store(?:\s|,|=|$)/i.test(response.headers.get("Cache-Control") || "")
+  );
+}
+
 function cacheableResponse(response) {
   return (
     response.ok &&
-    !response.redirected &&
-    !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
-      response.headers.get("Cache-Control") || "",
-    ) &&
+    permitsHttpStorage(response) &&
+    !/(?:^|,)\s*private(?:\s|,|=|$)/i.test(response.headers.get("Cache-Control") || "") &&
     !/(?:^|,)\s*(?:cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(
       response.headers.get("Vary") || "",
     ) &&
@@ -195,8 +200,26 @@ async function reuseOfflineAsset(cache, asset, previous) {
 }
 
 const failedAssetFetches = new WeakSet();
-// Keep the worker's 404 history bounded to scripts and stylesheets in this build.
 const missingBundles = new Set();
+
+function updateMissingBundle(path, response) {
+  if (response.status !== 404 && !missingBundles.has(path)) {
+    return;
+  }
+  // A private response can update the browser's copy. A no-store response can leave it untouched.
+  const vary = response.headers.get("Vary");
+  if (!permitsHttpStorage(response) || (vary && !/^accept-encoding$/i.test(vary))) {
+    return;
+  }
+  if (response.status === 200) {
+    missingBundles.delete(path);
+  } else if (response.status === 404) {
+    const matches = (asset) => asset.path === path;
+    if (OFFLINE_BOOT?.assets.some(matches) || OFFLINE_BOOT?.deferredAssets.some(matches)) {
+      missingBundles.add(path);
+    }
+  }
+}
 
 async function cacheOfflineAsset(cache, asset, signal, previous) {
   try {
@@ -222,9 +245,8 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
       return false;
     }
     failedAssetFetches.delete(asset);
-    // A private response can repair the browser's HTTP copy without entering Cache Storage.
     if (response.ok) {
-      missingBundles.delete(`/${asset.path}`);
+      updateMissingBundle(asset.path, response);
     }
     if (!cacheableResponse(response) || signal.aborted) {
       return false;
@@ -445,38 +467,27 @@ async function isRecoveryWindow(clientId) {
   return false;
 }
 
-async function fetchControlUiRequest(event, cacheable, pathname) {
+async function fetchControlUiRequest(event, cacheable, bundlePath) {
   const { request, clientId } = event;
   try {
     // A recovery navigation can still hit an HTTP-cached 404 after the file is back.
     const recovering =
-      cacheable &&
+      bundlePath &&
       request.cache === "default" &&
-      missingBundles.has(pathname) &&
+      missingBundles.has(bundlePath) &&
       clientId &&
       (await isRecoveryWindow(clientId));
     // Another tab can repair the HTTP copy while clients.get() is pending.
     const response =
-      recovering && missingBundles.has(pathname)
+      recovering && missingBundles.has(bundlePath)
         ? await fetch(request, {
             cache: "reload",
             referrer: request.referrer,
             referrerPolicy: request.referrerPolicy,
           })
         : await fetch(request);
-    if (
-      cacheable &&
-      response.status === 404 &&
-      !response.redirected &&
-      /\.(?:js|css)$/u.test(pathname)
-    ) {
-      const path = pathname.slice(1);
-      const matches = (asset) => asset.path === path;
-      if (OFFLINE_BOOT?.assets.some(matches) || OFFLINE_BOOT?.deferredAssets.some(matches)) {
-        missingBundles.add(pathname);
-      }
-    } else if (cacheable && response.ok) {
-      missingBundles.delete(pathname);
+    if (bundlePath) {
+      updateMissingBundle(bundlePath, response);
     }
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
@@ -658,7 +669,9 @@ self.addEventListener("fetch", (event) => {
       permitsCache && event.request.cache !== "reload"
         ? await matchControlUiAsset(event.request, cacheable)
         : undefined;
-    return cached || fetchControlUiRequest(event, cacheable, pathname);
+    const bundlePath =
+      cacheable && /\.(?:js|css)$/u.test(pathname) ? pathname.slice(1) + url.search : undefined;
+    return cached || fetchControlUiRequest(event, cacheable, bundlePath);
   });
 });
 
