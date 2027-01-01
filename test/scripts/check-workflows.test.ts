@@ -1147,6 +1147,7 @@ describe("check-workflows", () => {
       writeCommand(caller, "pre-commit", [
         'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
         'test -f "$3" || exit 8',
+        'test "$4" = ' + tool + " || exit 0",
         'if [ "$PRE_COMMIT_HOME" = "$WARM_HOME" ]; then echo "warmed $PRE_COMMIT_HOME" > runner; else echo "private $PRE_COMMIT_HOME" > runner; fi',
       ]);
       const selector = path.join(temp, "runner");

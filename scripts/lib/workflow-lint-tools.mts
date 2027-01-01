@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
@@ -1122,6 +1122,10 @@ function userHome() {
   }
 }
 
+function onCheckoutDrive(path: string) {
+  return !isAbsolute(relative(process.cwd(), path));
+}
+
 export function withConfiguredHook<T>(
   contents: string,
   warmed: string | undefined,
@@ -1129,19 +1133,24 @@ export function withConfiguredHook<T>(
 ) {
   const bytes = Buffer.from(contents);
   const file = tryToolInstall(() => {
-    const root = warmed ?? ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
+    const root =
+      warmed && onCheckoutDrive(warmed)
+        ? warmed
+        : ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
     return writeHookConfig(root, bytes);
   });
-  if (file) {
-    return run({ home: warmed ?? ownCacheDirectory(dirname(file)), file });
-  }
-  if (file === null) {
-    const stage = toolStage(tmpdir(), "prek");
+  if (file !== undefined) {
+    const home = warmed ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
+    if (home && file && onCheckoutDrive(file)) {
+      return run({ home, file });
+    }
+    const temp = tmpdir();
+    const stage = toolStage(onCheckoutDrive(temp) ? temp : process.cwd(), "prek");
     if (stage) {
       try {
         const copy = cachePathAllowed(stage, stage) && writeHookConfig(stage, bytes);
         if (copy) {
-          return run({ home: warmed ?? stage, file: copy });
+          return run({ home: home ?? stage, file: copy });
         }
       } finally {
         rmSync(stage, { recursive: true, force: true });

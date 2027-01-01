@@ -46,8 +46,8 @@ function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string) 
   });
 }
 
-function run(command: string, args: readonly string[]): void {
-  const failure = runChecked(command, args);
+function run(command: string, args: readonly string[], env?: NodeJS.ProcessEnv): void {
+  const failure = runChecked(command, args, undefined, env);
   if (failure) {
     throw new WorkflowFailure(failure);
   }
@@ -379,14 +379,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
       const args = ["run", "--config", file, tool];
       if (runner) {
         env.PRE_COMMIT_HOME = home;
-        return hookExit(
-          runChecked(
-            runner.command,
-            [...runner.args, ...args, "--files", ...selected],
-            undefined,
-            env,
-          ),
-        );
+        return run(runner.command, [...runner.args, ...args, "--files", ...selected], env);
       }
       env.PREK_HOME = home;
       if (skipped.has(tool) && plan.caches.some((hook) => hook.selected)) {
