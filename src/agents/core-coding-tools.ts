@@ -40,7 +40,11 @@ import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
-import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
+import {
+  relativePathInsideSandboxRoot,
+  resolvePathFromInput,
+  resolveSandboxPathMapping,
+} from "./path-policy.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -56,6 +60,7 @@ import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
+import { bindSandboxReadScope } from "./tools/installed-skill-tools.js";
 import { getAgentWorkspaceAccess, WorkspaceAccessUnavailableError } from "./workspace-access.js";
 
 const filesystemAction: AgentToolActionDescriptor = Object.freeze({
@@ -470,7 +475,22 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
   }
   options.recordToolPrepStage?.("shell-tools");
 
-  base.forEach((tool) => bindAgentToolActionDescriptor(tool, filesystemAction));
+  base.forEach((tool) => {
+    bindAgentToolActionDescriptor(tool, filesystemAction);
+    if (tool.name === "read" && sandboxRoot && sandboxFsBridge) {
+      bindSandboxReadScope(tool, (filePath) => {
+        try {
+          const { containerPath } = sandboxFsBridge.resolvePath({ filePath, cwd: sandboxRoot });
+          return (
+            !options.workspaceOnly ||
+            resolveSandboxPathMapping(sandboxReadMounts, containerPath) !== null
+          );
+        } catch {
+          return false;
+        }
+      });
+    }
+  });
   shell.forEach((tool) => bindAgentToolActionDescriptor(tool, processAction));
   return [...base, ...shell];
 }

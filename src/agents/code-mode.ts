@@ -74,6 +74,7 @@ import {
 } from "./tool-usage-ranking.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import type { AnyAgentTool } from "./tools/common.js";
+import { getInstalledSkillCompanionCapabilities } from "./tools/installed-skill-tools.js";
 
 export { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME };
 export {
@@ -239,7 +240,16 @@ export function buildCodeModeCatalogPrompt(
       unavailable.push(index);
     }
   }
-  const cacheKey = `code-mode:${swarmEnabled}:${unavailable.join(",")}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
+  const skillsReadEntry = catalog.find(
+    (entry) => entry.source === "openclaw" && entry.name === "skills_read",
+  );
+  const skillCompanionCaps = skillsReadEntry
+    ? getInstalledSkillCompanionCapabilities(skillsReadEntry.tool)
+    : undefined;
+  const skillCompanionKey = skillCompanionCaps
+    ? `${Number(skillCompanionCaps.supportsRelativePath)}${Number(skillCompanionCaps.hasFileReadableCompanions)}`
+    : "default";
+  const cacheKey = `code-mode:${swarmEnabled}:${skillCompanionKey}:${unavailable.join(",")}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
   const cached = prompts.get(cacheKey);
   if (cached !== undefined) {
     return cached;
@@ -267,14 +277,29 @@ export function buildCodeModeCatalogPrompt(
   const nodesGuidance = hasNodes
     ? "\n- nodes: paired Gateway nodes; nodes.list(), (await nodes.get(id)).invoke(command, params)\n"
     : "";
-  const hasSkillTool = (name: string) =>
+  const hasOpenClawTool = (name: string) =>
     bindings.some(({ entry }) => entry.source === "openclaw" && entry.name === name);
+  const readBinding = bindings.find(
+    ({ entry }) => entry.source === "openclaw" && entry.name === "read",
+  );
+  const supportsSkillCompanionRead = skillCompanionCaps?.supportsRelativePath ?? true;
+  const companionFileHint =
+    skillCompanionCaps?.hasFileReadableCompanions && readBinding
+      ? `use \`${readBinding.callableName}\` with paths resolved from the skill's \`location\` directory (follow any location note for node-hosted skills).`
+      : "";
+  const skillCompanionGuidance = supportsSkillCompanionRead
+    ? companionFileHint
+      ? ` For local skill companions use \`await skills.read(name, relativePath)\`; for instruction-only skills delivered as files, ${companionFileHint}`
+      : " For local skill companions use `await skills.read(name, relativePath)`; restricted placements are instruction-only."
+    : companionFileHint
+      ? ` For companions of skills delivered as files, ${companionFileHint}`
+      : "";
   const skillsGuidance =
-    (hasSkillTool("skills_search")
+    (hasOpenClawTool("skills_search")
       ? " Installed skills: use `await skills.search(query, limit)` to find relevant skills. `await skills.list()` lists up to 20 entries; pass an offset for later pages."
       : "") +
-    (hasSkillTool("skills_read")
-      ? " Use `await skills.read(name)` for complete installed skill instructions. A known exact name can be read directly. For local skill companions use `await skills.read(name, relativePath)`; restricted placements are instruction-only."
+    (hasOpenClawTool("skills_read")
+      ? ` Use \`await skills.read(name)\` for complete installed skill instructions. A known exact name can be read directly.${skillCompanionGuidance}`
       : "");
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
   const shellTool = bindings.find(({ entry }) => entry.id === CODE_MODE_SHELL_ID);

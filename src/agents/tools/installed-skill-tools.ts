@@ -2,9 +2,11 @@ import { Type } from "typebox";
 import {
   bindAgentToolAvailability,
   getAgentToolAvailabilityBinding,
+  isAgentToolExecutionAvailable,
   type AgentToolAvailabilityBinding,
 } from "../agent-tool-availability.js";
 import {
+  hasFileReadableSkillCompanions,
   readInstalledSkill,
   searchInstalledSkills,
   type InstalledSkill,
@@ -66,6 +68,25 @@ export function formatSkillInstructionsForModel(
   return { text: render(low), whole: false };
 }
 
+type ReadScope = (filePath: string) => boolean;
+const sandboxReadScopes = new WeakMap<AgentToolAvailabilityBinding, ReadScope>();
+
+export function bindSandboxReadScope(tool: AnyAgentTool, scope: ReadScope) {
+  const binding = { prepare() {} };
+  sandboxReadScopes.set(binding, scope);
+  bindAgentToolAvailability(tool, binding);
+}
+
+const skillReadCapabilities = new WeakMap<
+  AgentToolAvailabilityBinding,
+  { supportsRelativePath: boolean; hasFileReadableCompanions: boolean }
+>();
+
+export function getInstalledSkillCompanionCapabilities(tool: object) {
+  const binding = getAgentToolAvailabilityBinding(tool);
+  return binding ? skillReadCapabilities.get(binding) : undefined;
+}
+
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
   options?: { modelContextWindowTokens?: number },
@@ -74,12 +95,25 @@ export function createInstalledSkillTools(
     return [];
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
-  let readCallable = false;
+  let readTool: object | undefined;
+  let readScope: ReadScope | undefined;
+  const isReadCallable = () => readTool !== undefined && isAgentToolExecutionAvailable(readTool);
+  const canReadFile = (filePath: string) => isReadCallable() && (readScope?.(filePath) ?? true);
+  const capabilities = {
+    supportsRelativePath: skills.some((skill) => skill.resourceRoot !== undefined),
+    hasFileReadableCompanions: false,
+  };
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
-      readCallable = callableTools.has("read");
+      readTool = callableTools.get("read");
+      const binding = readTool && getAgentToolAvailabilityBinding(readTool);
+      readScope = binding && sandboxReadScopes.get(binding);
+      capabilities.hasFileReadableCompanions = skills.some(
+        (skill) => !skill.resourceRoot && hasFileReadableSkillCompanions(skill, canReadFile),
+      );
     },
   };
+  skillReadCapabilities.set(readerBinding, capabilities);
   let readAuthority: object | undefined;
   return [
     bindAgentToolAvailability<AnyAgentTool>(
@@ -129,11 +163,17 @@ export function createInstalledSkillTools(
             required: params.relativePath !== undefined || params.relative_path !== undefined,
             trim: false,
           });
-          const instructions = await readInstalledSkill(skills, name, signal, relativePath);
+          const instructions = await readInstalledSkill(
+            skills,
+            name,
+            signal,
+            relativePath,
+            canReadFile,
+          );
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
             budget,
-            readCallable,
+            isReadCallable(),
           );
           const result = {
             content: [{ type: "text" as const, text }],

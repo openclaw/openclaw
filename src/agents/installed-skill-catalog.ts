@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import path from "node:path";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
@@ -13,6 +14,8 @@ export type InstalledSkill = CodeModeSkill & {
   instructionDelivery?: "local" | "forwarded";
   catalogRevision?: string;
   promptListed?: boolean;
+  companionFileReadable?: boolean;
+  deliveredCompanions?: readonly string[];
   assertCurrent?: () => void;
   resourceRoot?: Promise<{
     read(relativePath: string, maxBytes: number): Promise<{ buffer: Buffer }>;
@@ -336,11 +339,55 @@ export async function searchInstalledSkills(
   };
 }
 
+function isMountedSkill(skill: InstalledSkill): boolean {
+  return (
+    skill.companionFileReadable === true &&
+    !skill.locationNote &&
+    (skill.location.startsWith("/") || /^[a-z]:[\\/]/iu.test(skill.location))
+  );
+}
+
+function joinCompanionPath(skill: InstalledSkill, relativePath: string): string {
+  const syntax = skill.location.startsWith("/") ? path.posix : path.win32;
+  return syntax.join(syntax.dirname(skill.location), relativePath);
+}
+
+export function hasFileReadableSkillCompanions(
+  skill: InstalledSkill,
+  canReadFile: (filePath: string) => boolean,
+): boolean {
+  return (
+    isMountedSkill(skill) &&
+    (skill.deliveredCompanions
+      ? skill.deliveredCompanions.some((name) => canReadFile(joinCompanionPath(skill, name)))
+      : canReadFile(skill.location))
+  );
+}
+
+function resolveSkillCompanionReadPath(
+  skill: InstalledSkill,
+  relativePath: string,
+): string | undefined {
+  const name = relativePath
+    .split("/")
+    .filter((part) => part && part !== ".")
+    .join("/");
+  if (
+    !isMountedSkill(skill) ||
+    !name ||
+    (skill.deliveredCompanions && !skill.deliveredCompanions.includes(name))
+  ) {
+    return undefined;
+  }
+  return joinCompanionPath(skill, name);
+}
+
 export async function readInstalledSkill(
   skills: readonly InstalledSkill[],
   name: string,
   signal?: AbortSignal,
   relativePath?: string,
+  canReadFile?: (filePath: string) => boolean,
 ): Promise<SkillInstructionResult> {
   signal?.throwIfAborted();
   const skill = skills.find((entry) => entry.name === name);
@@ -360,7 +407,12 @@ export async function readInstalledSkill(
       throw new ToolInputError("relativePath must stay inside the skill directory.");
     }
     if (!skill.resourceRoot) {
-      throw new ToolInputError("This placement is instruction-only; omit relativePath.");
+      const companionPath = resolveSkillCompanionReadPath(skill, relativePath);
+      throw new ToolInputError(
+        companionPath && canReadFile?.(companionPath)
+          ? `This placement is instruction-only; omit relativePath, or call read(${JSON.stringify({ path: companionPath })}).`
+          : "This placement is instruction-only; omit relativePath.",
+      );
     }
     const root = await skill.resourceRoot;
     signal?.throwIfAborted();

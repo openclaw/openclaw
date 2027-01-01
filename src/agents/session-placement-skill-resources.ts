@@ -6,6 +6,7 @@ type ResourceContext = {
   source: SkillSnapshot;
   snapshot: SkillSnapshot;
   mounts: Array<{ hostPath: string; containerPath: string }>;
+  companionsByPath: ReadonlyMap<string, readonly string[]>;
   assertCurrent: () => void;
 };
 const resources = resolveGlobalSingleton(
