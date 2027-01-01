@@ -6,6 +6,7 @@ import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runti
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import {
+  canonicalizeMainSessionAlias,
   getSessionEntryAsync,
   readAmbientTranscriptWatermarkAsync,
   resolveAmbientTranscriptWatermarkKey,
@@ -180,12 +181,16 @@ export function createTelegramMessageSessionRuntime({
       accountId,
       topicAgentId: topicConfig?.agentId,
     });
-    const sessionKey = resolveTelegramTargetSession({
-      ...params,
+    const sessionKey = canonicalizeMainSessionAlias({
       cfg: params.runtimeCfg,
-      route,
-      bindingMode,
-      dmThreadId,
+      agentId: route.agentId,
+      sessionKey: resolveTelegramTargetSession({
+        ...params,
+        cfg: params.runtimeCfg,
+        route,
+        bindingMode,
+        dmThreadId,
+      }),
     });
     const storePath = resolveStorePath(params.runtimeCfg.session?.store, {
       agentId: route.agentId,

@@ -6,6 +6,7 @@ import type { WorkspaceFileSearchTarget } from "./chat-message-media-actions.ts"
 
 export type ImageBlock = {
   factIndex?: number;
+  inboundOriginal?: string;
   fileName?: string;
   mimeType?: string;
   openUrl?: string;

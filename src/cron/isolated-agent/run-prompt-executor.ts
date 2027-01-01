@@ -611,7 +611,9 @@ export function createCronPromptExecutor(
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
-          ...(keepsLearning(job) ? { retryTransientErrors: false } : {}),
+          ...(keepsLearning(job)
+            ? { retryTransientErrors: false, allowRejectedStepRetry: true }
+            : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,

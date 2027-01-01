@@ -59,6 +59,7 @@ export async function stageUserTurnPendingInput(
         ...stageOptions,
         sourceMedia,
         reattachInputId: replay?.target.inputId ?? options.reattachInputId,
+        recordingLeaf: target.recordingLeaf,
         assertFreshInputCurrent: recorder.assertOriginalInputCommit,
         config,
       },

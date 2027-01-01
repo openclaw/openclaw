@@ -264,6 +264,7 @@ it.each<AccountCase>([
         const reason = persisted?.state.lastError;
         if (options.local === "ambiguous") {
           expect(reason).toBe(routeError);
+          expect(persisted?.state.lastDeliveryError).toBe(routeError);
           expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
         } else {
           expect(reason).toContain(`Scheduled account "${accountId}" is unavailable`);

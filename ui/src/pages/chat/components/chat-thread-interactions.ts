@@ -61,6 +61,7 @@ import {
 } from "./chat-message-confirmation-view.tsx";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
+import type { ChatViewer } from "./chat-message-sender.ts";
 import type { ReplyMessageStatus } from "./chat-reply-preview.ts";
 import {
   handleChatSelectionPointerUp,
@@ -133,6 +134,7 @@ export type ChatThreadProps = Omit<
   | "getThreadMediaMessages"
   | "onOpenWorkspaceFile"
 > &
+  ChatViewer &
   Pick<
     ChatWelcomeIdentityProps,
     | "currentAgentId"
@@ -224,9 +226,6 @@ export type ChatThreadProps = Omit<
     sessions: SessionsListResult | null;
     senderAgentAvatars?: ReadonlyMap<string, string | null>;
     mainKey?: string;
-    userId?: string | null;
-    userName?: string | null;
-    userAvatar?: string | null;
     channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
     basePath?: string;
     sessionPublicOrigin?: string;

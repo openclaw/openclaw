@@ -385,7 +385,6 @@ test(
       await Promise.race([entered.promise, pending]);
       expect(choice).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(20_000);
-      await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
       await pending;
       expectBatch(respond, [
         {

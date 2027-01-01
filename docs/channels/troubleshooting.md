@@ -159,7 +159,7 @@ Discord attachment and sticker downloads do not inherit `browser.ssrfPolicy.allo
 
 Subscribing to `vc.bot.meeting_invited_v1` only delivers the event. Automatic joins are off by default. Set `channels.feishu.vcAutoJoin: true`, or `channels.feishu.accounts.<id>.vcAutoJoin: true` for one account.
 
-Inviters still pass the normal Feishu DM policy, allowlist or pairing, and routing. Joining needs a Feishu VC join tool configured for app identity with the `vc:meeting.bot.join:write` scope, such as `vc +meeting-join` from the official [`lark-cli` VC agent skill](https://github.com/larksuite/cli/tree/main/skills/lark-vc-agent).
+Inviters still pass the normal Feishu DM policy, allowlist or pairing, and routing. Joining needs a Feishu VC join tool configured for app identity with the `vc:meeting.bot.join:write` scope, such as `vc +meeting-join` from the official [`lark-cli` VC agent skill](https://github.com/larksuite/cli/tree/main/skills/lark-meeting).
 
 <Warning>
 The `lark-cli` VC agent skill marks meeting-bot actions as a limited beta. `ErrNotInGray` or error code `20017` means the app or tenant is not enabled for that beta; follow the early-access guidance in the skill.

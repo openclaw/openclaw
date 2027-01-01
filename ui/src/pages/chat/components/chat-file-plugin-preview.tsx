@@ -18,33 +18,13 @@ import type {
   FileSidebarContent,
 } from "./chat-sidebar-content-types.ts";
 
-export function createFilePreviewRenderer(content: () => ChatDetailPanelContent | null) {
+export function createRegisteredFilePreviewRenderer(name: () => string | undefined) {
   const plugins = useOptionalApplication()?.plugins;
   const runtime = plugins && sharedPluginsProjection(plugins);
   return createMemo(() => {
-    const file = content();
-    let name: string;
-    if (file?.kind === "file" && file.sessionFileSource) {
-      if (
-        file.mimeType === "text/markdown" ||
-        /\.(?:md|markdown|mkd)$/i.test(file.name) ||
-        isHtmlDocument(file.mimeType ?? "", file.name) ||
-        isSvgImageMediaPath(file.name, file.mimeType)
-      ) {
-        return undefined;
-      }
-      name = file.name;
-    } else if (
-      file?.kind === "markdown" &&
-      file.fileDownload &&
-      file.file &&
-      (file.file.sizeBytes ?? 0) <= DOCUMENT_PREVIEW_MAX_BYTES
-    ) {
-      name = file.fileDownload.name;
-    } else {
-      return undefined;
-    }
-    const extension = name.match(/\.([a-z0-9_-]+)$/i)?.[1]?.toLowerCase();
+    const extension = name()
+      ?.match(/\.([a-z0-9_-]+)$/i)?.[1]
+      ?.toLowerCase();
     if (!extension) {
       return undefined;
     }
@@ -56,10 +36,36 @@ export function createFilePreviewRenderer(content: () => ChatDetailPanelContent 
   });
 }
 
+export function createFilePreviewRenderer(content: () => ChatDetailPanelContent | null) {
+  return createRegisteredFilePreviewRenderer(() => {
+    const file = content();
+    if (file?.kind === "file" && file.sessionFileSource) {
+      if (
+        file.mimeType === "text/markdown" ||
+        /\.(?:md|markdown|mkd)$/i.test(file.name) ||
+        isHtmlDocument(file.mimeType ?? "", file.name) ||
+        isSvgImageMediaPath(file.name, file.mimeType)
+      ) {
+        return undefined;
+      }
+      return file.name;
+    }
+    if (
+      file?.kind === "markdown" &&
+      file.fileDownload &&
+      file.file &&
+      (file.file.sizeBytes ?? 0) <= DOCUMENT_PREVIEW_MAX_BYTES
+    ) {
+      return file.fileDownload.name;
+    }
+    return undefined;
+  });
+}
+
 export function FilePluginPreview(props: {
   renderer?: FileViewControls["filePreviewRenderer"];
   name: string;
-  source?: FilePreviewSource | FileSidebarContent;
+  source?: FilePreviewSource | FileSidebarContent | ((signal: AbortSignal) => Promise<ArrayBuffer>);
   active?: boolean;
   onFailure?: () => void;
   children?: Element;
@@ -100,7 +106,9 @@ export function FilePluginPreview(props: {
             controller.signal,
             AbortSignal.timeout(DOCUMENT_PREVIEW_TIMEOUT_MS),
           ]);
-          void readDocumentPreviewBytes(file, signal).then(
+          const pending =
+            typeof file === "function" ? file(signal) : readDocumentPreviewBytes(file, signal);
+          void pending.then(
             (value) => {
               if (!signal.aborted) {
                 setBytes(new Uint8Array(value));
