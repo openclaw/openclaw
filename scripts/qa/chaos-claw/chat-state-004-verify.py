@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "chat-state-004"
-PARENT = "0120713669ee9d99306441a908e329374700dcbf"
+PARENT = "163e4176d06bb473b4953ace6e27fbcabf22899f"
 PRODUCT = "5a1d086c787a3477b745db93dfd378306649767e"
 TREE = "2f8d83a6b43a120796f3685826cd4092f43d66fc"
 IMAGES = {
@@ -326,12 +326,13 @@ def check_diagnostic_004(d, sites, trusted):
                               "branch", "row", "firstAssertion")}
 
 SITES=('n001', 'n002', 'n003', 'n004', 'n005', 'n006', 'n007', 'n008', 'n009', 'n010', 'n011', 'n012', 'n013', 'n014', 'n015', 'n016', 'n017', 'n018', 'n019', 'n020', 'n021', 'n022', 'n023', 'n024', 'n025', 'n026', 'n027', 'n028', 'n029', 'n030', 'n031', 'n032', 'n033', 'n034', 'n035', 'n036', 'n037', 'n038', 'n039', 'n040', 'n041', 'n042', 'n043', 'n044', 'n045', 'n046', 'n047', 'n048', 'n049', 'n050', 'p001', 'p002', 'p003', 'p004', 'p005', 'p006', 'p007', 'p008', 'p009', 'p010', 'p011', 'p012', 'p013', 'p014', 'p015', 'p016', 'p017', 'p018', 'p019', 'p020', 'p021', 'p022', 'p023', 'p024', 'p025', 'p026')
-PRIOR=dict(run="53124723410",attempt=1,head=PARENT,authorization="164507704566",trial="164507747874",totalJobs=48,skippedJobs=46,artifact="18396446633",zipBytes=857,zipSha256="001987f15a47e06a826cc530424572011773ba584fd1008e4c3d68d1d98854c8",receiptSha256="190a0c22f3403f51f685bd21f051ee7aeabe58564de681cb21304f919ab82de3",outcome="inconclusive")
+PREVIOUS=dict(run="53124723410",attempt=1,head="0120713669ee9d99306441a908e329374700dcbf",authorization="164507704566",trial="164507747874",totalJobs=48,skippedJobs=46,artifact="18396446633",zipBytes=857,zipSha256="001987f15a47e06a826cc530424572011773ba584fd1008e4c3d68d1d98854c8",receiptSha256="190a0c22f3403f51f685bd21f051ee7aeabe58564de681cb21304f919ab82de3",outcome="inconclusive")
+PRIOR=dict(run="53127562129",attempt=1,head=PARENT,authorization="164516523951",trial="164516563867",totalJobs=48,skippedJobs=46,artifact="18397436291",zipBytes=1078,zipSha256="4cb1311c91fba1fd0f0697dfc211bd8335491e7187c2ae142b5c4f744a39dc63",receiptSha256="c73206415ae0dbfa0f5f8c99a382252288501fedaad444c80300eadf249151bf",outcome="inconclusive")
 def main():
     env=os.environ;root=Path(env["RUNNER_TEMP"]).resolve(strict=True)/PROFILE;out=root/"trial"
     head=env["GITHUB_SHA"];run=env["GITHUB_RUN_ID"]
     need(re.fullmatch("[0-9a-f]{40}",head) and head!=PARENT and re.fullmatch("[1-9][0-9]{0,18}",run) and env["GITHUB_RUN_ATTEMPT"]=="1")
-    result=dict(profile=PROFILE,validation=head,parent=PARENT,product=PRODUCT,tree=TREE,prior=PRIOR,backup=BACKUP,run=run,attempt=1,suite=SUITE,title=TITLE,outcome="inconclusive")
+    result=dict(profile=PROFILE,validation=head,parent=PARENT,product=PRODUCT,tree=TREE,prior=PRIOR,previous=PREVIOUS,backup=BACKUP,run=run,attempt=1,suite=SUITE,title=TITLE,outcome="inconclusive")
     build=prep_obj(root/"build-receipt.json",8192)
     need(build["harness"]==head and build["run"]==run and build["attempt"]==1 and build["signedParent"]==PARENT)
     need(build["product"]==PRODUCT and build["tree"]==TREE and build["chromiumLaunchedAndClosed"] is True)

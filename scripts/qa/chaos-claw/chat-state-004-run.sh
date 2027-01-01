@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+if [[ "${1:-}" == scope ]]; then
+  p=163e4176d06bb473b4953ace6e27fbcabf22899f
+b=scripts/qa/chaos-claw/chat-state-004
+f=(.github/workflows/qa-profile-evidence.yml "$b"{-run.sh,-verify.py,.test.ts.txt})
+git diff --name-only --no-renames "$p" HEAD | cmp - <(printf '%s\n' "${f[@]:0:3}" | LC_ALL=C sort)
+for i in "${f[@]}";do [[ -f "$i" && ! -L "$i" && $(git ls-tree HEAD -- "$i"|cut -d' ' -f1) == 100644 ]];done
+printf '%s  %s\n' e685ee3b473bb18789e6a6525862d2d6433fec8652ec88dd2edc90d9c32244c5 "${f[2]}" cb664c8e4d769616d98a23621f01de78be939978581693ae0cb473e46a6ae001 "${f[3]}" | sha256sum -c --strict --status
+  exit 0
+fi
 export LC_ALL=C
 source_sha=5a1d086c787a3477b745db93dfd378306649767e
 tree=2f8d83a6b43a120796f3685826cd4092f43d66fc
@@ -154,7 +163,7 @@ if [[ "$1" == trial ]]; then
     exec node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner \
       --project ui-e2e-bundled ui/src/e2e/chat-state-004.e2e.test.ts \
       --maxWorkers=1 --no-file-parallelism --retry=0 --passWithNoTests=false \
-      -t '^Control UI reviewed outbox retry requires a second retry only when the displayed conversation changes$' --reporter=json --outputFile.json=/trial/vitest.json
+      --reporter=json --outputFile.json=/trial/vitest.json
 TRIAL
   python3 -I -S -B "$assets/chat-state-004-verify.py" "$status" 3>&-
   exit 0
