@@ -3,7 +3,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { logError } from "../logger.js";
-import { sanitizeModelSpecialTokens } from "../security/external-content.js";
+import {
+  findExternalContentFrames,
+  sanitizeExternalContentText,
+  sanitizeModelSpecialTokens,
+} from "../security/external-content.js";
 import { TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE } from "./embedded-agent-runner/tool-result-char-estimator.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
@@ -25,6 +29,49 @@ function keepToolErrorTextEnds(text: string, maxChars: number): string {
   const head = sliceUtf16Safe(text, 0, kept - tailChars);
   const tail = tailChars > 0 ? sliceUtf16Safe(text, -tailChars) : "";
   return `${head}\n\n[... ${text.length - head.length - tail.length} chars omitted]\n\n${tail}`;
+}
+
+function boundToolErrorText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const segments: Array<{ text: string; marker: boolean }> = [];
+  let markerChars = 0;
+  let at = 0;
+  for (const frame of findExternalContentFrames(text)) {
+    const open = text.slice(frame.start, frame.bodyStart);
+    const close = text.slice(frame.bodyEnd, frame.end);
+    if (markerChars + open.length + close.length > maxChars / 2) {
+      const omitted = `\n\n[... ${text.length - at} chars omitted]`;
+      segments.push({ text: omitted, marker: true });
+      markerChars += omitted.length;
+      at = text.length;
+      break;
+    }
+    segments.push(
+      { text: text.slice(at, frame.start), marker: false },
+      { text: open, marker: true },
+      { text: text.slice(frame.bodyStart, frame.bodyEnd), marker: false },
+      { text: close, marker: true },
+    );
+    markerChars += open.length + close.length;
+    at = frame.end;
+  }
+  segments.push({ text: text.slice(at), marker: false });
+  let remainingChars = maxChars - markerChars;
+  const shares = new Map<(typeof segments)[number], string>();
+  const cuttable = segments
+    .filter((segment) => !segment.marker)
+    .toSorted((left, right) => left.text.length - right.text.length);
+  for (const [index, segment] of cuttable.entries()) {
+    const kept = keepToolErrorTextEnds(
+      segment.text,
+      Math.max(0, Math.floor(remainingChars / (cuttable.length - index))),
+    );
+    shares.set(segment, kept);
+    remainingChars -= kept.length;
+  }
+  return segments.map((segment) => shares.get(segment) ?? segment.text).join("");
 }
 
 const encodedLength = (text: string) => JSON.stringify(text).length - 2;
@@ -68,7 +115,7 @@ function shortenToolErrorText(
   }
   let limit = Math.min(budget, KEPT_TOOL_ERROR_TEXT_CHARS);
   while (true) {
-    const bounded = keepToolErrorTextEnds(core, limit);
+    const bounded = boundToolErrorText(core, limit);
     const encoded = encodedLength(bounded);
     if (encoded <= budget || limit === 0) {
       return `${bounded}${footer}`;
@@ -98,7 +145,7 @@ export function presentToolError(
   return shortenToolErrorText(identity.length > 0 ? `${identity.join(" ")}: ${text}` : text, "");
 }
 
-type ErrorJson = { prefix: string; body: string; value: object };
+type ErrorJson = { prefix: string; body: string; suffix: string; value: object };
 
 const MAX_TOOL_STATUS_CHARS = 600;
 
@@ -126,12 +173,18 @@ export function presentToolErrors(source: ToolErrorSource, reasons: string[]): s
 }
 
 function parseErrorJson(text: string): ErrorJson | undefined {
-  const bodyStart = text.startsWith(STRUCTURED_PREFIX) ? STRUCTURED_PREFIX.length : 0;
-  const body = text.slice(bodyStart);
+  const [frame, ...others] = findExternalContentFrames(text);
+  const framed = frame && others.length === 0 && frame.start === 0 && frame.end === text.length;
+  const start = framed ? frame.bodyStart : 0;
+  const end = framed ? frame.bodyEnd : text.length;
+  const bodyStart = text.startsWith(STRUCTURED_PREFIX, start)
+    ? start + STRUCTURED_PREFIX.length
+    : start;
+  const body = text.slice(bodyStart, end);
   try {
     const value: unknown = JSON.parse(body);
     return typeof value === "object" && value !== null
-      ? { prefix: text.slice(0, bodyStart), body, value }
+      ? { prefix: text.slice(0, bodyStart), body, suffix: text.slice(end), value }
       : undefined;
   } catch {
     return undefined;
@@ -181,18 +234,22 @@ function collapseErrorFields(
 
 function shortenErrorJson(
   text: string,
-  { prefix, body, value }: ErrorJson,
+  { prefix, body, suffix, value }: ErrorJson,
   options: { whole: boolean; note: string; maxChars: number },
 ): string {
   const { note, maxChars } = options;
-  const rebuild = (shown: string) =>
-    `${prefix}${options.whole ? sanitizeModelSpecialTokens(shown) : shown}`;
+  const rebuild = (shown: string) => {
+    if (suffix) {
+      return `${prefix}${sanitizeExternalContentText(shown)}${suffix}`;
+    }
+    return `${prefix}${options.whole ? sanitizeModelSpecialTokens(shown) : shown}`;
+  };
   const fields = readErrorFields(value);
   if (options.whole) {
     if (!isOversizedToolErrorText(text, maxChars)) {
       return text;
     }
-    const bodyChars = maxChars - encodedLength(prefix);
+    const bodyChars = maxChars - encodedLength(prefix + suffix);
     const shown = shortenJsonText(body, note, bodyChars);
     return rebuild(
       isOversizedToolErrorText(shown, bodyChars) && Object.keys(fields).length > 0
