@@ -549,6 +549,7 @@ const terminalStates = [
 const catalogPaths = [
   "account methods",
   "sign-in",
+  "unsubmitted key",
   "manual key",
   "local setup",
   "detected model",
@@ -558,7 +559,7 @@ it.each(
   catalogPaths.flatMap((surface) =>
     terminalStates.flatMap((outcome) => {
       if (
-        (surface === "account methods" || surface === "manual key") &&
+        (surface === "account methods" || surface === "unsubmitted key") &&
         outcome !== "user cancelled" &&
         outcome !== "disconnect"
       ) {
@@ -569,8 +570,8 @@ it.each(
           if (
             dismissal === "footer" &&
             (surface === "account methods" ||
-              surface === "manual key" ||
-              (surface === "detected model" && outcome === "success"))
+              surface === "unsubmitted key" ||
+              ((surface === "detected model" || surface === "manual key") && outcome === "success"))
           ) {
             return false;
           }
@@ -645,7 +646,7 @@ it.each(
         ? 'button[data-candidate-kind="provider-auto:ollama"]'
         : surface === "local setup"
           ? 'button[data-prepare-choice="llama-cpp"]'
-          : surface === "manual key"
+          : surface === "manual key" || surface === "unsubmitted key"
             ? '[data-models-catalog-provider="manual:other"] button'
             : '[data-models-catalog-provider="account:ollama"] button';
     const trigger = () => catalog.querySelector<HTMLButtonElement>(selector);
@@ -660,6 +661,26 @@ it.each(
     if (surface === "sign-in") {
       await click("[data-models-login-choice] button");
     }
+    const manualInput = () =>
+      page.querySelector<HTMLInputElement>('.model-setup__manual input[type="password"]');
+    if (surface === "manual key") {
+      await waitForSolid(() => expect(manualInput()?.disabled).toBe(false));
+      const field = manualInput()!;
+      field.value = "synthetic-manual-draft";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await click(".model-setup__manual .btn.primary");
+      await waitForSolid(() =>
+        expect(request).toHaveBeenCalledWith(
+          "openclaw.setup.activate.start",
+          expect.objectContaining({
+            kind: "api-key",
+            authChoice: "other",
+            apiKey: "synthetic-manual-draft",
+          }),
+          expect.anything(),
+        ),
+      );
+    }
     if (surface === "local setup" && outcome === "success") {
       await waitForSolid(() =>
         expect(
@@ -668,7 +689,7 @@ it.each(
       );
     } else {
       await waitForSolid(() => expect(catalog.hidden).toBe(true));
-      if (surface !== "account methods" && surface !== "manual key") {
+      if (surface !== "account methods" && surface !== "unsubmitted key") {
         await waitForSolid(() =>
           expect(
             page.querySelector(
@@ -686,7 +707,7 @@ it.each(
         await page.updateComplete;
         publishPhase("connected");
         await page.updateComplete;
-        if (surface === "manual key") {
+        if (surface === "unsubmitted key") {
           await waitForSolid(() =>
             expect(
               page.querySelector('.model-setup__manual input[type="password"]'),
@@ -721,6 +742,20 @@ it.each(
               ? ".model-provider-flow__close"
               : ".model-setup-wizard__footer button, openclaw-modal-actions button:not(.primary)",
         );
+      }
+    }
+    if (surface === "manual key") {
+      expect(
+        request.mock.calls.filter(([name]) => name === "openclaw.setup.activate.start"),
+      ).toHaveLength(1);
+      if (
+        outcome !== "success" &&
+        (dismissal === "footer" || (dismissal === "Escape" && !active))
+      ) {
+        await waitForSolid(() => expect(manualInput()?.value).toBe("synthetic-manual-draft"));
+        expect(search.value).toBe("ollama");
+        expect(local.getAttribute("aria-selected")).toBe("true");
+        await click(".model-provider-flow__breadcrumbs button");
       }
     }
     await waitForSolid(() =>

@@ -99,6 +99,8 @@ suite.define(() => {
             await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
             expect(new URL(page.url()).searchParams.get("provider")).toBeNull();
             if (scenario.entry === "override") {
+              await closeReturnedProviderCatalog(page);
+              await page.getByRole("dialog").waitFor({ state: "hidden" });
               await page
                 .locator(".settings-sidebar openclaw-agent-select .agent-select__trigger")
                 .click();
@@ -107,6 +109,7 @@ suite.define(() => {
                 .filter({ hasText: "Atlas" })
                 .click();
               await selectedAgent.filter({ hasText: "Atlas" }).waitFor();
+              await page.locator("[data-models-add-provider]").click();
             }
           }
           await openProviderCatalog(page);
