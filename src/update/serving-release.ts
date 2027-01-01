@@ -25,7 +25,7 @@ import {
   resolveUpdateInstallationIdentity,
   updateInstallationMismatch,
 } from "./installation-identity.js";
-import type { Trial } from "./store.js";
+import { switchLink, writeTrial, type Trial } from "./store.js";
 
 export type ServingRelease = {
   root: string;
@@ -54,18 +54,20 @@ export async function captureServingRelease(params: {
   trial: Trial | null;
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
-  const trial = params.trial;
-  const slot = path.join(params.prefix, "openclaw");
+  const { prefix, trial } = params;
+  const slot = path.join(prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
   const finished = trial?.phase === "committed" || trial?.phase === "rolled-back";
-  const revertible = trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected);
-  const rollbackRoot = revertible
-    ? await fs.realpath(path.resolve(params.prefix, trial.previous)).catch(ignoreMissingPath)
-    : undefined;
-  if (!selected && !rollbackRoot) {
-    if (trial && !revertible) {
-      throw new Error("The release trial has no valid selected release.");
-    }
+  const canRevert = trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected);
+  let rollbackRoot =
+    canRevert && (await fs.realpath(path.resolve(prefix, trial.previous)).catch(ignoreMissingPath));
+  if (canRevert && !selected && !rollbackRoot) {
+    trial.previous = rollbackRoot = await fs.realpath(params.runningRoot);
+    await fs.rm(slot, { force: true });
+    await switchLink(trial.previous, prefix);
+    await writeTrial(trial, prefix);
+  }
+  if (!selected && !trial) {
     return {
       root: await fs.realpath(params.runningRoot),
       version: params.runningVersion,

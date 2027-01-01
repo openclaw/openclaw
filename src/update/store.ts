@@ -263,7 +263,7 @@ export async function retireDeadUpdateLock(
 
 export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {
   const slot = path.join(prefix, "openclaw");
-  if (!(await fs.stat(slot).catch(ignoreMissingPath))) {
+  if (!(await fs.lstat(slot).catch(ignoreMissingPath))) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");
     if (process.platform === "win32") {
@@ -275,7 +275,6 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
         throw new UpdatePreMutationError("release-link-unavailable", text, { cause });
       });
     }
-    await fs.rm(slot, { force: true });
     await fs.rename(temporary, slot);
     await syncDirectoryIfSupported(prefix);
     return;

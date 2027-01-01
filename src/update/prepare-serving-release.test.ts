@@ -365,12 +365,21 @@ it.each([
   const { checkout, sha } = await repository(false, ">=1", true);
   vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
   let serving = path.join(await fs.realpath(root), "npm-package");
-  await fs.mkdir(serving);
-  await writeFixtureFiles(serving, {
-    "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
-  });
+  const installPackage = async () => {
+    await fs.mkdir(serving);
+    await writeFixtureFiles(serving, {
+      "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
+    });
+  };
+  await installPackage();
   openOpenClawStateDatabase({ env: process.env });
   vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
+    if (runs.length === 2) {
+      expect(await fs.realpath(slot)).toBe(serving);
+      const earlier = (await readTrial())!;
+      expect(earlier.runId).toBe(runs[0]);
+      expect(path.resolve(path.dirname(slot), earlier.previous)).toBe(serving);
+    }
     const releaseRoot = path.join(params.staging, "openclaw");
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
     return { ok: true, releaseRoot, version: targetVersion };
@@ -393,9 +402,9 @@ it.each([
     if (attempt === 0 && moved) {
       const trial = (await readTrial())!;
       expect(await fs.realpath(slot)).toBe(serving);
-      const next = path.join(path.dirname(serving), "other-npm-package");
-      await fs.rename(serving, next);
-      serving = next;
+      await fs.rm(serving, { recursive: true });
+      serving = path.join(path.dirname(serving), "other-npm-package");
+      await installPackage();
       await expect(fs.realpath(slot)).rejects.toMatchObject({ code: "ENOENT" });
       if (phase === "rolled-back") {
         await writeTrial({ ...trial, phase, outcome: { status: phase, at: Date.now() } });
