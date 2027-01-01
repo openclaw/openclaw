@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
   isAlias,
@@ -37,7 +37,11 @@ import {
   ZIZMOR_VERSION,
   zizmorWheel,
 } from "./lib/workflow-lint-tools.mts";
-import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
+import {
+  createPnpmRunnerSpawnSpec,
+  findExecutableOnPath,
+  readExecutableFirstLine,
+} from "./pnpm-runner.mts";
 
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
 const WORKFLOW_DIR = ".github/workflows";
@@ -207,7 +211,8 @@ function readWorkflowConfig() {
 
   visit(document, {
     Scalar(_key, node) {
-      if (typeof node.value === "symbol" || scalarTag(node) === stringTag) {
+      const plainNumber = node.type === Scalar.PLAIN && /^[+-]?\d/u.test(node.source ?? "");
+      if (typeof node.value === "symbol" || (!plainNumber && scalarTag(node) === stringTag)) {
         return;
       }
       const value = new Scalar(node.source || String(node.value));
@@ -311,6 +316,7 @@ function workflowPlan(
         repo,
         revision,
         selected,
+        language,
         requirement: hookCacheRequirement(language, selected && !skip),
         args: hook.args ?? undefined,
         dependencies: hook.additional_dependencies ?? undefined,
@@ -469,6 +475,31 @@ function installedPreCommit(env: NodeJS.ProcessEnv) {
   );
 }
 
+function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
+  if (process.platform === "win32" || env.PATHEXT !== undefined) {
+    return undefined;
+  }
+  const locate = (name: string) =>
+    findExecutableOnPath(name, env.PATH, process.platform, env, process.cwd());
+  const runner = locate(command);
+  if (!runner) {
+    return undefined;
+  }
+  const executable =
+    command === "python3"
+      ? runner
+      : /^#![ \t]*(\/\S*\/python[\d.]*)[ \t]*$/u.exec(readExecutableFirstLine(runner))?.[1];
+  if (!executable) {
+    return undefined;
+  }
+  try {
+    const version = /\/((python\d+)\.\d+)$/u.exec(realpathSync(executable));
+    return version?.slice(1).find(locate);
+  } catch {
+    return undefined;
+  }
+}
+
 function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const { tool, configText } = plan;
   const env = workflowHookEnv(process.env, plan.kind);
@@ -481,7 +512,17 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
         `Configured ${tool} hooks need installed prek ${PREK_VERSION} or pre-commit.`,
       );
     }
-    return withConfiguredHook(configText, runner ? plan.caches : undefined, ({ home, file }) => {
+    const caches =
+      runner &&
+      plan.caches.map((hook) =>
+        tool === "zizmor" &&
+        hook.requirement === "environment" &&
+        hook.language === "python" &&
+        (hook.languageVersion === undefined || hook.languageVersion === "default")
+          ? { ...hook, languageVersion: defaultPreCommitPython(runner.command, env) }
+          : hook,
+      );
+    return withConfiguredHook(configText, caches, ({ home, file }) => {
       const args = ["run", "--config", file, tool];
       if (runner) {
         env.PRE_COMMIT_HOME = home;

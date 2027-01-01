@@ -41,16 +41,15 @@ function isPnpmExecPath(value: string) {
   );
 }
 
-function hasNodeShebang(value: string) {
+export function readExecutableFirstLine(value: string) {
   let fd: number | undefined;
   try {
     fd = openSync(value, "r");
     const header = Buffer.alloc(256);
     const length = readSync(fd, header, 0, header.length, 0);
-    const firstLine = header.toString("utf8", 0, length).split("\n", 1)[0] ?? "";
-    return /^#![ \t]*(?:\S*\/)?(?:node|env(?:[ \t]+-S)?[ \t]+node)(?:[ \t\r]|$)/u.test(firstLine);
+    return header.toString("utf8", 0, length).split("\n", 1)[0] ?? "";
   } catch {
-    return false;
+    return "";
   } finally {
     if (fd !== undefined) {
       closeSync(fd);
@@ -78,7 +77,7 @@ function isFile(value: string) {
   }
 }
 
-function findExecutableOnPath(
+export function findExecutableOnPath(
   command: string,
   envPath: string | undefined,
   platform: NodeJS.Platform,
@@ -135,7 +134,9 @@ function isNodeRunnablePnpmExecPath(value: string) {
   if (extension.length > 0) {
     return false;
   }
-  return hasNodeShebang(value);
+  return /^#![ \t]*(?:\S*\/)?(?:node|env(?:[ \t]+-S)?[ \t]+node)(?:[ \t\r]|$)/u.test(
+    readExecutableFirstLine(value),
+  );
 }
 
 export function resolvePnpmRunner(params: PnpmRunnerParams = {}): PnpmRunner {

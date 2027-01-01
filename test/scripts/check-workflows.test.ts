@@ -364,11 +364,11 @@ describe("check-workflows", () => {
         )
           .replace(
             "- id: actionlint",
-            "- id: actionlint\n        &merge <<: {files: &selector 0129}",
+            "- id: actionlint\n        &merge <<: {files: &selector 0129, pass_filenames: &count 0o2}",
           )
           .replace(
             "- id: zizmor",
-            '- name: *label\n        *merge : {id: zizmor, files: *selector, always_run: !!bool "yes", ! name: inherited}\n        pass_filenames: !!bool NO\n        alias: *digits\n        description: "<<"',
+            '- name: *label\n        *merge : {id: zizmor, files: *selector, always_run: !!bool "yes", ! name: inherited}\n        pass_filenames: !!bool NO\n        alias: *digits\n        description: "<<"\n      - id: zizmor\n        pass_filenames: *count\n        name: "0o2"',
           ),
       );
       writeCommand(temp, "node", ["exit 0"]);
@@ -386,6 +386,8 @@ describe("check-workflows", () => {
       expect(selected).not.toContain("actionlint");
       expect(selected).not.toMatch(/\*(?:merge|selector|digits|label)/u);
       expect(selected).toMatch(/"files": 0129$/mu);
+      expect(selected).toMatch(/"pass_filenames": 0o2$/mu);
+      expect(selected).toMatch(/"name": "0o2"$/mu);
       expect(selected).toContain('"description": "<<"');
       expect(selected).toContain('"<<": "literal"');
       expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
@@ -394,6 +396,7 @@ describe("check-workflows", () => {
           {
             hooks: [
               { id: "zizmor", always_run: true, pass_filenames: false, alias: "0123", name: "no" },
+              { id: "zizmor", pass_filenames: "0o2", name: "0o2" },
             ],
           },
         ],
@@ -1227,7 +1230,9 @@ describe("check-workflows", () => {
         skip = go ? "zizmor" : "actionlint, skipped-alias ",
       ) => {
         repo.hooks = extra ? [hook, { id: tool, ...extra }] : [hook];
-        const rootVersion = go ? { golang: "system" } : { python: "python3" };
+        const rootVersion = go
+          ? { golang: "system" }
+          : { python: version === "default" ? "default" : "python3" };
         Object.assign(hook, {
           entry: go ? "actionlint -verbose" : "zizmor --offline",
           language_version: version === "python3" ? "default" : version,
@@ -1256,6 +1261,26 @@ describe("check-workflows", () => {
       };
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
+      if (!go && extras) {
+        const obsolete = path.join(checkout, "py_env-python3.10", "bin");
+        mkdirSync(obsolete, { recursive: true, mode: 0o700 });
+        symlinkSync(path.join(caller, "removed"), path.join(obsolete, "python"));
+        const entry = path.join(caller, "pre-commit");
+        const saved = readFileSync(entry, "utf8");
+        const python = path.join(caller, language);
+        writeCommand(caller, language, ["shift 2", saved]);
+        symlinkSync(python, path.join(caller, "python3"));
+        writeCommand(caller, "python3.10", ["exit 91"]);
+        expect(run(dependencies, "default")).toMatch(/^private /u);
+        rmSync(entry);
+        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        const build = path.join(checkout, "pyproject.toml");
+        writeFileSync(build, "");
+        chmodSync(build, 0o770);
+        expect(run(dependencies, "default")).toMatch(/^private /u);
+        chmodSync(build, 0o600);
+        writeFileSync(entry, saved, { mode: 0o755 });
+      }
       if (!go && !extras) {
         const obsolete = path.join(checkout, "py_env-python3.10", "bin");
         mkdirSync(obsolete, { recursive: true, mode: 0o700 });
