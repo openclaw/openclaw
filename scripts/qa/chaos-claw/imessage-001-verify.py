@@ -2,14 +2,17 @@
 import hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="imessage-001"
-PARENT="6f018268ce634a919fd722beea2326305a5fa602"
+PARENT="9fd8b198f99c2a2bb5f7027db98fd0cbb4288693"
 PRODUCT="dcdafb8d5c255e21292dd44c3ba23fda4cf7f920"
 TREE="a1c99ab7cca8df46275386dad10744d900d88274"
 SUITE="extensions/imessage/src/send.imessage-001.test.ts"
 TITLE="reads the inclusive outgoing chat cutoff and recovers a sent approval GUID through one polling reader"
-PRIOR=dict(run="53083047259",attempt=1,head=PARENT,authorization="164377040768",trial="164378393755",totalJobs=59,skippedJobs=57,
+EARLIER=dict(run="53083047259",attempt=1,head="6f018268ce634a919fd722beea2326305a5fa602",authorization="164377040768",trial="164378393755",totalJobs=59,skippedJobs=57,
            artifact="18378817287",zipBytes=1224,zipSha256="987f7b504b97bb2cc79e3ffd29045602f63eed079333a2fdc68b3b65f570736d",
            receiptSha256="af72d40b6266866e3466afeee6ac362733fc2291bcb403e93b2eead0cbbb4a7b",outcome="inconclusive")
+PRIOR=[dict(run="53086431586",attempt=1,head=PARENT,authorization="164387787603",trial="164387826438",totalJobs=58,skippedJobs=56,
+            artifact="18379424260",zipBytes=772,zipSha256="2c023c8c7bf06c2c44be71b4327bf91780b070e573a23dd8d115b3fc5725614c",
+            receiptSha256="c19cf2bd7db700c0fdef841317d47d16bb889a864d4ddbbea17bd7550b14b8f9",outcome="inconclusive"),EARLIER]
 def need(value):
     if not value: raise ValueError("missing observation")
 def keys(data,names):need(type(data) is dict and set(data)==set(names.split()))
@@ -68,10 +71,11 @@ def main():
     result["boundary"]=stage
     try:
         d=read(out/"diagnostic.json",1024);bound(d)
-        keys(d,"validation product tree run attempt stage broken opens reads closes rpcs starts")
+        keys(d,"validation product tree run attempt stage firstUnmet broken opens reads closes rpcs starts")
         need(d["stage"] in ("setup","cutoff","poll-miss","poll-hit","receipt","complete") and type(d["broken"]) is bool)
         need(all(type(d[k]) is int and 0<=d[k]<=n for k,n in (("opens",3),("reads",4),("closes",3),("rpcs",3),("starts",2))))
-        result["diagnostic"]={k:d[k] for k in ("stage","broken","opens","reads","closes","rpcs","starts")}
+        need(d["firstUnmet"] in ('none', 'main-thread', 'seed-databases', 'seed-commit', 'seed-readback', 'open', 'control-before', 'query-miss', 'control-after', 'commit', 'query-hit', 'close', 'readback'))
+        result["diagnostic"]={k:d[k] for k in ("stage","firstUnmet","broken","opens","reads","closes","rpcs","starts")}
     except errors:pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     payload=encode()

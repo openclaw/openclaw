@@ -167,7 +167,7 @@ original
 git --git-dir="$stock/.git" --work-tree="$root/app" diff --quiet HEAD --
 install -m 0444 "$assets/imessage-001.test.ts.txt" "$suite"
 patched() {
-  printf '%s  %s\n' fe53079f2fc74c8e0d8da3a4e29df167d776236b39fe25a0b93f8594208ae2b5 "$suite" \
+  printf '%s  %s\n' 440128eb023866dcf0debac8848992936b9d3122544d7d59903ee520e922833e "$suite" \
     1cdc0eb1434bee87b9ff8ffd9c1859e63a00aea15b03f96d51bd6afb982c4c99 pnpm-lock.yaml \
     8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 "$root/tool/pnpm" | sha256sum -c --status
 }
@@ -189,7 +189,9 @@ timeout -k 3 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --net
     test "$(id -u)" != 0
     grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
     grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
-    exec node scripts/run-vitest.mjs extensions/imessage/src/send.imessage-001.test.ts \
+    export OPENCLAW_VITEST_INCLUDE_FILE=/tmp/imessage-001-include.json
+    (set -C; printf '%s\n' '["extensions/imessage/src/send.imessage-001.test.ts"]' > "$OPENCLAW_VITEST_INCLUDE_FILE")
+    exec node scripts/run-vitest.mjs --config test/vitest/vitest.extension-database-workers.config.ts extensions/imessage/src/send.imessage-001.test.ts \
       --isolate --maxWorkers=1 --no-file-parallelism --retry=0 --passWithNoTests=false \
       -t "^reads the inclusive outgoing chat cutoff and recovers a sent approval GUID through one polling reader$" \
       --reporter=json --outputFile.json=/evidence/vitest.json

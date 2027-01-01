@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { rename, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
+import { isMainThread } from "node:worker_threads";
 import { addApprovalReactionHintToText } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { it, vi } from "vitest";
@@ -37,6 +38,16 @@ it(TITLE,{timeout:80000,retry:0},async({signal})=>{
   const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
   let stage="setup",broken=false,opens=0,reads=0,closes=0,starts=0,rpcs=0,seq=0;
   const order:Record<string,number>={};const mark=(k:string)=>{assert.ok(!Object.hasOwn(order,k));order[k]=++seq};
+  const cutoffSteps=["main-thread","seed-databases","seed-commit","seed-readback","open","control-before","query-miss","control-after","commit","query-hit","close","readback"] as const;
+  type CutoffStep=typeof cutoffSteps[number];
+  let firstUnmet:CutoffStep|"none"="none";
+  const diagnostic=()=>writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,firstUnmet,broken,opens:Math.min(3,opens),reads:Math.min(4,reads),closes:Math.min(3,closes),rpcs:Math.min(3,rpcs),starts:Math.min(2,starts)}),{flag:"wx"});
+  async function atCutoff<V>(step:CutoffStep,check:()=>V|Promise<V>):Promise<V>{
+    try{return await check()}catch(error){
+      if(firstUnmet==="none"){firstUnmet=step;await diagnostic()}
+      throw error;
+    }
+  }
   const state=await createOpenClawTestState({label:"folio-imessage",layout:"split"});
   try{
     await loadFreshIMessageReplyCacheForTest();
@@ -45,21 +56,29 @@ it(TITLE,{timeout:80000,retry:0},async({signal})=>{
     const {sendMessageIMessage}=await import("./send.js");
     const {IMessageRpcClient}=await import("./client.js");
     const {sanitizeIMessageFinalOutboundText}=await import("./monitor/sanitize-outbound.js");
-    const db1=state.path("cutoff.sqlite"),db2=state.path("poll.sqlite");init(db1);init(db2);
+    stage="cutoff";await atCutoff("main-thread",()=>assert.equal(isMainThread,true));
+    const db1=state.path("cutoff.sqlite"),db2=state.path("poll.sqlite");await atCutoff("seed-databases",()=>{init(db1);init(db2)});
     const text="The folio card is ready.",sentAfterMs=978307200000+6005,C=cutoff(sentAfterMs),target={kind:"chat_id" as const,chatId:42};
     const [old,inc,other,at]=[row(1,42,1,C-1n,text),row(2,42,0,C+2n,text),row(3,43,1,C+3n,text),row(4,42,1,C,text)];
-    insert(db1,[old,inc,other]);const before=disk(db1);assert.deepEqual(before,[old,inc,other].map(saved));
-    stage="cutoff";const boundary=await openIMessageChatDbReader(db1);assert.ok(boundary);
+    await atCutoff("seed-commit",()=>insert(db1,[old,inc,other]));const before=await atCutoff("seed-readback",()=>{
+      const observed=disk(db1);assert.deepEqual(observed,[old,inc,other].map(saved));return observed;
+    });
+    const boundary=await atCutoff("open",async()=>{
+      const store=await openIMessageChatDbReader(db1);assert.ok(store);return store;
+    });
     const tags:(string|null)[]=[];
     try{
       const query=async(ms:number)=>{const v=await boundary.execute({type:"latestSentGuid",input:{target,text,sentAfterMs:ms}});tags.push(v===null?null:sha(v));return v};
       // Direct store promises must fulfill. The convenience wrapper's error-to-null is not evidence of a miss.
-      assert.equal(await query(sentAfterMs-1),old.guid);mark("control1");
-      assert.equal(await query(sentAfterMs),null);mark("cutoffMiss");
-      assert.equal(await query(sentAfterMs-1),old.guid);mark("control2");
-      insert(db1,[at]);mark("cutoffCommit");assert.equal(await query(sentAfterMs),at.guid);mark("cutoffHit");
-    }finally{await boundary.close()}
-    mark("cutoffClosed");const after=disk(db1);assert.deepEqual(after,[old,inc,other,at].map(saved));
+      await atCutoff("control-before",async()=>assert.equal(await query(sentAfterMs-1),old.guid));mark("control1");
+      await atCutoff("query-miss",async()=>assert.equal(await query(sentAfterMs),null));mark("cutoffMiss");
+      await atCutoff("control-after",async()=>assert.equal(await query(sentAfterMs-1),old.guid));mark("control2");
+      await atCutoff("commit",()=>insert(db1,[at]));mark("cutoffCommit");
+      await atCutoff("query-hit",async()=>assert.equal(await query(sentAfterMs),at.guid));mark("cutoffHit");
+    }finally{await atCutoff("close",()=>boundary.close())}
+    mark("cutoffClosed");const after=await atCutoff("readback",()=>{
+      const observed=disk(db1);assert.deepEqual(observed,[old,inc,other,at].map(saved));return observed;
+    });
     const prompt="Review the folio card.";
     const approvalPrompt={approvalKind:"exec" as const,approvalId:randomUUID(),allowedDecisions:["deny"] as const};
     const expected=sanitizeIMessageFinalOutboundText(addApprovalReactionHintToText({text:prompt,allowedDecisions:approvalPrompt.allowedDecisions}),{formatMarkdown:true}).text;
@@ -127,7 +146,7 @@ it(TITLE,{timeout:80000,retry:0},async({signal})=>{
       assert.ok(Buffer.byteLength(data)<=6000);await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
     }finally{try{if(sending)await Promise.allSettled([sending])}finally{op.mockRestore();for(const restore of restores)restore();request.mockRestore();start.mockRestore()}}
   }finally{
-    try{await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,broken,opens:Math.min(3,opens),reads:Math.min(4,reads),closes:Math.min(3,closes),rpcs:Math.min(3,rpcs),starts:Math.min(2,starts)}),{flag:"wx"})}
+    try{if(firstUnmet==="none")await diagnostic()}
     finally{await state.cleanup()}
   }
 });
