@@ -23,7 +23,7 @@ import {
 } from "../test-helpers/control-ui-e2e-session-urls.ts";
 import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
-import { chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
+import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -131,6 +131,48 @@ suite.define(() => {
         retainedState: () => instance.stateDir,
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+            await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+            let holdCreate = false;
+            const created = Promise.withResolvers<() => void>();
+            const sends: Record<string, unknown>[] = [];
+            await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
+              const server = socket.connectToServer();
+              const frames = new ControlUiWebSocketFrames();
+              let createId: string | undefined;
+              const held: (string | Buffer)[] = [];
+              socket.onMessage((message) => {
+                frames.sent(message);
+                const frame = JSON.parse(message.toString()) as {
+                  id?: string;
+                  method?: string;
+                  params?: Record<string, unknown>;
+                };
+                if (frame.method === "chat.send" && frame.params) {
+                  sends.push(frame.params);
+                }
+                if (holdCreate && frame.method === "sessions.create") {
+                  createId = frame.id;
+                  holdCreate = false;
+                }
+                server.send(message);
+              });
+              server.onMessage((message) => {
+                const frame = frames.received(message);
+                if (createId && frame?.responseId === createId) {
+                  held.push(message);
+                  if (frame.complete) {
+                    created.resolve(() => {
+                      createId = undefined;
+                      for (const part of held.splice(0)) {
+                        socket.send(part);
+                      }
+                    });
+                  }
+                  return;
+                }
+                socket.send(message);
+              });
+            });
             await pairFixture(page, instance);
             await page.goto(new URL("chat/main", suite.server.baseUrl).href);
             await waitForControlUiGatewayReady(page);
@@ -173,6 +215,58 @@ suite.define(() => {
             await expect.poll(() => composer.inputValue()).toBe("");
             expect(await pane.locator(".chat-attachment-thumb").count()).toBe(0);
             await screenshot(page, "chat-5-source-composer-empty");
+            await assertServedUi(page, suite.server.baseUrl);
+
+            const sendCount = sends.length;
+            const inputCount = userInputs.length;
+            const imageCount = imageInputs.length;
+            holdCreate = true;
+            await composer.fill(`/new ${firstMessage}`);
+            await send.click();
+            const releaseCreate = await created.promise;
+            await page.evaluate(async () => {
+              const canvas = document.createElement("canvas");
+              canvas.width = 480;
+              canvas.height = 240;
+              const context = canvas.getContext("2d")!;
+              context.fillStyle = "#14532d";
+              context.fillRect(0, 0, canvas.width, canvas.height);
+              context.fillStyle = "#ffffff";
+              context.font = "28px sans-serif";
+              context.fillText("Screenshot for the next message", 20, 120);
+              const image = await new Promise<Blob>((resolve) => {
+                canvas.toBlob((blob) => resolve(blob!), "image/png");
+              });
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
+            });
+            await composer.focus();
+            await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+            const thumbnails = pane.locator(".chat-attachments-preview .chat-attachment-thumb");
+            await thumbnails.waitFor();
+            await screenshot(page, "chat-race-1-create-pending-later-screenshot");
+            const source = new URL(page.url()).pathname;
+            releaseCreate();
+            await page.waitForURL((url) => url.pathname !== source);
+            await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(sendCount + 1);
+            await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
+            await screenshot(page, "chat-race-2-create-finished-later-screenshot");
+            expect(sends.slice(sendCount)).toHaveLength(1);
+            expect(sends.at(-1)?.message).toBe(firstMessage);
+            expect(sends.at(-1)?.attachments ?? []).toEqual([]);
+            expect(userInputs.slice(inputCount).some((input) => input.includes(firstMessage))).toBe(
+              true,
+            );
+            expect(imageInputs.slice(imageCount)).toEqual([]);
+            expect(await thumbnails.count()).toBe(1);
+            expect(await composer.inputValue()).toBe("");
+
+            await composer.fill(imagePrompt);
+            await send.click();
+            await bubble("I can see the image.").waitFor({ timeout: 30_000 });
+            expect(sends.slice(sendCount)).toHaveLength(2);
+            expect(imageInputs.slice(imageCount)).toHaveLength(1);
+            expect(await thumbnails.count()).toBe(0);
+            await screenshot(page, "chat-race-3-explicit-send-delivered-screenshot");
           }),
       }),
     180_000,

@@ -18,7 +18,7 @@ export type PaneSessionHandoff = {
   mentions?: readonly HumanMention[];
   focus?: boolean;
   keepComposer?: boolean;
-  send?: boolean;
+  send?: boolean | { text: string; attachments: ChatAttachment[] };
   dictate?: boolean;
 };
 

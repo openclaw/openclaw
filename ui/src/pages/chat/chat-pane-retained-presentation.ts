@@ -2,6 +2,7 @@ import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-prot
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { claimControlUiSessionSwitch } from "../../app/interaction-timing.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionProgressCardRefreshAction } from "../../components/session-progress-card.ts";
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
@@ -747,6 +748,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       });
     }
     if (handoff.send) {
+      const submission = typeof handoff.send === "object" ? handoff.send : undefined;
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;
       queueMicrotask(() => {
@@ -768,12 +770,13 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           this.isConnected &&
           this.active &&
           this.ownsHeaderOutcome(presentationOwner) &&
-          composer.editRevision === editRevision &&
-          state.chatMessage === handoff.draft &&
-          state.chatAttachments === attachments &&
-          state.chatMentions === mentions &&
-          state.chatGoalDraftMode === goalMode &&
-          state.chatReplyTarget === replyTarget;
+          (submission !== undefined ||
+            (composer.editRevision === editRevision &&
+              state.chatMessage === handoff.draft &&
+              state.chatAttachments === attachments &&
+              state.chatMentions === mentions &&
+              state.chatGoalDraftMode === goalMode &&
+              state.chatReplyTarget === replyTarget));
         if (!isCurrent()) {
           return;
         }
@@ -785,9 +788,26 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
               ? loadChatHistory(state, { startup: true, deferBranches: true })
               : Promise.resolve();
         void ready
-          .then(() => {
-            if (isCurrent() && !isInitialChatHistoryUnavailable(state)) {
-              return state.handleSendChat();
+          .then(async () => {
+            if (isCurrent()) {
+              if (submission) {
+                const { sendCapturedChatSessionMessage } = await retryControlUiImport(
+                  () => import("./chat-pane-session-operations.runtime.ts"),
+                );
+                if (!isCurrent()) {
+                  return undefined;
+                }
+                return sendCapturedChatSessionMessage({
+                  state,
+                  text: submission.text,
+                  submittedAttachments: submission.attachments,
+                  send: !isInitialChatHistoryUnavailable(state),
+                  isCurrent,
+                });
+              }
+              if (!isInitialChatHistoryUnavailable(state)) {
+                return state.handleSendChat();
+              }
             }
             return undefined;
           })

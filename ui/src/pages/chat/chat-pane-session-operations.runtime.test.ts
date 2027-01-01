@@ -248,7 +248,7 @@ describe("createCapturedChatSession on a chat with a board", () => {
 });
 
 describe("createCapturedChatSession on a chat without a board", () => {
-  it("does not send a work reference removed while an ordinary chat is being created", async () => {
+  it("sends submitted files without newer input or removed work references", async () => {
     const text = "Write a checklist for moving house";
     const nextSessionKey = "agent:main:new-chat";
     const started = Promise.withResolvers<void>();
@@ -270,7 +270,9 @@ describe("createCapturedChatSession on a chat without a board", () => {
     });
     await started.promise;
     expect(state.chatAttachments).toEqual([reference]);
-    state.chatAttachments = [];
+    const newerFile = createStagedAttachment("later-file");
+    state.chatAttachments = [newerFile];
+    state.handleChatDraftChange("Keep this newer draft", []);
     state.composerDraftChanged();
     created.resolve(nextSessionKey);
     await run;
@@ -278,7 +280,9 @@ describe("createCapturedChatSession on a chat without a board", () => {
       consumePaneSessionHandoff(context, "pane", nextSessionKey),
       "ordinary new-chat handoff",
     );
-    expect(handoff.send).toBe(true);
+    if (typeof handoff.send !== "object") {
+      throw new Error("Missing submitted first message");
+    }
     const destination = makeChatHost({
       sessionKey: nextSessionKey,
       currentSessionId: "new-session",
@@ -289,7 +293,13 @@ describe("createCapturedChatSession on a chat without a board", () => {
         "chat.send": { status: "ok" },
       },
     });
-    await handleSendChat(destination);
+    await handleSendChat(destination, handoff.send.text, {
+      attachmentsOverride: handoff.send.attachments,
+    });
+    expect(destination.chatMessage).toBe("Keep this newer draft");
+    expect(destination.chatAttachments).toEqual([
+      expect.objectContaining({ fileName: newerFile.fileName }),
+    ]);
     const sends = requestCalls(destination.request, "chat.send");
     expect(sends).toHaveLength(1);
     const payload = findRequestPayload(destination.request, "chat.send", "ordinary first send");
