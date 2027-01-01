@@ -1080,7 +1080,8 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     }
     if (!checkedGapRejection && details.hasMore) {
       checkedGapRejection = true;
-      expect(() => run2.publicationWindow(key, 600, true)).toThrow("offset: 2");
+      expect(() => run2.finishWindow(key, 600, true)).toThrow("offset: 2");
+      expect(run2.checkReply("Scribe status: failed")).toContain("offset 2");
     }
     offset = details.hasMore ? (details.nextOffset as number) : undefined;
   }
@@ -1492,4 +1493,20 @@ it("keeps readable rows ahead of a clipped row and defers only the refused sourc
   expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
   work.observe("knowledge_finish_conversation", {}, true);
   expect(work.checkReply("Scribe status: failed")).toBeUndefined();
+  work.observe(
+    "knowledge_finish_conversation",
+    {
+      details: {
+        sessionKey: other,
+        through: 3,
+        partialBefore: 3,
+        state: "published",
+        items: [{ key: "checkpoint" }],
+      },
+    },
+    false,
+  );
+  expect(work.checkReply("Scribe status: failed")).toContain(
+    "Leave deferred checkpoints unchanged",
+  );
 });

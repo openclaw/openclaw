@@ -99,6 +99,8 @@ function outstanding(window: ConversationWindow) {
   return window.state === "pending" || (window.state === "incomplete" && !window.exhausted);
 }
 
+class UnreadConversationError extends Error {}
+
 export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
@@ -791,17 +793,30 @@ export class ConversationScribeWork {
 
   finishWindow(key: string, through: number, partial = false) {
     const window = this.windows.get(key);
-    if (
-      this.trackingBatch &&
-      window &&
-      !window.released &&
-      outstanding(window) &&
-      !window.complete &&
-      (!partial ||
-        window.state === "incomplete" ||
-        window.nextOffset === undefined ||
-        window.through !== through)
-    ) {
+    if (this.writing.has(key)) {
+      throw new Error(
+        "The previous publication has not been verified. Check its receipt before continuing.",
+      );
+    }
+    try {
+      const result = this.publicationWindow(key, through, partial);
+      if (this.trackingBatch && window?.state === "pending") {
+        this.writing.add(key);
+      }
+      return result;
+    } catch (error) {
+      if (
+        !(error instanceof UnreadConversationError) ||
+        !this.trackingBatch ||
+        !window ||
+        !this.listed.has(key) ||
+        window.released ||
+        !outstanding(window) ||
+        window.complete ||
+        this.published >= this.batch
+      ) {
+        throw error;
+      }
       const offset = window.nextOffset ?? 0;
       this.refusedRead = true;
       if (
@@ -813,18 +828,17 @@ export class ConversationScribeWork {
         window.exhausted = true;
         throw new Error(
           "No complete read of this planned source matches the proposed checkpoint. Nothing was published. Leave it incomplete and continue with the next pending chat.",
+          { cause: error },
         );
       }
       window.refusedOffset = offset;
-      throw new Error(
-        `No complete read of this planned source matches the proposed checkpoint. Nothing was published. Continue sessions_history at offset: ${offset}.`,
-      );
+      if (partial && window.nextOffset !== undefined && window.hasMessages) {
+        throw error;
+      }
+      throw new Error(`${error.message} Continue sessions_history at offset: ${offset}.`, {
+        cause: error,
+      });
     }
-    const result = this.publicationWindow(key, through, partial);
-    if (this.trackingBatch && window?.state === "pending") {
-      this.writing.add(key);
-    }
-    return result;
   }
 
   publicationWindow(
@@ -864,13 +878,13 @@ export class ConversationScribeWork {
         window.through !== through ||
         window.oldestThrough === undefined
       ) {
-        throw new Error(
+        throw new UnreadConversationError(
           "No contiguous unread pages of this planned source match the proposed partial checkpoint. Nothing was published.",
         );
       }
       const priorPartial = window.cursor?.partialBefore;
       if (priorPartial !== undefined && window.oldestThrough >= priorPartial) {
-        throw new Error(
+        throw new UnreadConversationError(
           `No additional unread pages before partialBefore: ${priorPartial}. Nothing was published. ` +
             `Continue sessions_history for this chat at offset: ${window.nextOffset}. ` +
             "Keep the lessons from this read and finish only after reaching older messages or the end of the chat.",
@@ -890,7 +904,7 @@ export class ConversationScribeWork {
       window.through === undefined ||
       (window.through !== through && !verified)
     ) {
-      throw new Error(
+      throw new UnreadConversationError(
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
@@ -1046,8 +1060,9 @@ export class ConversationScribeWork {
       hint = `Some planned histories are incomplete. Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
     }
     if (!hint && incomplete.length && !allowIncomplete) {
-      hint =
-        "Some planned histories are incomplete. Retry each affected offset once with conversationOnly: true, limit: 1, maxChars: 64000 if not already tried. Keep unresolved checkpoints unchanged and end with Scribe status: needs attention and counts of learned, skipped and incomplete conversations. Do not report incomplete sources as learned.";
+      hint = incomplete.every(([, window]) => window.exhausted)
+        ? "Some planned histories are incomplete. Leave deferred checkpoints unchanged. End with Scribe status: needs attention and counts of learned, skipped and incomplete conversations."
+        : "Some planned histories are incomplete. Retry each affected offset once with conversationOnly: true, limit: 1, maxChars: 64000 if not already tried. Keep unresolved checkpoints unchanged and end with Scribe status: needs attention and counts of learned, skipped and incomplete conversations. Do not report incomplete sources as learned.";
     }
     if (!hint && missingReport) {
       hint = `Report this completed batch with Scribe status: ${allowIncomplete ? "needs attention" : "on"} and counts of conversations learned, skipped, incomplete and ${this.remaining ?? 0} remaining. Do not repeat writes.`;
