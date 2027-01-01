@@ -85,6 +85,22 @@ it.each([
 it("uses the sandbox workspace when sandbox workdir is omitted", async () => {
   await expect(resolveSandbox(undefined)).resolves.toEqual(resolved(workspaceDir, "/workspace"));
 });
+it.skipIf(process.platform === "win32")(
+  "keeps the sandbox default in its host workspace when paths overlap",
+  async () => {
+    const containerWorkdir = path.dirname(workspaceDir);
+    const config = sandbox({ containerWorkdir });
+    const run = (workdir?: string) =>
+      resolveExecWorkdir({ host: "sandbox", defaultCwd: workspaceDir, workdir, sandbox: config });
+    const expected = resolved(workspaceDir, containerWorkdir);
+    await expect(run()).resolves.toEqual(expected);
+    await expect(run(workspaceDir)).resolves.toEqual(unavailable(workspaceDir));
+    const nested = path.join(workspaceDir, path.basename(workspaceDir));
+    await mkdir(nested);
+    await expect(run()).resolves.toEqual(expected);
+    await expect(run(workspaceDir)).resolves.toEqual(resolved(nested, workspaceDir));
+  },
+);
 it("rejects file sandbox workdirs", async () => {
   await writeFile(path.join(workspaceDir, "not-dir"), "not a directory");
   await expect(

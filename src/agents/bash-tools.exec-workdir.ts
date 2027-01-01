@@ -384,7 +384,11 @@ export async function resolveExecWorkdir(params: {
       throw new Error("exec internal error: sandbox workdir resolution requires sandbox config");
     }
     const requestedCwd = explicitWorkdir ?? defaultCwd ?? sandbox.containerWorkdir;
-    const resolved = await resolveSandboxWorkdir({ workdir: requestedCwd, sandbox });
+    const workspaceDefault = !explicitWorkdir && params.defaultCwd === sandbox.workspaceDir;
+    const resolved = await resolveSandboxWorkdir({
+      workdir: workspaceDefault ? "." : requestedCwd,
+      sandbox,
+    });
     if (resolved) {
       await confined(resolved.hostCwd);
       if (params.participationRoot) {

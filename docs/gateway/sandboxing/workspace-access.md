@@ -49,7 +49,7 @@ With `ro`, **Files** continues to show the agent workspace.
 In a shared `none` workspace, an absolute path can match both the host sandbox root and the
 container working directory. For example, with host root `/workspace/sandboxes` and container
 working directory `/workspace`, **Files** opens `/workspace/sandboxes/notes.md` as `notes.md`.
-Sandbox tools open it as `sandboxes/notes.md`. Use workspace-relative paths in chat links and
+Sandbox file tools open it as `sandboxes/notes.md`. Use workspace-relative paths in chat links and
 tool calls to select the intended file.
 
 Docker and Podman normally derive the container user from the workspace owner and group.
