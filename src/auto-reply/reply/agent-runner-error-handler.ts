@@ -175,7 +175,8 @@ export async function handleAgentExecutionError(params: {
     deferPendingExec = false,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     const suppressErrorNotice =
-      deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId);
+      run.internalEventExecution?.retryFailedStart?.(deferPendingExec) ??
+      (deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId));
     const visibleReplyDelivered =
       isGenericRunnerFailure &&
       currentExpectation() === "optional" &&
@@ -203,6 +204,7 @@ export async function handleAgentExecutionError(params: {
           }),
       ...terminalMetadata,
       ...(suppressErrorNotice ? { suppressErrorNotice: true } : {}),
+      ...(suppressErrorNotice && run.internalEventExecution ? { executionStarted: false } : {}),
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -418,7 +420,12 @@ export async function handleAgentExecutionError(params: {
     return { kind: "aborted", reason: "restart" };
   }
   if (err instanceof TranscriptContinuationUnsupportedError || findLocalWorkerTaskFailure(err)) {
-    return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
+    return await settleFailure(
+      buildExternalRunFailureReply({ message, error: err }),
+      undefined,
+      Boolean(run.internalEventExecution) &&
+        !(err instanceof TranscriptContinuationUnsupportedError),
+    );
   }
   if (isCompactionFailure) {
     takePendingLifecycleTerminal().emit("error", err);

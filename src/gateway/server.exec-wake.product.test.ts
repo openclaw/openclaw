@@ -5,11 +5,13 @@ import { setTimeout as quiet } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import * as contextWindow from "../agents/context-window-guard.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { compareSessionProviderReview } from "../config/sessions/provider-review-store.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { SessionConfig } from "../config/types.base.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { recordSessionProviderReview } from "../sessions/provider-review.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -103,6 +105,8 @@ async function withBackgroundCommands(
     keepBusy: (message: string) => Promise<void>;
     stop: () => Promise<unknown>;
     restart: () => Promise<void>;
+    entry: () => ReturnType<typeof loadSessionEntry>;
+    fail: () => ReturnType<typeof patchSessionEntryCore>;
     waiting: () => Promise<number>;
     results: () => Promise<Array<{ state: string; endCause?: string }>>;
     blockTurns: (blocked: boolean) => void;
@@ -111,7 +115,7 @@ async function withBackgroundCommands(
     expire: () => Promise<void>;
     /** Starts over with a chat message instead of the button. */
     typeNew: () => Promise<unknown>;
-    shown: () => Promise<unknown[]>;
+    shown: () => Promise<Array<{ customType?: string; content: unknown; role: string }>>;
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
   session?: SessionConfig,
@@ -249,6 +253,9 @@ async function withBackgroundCommands(
           },
           stop: () => fixture.client.request("chat.abort", { sessionKey }),
           restart: () => fixture.restart(),
+          entry: () => loadSessionEntry(scope),
+          fail: () =>
+            patchSessionEntryCore(scope, () => ({ status: "failed", suppressErrorNotice: false })),
           results,
           waiting: async () => (await results()).filter((row) => row.state === "queued").length,
           blockTurns,
@@ -285,11 +292,10 @@ async function withBackgroundCommands(
           },
           shown: async () =>
             (
-              await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
-                "chat.history",
-                { sessionKey },
-              )
-            ).messages.map(({ role, content }) => ({ role, content })),
+              await fixture.client.request<{
+                messages: Array<{ role: string; content: unknown; customType?: string }>;
+              }>("chat.history", { sessionKey })
+            ).messages.map(({ role, content, customType }) => ({ role, content, customType })),
           pause: async () => {
             const target = {
               ...scope,
@@ -330,6 +336,37 @@ async function withBackgroundCommands(
 
 const eventually = <T>(check: () => T | Promise<T>, timeout = 90_000) =>
   vi.waitFor(check, { timeout, interval: 50 });
+
+it.skipIf(process.platform === "win32")(
+  "delivers a saved result once after two temporary failed starts without an error card",
+  { timeout: 90_000 },
+  () =>
+    withBackgroundCommands("exec-wake-start", 1, async (chat) => {
+      const failed = { status: "failed", suppressErrorNotice: false };
+      expect(await chat.fail()).toMatchObject(failed);
+      const timeout = () => {
+        throw new WorkerTaskError("Worker task timed out", "timeout");
+      };
+      let afterRetry: ReturnType<typeof loadSessionEntry>;
+      using guard = vi
+        .spyOn(contextWindow, "evaluateContextWindowGuard")
+        .mockImplementationOnce(timeout)
+        .mockImplementationOnce(() => {
+          beforeTurnStart.run = async () => {
+            afterRetry = chat.entry();
+          };
+          return timeout();
+        });
+      chat.finish(1);
+      await eventually(() => expect(chat.wakes().map(chat.seen)).toEqual([[1]]));
+      await eventually(async () => expect(await chat.results()).toEqual([]));
+      expect(guard.mock.results.filter((r) => r.type === "throw")).toHaveLength(2);
+      expect(afterRetry).toMatchObject(failed);
+      expect(
+        (await chat.shown()).filter((m) => m.customType === "run-failed-before-reply"),
+      ).toHaveLength(0);
+    }),
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps a command result through a provider outage and shows it once",

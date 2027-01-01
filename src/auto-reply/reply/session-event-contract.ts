@@ -144,6 +144,7 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   resumesRunId?: string;
   execResultStored?: boolean;
+  execRetry?: { failedStarts: number };
   execDelivery?: ExecExitDelivery;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
@@ -247,6 +248,8 @@ export type SessionEventExecution = {
   isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
+  preventStartRetry?: () => void;
+  retryFailedStart?: (temporary: boolean) => boolean;
   privateParentCompletion?: true;
   replyOnExit?: true;
   execSourceRunId?: string;

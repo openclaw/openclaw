@@ -70,7 +70,7 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId" | "execRetry">;
   onStartFailed?: () => void;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
@@ -169,6 +169,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       admits: new Set([admit]),
       standIn,
       parts: [part],
+      options: { ...wake.options, execRetry: { failedStarts: 0 } },
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
       releaseRequest: holdExecRequestOwners(
         requestOwners,
@@ -418,6 +419,7 @@ function sharesTurn(first: Waiting, next: Waiting): boolean {
   const owners = new Set(readExecRequestOwners(first.options ?? {}));
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
+    !first.options?.execRetry?.failedStarts &&
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))

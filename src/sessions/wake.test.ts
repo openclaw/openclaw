@@ -570,6 +570,28 @@ test("a late result joins the one that is still waiting", async () => {
   expect(turns()).toEqual(["a", "a\nb"]);
 });
 
+test("late results batch together without inheriting five failed starts", async () => {
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    if (options.sourceTurnId !== "a") {
+      return readsRow(text, options);
+    }
+    if (++options.execRetry!.failedStarts === 6) {
+      rows.delete("a");
+    }
+    return notStarted();
+  });
+  const first = owed("a");
+  await vi.advanceTimersByTimeAsync(31_000);
+  const late = [owed("b"), owed("c")];
+  await vi.advanceTimersByTimeAsync(33_000);
+  expect(turns()).toEqual(["a", "a", "a", "a", "a", "a", "b\nc"]);
+  await expect(Promise.all([first, ...late].map((item) => item.settled))).resolves.toEqual([
+    false,
+    true,
+    true,
+  ]);
+});
+
 test("a result whose row is gone does not hold up the others", async () => {
   const [gone] = [owed("a"), owed("b"), owed("c")];
   rows.delete("a");

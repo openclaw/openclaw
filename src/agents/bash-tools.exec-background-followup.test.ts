@@ -20,7 +20,10 @@ import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/int
 import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import * as runnerErrors from "../auto-reply/reply/agent-runner-error-handler.js";
+import * as placement from "../auto-reply/reply/reply-input-placement.js";
 import * as replyRoutes from "../auto-reply/reply/route-reply.js";
+import * as eventContext from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { attachWaitingStatusProgressContinuation } from "../auto-reply/reply/waiting-status.js";
@@ -34,11 +37,13 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import * as gatewayRpc from "../gateway/call.js";
+import * as ingress from "../gateway/local-user-ingress.js";
 import { registerPluginSubagentRunFromGateway } from "../gateway/server-methods/agent-subagent-registration.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
@@ -55,6 +60,7 @@ import {
   resetSystemEventsForTest,
   type SystemEvent,
 } from "../infra/system-events.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import {
@@ -109,6 +115,8 @@ import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
+import { FailoverError } from "./failover/error.js";
+import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
@@ -493,6 +501,122 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
       unsubscribe();
       release();
     }
+  },
+);
+
+test.for([
+  { point: "staged", failures: 1, attempts: 2, delivered: true },
+  { point: "preparing", failures: 6, attempts: 6, delivered: false },
+  { point: "admission", failures: 2, attempts: 3, delivered: true },
+  { point: "runner", failures: 1, attempts: 2, delivered: true },
+  { point: "runner", failures: 2, attempts: 3, delivered: true },
+  { point: "runner", failures: 6, attempts: 6, delivered: false },
+  { point: "busy", failures: 2, attempts: 2, delivered: false },
+  { point: "slot", failures: 2, attempts: 2, delivered: false },
+  { point: "login", failures: 2, attempts: 2, delivered: false },
+  { point: "hook", failures: 2, attempts: 2, delivered: false },
+  { point: "started", failures: 1, attempts: 1, delivered: false },
+])(
+  "saved result: $point, $failures failures, $attempts attempts",
+  async ({ point, failures, attempts, delivered }, { signal }) => {
+    const early = ["staged", "preparing", "admission"].includes(point);
+    const sessionKey = `agent:main:failed-start-${point}-${attempts}`;
+    const sessionId = sessionKey.replaceAll(":", "-");
+    await seedOrigin(sessionKey);
+    const target = await sessionEvents.captureSessionEventTargetForHost("main", sessionKey);
+    const to = chatRef({ agentId: "main", sessionKey, storePath: target.storePath! });
+    const owed = { id: "exec:done", to, kind: "exec" as const, text: "READY" };
+    await owedResults.owe(owed);
+    const stage = eventContext.stageSessionEventInput;
+    const staged = vi.spyOn(eventContext, "stageSessionEventInput");
+    const sentAt: number[] = [];
+    const sent = vi.spyOn(replyRoutes, "routePreparedReply").mockImplementation(async () => {
+      sentAt.push(staged.mock.calls.length);
+      return { ok: true, delivered: true };
+    });
+    const timeout = () => {
+      throw new WorkerTaskError("Worker task timed out", "timeout");
+    };
+    if (point === "staged") {
+      staged.mockImplementationOnce(async (...args) => {
+        await stage(...args);
+        timeout();
+      });
+    } else if (point === "preparing") {
+      vi.spyOn(ingress, "getGatewayLocalUserIngress").mockImplementation(timeout);
+    } else if (point === "admission") {
+      vi.spyOn(placement, "readReplyAdmissionSession")
+        .mockImplementationOnce(timeout)
+        .mockImplementationOnce(timeout);
+    } else if (point === "busy" || point === "slot") {
+      const handle = runnerErrors.handleAgentExecutionError;
+      vi.spyOn(runnerErrors, "handleAgentExecutionError").mockImplementation((params) => {
+        params.threadBusyRetry.firstRefusedAtMs = Date.now() - 600_000;
+        return handle(params);
+      });
+    }
+    model.mockImplementation(async (params) => {
+      if (point === "slot" && model.mock.calls.length === 2) {
+        throw new FailoverError("No CLI slot opened", {
+          reason: "overloaded",
+          code: "cli_live_session_limit",
+        });
+      }
+      if (point === "busy" && model.mock.calls.length === 2) {
+        throw Object.assign(new AgentHarnessPreflightError("busy"), { code: "NATIVE_THREAD_BUSY" });
+      }
+      if (point === "login" && model.mock.calls.length === 2) {
+        throw new FailoverError("Selected login unavailable", {
+          reason: "auth",
+          code: "selected_auth_profile_unavailable",
+        });
+      }
+      if (point === "hook" && model.mock.calls.length === 2) {
+        return {
+          payloads: [{ text: "Blocked by policy", isError: true }],
+          meta: { durationMs: 1, error: { kind: "hook_block", message: "Blocked by policy" } },
+        };
+      }
+      if (!early && model.mock.calls.length <= failures) {
+        if (point === "started") {
+          params.onExecutionPhase?.({ phase: "model_call_started" });
+        }
+        timeout();
+      }
+      await admitModelTurn(params);
+      return { payloads: [{ text: "Noted." }], meta: { durationMs: 1 } };
+    });
+    const wake = wakeOwner.wakeForOwed({
+      owed,
+      sessionId,
+      requester: "owner",
+      admit: async () => ({ target }),
+      options: { deliveryContext: { channel: "telegram", to: "123" } },
+    });
+    const read = await withinTest(wake.settled, signal);
+    const scope = { ...to, sessionId };
+    const inputs = readSessionTranscriptMessageEvents(scope)
+      .map(({ event }) => readTranscriptEventMessage(event))
+      .filter((m) => m?.role === "user")
+      .map((m) => m?.content);
+    expect(read).toBe(delivered);
+    expect(staged).toHaveBeenCalledTimes(attempts);
+    expect(inputs).toEqual(delivered ? ["READY"] : []);
+    expect((await listSessionPendingInputs(scope)).items).toMatchObject(
+      delivered ? [] : [{ state: "cancelled", endCause: "failed" }],
+    );
+    expect(model).toHaveBeenCalledTimes(early ? Number(delivered) : attempts);
+    const advice: Record<string, string> = {
+      slot: "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result.",
+      login: "Choose another login",
+      hook: "Blocked by policy",
+      busy: "still busy with earlier work",
+    };
+    const warning = { isError: true, text: expect.stringContaining(advice[point] ?? "timed out") };
+    expect(sentAt).toEqual(point === "preparing" ? [] : [attempts]);
+    expect(sent.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject(
+      delivered ? [{ text: "Noted." }] : point === "preparing" ? [] : [warning],
+    );
   },
 );
 

@@ -10,6 +10,7 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
+import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
@@ -192,6 +193,8 @@ function wakeRouteMatchesOrigin(
   );
 }
 
+const MAX_FAILED_EXEC_STARTS = 6;
+
 const loadTurnReadmission = createLazyRuntimeNamedExport(
   () => import("./queue/drain-admission-scope.js"),
   "runOutsideAdmittedTurnScopes",
@@ -254,6 +257,30 @@ export function enqueueSessionEventForHost(
   let queuedInputSignal: AbortSignal | undefined;
   let ownedSignal: AbortSignal | undefined;
   let staysOwed = false;
+  const execRetry = options.execRetry;
+  let retryUnsafe = false;
+  let retryStart: boolean | undefined;
+  const retryFailedStart = (temporary: boolean, recorder = inputRecorder) =>
+    (retryStart ??= Boolean(
+      temporary &&
+      execRetry &&
+      options.execResultStored &&
+      !retryUnsafe &&
+      startedAtMs === undefined &&
+      !isDeletionBlocked?.() &&
+      recorder?.getPendingInputMessage?.() &&
+      !recorder.isPendingInputConsumed?.() &&
+      ![signal, operation?.abortSignal, queuedInputSignal, ownedSignal].some((s) => s?.aborted) &&
+      ++execRetry.failedStarts < MAX_FAILED_EXEC_STARTS,
+    ));
+  const retryWorkerFailure = (error?: unknown, recorder = inputRecorder) => {
+    const result = operation?.result;
+    const cause = !result ? error : result.kind === "failed" ? result.cause : undefined;
+    return (
+      retryStart ??
+      (execRetry && findLocalWorkerTaskFailure(cause) && retryFailedStart(true, recorder))
+    );
+  };
   const settleInput = async (
     recorder: UserTurnTranscriptRecorder | undefined,
     currentSignal: AbortSignal,
@@ -277,6 +304,8 @@ export function enqueueSessionEventForHost(
               (startedAtMs === undefined && isAgentRunResetAbortReason(error)))))
       ) {
         staysOwed = true;
+      }
+      if (staysOwed || retryWorkerFailure(error, recorder)) {
         recorder?.relinquishPendingInput?.();
         await recorder?.waitForPendingInputSettlement?.();
         return;
@@ -742,10 +771,12 @@ export function enqueueSessionEventForHost(
     deliveredReplies.push(payload);
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
+    const failed = operation?.result?.kind === "failed" && !payload.isCompactionNotice;
     if (
-      getReplyPayloadMetadata(payload)?.continuationStatus &&
-      waitProgress?.carry() &&
-      !hasUnansweredSteeredUserInput(operation)
+      (kind === "final" && failed && retryWorkerFailure()) ||
+      (getReplyPayloadMetadata(payload)?.continuationStatus &&
+        waitProgress?.carry() &&
+        !hasUnansweredSteeredUserInput(operation))
     ) {
       return;
     }
@@ -1029,6 +1060,10 @@ export function enqueueSessionEventForHost(
         },
         internalEventExecution: {
           ...interactionExecution,
+          preventStartRetry: () => {
+            retryUnsafe = true;
+          },
+          retryFailedStart,
           isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
