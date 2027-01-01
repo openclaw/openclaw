@@ -821,7 +821,9 @@ export function formatToolSearchControlResult<T>(
     modelContent?: AgentToolResult<unknown>["content"];
   } = {},
 ): AgentToolResult<T> {
-  const render = sanitizeModelSpecialTokens;
+  const local =
+    options.parentToolCallId && runtime?.hasNetworkContent(options.parentToolCallId) === false;
+  const render = (text: string) => (local ? text : sanitizeModelSpecialTokens(text));
   const result: AgentToolResult<T> = {
     content: options.modelContent?.map((block) => {
       if (block.type !== "text") {

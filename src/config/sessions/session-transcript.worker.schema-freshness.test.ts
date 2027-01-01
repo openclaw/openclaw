@@ -302,7 +302,9 @@ it("distinguishes maintenance reads over the same branch without exposing their 
         {
           store: {
             incremental: false,
-            writes: new Map([[null, new Map([["key", { value: "synthetic-value" }]])]]),
+            writes: new Map([
+              [null, new Map([["key", { value: "synthetic-value", networkContent: true }]])],
+            ]),
           },
         },
       ],

@@ -211,7 +211,7 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
         operation: "code-mode-store",
         leafEntryId: leaf.id,
       }).store;
-    expect(replay()?.writes.get(null)?.get("key")).toEqual({ value: body });
+    expect(replay()?.writes.get(null)?.get("key")).toEqual({ value: body, networkContent: true });
 
     const legacyPayload = prepareTranscriptPayload(database.db, JSON.stringify(compressed));
     assert(legacyPayload.navigation_json);
@@ -267,7 +267,9 @@ it("streams consecutive Code Mode bodies and folds each before decoding the next
     );
     try {
       expect(replay()).toEqual({
-        writes: new Map([[null, new Map([["key", { value: body + isolated.id }]])]]),
+        writes: new Map([
+          [null, new Map([["key", { value: body + isolated.id, networkContent: true }]])],
+        ]),
         incremental: false,
       });
       expect(reads.counts.bodies).toBe(2);
@@ -275,12 +277,12 @@ it("streams consecutive Code Mode bodies and folds each before decoding the next
 
       update({ ...prepare(second), event_zstd: corrupt, seq: 2 });
       update({
-        ...prepare({ ...first, data: { ...first.data, delete: [""] } }),
+        ...prepare({ ...first, data: { ...first.data, networkContent: { key: "invalid" } } }),
         seq: 1,
       });
       reads.counts.bodies = 0;
       reads.rowCounts.bodies = 0;
-      expect(replay).toThrow("Code Mode store key must be a non-empty string");
+      expect(replay).toThrow("invalid content provenance");
       expect(reads.counts.bodies).toBe(1);
       expect(reads.rowCounts.bodies).toBe(1);
 
@@ -400,11 +402,11 @@ it("returns compact Code Mode replay across new turns instead of retransferring 
         true,
       );
     try {
-      await expect(load()).resolves.toEqual({ value: "kept" });
+      await expect(load()).resolves.toEqual({ value: "kept", networkContent: true });
       await manager.appendMessageAsync(makeUserMessage("Cron-style next turn", 1));
-      await expect(load()).resolves.toEqual({ value: "kept" });
+      await expect(load()).resolves.toEqual({ value: "kept", networkContent: true });
       await manager.appendCustomEntryAsync(customType, storeWrite("changed"));
-      await expect(load()).resolves.toEqual({ value: "changed" });
+      await expect(load()).resolves.toEqual({ value: "changed", networkContent: true });
       expect(replyBytes).toHaveLength(3);
       expect(Math.max(...replyBytes)).toBeLessThan(2048);
     } finally {
@@ -447,7 +449,7 @@ it("keeps Code Mode replay incremental after a turn saves large values", () =>
       });
     const result = await readAfter(saveLarge);
     expect(result?.incremental).toBe(true);
-    expect(result?.writes.get(null)?.get("c")).toEqual({ value: values.c });
+    expect(result?.writes.get(null)?.get("c")).toEqual({ value: values.c, networkContent: false });
 
     const longTurn = () => manager.appendMessageAsync(makeUserMessage("x".repeat(200 * 1024), 2));
     expect((await readAfter(longTurn, 3))?.incremental).toBe(false);
@@ -477,6 +479,7 @@ it("reads only append work and rejects later checkpoints across branches and adm
     const first = read(oldLeaf);
     expect(first.store?.writes.get(null)?.get("key")).toEqual({
       value: "before admission",
+      networkContent: true,
     });
     const saved = checkpoint(first, oldLeaf);
     const reads = trackSqliteStatementExecutions(
@@ -501,7 +504,9 @@ it("reads only append work and rejects later checkpoints across branches and adm
       );
       const future = read(futureLeaf, checkpoint(afterMessage, user));
       expect(future.store).toEqual({
-        writes: new Map([[null, new Map([["key", { value: "after admission" }]])]]),
+        writes: new Map([
+          [null, new Map([["key", { value: "after admission", networkContent: true }]])],
+        ]),
         incremental: true,
       });
       const fenced = runWithSessionTranscriptReadFence(
@@ -509,7 +514,9 @@ it("reads only append work and rejects later checkpoints across branches and adm
         () => read(oldLeaf, checkpoint(future, futureLeaf)),
       );
       expect(fenced.store).toEqual({
-        writes: new Map([[null, new Map([["key", { value: "before admission" }]])]]),
+        writes: new Map([
+          [null, new Map([["key", { value: "before admission", networkContent: true }]])],
+        ]),
         incremental: false,
       });
       expect(fenced.version?.rawSeq).toBe(anchor.rawSeq - 1);
@@ -517,6 +524,7 @@ it("reads only append work and rejects later checkpoints across branches and adm
         read(futureLeaf, checkpoint(fenced, oldLeaf)).store?.writes.get(null)?.get("key"),
       ).toEqual({
         value: "after admission",
+        networkContent: true,
       });
       await manager.branchAsync(oldLeaf);
       const branchLeaf = await manager.appendCustomEntryAsync(customType, {
@@ -530,8 +538,8 @@ it("reads only append work and rejects later checkpoints across branches and adm
           [
             null,
             new Map([
-              ["key", { value: "before admission" }],
-              ["branch", { value: "selected" }],
+              ["key", { value: "before admission", networkContent: true }],
+              ["branch", { value: "selected", networkContent: false }],
             ]),
           ],
         ]),
@@ -550,8 +558,8 @@ it("reads only append work and rejects later checkpoints across branches and adm
           [
             null,
             new Map([
-              ["key", { value: "after long suffix" }],
-              ["branch", { value: "selected" }],
+              ["key", { value: "after long suffix", networkContent: true }],
+              ["branch", { value: "selected", networkContent: false }],
             ]),
           ],
         ]),
@@ -713,7 +721,7 @@ it("defers decoding hintless compressed custom entries until ordered replay", ()
         database.db,
         JSON.stringify({
           ...first,
-          data: { ...first.data, delete: [""] },
+          data: { ...first.data, networkContent: { key: "invalid" } },
         }),
       ),
       seq: 1,
@@ -732,7 +740,7 @@ it("defers decoding hintless compressed custom entries until ordered replay", ()
           operation: "code-mode-store",
           leafEntryId: leaf.id,
         }),
-      ).toThrow("Code Mode store key must be a non-empty string");
+      ).toThrow("invalid content provenance");
       expect(reads.counts.bodies).toBe(1);
       expect(reads.rowCounts.bodies).toBe(1);
 
