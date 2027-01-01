@@ -539,7 +539,27 @@ async function updateCronJobDefinition(
       if (details?.code === "CRON_JOB_CHANGED" && operation === "toggle") {
         reportFeedback(t("cron.toggleConflict"));
       } else if (operation === "toggle" || ownsEditor()) {
-        throw error;
+        const latest =
+          operation === "save" && state.cronFormEdited
+            ? await client.request<CronJob>("cron.get", { id: job.id }).catch(() => undefined)
+            : undefined;
+        if (!isCurrent()) {
+          return undefined;
+        }
+        const ownerId = latest?.ownerProfileId;
+        if (
+          latest?.canManage !== false ||
+          !ownerId ||
+          ownerId === job.ownerProfileId ||
+          !ownsEditor()
+        ) {
+          throw error;
+        }
+        replaceEditedCronJob(state, latest);
+        state.cronDraftConflict = t("cron.saveRefusedNewOwner", {
+          name: state.ownerName?.(ownerId) ?? ownerId,
+        });
+        await reloadCronJobsSnapshot(state);
       }
       return undefined;
     }
