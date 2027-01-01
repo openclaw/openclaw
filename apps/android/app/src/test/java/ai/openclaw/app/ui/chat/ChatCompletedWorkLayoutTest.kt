@@ -274,7 +274,7 @@ class ChatCompletedWorkLayoutTest {
     }
 
     composeRule.onNodeWithContentDescription("Chat actions").performTouchInput { click() }
-    composeRule.onNodeWithText("Agent browser").performTouchInput { click() }
+    composeRule.onNodeWithText("Browser").performTouchInput { click() }
     composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
     showToolResults(listOf(browserResult("browser-next")))

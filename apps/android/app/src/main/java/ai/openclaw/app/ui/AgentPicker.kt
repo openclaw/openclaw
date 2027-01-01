@@ -2,8 +2,12 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.R
+import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.selectableAgents
 import ai.openclaw.app.ui.design.ClawAgentAvatar
+import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawSheet
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.agentAvatarSource
 import androidx.compose.foundation.background
@@ -16,15 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,11 +74,12 @@ internal fun agentPickerLabel(state: AgentPickerState): String? = state.selected
 internal fun AgentPicker(
   state: AgentPickerState,
   onSelectAgent: (String) -> Unit,
+  onManageAgents: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val selectedAgentId = state.selectedAgentId ?: return
   val label = agentPickerLabel(state) ?: return
-  var expanded by remember { mutableStateOf(false) }
+  var expanded by rememberSaveable { mutableStateOf(false) }
 
   Box(modifier = modifier) {
     Row(
@@ -106,28 +108,31 @@ internal fun AgentPicker(
         tint = ClawTheme.colors.text,
       )
     }
-
-    AppDropdownMenu(
-      expanded = expanded,
+  }
+  if (expanded) {
+    ClawSheet(
+      title = nativeString("Agent"),
       onDismissRequest = { expanded = false },
-      containerColor = ClawTheme.colors.surfaceRaised,
+      footer = {
+        ClawTextButton(nativeString("Manage agents"), onClick = {
+          expanded = false
+          onManageAgents()
+        })
+      },
     ) {
       state.agents.forEach { agent ->
-        DropdownMenuItem(
-          modifier = Modifier.semantics { selected = agent.id == selectedAgentId },
-          text = {
-            Text(
-              text = agentPickerName(agent),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          },
-          leadingIcon = { AgentPickerAvatar(agent = agent, size = 24) },
-          trailingIcon = {
-            if (agent.id == selectedAgentId) {
-              Icon(imageVector = Icons.Default.Check, contentDescription = null)
-            }
-          },
+        val current = agent.id == selectedAgentId
+        ClawRow(
+          title = agentPickerName(agent),
+          modifier = Modifier.semantics { selected = current },
+          horizontalPadding = 16.dp,
+          leading = { AgentPickerAvatar(agent, size = 32) },
+          trailing =
+            if (current) {
+              { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted) }
+            } else {
+              null
+            },
           onClick = {
             expanded = false
             onSelectAgent(agent.id)
@@ -139,7 +144,7 @@ internal fun AgentPicker(
 }
 
 @Composable
-private fun AgentPickerAvatar(
+internal fun AgentPickerAvatar(
   agent: GatewayAgentSummary,
   size: Int,
 ) {

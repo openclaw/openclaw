@@ -608,6 +608,7 @@ class MainViewModel internal constructor(
     runtimeState(initial = SessionGroupCatalogSnapshot()) { it.chat.sessionGroupCatalog }
   internal val sessionRosterHasMore: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionRosterHasMore }
   internal val sessionRosterLoadingMore: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionRosterLoadingMore }
+  internal val sessionRosterRead: StateFlow<Boolean?> = runtimeState(initial = null) { it.chat.sessionRosterRead }
   internal val sessionRosterLoadFailed: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionRosterLoadFailed }
 
   internal fun refreshSessionGroups() = ensureRuntime().chat.refreshSessionGroups()
@@ -1906,13 +1907,13 @@ class MainViewModel internal constructor(
     archived: Boolean = false,
   ): Unit = ensureRuntime().chat.refreshSessions(limit = limit, archived = archived)
 
-  internal suspend fun patchChatSession(patch: ChatSessionPatch) {
+  internal suspend fun patchChatSession(patch: ChatSessionPatch): Boolean {
     var rejection: ErrorShape? = null
     val chat = ensureRuntime().chat
     val ownsCurrentAgent = chat.captureCurrentAgent()
-    if (chat.patchSession(patch) { rejection = it }) return
+    if (chat.patchSession(patch) { rejection = it }) return true
     currentCoroutineContext().ensureActive()
-    if (!ownsCurrentAgent()) return
+    if (!ownsCurrentAgent()) return false
     chat.refreshSessionsForCurrentWindow(ownsCurrentAgent)
     val message =
       when {
@@ -1922,6 +1923,7 @@ class MainViewModel internal constructor(
         else -> nativeString("Could not update this chat. Open its menu and try again.")
       }
     Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
+    return false
   }
 
   suspend fun deleteChatSession(

@@ -21,7 +21,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -136,7 +135,7 @@ class ShellGatewayNavigationTest {
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.waitForIdle()
-      composeRule.onNode(hasContentDescription("Search") and hasAnyAncestor(hasTestTag("sidebar-drawer") or hasTestTag("sidebar-permanent")).not()).assertIsDisplayed()
+      composeRule.onNodeWithText("Recent sessions").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Refresh providers").assertDoesNotExist()
     } finally {
       composeRule.runOnIdle { mounted.value = false }

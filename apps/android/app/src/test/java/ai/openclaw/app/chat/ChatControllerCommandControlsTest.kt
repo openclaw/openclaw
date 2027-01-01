@@ -4,7 +4,8 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
-import ai.openclaw.app.ui.toActionTarget
+import ai.openclaw.app.ui.folderPatch
+import ai.openclaw.app.ui.placement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1134,7 +1135,7 @@ class ChatControllerCommandControlsTest {
 
       val filed = controller.sessions.value.single { it.key == "agent:main:tiles" }
       assertEquals(true, filed.sidebarParentHidden)
-      controller.patchSession(filed.toActionTarget(null).groupPatch("Work"))
+      controller.patchSession(filed.folderPatch("Work", filed.placement()))
       advanceUntilIdle()
       val patch = json.parseToJsonElement(requests.single { it.first == "sessions.patch" }.second.orEmpty()).jsonObject
       assertEquals("""{"hiddenAt":200}""", patch["expectedSidebarParentKey"].toString())

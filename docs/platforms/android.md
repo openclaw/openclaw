@@ -161,7 +161,7 @@ openclaw gateway call node.list --params "{}"
 - **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
 - **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
-- **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
+- **Chat actions** (⋮): **New chat**, [**Dashboard**](/web/dashboards), **Browser**, **Pin**, **Rename**, **Move to folder**, **Archive**. **More**: **Context** usage, review, branch and worktree actions where available. **Chat not ready**? Recheck with **More → Refresh chat**.
 - **New chat** creates an independent chat for the selected agent without stopping the current response.
 - To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
@@ -187,9 +187,9 @@ Long-press a message → **React**. Another emoji replaces yours. Tap reactions 
 
 ### Agent browser in chat
 
-When the Browser plugin returns an identifiable tab, Chat shows a preview under **Agent browser**. Tap the upward chevron to interact without leaving the conversation; the downward chevron or Back returns to the preview. The close icon hides the card without closing the remote tab; restore it with **Chat actions > Agent browser**.
+**Agent browser** previews identifiable Browser plugin tabs. Tap ↑ to interact, ↓ or Back to preview. Close hides the card, not the tab. Restore: **Chat actions → Browser**.
 
-This uses the Gateway's Browser panel and `operator.admin` browser permission. The Gateway must advertise browser-focus support and use its bundled Control UI; otherwise the card shows an unavailable notice.
+Gateway requirements: `operator.admin` browser permission, browser-focus support and bundled Control UI. Otherwise the preview shows an error.
 
 ### Sessions
 

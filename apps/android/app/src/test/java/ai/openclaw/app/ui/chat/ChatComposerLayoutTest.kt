@@ -186,7 +186,6 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
@@ -559,11 +558,9 @@ class ChatComposerLayoutTest {
       val textInput = fullLayouts.single().layoutInput
       val measurer = TextMeasurer(textInput.fontFamilyResolver, density, textInput.layoutDirection)
       // Use the real font metrics, including nonlinear scaling and the font's minimum line box.
-      val projectLine = measurer.measure("Project", style = textInput.style.copy(fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Normal)).size.height
-      val titleLine = measurer.measure("Chat", style = textInput.style.copy(fontSize = 16.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)).size.height
       val readerLine = measurer.measure("Reader", style = textInput.style.copy(fontSize = 16.sp, lineHeight = 24.sp)).size.height
       val readerFloor = maxOf(touch, readerLine)
-      val upperFloor = maxOf(touch, projectLine + titleLine) + readerFloor + touch + pad * 2 + gap * 2
+      val upperFloor = touch + readerFloor + touch + pad * 2 + gap * 2
       val lowerFloor =
         maxOf(touch, with(density) { maxOf(fullLineHeight, ceil(24.sp.toPx()).toInt()) + 12.dp.roundToPx() * 2 }) +
           touch + with(density) { 2.dp.roundToPx() + 4.dp.roundToPx() } + pad * 2
@@ -836,6 +833,7 @@ class ChatComposerLayoutTest {
       assertTrue(transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() < reading)
       transcript.performTouchInput { swipeDown() }
       readerControl("Chat actions").performClick()
+      openMoreActions()
       val refresh = composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction())
       refresh.assertIsDisplayed()
       try {
@@ -906,6 +904,7 @@ class ChatComposerLayoutTest {
       val newest = "Reader newest after refresh"
       composeRule.runOnIdle { additionalMessages.value = listOf(newest) }
       readerControl("Chat actions").performClick()
+      openMoreActions()
       composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction()).performClick()
       composeRule.waitUntil {
         composeRule.runOnIdle {
@@ -1374,6 +1373,7 @@ class ChatComposerLayoutTest {
         assertEquals(listOf(fold), published.displayFeatures)
       }
       readerControl("Chat actions").performClick()
+      openMoreActions()
       composeRule.onNode(hasText(nativeString("Refresh chat")) and hasClickAction()).assertIsDisplayed()
       composeRule.runOnIdle {
         val roots = WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow }
@@ -1441,6 +1441,7 @@ class ChatComposerLayoutTest {
       assertEquals("Changing header actions keeps the same transcript viewport", before, transcript.getUnclippedBoundsInRoot())
 
       readerControl("Chat actions").performClick()
+      openMoreActions()
       composeRule
         .onNode(hasText(nativeString("Refresh chat")) and hasClickAction())
         .assertIsDisplayed()
@@ -2950,6 +2951,7 @@ class ChatComposerLayoutTest {
         val response = CompletableDeferred<String>()
         pendingResponse.set(response)
         composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
+        openMoreActions()
         composeRule.onNodeWithText(nativeString("Review changes")).performClick()
         composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsNotEnabled()
         drainWithMainLooper { gateway.request("sessions.diff") }
@@ -3273,6 +3275,7 @@ class ChatComposerLayoutTest {
     val action =
       if (refresh) {
         composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
+        openMoreActions()
         checkNotNull(
           composeRule
             .onNodeWithText(nativeString("Switch branch"))
@@ -3727,6 +3730,7 @@ class ChatComposerLayoutTest {
   private fun openBranchSheet(calls: Collection<BranchRequest>): ComponentDialog {
     val previousJobs = calls.mapTo(mutableSetOf()) { it.job }
     composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
+    openMoreActions()
     composeRule.onNodeWithText(nativeString("Switch branch")).assertIsEnabled().performClick()
     // Loading stays false while the opening waits for its first Room read.
     var refresh: Job? = null
@@ -4731,6 +4735,7 @@ class ChatComposerLayoutTest {
       val open = checkNotNull(trigger.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
       trigger.performClick()
       if (page == "Context") {
+        openMoreActions()
         composeRule.onNodeWithText(nativeString("Context")).performClick()
       }
       composeRule.waitForIdle()
@@ -4779,6 +4784,7 @@ class ChatComposerLayoutTest {
       composeRule.mainClock.autoAdvance = true
       composeRule.waitForIdle()
       if (page == "Context") {
+        openMoreActions()
         composeRule.onNodeWithText(nativeString("Context")).performClick()
         composeRule.runOnIdle { old.onBackPressedDispatcher.onBackPressed() }
       }
@@ -5215,11 +5221,12 @@ class ChatComposerLayoutTest {
       )
     }
     composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
+    openMoreActions()
     val label = app.getString(R.string.new_chat_in_worktree)
     val newChat = composeRule.onNodeWithText(label)
     newChat.assertIsDisplayed().assertIsEnabled()
     assertEquals(
-      composeRule.onNodeWithText(nativeString("Dashboard"), useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+      composeRule.onNodeWithText(nativeString("Refresh chat"), useUnmergedTree = true).getUnclippedBoundsInRoot().left,
       composeRule.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot().left,
     )
 
@@ -7254,11 +7261,14 @@ class ChatComposerLayoutTest {
     return viewModel
   }
 
+  private fun openMoreActions() = composeRule.onNode(hasText(nativeString("More")) and hasClickAction()).performScrollTo().performClick()
+
   private fun openContextMenu(): SemanticsNodeInteraction {
     if (composeRule.onAllNodesWithContentDescription(nativeString("Chat actions")).fetchSemanticsNodes().isEmpty()) {
       composeRule.onNodeWithContentDescription(nativeString("Details")).performClick()
     }
     composeRule.onNodeWithContentDescription(nativeString("Chat actions")).assertIsDisplayed().performClick()
+    openMoreActions()
     return composeRule.onNodeWithText(nativeString("Context")).performScrollTo().assertIsDisplayed()
   }
 

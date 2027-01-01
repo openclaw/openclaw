@@ -484,6 +484,7 @@ data class ChatSessionEntry(
   val hasColorMetadata: Boolean = color != null,
   val pinned: Boolean? = null,
   val archived: Boolean? = null,
+  val worktreeState: String? = null,
   val sharingRole: String? = null,
   val visibility: String? = null,
   val hasSharingRoleMetadata: Boolean = sharingRole != null,

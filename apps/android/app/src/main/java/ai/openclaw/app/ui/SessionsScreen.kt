@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
@@ -8,6 +7,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SIDEBAR_SESSION_ROSTER_LIMIT
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPageTitle
@@ -97,6 +97,7 @@ internal fun SessionsScreen(
   onNewChat: () -> Unit,
   onOpenSearch: () -> Unit,
   onOpenAutomations: () -> Unit,
+  onOpenGateway: () -> Unit,
 ) {
   val sessions by viewModel.chatSessions.collectAsState()
   val chatSessionKey by viewModel.chatSessionKey.collectAsState()
@@ -104,6 +105,7 @@ internal fun SessionsScreen(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val isConnected = connection.isConnected
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
+  val rosterRead by viewModel.sessionRosterRead.collectAsState()
   val coroutineScope = rememberCoroutineScope()
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var expandedSessionKeys by
@@ -170,6 +172,8 @@ internal fun SessionsScreen(
     } else {
       listOf(SessionTreeSection(title = null, entries = visibleSessions.map { SessionTreeEntry(it, depth = 0, hasChildren = false) }))
     }
+  val operatorScopes by viewModel.operatorScopes.collectAsState()
+  val canWake = filter == SessionFilter.Snoozed && isConnected && operatorScopesAllowWrite(operatorScopes)
   val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
   val listState = rememberSaveable(filter, activeGatewayStableId, saver = LazyListState.Saver) { LazyListState() }
 
@@ -215,21 +219,26 @@ internal fun SessionsScreen(
       state = listState,
       contentPadding = PaddingValues(top = sessionListTop, bottom = sessionListBottom),
     ) {
-      if (!isConnected) item(key = "connection") { SessionsConnectionStrip(connection, viewModel::refreshGatewayConnection) }
+      if (!isConnected) item(key = "connection") { GatewayConnectionStrip(connection, viewModel::refreshGatewayConnection, onOpenGateway) }
       if (visibleSessions.isEmpty()) {
         item(key = "empty") {
           Box(Modifier.fillParentMaxHeight(0.7f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
-              browser.loading -> {
+              browser.loading || (isConnected && filter != SessionFilter.Archived && rosterRead == null) -> {
                 ClawLoadingState(title = nativeString("Loading sessions"))
               }
 
-              browser.unavailable || (!isConnected && sessions.isEmpty()) -> {
+              browser.unavailable || (sessions.isEmpty() && (!isConnected || rosterRead == false)) -> {
                 ClawEmptyState(
                   title = nativeString("Couldn’t load sessions"),
                   icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
                   status = ClawStatus.Danger,
-                  action = { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) },
+                  action =
+                    if (gatewayDeniesAccess(connection)) {
+                      null
+                    } else {
+                      { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) }
+                    },
                 )
               }
 
@@ -279,6 +288,7 @@ internal fun SessionsScreen(
             },
             onClick = { onOpenSession(session) },
             onOpenActions = { sessionActions.openMenu(session) },
+            onWake = { sessionActions.wake(session) }.takeIf { canWake },
           )
         }
       }
@@ -359,25 +369,6 @@ internal fun SessionsScreen(
           viewModel.deleteChatSessionGroup(group, expectedGatewayStableId = target.gatewayStableId)
         }
       },
-    )
-  }
-}
-
-@Composable
-private fun SessionsConnectionStrip(
-  connection: GatewayConnectionDisplay,
-  onRetry: () -> Unit,
-) {
-  val modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-  if (connection.statusText.contains("connecting", ignoreCase = true)) {
-    ClawStatusStrip(nativeString("Reconnecting"), modifier)
-  } else {
-    ClawStatusStrip(
-      text = nativeString("Offline"),
-      modifier = modifier,
-      icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
-      actionLabel = nativeString("Retry"),
-      onAction = onRetry,
     )
   }
 }
@@ -542,9 +533,8 @@ private fun SessionDeleteDialog(
 ) {
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
-    text = { Text(text, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) },
+    title = { Text(title) },
+    text = { Text(text) },
     confirmButton = {
       TextButton(onClick = onConfirm) {
         Text(nativeString("Delete"), color = ClawTheme.colors.danger)
@@ -574,8 +564,7 @@ private fun SessionTextDialog(
   val tooLong = groupNameTooLong(value)
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
+    title = { Text(title) },
     text = {
       OutlinedTextField(
         value = value,

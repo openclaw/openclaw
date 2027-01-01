@@ -30,6 +30,8 @@ internal fun UnifiedChatShellScreen(
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
+  sessionActions: SessionActions? = null,
+  onOpenAgents: () -> Unit = {},
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
   LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
@@ -52,6 +54,9 @@ internal fun UnifiedChatShellScreen(
         chatUnobscured = chatUnobscured,
         tabletopPanes = tabletopPanes,
         features = features,
+        onOpenSessions = onOpenSessions,
+        sessionActions = sessionActions,
+        onOpenAgents = onOpenAgents,
       )
     }
   }
