@@ -675,7 +675,7 @@ describe("pw-session selected-page interaction request guard", () => {
       async () => {
         await Promise.all([
           dispatch({ url: "http://127.0.0.1:18080/first", route: firstRoute }),
-          dispatch({ frame: {}, url: "http://127.0.0.1:18080/second", route: secondRoute }),
+          dispatch({ url: "http://127.0.0.1:18080/second", route: secondRoute }),
         ]);
         throw new Error("locator detached");
       },
