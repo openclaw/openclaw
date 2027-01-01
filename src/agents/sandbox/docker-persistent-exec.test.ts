@@ -650,3 +650,39 @@ it.each(["current", "foreign"] as const)(
     expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
   },
 );
+
+it.each(["before", "after"] as const)(
+  "keeps a verified orphan receipt when an inspection %s it reaches its deadline",
+  async (timing) => {
+    runtime();
+    cancellableProbes();
+    const slow = "d".repeat(64);
+    const entered = createDeferredCore();
+    interceptOnce(
+      (args) => args[0] === "inspect" && args.at(-1) === slow,
+      async (signal) => {
+        entered.resolve();
+        await awaitAbort(signal);
+      },
+    );
+    const onInspectionError = vi.fn();
+    const discovery = listDockerPersistentExecContainers(
+      target,
+      custodyScope,
+      timing === "before" ? [slow, childId] : [childId, slow],
+      undefined,
+      onInspectionError,
+    );
+    const settled = discovery.then(
+      (receipts) => ({ receipts }),
+      (error: unknown) => ({ error }),
+    );
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(settled).resolves.toEqual({ receipts: [receipt] });
+    expect(onInspectionError).toHaveBeenCalledOnce();
+    expect(onInspectionError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "control probe timeout" }),
+    );
+  },
+);

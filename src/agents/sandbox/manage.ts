@@ -237,8 +237,8 @@ async function prepareNativeRecovery(
   named?: NamedRecovery,
 ) {
   const assertCurrent = () => assertCallerCurrent?.();
-  const { captureSandboxRecoveryGeneration } = await import("./shared-workspace-retirement.js");
-  const generation = await captureSandboxRecoveryGeneration(
+  const { prepareSandboxRecoveryGeneration } = await import("./shared-workspace-retirement.js");
+  const generation = await prepareSandboxRecoveryGeneration(
     runtime,
     assertCurrent,
     named?.signal ?? new AbortController().signal,

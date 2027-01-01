@@ -12,6 +12,8 @@ import {
   type DockerPersistentExecTarget,
 } from "./persistent-exec.types.js";
 
+export class DockerPersistentTargetChangedError extends Error {}
+
 export function dockerPersistentTargetToEngineTarget(
   target: DockerPersistentExecTarget,
 ): SandboxContainerEngineTarget {
@@ -105,7 +107,9 @@ export async function assertDockerPersistentTargetCurrent(
     throw new Error(`Docker is not reachable: ${info.stderr.trim() || "no daemon ID returned"}`);
   }
   if (info.stdout.trim() !== target.daemonId) {
-    throw new Error("Original Docker daemon changed; persistent process cleanup is uncertain.");
+    throw new DockerPersistentTargetChangedError(
+      "Original Docker daemon changed; persistent process cleanup is uncertain.",
+    );
   }
   return engine;
 }

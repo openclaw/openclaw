@@ -218,9 +218,11 @@ export async function listDockerPersistentExecContainers(
   assertCustodyScope(custodyScope);
   const captured = parseDockerPersistentExecTarget(target);
   return await runOutsideCommandProcessScope(async () => {
-    const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000));
-    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
-    const engine = await assertDockerPersistentTargetCurrent(captured, signal);
+    const deadline = () => {
+      const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000));
+      return callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+    };
+    const engine = await assertDockerPersistentTargetCurrent(captured, deadline());
     let ids = containerIds;
     if (!ids) {
       const listed = await execContainer(
@@ -234,7 +236,7 @@ export async function listDockerPersistentExecContainers(
           "--format",
           "{{.ID}}",
         ],
-        { signal },
+        { signal: deadline() },
       );
       ids = listed.stdout.split(/\r?\n/u).filter(Boolean);
     }
@@ -244,12 +246,12 @@ export async function listDockerPersistentExecContainers(
         if (!/^[a-f0-9]{64}$/u.test(id)) {
           throw new Error("Docker returned an invalid stream container identity; cleanup refused.");
         }
-        const child = await inspectChild(engine, captured, id, signal);
+        const child = await inspectChild(engine, captured, id, deadline());
         if (child?.custodyScope === custodyScope) {
           receipts.push(child.receipt);
         }
       } catch (error) {
-        signal.throwIfAborted();
+        callerSignal?.throwIfAborted();
         if (!onInspectionError) {
           throw error;
         }

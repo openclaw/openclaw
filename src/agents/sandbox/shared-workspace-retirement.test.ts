@@ -1219,6 +1219,7 @@ it.each([
   "partial cleanup",
   "first cleanup failure",
   "first inspection failure",
+  "foreign child",
   "other registered parent",
   "workspace settlement",
 ] as const)(
@@ -1276,6 +1277,7 @@ it.each([
     let refuseRemoval = scenario === "cleanup failure" || scenario === "first cleanup failure";
     let failInspection = scenario === "first inspection failure";
     let failRefresh = false;
+    let foreignChild = scenario === "foreign child";
     listed = scenario !== "missing";
     const removed: string[] = [];
     const original = vi.mocked(execContainer).getMockImplementation()!;
@@ -1298,7 +1300,7 @@ it.each([
           other && `${otherParent}\t${otherName}\t${hash}`,
           (other || secondRunning) &&
             `${otherChild}\topenclaw-stream-${otherAttempt}\tlegacy\t${scope}\t${other ? otherParent : id}`,
-          `${"e".repeat(64)}\tforeign-stream\tlegacy\t${"f".repeat(64)}\t${"0".repeat(64)}`,
+          `${"e".repeat(64)}\tforeign-stream\tlegacy\t${"f".repeat(64)}\t${foreignChild ? id : "0".repeat(64)}`,
         ];
         return result(rows.filter(Boolean).join("\n"));
       }
@@ -1378,6 +1380,30 @@ it.each([
       );
       return runtime;
     };
+    if (foreignChild) {
+      for (const unavailable of [false, true]) {
+        childRunning = true;
+        failRefresh = unavailable;
+        removed.length = 0;
+        const failed = await run();
+        expect(failed.exit).toHaveBeenCalledWith(1);
+        const notice = failed.error.mock.calls.flat().join("\n");
+        expect(removed).toEqual([childId]);
+        expect(notice).toContain("foreign-stream");
+        if (unavailable) {
+          expect(notice).toContain("Docker inventory refresh unavailable");
+          expect(notice).toContain(childName);
+        } else {
+          expect(notice).toContain("still depends on this registration");
+          expect(notice).not.toContain(childName);
+        }
+        expect(await readRegistryEntry(name)).toMatchObject(legacy());
+        expect((await readRegistryEntry(name))?.runtimeState).toBeUndefined();
+      }
+      failRefresh = false;
+      foreignChild = false;
+      removed.length = 0;
+    }
     if (partial) {
       const secondName = `openclaw-stream-${otherAttempt}`;
       const blocked = firstBlocked
@@ -1443,7 +1469,11 @@ it.each([
     expect(runtime.error.mock.calls).toEqual([]);
     expect(runtime.exit).not.toHaveBeenCalledWith(1);
     expect(removed).toEqual(
-      scenario === "missing" ? [childId] : [partial && !firstBlocked ? otherChild : childId, id],
+      scenario === "missing"
+        ? [childId]
+        : scenario === "foreign child"
+          ? [id]
+          : [partial && !firstBlocked ? otherChild : childId, id],
     );
     expect(childRunning).toBe(false);
     if (browser) {
@@ -2131,14 +2161,23 @@ it.each(["configuration", "inventory"] as const)(
   },
 );
 
-it("retires a verified runtime when another registration on its engine has conflicting labels", async () => {
+it.each(["labels", "daemon"] as const)("checks %s before continuing retirement", async (kind) => {
   const conflict = "b".repeat(64);
+  const daemonChanged = kind === "daemon";
+  let changeOnNextInfo = false;
   await updateRegistry(legacy());
   await updateRegistry({ ...legacy(), containerName: "conflicting-shared" });
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
-      return result(`${conflict}\tconflicting-shared\tother\n${id}\t${name}\t${hash}\n`);
+      changeOnNextInfo = daemonChanged;
+      return result(
+        `${conflict}\tconflicting-shared\t${daemonChanged ? hash : "other"}\n${id}\t${name}\t${hash}\n`,
+      );
+    }
+    if (args[0] === "info" && changeOnNextInfo) {
+      changeOnNextInfo = false;
+      return result("replacement-daemon");
     }
     if (args[0] === "inspect" && args.at(-1) === conflict) {
       return result(
@@ -2152,8 +2191,13 @@ it("retires a verified runtime when another registration on its engine has confl
     }
     return original(engine, args, options);
   });
-  await expectSandboxWorkspaceRecovery(prepare(), /conflicting-shared.*does not match/su);
-  expect({ running, restart }).toEqual({ running: false, restart: "no" });
+  await expectSandboxWorkspaceRecovery(
+    prepare(),
+    daemonChanged ? /conflicting-shared.*daemon changed/su : /conflicting-shared.*does not match/su,
+  );
+  expect({ running, restart }).toEqual(
+    daemonChanged ? { running: true, restart: "always" } : { running: false, restart: "no" },
+  );
   expect(await readRegistryEntry("conflicting-shared")).not.toBeNull();
 });
 

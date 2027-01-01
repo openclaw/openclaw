@@ -14,6 +14,7 @@ import {
 import { containerHasTerminated, containerState } from "./container-inspect.js";
 import { waitForSandboxContainerUsage } from "./container-usage.js";
 import {
+  DockerPersistentTargetChangedError,
   bindDockerPersistentTarget,
   captureDockerPersistentTarget,
   dockerPersistentTargetFromEngineTarget,
@@ -229,7 +230,9 @@ async function validateEngine(
     signal: deadline(signal),
   });
   if (`docker:${info.stdout.trim()}` !== selected.target.key) {
-    throw new Error("The original Docker daemon changed. Restore it before retrying.");
+    throw new DockerPersistentTargetChangedError(
+      "The original Docker daemon changed. Restore it before retrying.",
+    );
   }
 }
 
@@ -284,7 +287,7 @@ function hasPreviousStreamStore(
   return !row.current && /^[a-f0-9]{64}$/u.test(row.streamStore ?? "");
 }
 
-export async function captureSandboxRecoveryGeneration(
+export async function prepareSandboxRecoveryGeneration(
   runtime: Runtime,
   assertCurrent: () => void,
   signal: AbortSignal,
@@ -369,9 +372,21 @@ export async function captureSandboxRecoveryGeneration(
     );
     if (children.length) {
       const scope = await currentStreamScope();
-      const unresolved = children.find((child) => !scope || child.streamStore !== scope);
-      if (unresolved) {
-        throw unresolvedStream(runtime, unresolved);
+      if (children.some((child) => !scope || child.streamStore !== scope)) {
+        const context = captureOpenClawStateWorkerContext();
+        const database = { path: context.admission.databasePath, env: context.environment };
+        await retirePreviousSharedStreams({
+          ...selected,
+          runtime,
+          id: row.id,
+          database,
+          assertCurrent: () => {
+            context.admission.assertCurrent();
+            assertCurrent();
+            assertSandboxRegistryRetirementCurrent(runtime.kind, runtime.entry, database);
+          },
+          signal,
+        });
       }
     }
   }
@@ -412,45 +427,44 @@ export async function retirePreviousSharedStreams(params: {
   }
   const scope = await currentStreamScope(database.env);
   const owns = (row: (typeof rows)[number]) => scope !== undefined && row.streamStore === scope;
-  const foreign = rows.find((row) => !row.current && linked(row) && !owns(row));
-  if (foreign) {
-    throw unresolvedStream(runtime, foreign);
-  }
+  const relevant = (row: (typeof rows)[number]) => !row.current && (owns(row) || linked(row));
   const owned = rows.filter((row) => !row.current && owns(row));
   const first = owned[0];
-  if (!first) {
-    return;
-  }
-  if (target.globalArgs[0] !== "--host" || !target.globalArgs[1]?.startsWith("unix:///")) {
-    throw unresolvedStream(runtime, first);
-  }
-  const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
   const failures: unknown[] = [];
-  try {
-    await recoverSandboxPersistentExecOrphans({
-      target: dockerPersistentTargetFromEngineTarget(target),
-      containerIds: owned.map((row) => row.id),
-      env: database.env,
-      assertCurrent,
-      signal,
-    });
-  } catch (error) {
-    assertCurrent();
-    signal.throwIfAborted();
-    failures.push(streamCleanupError(error));
+  if (first) {
+    if (target.globalArgs[0] !== "--host" || !target.globalArgs[1]?.startsWith("unix:///")) {
+      throw unresolvedStream(runtime, first);
+    }
+    const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
+    try {
+      await recoverSandboxPersistentExecOrphans({
+        target: dockerPersistentTargetFromEngineTarget(target),
+        containerIds: owned.map((row) => row.id),
+        env: database.env,
+        assertCurrent,
+        signal,
+      });
+    } catch (error) {
+      assertCurrent();
+      signal.throwIfAborted();
+      if (error instanceof DockerPersistentTargetChangedError) {
+        throw streamCleanupError(error);
+      }
+      failures.push(streamCleanupError(error));
+    }
+    try {
+      rows = await inventory();
+    } catch (error) {
+      assertCurrent();
+      signal.throwIfAborted();
+      throw recoveryNotice([
+        ...failures,
+        error,
+        ...rows.filter(relevant).map((row) => missingRegistryOwner(row, true)),
+      ]);
+    }
   }
-  try {
-    rows = await inventory();
-  } catch (error) {
-    assertCurrent();
-    signal.throwIfAborted();
-    throw recoveryNotice([
-      ...failures,
-      error,
-      ...owned.map((row) => missingRegistryOwner(row, true)),
-    ]);
-  }
-  const remaining = rows.filter((row) => !row.current && (owns(row) || linked(row)));
+  const remaining = rows.filter(relevant);
   const entries = remaining.length ? (await readRegistry(database)).entries : [];
   assertCurrent();
   for (const child of remaining) {
@@ -800,6 +814,9 @@ export async function retireLegacySharedSandboxes(
         }
         await stopLegacy(selected, owner, id, assertCurrent, signal);
       } catch (error) {
+        if (error instanceof DockerPersistentTargetChangedError) {
+          throw recovery(owner, error);
+        }
         retainFailure(recovery(owner, error));
       }
     }
@@ -859,6 +876,9 @@ export async function retireLegacySharedSandboxes(
           signal,
         });
       } catch (error) {
+        if (error instanceof DockerPersistentTargetChangedError) {
+          throw streamCleanupError(error);
+        }
         retainFailure(streamCleanupError(error));
       }
       try {

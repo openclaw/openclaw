@@ -10,7 +10,10 @@ import {
   listDockerPersistentExecContainers,
   stopDockerPersistentExec,
 } from "./docker-persistent-exec.js";
-import { dockerPersistentTargetFromEngineTarget } from "./docker-persistent-target.js";
+import {
+  DockerPersistentTargetChangedError,
+  dockerPersistentTargetFromEngineTarget,
+} from "./docker-persistent-target.js";
 import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import type {
   SandboxPersistentExecExpected,
@@ -201,6 +204,9 @@ async function recoverOrphansOnTarget(
   const retainFailure = (error: unknown) => {
     signal?.throwIfAborted();
     store.assertCurrent();
+    if (error instanceof DockerPersistentTargetChangedError) {
+      throw error;
+    }
     failures.push(error);
   };
   for (const receipt of await listDockerPersistentExecContainers(
