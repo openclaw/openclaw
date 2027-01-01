@@ -64,6 +64,23 @@ function questionRequests(request: ReturnType<typeof gatewayClient>["request"]) 
     .map(([, params]) => params);
 }
 
+function notification(id: string, gatewayId = "gateway-a", tag = id) {
+  return {
+    tag: `openclaw-question-${tag}`,
+    data: { ordinaryQuestion: true, url: `ask/${encodeURIComponent(id)}`, gatewayId },
+    close: vi.fn(),
+  };
+}
+
+function installNotifications(notifications: { tag: string }[]) {
+  const registered = Object.assign(registration(existingSubscription()), {
+    getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
+      notifications.filter((item) => !options?.tag || options.tag === item.tag),
+    ),
+  });
+  installServiceWorker(Promise.resolve(registered));
+}
+
 function grantPermission() {
   vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue("granted") });
 }
@@ -76,15 +93,6 @@ afterEach(() => {
 
 it("dismisses settled question alerts on reconnect, resolution and late delivery without clearing other alerts", async () => {
   vi.stubGlobal("Notification", { permission: "granted" });
-  const notification = (id: string) => ({
-    tag: `openclaw-question-${id}`,
-    data: {
-      ordinaryQuestion: true,
-      url: `ask/${encodeURIComponent(id)}`,
-      gatewayId: "gateway-a",
-    },
-    close: vi.fn(),
-  });
   const pending = notification("pending");
   const answered = notification("answered");
   const missing = notification("missing");
@@ -92,12 +100,7 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
   const finished = { tag: "openclaw-agent-finished-run", close: vi.fn() };
   const unmarked = { tag: "openclaw-question-unmarked", close: vi.fn() };
   const notifications = [pending, answered, missing, inaccessible, finished, unmarked];
-  const registered = Object.assign(registration(existingSubscription()), {
-    getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
-      notifications.filter((item) => !options?.tag || options.tag === item.tag),
-    ),
-  });
-  installServiceWorker(Promise.resolve(registered));
+  installNotifications(notifications);
   const { client, request } = gatewayClient();
   request.mockImplementation(async (method, params?: unknown) => {
     if (method === "push.web.preferences.get") {
@@ -154,27 +157,10 @@ it.each([
   { name: "Gateway switch", id: "foreign", tag: "foreign", gatewayId: "gateway-b" },
 ])("preserves a pending question alert across $name", async ({ id, tag, gatewayId }) => {
   vi.stubGlobal("Notification", { permission: "granted" });
-  const pending = {
-    tag: `openclaw-question-${tag}`,
-    data: {
-      ordinaryQuestion: true,
-      url: `ask/${encodeURIComponent(id)}`,
-      gatewayId,
-    },
-    close: vi.fn(),
-  };
-  const settled = {
-    tag: "openclaw-question-settled",
-    data: { ordinaryQuestion: true, url: "ask/settled", gatewayId: "gateway-a" },
-    close: vi.fn(),
-  };
+  const pending = notification(id, gatewayId, tag);
+  const settled = notification("settled");
   const notifications = gatewayId === "gateway-a" ? [pending, settled] : [pending];
-  const registered = Object.assign(registration(existingSubscription()), {
-    getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
-      notifications.filter((notification) => !options?.tag || notification.tag === options.tag),
-    ),
-  });
-  installServiceWorker(Promise.resolve(registered));
+  installNotifications(notifications);
   const current = gatewayClient();
   current.request.mockImplementation(async (method, params?: unknown) => {
     if (method === "push.web.preferences.get") {

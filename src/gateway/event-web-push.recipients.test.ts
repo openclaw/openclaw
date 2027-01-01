@@ -193,43 +193,43 @@ it("uses one summary for detailed browsers and the identified copy for others", 
   );
 });
 
-it.each([true, false])(
-  "keeps only ordinary questions deliverable until their deadline (%s)",
-  async (ordinary) => {
-    if (ordinary) {
+it.each([
+  { ordinary: true, identityFails: false },
+  { ordinary: false, identityFails: false },
+  { ordinary: true, identityFails: true },
+])(
+  "keeps question lifetime and delivery (ordinary: $ordinary, identity failure: $identityFails)",
+  async ({ ordinary, identityFails }) => {
+    if (identityFails) {
+      const identity = vi
+        .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
+        .mockRejectedValue(new Error("Synthetic identity lookup failure"));
+      onTestFinished(() => identity.mockRestore());
+    } else if (ordinary) {
       await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
     }
     setBrowsers(askingBrowser("laptop"));
-    const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
-    askQuestion(delivery, ordinary);
+    askQuestion(
+      createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]),
+      ordinary,
+    );
     await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
-    const ttl = mocks.send.mock.calls[0]![0].deliveryOptions.TTL;
-    expect(mocks.send.mock.calls[0]![0].payload.ordinaryQuestion).toBe(ordinary ? true : undefined);
+    const {
+      payload,
+      deliveryOptions: { TTL: ttl },
+    } = mocks.send.mock.calls[0]![0];
+    expect(payload.url).toBe("ask/backup-count");
+    expect(payload.ordinaryQuestion).toBe(ordinary ? true : undefined);
     if (ordinary) {
       expect(ttl).toBeGreaterThan(14 * 60);
       expect(ttl).toBeLessThanOrEqual(15 * 60);
+      if (identityFails) expect(payload.gatewayId).toBeUndefined();
     } else {
       expect(ttl).toBe(300);
-      expect(mocks.send.mock.calls[0]![0].payload).not.toHaveProperty("gatewayId");
+      expect(payload).not.toHaveProperty("gatewayId");
     }
   },
 );
-
-it("keeps question delivery when optional identity lookup fails", async () => {
-  const identity = vi
-    .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
-    .mockRejectedValue(new Error("Synthetic identity lookup failure"));
-  onTestFinished(() => {
-    identity.mockRestore();
-  });
-  setBrowsers(askingBrowser("laptop"));
-
-  askQuestion(createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]));
-
-  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
-  expect(mocks.send.mock.calls[0]![0].payload.url).toBe("ask/backup-count");
-  expect(mocks.send.mock.calls[0]![0].payload.gatewayId).toBeUndefined();
-});
 
 it("distinguishes Gateway state identities when VAPID keys are shared", async () => {
   vi.stubEnv("OPENCLAW_VAPID_PUBLIC_KEY", "shared-test-public-key");

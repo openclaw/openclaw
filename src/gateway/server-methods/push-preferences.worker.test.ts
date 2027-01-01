@@ -20,7 +20,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it.each([false, true])("loads preferences off-thread (identity failed: %s)", async (failed) => {
+it("loads preferences off-thread without holding storage for optional identity", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-push-preferences-"));
   const profileId = ensureProfileForEmail("push-owner@example.test").id;
   const endpoint = new URL("/preferences", "https://push.example.test").href;
@@ -31,11 +31,6 @@ it.each([false, true])("loads preferences off-thread (identity failed: %s)", asy
   });
   const identity = await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
   const gatewayId = identity.deviceId;
-  if (failed) {
-    vi.spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync").mockRejectedValue(
-      new Error("Synthetic identity lookup failure"),
-    );
-  }
   const native = vi.spyOn(DatabaseSync.prototype, "prepare");
   const order: string[] = [];
   const respond = vi.fn(() => order.push("response"));
@@ -110,44 +105,49 @@ it.each([false, true])("loads preferences off-thread (identity failed: %s)", asy
     true,
     {
       durableIdentity: true,
-      ...(failed ? {} : { gatewayId }),
+      gatewayId,
       user: { detailLevel: "detailed" },
     },
     undefined,
   ]);
-  if (!failed) {
-    const gate = createEnteredGate();
-    vi.spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync").mockImplementationOnce(
-      async () => {
-        await gate.hold();
-        return identity;
-      },
-    );
-    respond.mockClear();
-    const reading = Promise.resolve(
-      pushHandlers["push.web.preferences.get"]({
-        ...readOptions,
-        req: { ...readOptions.req, id: "pending-identity" },
-      }),
-    );
-    let writing: Promise<void> | undefined;
-    let written = false;
-    try {
-      await gate.waitForEntry(reading, "identity preparation not reached");
-      writing = registerWebPushSubscription({
-        endpoint: "https://push.example.test/independent",
-        keys: { p256dh: "synthetic-p256dh", auth: "synthetic-auth" },
-        binding: { deviceId: "other-browser", userProfileId: profileId },
-      }).then(() => {
-        written = true;
-      });
-      await vi.waitFor(() => expect(written).toBe(true));
-      expect(respond).not.toHaveBeenCalled();
-    } finally {
-      gate.release();
-      await Promise.all([reading, writing]);
-    }
-    expect(respond.mock.calls.at(-1)).toMatchObject([true, { gatewayId }, undefined]);
+  vi.spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync").mockRejectedValueOnce(
+    new Error("Synthetic identity lookup failure"),
+  );
+  await pushHandlers["push.web.preferences.get"](readOptions);
+  expect(respond.mock.calls.at(-1)).toMatchObject([
+    true,
+    { gatewayId: undefined, user: { detailLevel: "detailed" } },
+    undefined,
+  ]);
+  const gate = createEnteredGate();
+  vi.spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync").mockImplementationOnce(async () => {
+    await gate.hold();
+    return identity;
+  });
+  respond.mockClear();
+  const reading = Promise.resolve(
+    pushHandlers["push.web.preferences.get"]({
+      ...readOptions,
+      req: { ...readOptions.req, id: "pending-identity" },
+    }),
+  );
+  let writing: Promise<void> | undefined;
+  let written = false;
+  try {
+    await gate.waitForEntry(reading, "identity preparation not reached");
+    writing = registerWebPushSubscription({
+      endpoint: "https://push.example.test/independent",
+      keys: { p256dh: "synthetic-p256dh", auth: "synthetic-auth" },
+      binding: { deviceId: "other-browser", userProfileId: profileId },
+    }).then(() => {
+      written = true;
+    });
+    await vi.waitFor(() => expect(written).toBe(true));
+    expect(respond).not.toHaveBeenCalled();
+  } finally {
+    gate.release();
+    await Promise.all([reading, writing]);
   }
+  expect(respond.mock.calls.at(-1)).toMatchObject([true, { gatewayId }, undefined]);
   expect(native).not.toHaveBeenCalled();
 });
