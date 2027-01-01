@@ -186,7 +186,7 @@ it.for<Scenario>([
       using lookup = vi
         .spyOn(inputSource, "readSessionSubmittedInput")
         .mockImplementation((...args) => {
-          if (failLookup && args[2]?.includeSource) {
+          if (failLookup && Reflect.get(args, 2)) {
             failLookup = false;
             throw new Error("database is locked");
           }

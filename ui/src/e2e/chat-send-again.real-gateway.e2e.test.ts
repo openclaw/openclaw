@@ -31,7 +31,7 @@ describe("sending an undelivered message again through a real Gateway", () => {
   const busy = createDeferred();
   const release = createDeferred();
   let sends = 0;
-  const holds = new Map<string, ReturnType<typeof createDeferred>>();
+  const holds = new Map<string, ReturnType<typeof createDeferred<void>>>();
   const suite = createControlUiE2eSuite({
     name: "Send again real Gateway",
     startServerBeforeBrowser: true,
