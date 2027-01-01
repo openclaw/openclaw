@@ -14,7 +14,10 @@ import {
   createGatewayBrowserClientFixture,
 } from "./chat-application-context.test-support.ts";
 import { boundedHistoryRow, pendingTailEntry } from "./chat-history-pagination.ts";
-import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import {
+  commitCurrentChatHistorySnapshot,
+  type ChatHistoryResult,
+} from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
@@ -137,6 +140,17 @@ describe("stored chat snapshot hydration", () => {
     await writer.flush();
   }
 
+  function row(seq: number, content?: string) {
+    return {
+      ...nativeHistoryMessage(seq, content),
+      __openclaw: {
+        id: "entry-" + seq,
+        seq,
+        transcriptPosition: { source: "history", rawSeq: seq },
+      },
+    };
+  }
+
   it.each([20, 21])(
     "keeps a readable cache through bounded recovery after projection v%s",
     async (version) => {
@@ -144,14 +158,6 @@ describe("stored chat snapshot hydration", () => {
       vi.stubGlobal("indexedDB", new IDBFactory());
       const target = "agent:main:recovered-cache";
       const sessionId = "saved-session";
-      const row = (seq: number, content: string) => ({
-        ...nativeHistoryMessage(seq, content),
-        __openclaw: {
-          id: "entry-" + seq,
-          seq,
-          transcriptPosition: { source: "history", rawSeq: seq },
-        },
-      });
       const savedRow = row(2, "Remembered answer");
       const full = row(3, "A newer complete reply");
       const sessionInfo = {
@@ -222,8 +228,16 @@ describe("stored chat snapshot hydration", () => {
       const fresh = createDeferred<ChatHistoryResult>();
       const lookup = vi.fn().mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
       const client = createGatewayBrowserClientFixture({
-        request: (method, params) =>
-          method === "chat.history" && asOptionalRecord(params)?.messageId ? lookup() : page,
+        request: (method, params) => {
+          const query = asOptionalRecord(params);
+          if (method === "chat.history" && query?.messageId) {
+            return lookup();
+          }
+          if (query?.cursor === "after") {
+            return { ...page, boundedTail: undefined, windowReset: true, messages: [full] };
+          }
+          return page;
+        },
       });
       const panes = [first];
       try {
@@ -260,6 +274,16 @@ describe("stored chat snapshot hydration", () => {
         await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
         fresh.resolve({ sessionId, messages: [full], sessionInfo: page.sessionInfo });
         await vi.waitFor(() => expect(restored.chatMessages).toEqual([full]));
+        if (version === 21) {
+          commitCurrentChatHistorySnapshot(restored);
+          await store.flush();
+          expect.soft(await new SessionSnapshotStore().read(snapshotKey)).toMatchObject({
+            messages: [savedRow],
+            deltaCursor: "before",
+            pagination,
+          });
+          await loadChatHistory(restored, { fresh: true, deferBranches: true });
+        }
         const cached = readChatSessionSnapshot(memory, restored, { sessionKey: target });
         expect(cached).toMatchObject({
           messages: [full],
@@ -300,6 +324,128 @@ describe("stored chat snapshot hydration", () => {
         panes.forEach((pane) => pane.disconnectedCallback());
         await store.flush();
         await clearStoredChatSnapshots();
+      }
+    },
+  );
+
+  it.each(["repeated", "advanced", "incomplete", "reconnect"])(
+    "keeps the readable offline page and both cursors until the gap joins (%s)",
+    async (mode) => {
+      installTranscriptDomMocks();
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      const sessionKey = "agent:main:offline-gap";
+      const sessionId = "saved-session";
+      const messages = [row(2), row(3), row(4), row(5), row(6), row(7)];
+      let latest = 5;
+      const limits: unknown[] = [];
+      const sessionInfo = () => ({
+        key: sessionKey,
+        kind: "direct",
+        sessionId,
+        updatedAt: 1,
+        activeLeafEntryId: "entry-" + latest,
+      });
+      const pagination = {
+        hasMore: true as const,
+        olderCursor: "older-2",
+        totalMessages: 2,
+        nextOffset: 1,
+      };
+      const prior = { messages: messages.slice(0, 1), deltaCursor: "before", pagination };
+      const held = createDeferred<ChatHistoryResult>();
+      const client = createGatewayBrowserClientFixture({
+        request: (method, params) => {
+          const query = asOptionalRecord(params);
+          if (query?.cursor === "after") {
+            return {
+              kind: "delta",
+              deltaCursor: "reconnected",
+              messages: [],
+              sessionInfo: sessionInfo(),
+            };
+          }
+          if (query?.cursor === "older-" + latest) {
+            limits.push(query.limit);
+            if (mode === "incomplete" && limits.length === 1) {
+              return { sessionId, messages: [row(4)], olderCursor: "older-4" };
+            }
+            return held.promise;
+          }
+          return method === "chat.startup"
+            ? {
+                sessionId,
+                messages: [row(latest)],
+                sessionInfo: sessionInfo(),
+                boundedTail: true,
+                deltaCursor: "after",
+                hasMore: true,
+                olderCursor: "older-" + latest,
+                totalMessages: latest,
+                nextOffset: 1,
+              }
+            : {
+                sessionId,
+                ...pagination,
+                messages: prior.messages,
+                deltaCursor: prior.deltaCursor,
+              };
+        },
+      });
+      const { pane, start, dispose } = networkHydration(sessionKey, client);
+      const state = start();
+      const store = expectDefined(pane.sessionSnapshotStore, "snapshot store");
+      const key = resolveChatSnapshotKey(state, { sessionKey });
+      const cached = () =>
+        readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey });
+      try {
+        await vi.waitFor(() => expect(cached()).toMatchObject(prior));
+        state.chatHistoryCursor = undefined;
+        await loadChatHistory(state, { startup: true, deferBranches: true });
+        expect(state.chatMessages).toEqual([row(5)]);
+        if (mode === "incomplete") {
+          await vi.waitUntil(() => !chatHistoryRequests(state).historyRead);
+        }
+        expect.soft(cached()).toMatchObject(prior);
+        if (mode === "advanced") {
+          latest = 7;
+        }
+        if (mode === "reconnect") {
+          state.connectionEpoch++;
+        } else {
+          state.chatHistoryCursor = undefined;
+        }
+        await loadChatHistory(state, { startup: true, deferBranches: true });
+        commitCurrentChatHistorySnapshot(state);
+        await store.flush();
+        expect.soft(await new SessionSnapshotStore().read(key)).toMatchObject(prior);
+        const offline = createMountedPane(sessionKey, state.chatMessagesBySession);
+        try {
+          const reopened = startPane(offline);
+          expect
+            .soft(reopened)
+            .toMatchObject({ chatMessages: prior.messages, chatHistoryPagination: pagination });
+          expect.soft(readChatHistoryCursor(reopened)).toBe("before");
+        } finally {
+          offline.disconnectedCallback();
+        }
+        expect(limits).toEqual([2, latest - 3]);
+        held.resolve({
+          sessionId,
+          messages: messages.slice(1, latest - 2),
+          olderCursor: "older-3",
+        });
+        await vi.waitUntil(() => !chatHistoryRequests(state).historyRead);
+        const joined = {
+          messages: messages.slice(0, latest - 1),
+          deltaCursor: mode === "reconnect" ? "reconnected" : "after",
+          pagination: { ...pagination, totalMessages: latest, nextOffset: latest - 1 },
+        };
+        expect.soft(cached()).toMatchObject(joined);
+        await store.flush();
+        expect(await new SessionSnapshotStore().read(key)).toMatchObject(joined);
+      } finally {
+        held.resolve({});
+        await dispose();
       }
     },
   );

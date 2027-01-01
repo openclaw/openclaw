@@ -67,6 +67,7 @@ function savedMessageFixture() {
 it.each([
   ["automatic", 1],
   ["automatic after a failed refresh", 3],
+  ["automatic after a superseding refresh", 4],
   ["Retry", 2],
   ["Retry after a failed refresh", 3],
   ["Retry across a failed refresh", 4],
@@ -80,7 +81,8 @@ it.each([
       () => pending.promise,
     );
     const interrupted = mode === "Retry across a failed refresh";
-    const automaticRefresh = mode === "automatic after a failed refresh";
+    const superseding = mode === "automatic after a superseding refresh";
+    const automaticRefresh = superseding || mode === "automatic after a failed refresh";
     const failedRefresh =
       automaticRefresh || interrupted || mode === "Retry after a failed refresh";
     if (automaticRefresh) {
@@ -91,6 +93,9 @@ it.each([
       );
     }
     if (failedRefresh) {
+      lookup.mockReturnValueOnce(retired.promise);
+    }
+    if (superseding) {
       lookup.mockReturnValueOnce(retired.promise);
     }
     if (interrupted) {
@@ -134,11 +139,16 @@ it.each([
             useFakeClock();
           }
           const previous = lookup.mock.calls.at(-1)?.[0];
-          const refresh = loadChatHistory(state, { fresh: true, deferBranches: true });
-          if (!interrupted) {
-            await vi.advanceTimersByTimeAsync(60_000);
+          const refresh = () => loadChatHistory(state, { fresh: true, deferBranches: true });
+          const first = refresh();
+          if (superseding) {
+            await vi.advanceTimersByTimeAsync(0);
           }
-          await refresh;
+          const latest = superseding ? refresh() : first;
+          if (!interrupted) {
+            await vi.advanceTimersByTimeAsync(superseding ? 120_000 : 60_000);
+          }
+          await latest;
           if (interrupted) {
             expect(previous?.aborted).toBe(true);
           }

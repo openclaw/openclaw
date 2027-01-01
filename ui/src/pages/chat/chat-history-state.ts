@@ -50,8 +50,17 @@ type ChatHistoryLoadRequest = {
 type ChatHistoryConnection = Pick<ChatState, "client" | "sessions" | "connectionEpoch">;
 
 export type HistoryGap = (host: ChatState, live: () => boolean, stop: AbortSignal) => Promise<void>;
-export type PendingGap = () => HistoryGap | undefined;
-export const pendingHistoryGaps = new WeakMap<AbortSignal, PendingGap>();
+type PendingGap = (deltaSessionId?: string | null) => HistoryGap | undefined;
+export type InterruptedHistoryTail = {
+  accepted: CommittedChatHistory;
+  leaf: ChatState["chatDisplayedLeafEntryId"];
+  gap?: PendingGap;
+  rows: object[];
+};
+export const pendingHistoryGaps = new WeakMap<
+  ChatState["chatHistoryPagination"],
+  PendingGap | undefined
+>();
 export const pendingTailEntries = new WeakMap<AbortSignal, () => object[] | undefined>();
 
 type ChatHistoryLoadState =
@@ -65,7 +74,7 @@ type ChatHistoryLoadState =
       key: string;
       sessions: ChatHistorySessions;
       idleAppendSequence?: number;
-      interruptedGap?: PendingGap;
+      interruptedTail?: InterruptedHistoryTail;
       request: Promise<ObservedChatHistoryResult | undefined>;
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
@@ -292,7 +301,7 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
     const leaf = state.chatDisplayedLeafEntryId;
     accepted.resumeTail = {
       selected: selected && !pendingTailEntries.has(read.signal) ? [] : undefined,
-      gap: pendingHistoryGaps.get(read.signal),
+      gap: pendingHistoryGaps.get(state.chatHistoryPagination),
       current: () =>
         requests.historyVersion === version &&
         requests.historyLoad === load &&

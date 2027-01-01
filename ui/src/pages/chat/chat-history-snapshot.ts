@@ -15,6 +15,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
+import { pendingHistoryGaps } from "./chat-history-state.ts";
 import { projectChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
@@ -164,7 +165,7 @@ export function commitCurrentChatHistorySnapshot(
     setChatHistoryCursor(state, deltaCursor ?? undefined);
   }
   const cachedDeltaCursor = readChatHistoryCursor(state);
-  if (!state.chatMessagesBySession) {
+  if (!state.chatMessagesBySession || pendingHistoryGaps.has(state.chatHistoryPagination)) {
     return;
   }
   const sessionKey = state.sessionKey;

@@ -45,7 +45,7 @@ import {
 } from "./chat-history-snapshot.ts";
 import {
   type HistoryGap,
-  type PendingGap,
+  type InterruptedHistoryTail,
   acquireHistoryRead,
   beginHistoryRequest,
   chatHistoryRequests,
@@ -54,7 +54,7 @@ import {
   ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
-  pendingTailEntries,
+  pendingHistoryGaps,
   resetChatHistoryProjection,
   retireInitialChatSnapshot,
   setChatHistoryLoad,
@@ -325,16 +325,13 @@ export async function hydrateChatHistory(
   recover: (history: RecoveredChatHistory) => void,
   recovered?: RecoveredChatHistory,
   completedRunId?: string,
-  interruptedGap?: PendingGap,
+  interruptedTail?: InterruptedHistoryTail,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   const startup = method === "chat.startup";
   const retry = requests.historyLoad.phase === "failed" ? requests.historyLoad : undefined;
   const pendingOwn = requests.ownInputLookup?.current() ? requests.ownInputLookup : undefined;
-  const accepted = requests.acceptedHistory;
-  const priorRead = requests.historyRead;
-  const interrupted = priorRead && pendingTailEntries.get(priorRead.signal)?.();
-  priorRead?.abort();
+  requests.historyRead?.abort();
   const { read, release: releaseRead } = acquireHistoryRead(requests);
   const ownership = beginHistoryRequest(state, client, connectionEpoch, sessionKey, requestAgentId);
   const switchTiming = claimControlUiSessionSwitch() ?? claimControlUiAppOpen();
@@ -881,7 +878,12 @@ export async function hydrateChatHistory(
       commitSnapshot();
       switchTiming?.finish("ok");
       if (previousSessionId === state.currentSessionId) {
-        continuation = restoreHistoryTail(state, isCurrent, read);
+        continuation = restoreHistoryTail(
+          state,
+          isCurrent,
+          read,
+          pendingHistoryGaps.get(state.chatHistoryPagination)?.(historySessionId(response)),
+        );
       }
       return {
         messages: state.chatMessages,
@@ -965,7 +967,11 @@ export async function hydrateChatHistory(
     if (!reconciledHistory?.retainedBoundary) {
       requests.retireOlderPages?.();
     }
+    const gap = beforeReset ? undefined : reconciledHistory?.catchUp;
     state.chatHistoryPagination = reconciledHistory?.pagination ?? nextPagination;
+    if (gap) {
+      pendingHistoryGaps.set(state.chatHistoryPagination, undefined);
+    }
     delete requests.windowReset;
     applySessionIdentity(nextSessionId, historyProjection);
     applyInputs();
@@ -996,7 +1002,6 @@ export async function hydrateChatHistory(
     applyRun(historyProjection.runs, resetStream, observedRunActivity);
     switchTiming?.finish("ok");
     if (res.boundedTail && (!beforeReset || res.windowReset === true)) {
-      const gap = beforeReset ? undefined : reconciledHistory?.catchUp;
       continuation = restoreHistoryTail(state, isCurrent, read, gap);
     }
 
@@ -1007,22 +1012,18 @@ export async function hydrateChatHistory(
       read.abort();
     }
     const failed = requests.historyLoad;
-    if (
-      (interrupted || interruptedGap) &&
-      accepted &&
-      failed.phase === "failed" &&
-      failed.resumeEntries
-    ) {
+    if (interruptedTail && failed.phase === "failed" && failed.resumeEntries) {
+      const { accepted, leaf, gap, rows } = interruptedTail;
       const current = () =>
         requests.historyLoad === failed &&
         requests.acceptedHistory === accepted &&
         ownsTarget() &&
         matchesChatSendTarget(state, accepted) &&
-        state.chatDisplayedLeafEntryId === originalLeaf &&
+        state.chatDisplayedLeafEntryId === leaf &&
         !client.offlineRecoveryRetired &&
         accepted.recoveryScope === client.recoveryScope;
       if (current()) {
-        void restoreHistoryTail(state, current, undefined, interruptedGap?.(), interrupted ?? []);
+        void restoreHistoryTail(state, current, undefined, gap?.(), rows);
       }
     }
     return undefined;

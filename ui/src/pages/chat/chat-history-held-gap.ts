@@ -76,6 +76,7 @@ import {
   publishChatSessionProjectionMessages,
   retireChatSubmissionDisplay,
 } from "./history-merge.ts";
+import { readChatSessionSnapshot, resolveChatSnapshotKey } from "./session-message-cache.ts";
 import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import {
   hasAssistantStreamPartReplacement,
@@ -203,17 +204,25 @@ export function prepareHeldHistory(
         prior.recoveryScope &&
         prior.recoveryScope === state.client?.recoveryScope &&
         !state.client.offlineRecoveryRetired));
+  const cached =
+    !beforeReset &&
+    state.chatMessagesBySession &&
+    pendingHistoryGaps.has(state.chatHistoryPagination)
+      ? readChatSessionSnapshot(state.chatMessagesBySession, state, {
+          sessionKey: state.sessionKey,
+        })
+      : undefined;
+  const anchor = cached?.sessionId === previousSessionId ? cached : undefined;
+  const previousLeaf = anchor ? anchor.displayedLeafEntryId : state.chatDisplayedLeafEntryId;
   const tail =
     retainsTranscriptIdentity && heldSession
       ? reconcileHistoryTail({
-          sameLeaf:
-            state.chatDisplayedLeafEntryId === undefined ||
-            state.chatDisplayedLeafEntryId === nextDisplayedLeafEntryId,
+          sameLeaf: previousLeaf === undefined || previousLeaf === nextDisplayedLeafEntryId,
           nextMessages: reuseHeld ? keepFull(visibleMessages, previousMessages) : visibleMessages,
           nextPagination,
           nextSessionId,
-          previousMessages,
-          previousPagination: state.chatHistoryPagination,
+          previousMessages: anchor?.messages ?? previousMessages,
+          previousPagination: anchor?.pagination ?? state.chatHistoryPagination,
           previousSessionId,
         })
       : null;
@@ -710,14 +719,26 @@ function reconcileHistoryTail(options: {
       const window = captureOlderHistoryWindow(state, selector);
       const leaf = state.chatDisplayedLeafEntryId;
       const requests = chatHistoryRequests(state);
-      const held = () => leaf === state.chatDisplayedLeafEntryId && !requests.retireOlderPages;
-      pendingHistoryGaps.set(signal, () => (held() && window.isCurrent() ? catchUp : undefined));
-      let page;
-      try {
-        page = await readOlderHistoryWindow(window, signal);
-      } finally {
-        pendingHistoryGaps.delete(signal);
-      }
+      const scope = window.client?.recoveryScope;
+      const snapshotKey = resolveChatSnapshotKey(state, window);
+      const held = () =>
+        leaf === state.chatDisplayedLeafEntryId &&
+        !requests.retireOlderPages &&
+        !state.client?.offlineRecoveryRetired &&
+        state.client?.recoveryScope === scope;
+      pendingHistoryGaps.set(state.chatHistoryPagination, (deltaSessionId) => {
+        const reconnected =
+          deltaSessionId === options.nextSessionId &&
+          state.currentSessionId === deltaSessionId &&
+          scope &&
+          state.client?.recoveryScopeReady &&
+          matchesChatHistoryTarget(state, window.sessionKey, window.agentId) &&
+          resolveChatSnapshotKey(state, window) === snapshotKey &&
+          state.chatHistoryPagination.hasMore &&
+          state.chatHistoryPagination.olderCursor === cursor;
+        return held() && (window.isCurrent() || reconnected) ? catchUp : undefined;
+      });
+      const page = await readOlderHistoryWindow(window, signal);
       if (!page?.isCurrent() || !current() || !held()) {
         return;
       }
