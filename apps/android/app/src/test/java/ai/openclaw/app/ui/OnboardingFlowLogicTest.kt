@@ -8,7 +8,6 @@ import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.MascotMood
 import android.Manifest
-import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,7 +24,6 @@ class OnboardingFlowLogicTest {
       MascotMood.Working to onboardingMascotMood(OnboardingStep.Recovery, GatewayRecoveryUiState.Finishing),
       MascotMood.Celebrating to onboardingMascotMood(OnboardingStep.Recovery, GatewayRecoveryUiState.Connected),
       MascotMood.Sad to onboardingMascotMood(OnboardingStep.Recovery, GatewayRecoveryUiState.Failed),
-      MascotMood.Sad to onboardingMascotMood(OnboardingStep.Manual, setupErrorCode = OnboardingErrorCode.ManualInvalidUrl),
     )
   }
 
@@ -55,21 +53,6 @@ class OnboardingFlowLogicTest {
       OnboardingNodeApprovalSuccess.CompleteOnboarding,
       OnboardingAccessStage.PermissionReapproval.nodeApprovalSuccess,
     )
-  }
-
-  @Test
-  fun standardPortraitWidthKeepsOnboardingFieldsInline() {
-    assertFalse(onboardingFormUsesStackedLayout(availableWidthDp = 342f, fontScale = 1f))
-  }
-
-  @Test
-  fun narrowWidthStacksOnboardingFields() {
-    assertTrue(onboardingFormUsesStackedLayout(availableWidthDp = 320f, fontScale = 1f))
-  }
-
-  @Test
-  fun largeFontScaleStacksOnboardingFields() {
-    assertTrue(onboardingFormUsesStackedLayout(availableWidthDp = 600f, fontScale = 1.3f))
   }
 
   @Test
@@ -113,11 +96,31 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun onboardingErrorCodeSaverRoundTripsTypedState() {
-    val saved = with(OnboardingErrorCodeSaver) { SaverScope { true }.save(OnboardingErrorCode.ManualInvalidUrl) }
+  fun manualFormSubmitsOnlyTheChosenCredentialAndNeverRemoteCleartext() {
+    val form = ManualGatewayFormState()
+    form.editAddress("gateway.example.com")
+    assertTrue(form.secure)
+    form.chooseTls(false)
+    assertTrue(form.blocked)
+    form.editAddress("http://gateway.example.com:8443/team")
+    assertTrue(form.blocked)
+    form.chooseTls(true)
+    assertEquals("https://gateway.example.com:8443/team", form.address)
+    assertFalse(form.blocked)
 
-    assertEquals("ManualInvalidUrl", saved)
-    assertEquals(OnboardingErrorCode.ManualInvalidUrl, OnboardingErrorCodeSaver.restore(requireNotNull(saved)))
+    form.editAddress("192.168.1.20:18789")
+    form.chooseTls(false)
+    assertTrue(form.local && !form.secure && !form.blocked)
+    form.editAddress("gateway.example.com")
+    assertTrue("Leaving a private host restores encryption", form.secure && !form.blocked)
+    assertTrue(ManualGatewayFormState(secureByDefault = true).apply { editAddress("192.168.1.20:18789") }.secure)
+
+    form.editSecret("synthetic-token")
+    assertEquals("synthetic-token" to "", form.token to form.password)
+    form.chooseMethod(GatewayCredentialMethod.Password)
+    assertEquals("" to "", form.token to form.password)
+    form.editSecret("synthetic-password")
+    assertEquals("" to "synthetic-password", form.token to form.password)
   }
 
   @Test

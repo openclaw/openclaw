@@ -4,7 +4,6 @@ import ai.openclaw.app.hasPermission
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
 import android.Manifest
-import android.content.ClipboardManager
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
@@ -269,13 +268,7 @@ internal fun GatewaySetupMethods(
         rejection = state.rejection,
         onBack = onBack,
         onCodeChange = state::editCode,
-        onPaste = {
-          val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-          if (clip != null && clip.itemCount > 0) {
-            val text = clip.getItemAt(0).coerceToText(context)
-            state.editCode(text.toString().trim())
-          }
-        },
+        onPaste = { context.clipboardText()?.let(state::editCode) },
         onContinue = { accept(resolveScannedSetupCodeResult(state.code), SetupCodeSource.Entry) },
         onGetNewCode = { state.open(SetupMethodPage.Guide) },
         modifier = modifier,

@@ -206,7 +206,7 @@ class GatewaySettingsScreenTest {
       composeRule.onNodeWithText("Sign in with browser").performScrollTo()
       capture("saved-browser-signout")
       composeRule.onNodeWithText("Proxy authentication").performScrollTo().performClick()
-      composeRule.onNodeWithText("None").performClick()
+      composeRule.onNodeWithText("Remove login").performScrollTo().performClick()
       composeRule.onNodeWithText("Change proxy login?").assertIsDisplayed()
       composeRule.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Change proxy login?")))).performClick()
       composeRule.onNodeWithText("Cancel").performClick()

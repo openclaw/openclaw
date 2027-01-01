@@ -204,24 +204,26 @@ internal fun SavedGatewayLoginScreen(
   }
 
   if (editing) {
-    GatewayProxyCredentialDialog(
-      endpoint = endpoint,
-      username = principal?.username.orEmpty(),
-      configured = viewModel.hasGatewayProxyCredentials(entry.stableId),
-      onCancel = { editing = false },
-      onSave = ::save,
-      onRemove = { save(null) },
-      leavingBrowser = browserConfigured,
-      saveLabel = nativeString("Save"),
-      saving = saving,
-      error =
-        when (failure) {
-          GatewayProxySaveResult.ACCOUNT_LOCKED -> gatewayProxyAccountLockedMessage()
-          GatewayProxySaveResult.FAILED -> nativeString("Could not save proxy login. Try again.")
-          GatewayProxySaveResult.SAVED, null -> null
-        },
-      usernameLocked = principal?.locked == true,
-    )
+    ConnectDialog(onDismissRequest = { if (!saving) editing = false }, title = nativeString("Proxy sign-in")) {
+      GatewayProxyLoginScreen(
+        endpoint = endpoint,
+        username = principal?.username.orEmpty(),
+        configured = viewModel.hasGatewayProxyCredentials(entry.stableId),
+        onCancel = { editing = false },
+        onSave = ::save,
+        onRemove = { save(null) }.takeIf { viewModel.hasGatewayProxyCredentials(entry.stableId) || browserConfigured },
+        leavingBrowser = browserConfigured,
+        saveLabel = nativeString("Save"),
+        saving = saving,
+        error =
+          when (failure) {
+            GatewayProxySaveResult.ACCOUNT_LOCKED -> gatewayProxyAccountLockedMessage()
+            GatewayProxySaveResult.FAILED -> nativeString("Could not save proxy login. Try again.")
+            GatewayProxySaveResult.SAVED, null -> null
+          },
+        usernameLocked = principal?.locked == true,
+      )
+    }
   }
 
   SettingsPage(title = nativeString("Proxy login"), onBack = onBack) {

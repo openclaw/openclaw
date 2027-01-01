@@ -3,8 +3,11 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawSpinner
+import ai.openclaw.app.ui.design.ClawStatus
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
@@ -25,21 +28,24 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -48,15 +54,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -70,6 +81,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 
 private const val LARGE_TEXT = 1.6f
 
@@ -86,36 +99,42 @@ internal fun ConnectPage(
   modifier: Modifier = Modifier,
   onBack: () -> Unit = {},
   actions: @Composable RowScope.() -> Unit = {},
-  maxWidth: Dp = 560.dp,
+  contentWidth: Dp = 560.dp,
   centered: Boolean = false,
   primary: (@Composable (Modifier) -> Unit)? = null,
   secondary: (@Composable (Modifier) -> Unit)? = null,
   content: @Composable () -> Unit,
 ) {
-  Column(
+  BoxWithConstraints(
     modifier
       .fillMaxSize()
       .background(ClawTheme.colors.canvas)
-      .windowInsetsPadding(WindowInsets.safeDrawing)
-      .imePadding(),
-    horizontalAlignment = Alignment.CenterHorizontally,
+      .windowInsetsPadding(WindowInsets.safeDrawing),
   ) {
-    title?.let { ClawTopBar(title = it, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = actions) }
-    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-      val viewport = maxHeight
+    // With a keyboard or a folded half open there is no room to pin anything, so the title and actions scroll too.
+    val pinned = maxHeight >= 360.dp
+    val bar: @Composable () -> Unit = {
+      title?.let { ClawTopBar(title = it, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = actions) }
+    }
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+      if (pinned) bar()
       Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = if (centered) Arrangement.Center else Arrangement.Top,
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Box(
-          Modifier.widthIn(max = maxWidth).fillMaxWidth().then(if (centered) Modifier.heightIn(min = viewport) else Modifier),
-          contentAlignment = Alignment.Center,
-        ) {
-          SettingsStack(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 12.dp), content = content)
-        }
+        if (!pinned) bar()
+        SettingsStack(
+          Modifier
+            .widthIn(max = contentWidth)
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
+          content = content,
+        )
+        if (primary != null && !pinned) ConnectActions(primary, secondary)
       }
+      if (primary != null && pinned) ConnectActions(primary, secondary)
     }
-    if (primary != null) ConnectActions(primary, secondary)
   }
 }
 
@@ -242,6 +261,7 @@ internal fun ConnectField(
   placeholder: String = "",
   secret: Boolean = false,
   filled: Boolean = false,
+  enabled: Boolean = true,
   keyboardOptions: KeyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions(autoCorrectEnabled = false),
 ) {
   val colors = ClawTheme.colors
@@ -258,7 +278,8 @@ internal fun ConnectField(
       BasicTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth().semantics { contentDescription = label },
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f).semantics { contentDescription = label },
         singleLine = true,
         textStyle = ClawTheme.type.body.copy(color = colors.text),
         cursorBrush = SolidColor(colors.accent),
@@ -322,4 +343,141 @@ internal fun ConnectDetails(
       }
     }
   }
+}
+
+/** Full-window steps opened over the app. Back and dismissal are the same decision. */
+@Composable
+internal fun ConnectDialog(
+  onDismissRequest: () -> Unit,
+  title: String,
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  FoldAwareDialog(onDismissRequest = onDismissRequest, title = title, page = true) {
+    val view = LocalView.current
+    val light = ClawTheme.colors.canvas.luminance() > 0.5f
+    SideEffect {
+      val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+      WindowCompat.getInsetsController(window, view).apply {
+        isAppearanceLightStatusBars = light
+        isAppearanceLightNavigationBars = light
+      }
+    }
+    Box(modifier.fillMaxSize()) { content() }
+  }
+}
+
+/** One fact on its own surface, such as the address about to be used. */
+@Composable
+internal fun ConnectPanel(
+  icon: ImageVector,
+  title: String,
+  modifier: Modifier = Modifier,
+  detail: String? = null,
+) {
+  Box(
+    SettingsMargin(top = 8.dp, bottom = 8.dp).then(
+      Modifier.fillMaxWidth().padding(horizontal = 4.dp).background(ClawTheme.colors.surface, RoundedCornerShape(ClawTheme.radii.panel)),
+    ),
+  ) {
+    ClawRow(title, modifier = modifier.padding(vertical = if (detail == null) 0.dp else 0.5.dp), detail = detail, icon = icon, horizontalPadding = 16.dp, spacing = 14.dp)
+  }
+}
+
+internal class ConnectChoice(
+  val title: String,
+  val selected: Boolean,
+  val detail: String? = null,
+  val enabled: Boolean = true,
+  val onSelect: () -> Unit,
+)
+
+@Composable
+internal fun ConnectChoices(choices: List<ConnectChoice>) {
+  val colors = ClawTheme.colors
+  Column(
+    SettingsMargin(top = 8.dp, bottom = 8.dp).then(
+      Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 4.dp)
+        .clip(RoundedCornerShape(ClawTheme.radii.panel))
+        .background(colors.surface)
+        .selectableGroup(),
+    ),
+  ) {
+    choices.forEachIndexed { index, choice ->
+      Box {
+        val interactionSource = remember { MutableInteractionSource() }
+        val large = connectUsesLargeText()
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .background(if (choice.selected) colors.accentSoft else Color.Transparent)
+            .clawFocusRing(interactionSource, RectangleShape)
+            .selectable(choice.selected, interactionSource, LocalIndication.current, choice.enabled, Role.RadioButton, choice.onSelect)
+            .alpha(if (choice.enabled) 1f else 0.5f)
+            .heightIn(min = ClawTheme.spacing.row)
+            .padding(horizontal = if (large) 12.dp else 16.dp, vertical = 13.dp),
+          horizontalArrangement = Arrangement.spacedBy(if (large) 8.dp else 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(choice.title, style = ClawTheme.type.body, color = if (choice.selected) colors.selectedText else colors.text)
+            choice.detail?.let { Text(it, style = ClawTheme.type.caption, color = if (choice.selected) colors.selectedTextMuted else colors.textMuted) }
+          }
+          Icon(
+            ImageVector.vectorResource(if (choice.selected) R.drawable.ic_symbol_radio_button_checked else R.drawable.ic_symbol_radio_button_unchecked),
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = if (choice.selected) colors.selectedAccent else colors.textMuted,
+          )
+        }
+        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.border.copy(alpha = colors.border.alpha * 0.64f))
+      }
+    }
+  }
+}
+
+/** Every byte of a SHA-256 fingerprint in groups of four, so two copies can be compared without losing the place. */
+@Composable
+internal fun ConnectFingerprint(
+  title: String,
+  fingerprint: String,
+) {
+  val bytes = fingerprint.filter(Char::isLetterOrDigit).uppercase().chunked(2)
+  val value = bytes.joinToString(":")
+  val groups = bytes.chunked(4).map { it.joinToString(":") }
+  ConnectLabel(title)
+  Column(
+    SettingsMargin(top = 8.dp, bottom = 8.dp).then(
+      Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp)
+        .background(ClawTheme.colors.codeBg, RoundedCornerShape(ClawTheme.radii.card))
+        .padding(12.dp)
+        .clearAndSetSemantics { contentDescription = value },
+    ),
+  ) {
+    groups.chunked(2).forEachIndexed { line, pair ->
+      FlowRow {
+        pair.forEachIndexed { index, group ->
+          val last = line * 2 + index == groups.lastIndex
+          Text(if (last) group else "$group:", style = ClawTheme.type.mono.copy(lineHeight = 21.7.sp), color = ClawTheme.colors.codeText, softWrap = false)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun ConnectError(
+  text: String,
+  modifier: Modifier = Modifier,
+) {
+  ClawStatusStrip(
+    text = text,
+    modifier = SettingsMargin(top = 12.dp, bottom = 4.dp).then(modifier.padding(horizontal = 8.dp)),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+    status = ClawStatus.Danger,
+  )
 }

@@ -8,8 +8,6 @@ import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.MascotMood
@@ -137,7 +135,7 @@ internal fun SetupMethodsScreen(
     title = nativeString("Connect Gateway"),
     onBack = onBack,
     modifier = modifier,
-    maxWidth = 800.dp,
+    contentWidth = 800.dp,
     actions = { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_help), nativeString("Setup guide"), onGuide) },
   ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -249,14 +247,7 @@ internal fun SetupCodeScreen(
       ClawTextButton(text = nativeString("Paste"), onClick = onPaste, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste))
       if (rejection != null) ClawTextButton(text = nativeString("Get new code"), onClick = onGetNewCode)
     }
-    rejection?.let {
-      ClawStatusStrip(
-        text = (it.text ?: setupCodeNotAccepted).resolveNativeText(),
-        modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.padding(horizontal = 8.dp)),
-        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
-        status = ClawStatus.Danger,
-      )
-    }
+    rejection?.let { ConnectError((it.text ?: setupCodeNotAccepted).resolveNativeText()) }
   }
 }
 
