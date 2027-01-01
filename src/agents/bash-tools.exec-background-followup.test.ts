@@ -1987,6 +1987,37 @@ test.for([
   expect(expectations[1]).toBe(expects);
 });
 
+test.for([
+  { failed: "before reading the result", read: false },
+  { failed: "after reading the result", read: true },
+])(
+  "a turn that failed $failed is tried again under the same card",
+  async (testCase, { signal }) => {
+    const wait = await startYieldedWait(`retry-${testCase.read}`, ["only"], signal);
+    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+    model.mockImplementationOnce(async (params) => {
+      if (testCase.read) {
+        await admitModelTurn(params);
+      }
+      throw new Error("model unavailable");
+    });
+    model.mockImplementation(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [{ text: "Finished." }],
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+      };
+    });
+    await wait.exit("only");
+    await vi.waitFor(() => expect(wait.sent).toContainEqual(expect.stringContaining("Finished.")), {
+      timeout: 15_000,
+    });
+    await wait.settled();
+    expect(wait.draft.fail).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
+  },
+);
+
 test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
   const wait = await startYieldedWait("sibling", ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
