@@ -1012,6 +1012,7 @@ export function enqueueSessionEventForHost(
         },
         internalEventExecution: {
           ...interactionExecution,
+          isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
