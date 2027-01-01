@@ -20,6 +20,11 @@ setup in the same dialog. Breadcrumb navigation returns to the catalog after any
 required cancellation settles, preserving your search and filter. Runtime downloads
 still require their existing review and consent steps.
 
+If this agent already has a model, **Save API key** checks the key without switching
+models. **Test & use** verifies a model and selects it for this agent. If the agent
+has no model yet, saving a new provider key also tries to select the first model.
+After verification, **Back to Models** closes setup and returns to Settings.
+
 | To do this                       | Choose                                                                                                                               |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Save a sign-in or API key        | **+ Add provider**                                                                                                                   |

@@ -664,7 +664,7 @@ export function createModelSetup(
       },
       onIconError: iconLoader.invalidate,
       onOpenChat: () =>
-        routeData()?.firstRun === true ? firstRun.continueSetup() : dismissSuccess(),
+        routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
       onOpenSetupAssistant: () => firstRun.continueSetup("utility"),
       onSuccessClose: dismissSuccess,
       onWizardValueChange: (value: unknown) => {

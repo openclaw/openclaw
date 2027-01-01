@@ -132,6 +132,11 @@ export function AddProvider(
             />
             <div class="oc-dialog__description">
               <p>{description()}</p>
+              <Show
+                when={props.modelRequired && !props.addProviderProfileId && !props.addStartChat}
+              >
+                <p>{t("modelProviders.catalog.firstKey")}</p>
+              </Show>
             </div>
           </div>
           <div class="oc-dialog__body model-setup-wizard__body">

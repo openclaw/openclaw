@@ -407,8 +407,11 @@ it.each([
       page.container.querySelector('[data-models-catalog-provider="account:openai"]');
     await waitForSolid(() => expect(row()).not.toBeNull());
     expect(row()!.textContent!.includes("Connected")).toBe(connected);
-    expect(row()!.querySelector("button")?.textContent?.trim()).toBe("API key");
-    expect(row()!.querySelector("button")?.getAttribute("aria-label")).toBe("API key: OpenAI");
+    expect(row()!.querySelector(".model-provider-login__copy > span")?.textContent).toContain(
+      "API key",
+    );
+    expect(row()!.querySelector("button")?.textContent?.trim()).toBe("Test & use");
+    expect(row()!.querySelector("button")?.getAttribute("aria-label")).toBe("Test & use: OpenAI");
     if (!connected) {
       expect(page.container.querySelector('[data-provider-id="openai"]')?.textContent).toContain(
         "Test access",
@@ -458,6 +461,82 @@ async function openDetectedCatalog(options: Partial<typeof detection> = {}, fail
   );
   return { page, ...harness };
 }
+
+it.each([true, false])(
+  "distinguishes saving a key from choosing a model (configured: %s)",
+  async (configured) => {
+    const harness = createHarness("main");
+    harness.snapshot.hello!.features!.methods!.push(
+      "openclaw.setup.detect",
+      "openclaw.setup.activate.start",
+    );
+    const original = harness.request.getMockImplementation()!;
+    harness.request.mockImplementation(async (method, ...args) => {
+      if (method === "config.get" && configured) {
+        return {
+          config: { agents: { defaults: { model: "example/existing" } } },
+          hash: "configured",
+          valid: true,
+        };
+      }
+      if (method === "models.authStatus") {
+        return {
+          ts: 1,
+          providers: [],
+          providerCapabilities: [
+            capability("ollama-cloud", {
+              groupId: "ollama",
+              quickApiKeyGroupLabel: "Ollama Cloud",
+              quickApiKeySetup: true,
+              apiKeySupported: true,
+            }),
+          ],
+        };
+      }
+      if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
+        return {
+          ...detection,
+          manualProviders: [
+            { id: "ollama-cloud", brandId: "ollama-cloud", label: "Ollama Cloud" },
+            { id: "other", brandId: "ollama-cloud", label: "Another method" },
+          ],
+        };
+      }
+      return original(method, ...args);
+    });
+    const page = appendPage(harness.context);
+    const open = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+    await waitForSolid(() => expect(open()?.disabled).toBe(false));
+    open()!.click();
+    const choice = (id: string) =>
+      page.querySelector<HTMLButtonElement>(`[data-models-catalog-provider="${id}"] button`);
+    await waitForSolid(() => expect(choice("manual:other")?.disabled).toBe(false));
+    expect(page.view.props.modelRequired).toBe(!configured);
+    const account = choice("account:ollama")!;
+    const manual = choice("manual:ollama-cloud");
+    if (!configured) {
+      expect(manual).toBeNull();
+      expect(account.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
+      expect(account.disabled).toBe(false);
+      account.click();
+      await waitForSolid(() =>
+        expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
+          "Saving this key will test and select a model for this agent.",
+        ),
+      );
+      return;
+    }
+    expect(account.textContent).toBe("Save API key");
+    expect(manual?.textContent).toBe("Test & use");
+    expect(manual?.getAttribute("aria-label")).toBe("Test & use: Ollama Cloud");
+    manual!.click();
+    await waitForSolid(() =>
+      expect(page.querySelector(".model-setup__manual .btn.primary")?.textContent).toBe(
+        "Test & use for this agent",
+      ),
+    );
+  },
+);
 
 const localModel = {
   kind: "provider-auto:ollama" as const,
@@ -537,7 +616,7 @@ it.each([
   expect(page.querySelector("[data-models-login-api-key]")).toBeNull();
 });
 
-const dismissals = ["Back", "footer", "Escape", "outer"] as const;
+const dismissals = ["Back", "footer", "Escape", "outer", "Back to Models"] as const;
 const terminalStates = [
   "success",
   "error",
@@ -565,13 +644,16 @@ it.each(
       ) {
         return [];
       }
+      const verified =
+        (surface === "manual key" || surface === "detected model") && outcome === "success";
       return dismissals
         .filter((dismissal) => {
+          if (dismissal === "Back to Models") {
+            return verified;
+          }
           if (
             dismissal === "footer" &&
-            (surface === "account methods" ||
-              surface === "unsubmitted key" ||
-              ((surface === "detected model" || surface === "manual key") && outcome === "success"))
+            (surface === "account methods" || surface === "unsubmitted key" || verified)
           ) {
             return false;
           }
@@ -581,7 +663,7 @@ it.each(
     }),
   ),
 )(
-  "keeps the catalog for $surface / $outcome / $dismissal",
+  "returns to the requested surface for $surface / $outcome / $dismissal",
   async ({ surface, outcome, dismissal }) => {
     onTestFinished(installDialogPolyfill());
     const { page, request, publishPhase } = await openDetectedCatalog({
@@ -729,6 +811,21 @@ it.each(
             ),
           ).toHaveLength(1);
         }
+      }
+      if (dismissal === "Back to Models") {
+        const scans = () =>
+          request.mock.calls.filter(([m]) => m === "openclaw.setup.detect").length;
+        const before = scans();
+        expect(page.querySelector(".model-setup-success .btn.primary")?.textContent?.trim()).toBe(
+          "Back to Models",
+        );
+        await click(".model-setup-success .btn.primary");
+        await waitForSolid(() => expect(page.querySelector("openclaw-modal-dialog")).toBeNull());
+        expect(page.querySelector<HTMLButtonElement>("[data-models-add-provider]")?.disabled).toBe(
+          false,
+        );
+        expect(scans()).toBe(before);
+        return;
       }
       if (dismissal === "Escape") {
         page

@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { capability } from "../test-helpers/model-providers.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -58,6 +59,10 @@ suite.define(() => {
           featureMethods: [setup.setupRpc.detect, setup.setupRpc.prepare],
           deferredMethods: [setup.setupRpc.detect],
           methodResponses: {
+            "config.get": sourceConfigSnapshot(
+              { agents: { defaults: { model: "example/existing" } } },
+              "configured",
+            ),
             "models.authStatus": {
               ts: 1,
               providers: [],
@@ -83,7 +88,7 @@ suite.define(() => {
         await capture("catalog-loading");
         const loadingVisible = await catalog.getByRole("status").isVisible();
         expect(
-          await catalog.getByRole("button", { name: "API key: OpenAI", exact: true }).count(),
+          await catalog.getByRole("button", { name: "Save API key: OpenAI", exact: true }).count(),
         ).toBe(1);
         await gateway.rejectDeferred(setup.setupRpc.detect, {
           code: "UNAVAILABLE",

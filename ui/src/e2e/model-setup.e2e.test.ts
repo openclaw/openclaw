@@ -21,7 +21,6 @@ import {
   runningWizard,
   setupContext,
   setupRpc as rpc,
-  pollRequestCount,
 } from "./model-setup-fixtures.test-support.ts";
 import { installSetupGateway, openModelSetup } from "./model-setup.test-support.ts";
 
@@ -386,7 +385,7 @@ suite.define(() => {
               requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
             }),
         );
-        await page.getByRole("button", { name: "Add account for this agent" }).click();
+        await page.getByRole("button", { name: "Test & use for this agent", exact: true }).click();
         const activate = await gateway.waitForRequest(rpc.activate);
         expect(activate.params).toEqual({
           sessionId: expect.any(String),
@@ -411,11 +410,11 @@ suite.define(() => {
 
         const detectCountBeforeDismiss = (await gateway.getRequests(rpc.detect)).length;
         await page.getByRole("button", { name: "Back to Models" }).click();
-        await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
-        await closeReturnedProviderCatalog(page);
+        await expectCount(page.locator("openclaw-modal-dialog"), 0);
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(detectCountBeforeDismiss);
         await page.locator("[data-models-add-provider]").click();
         await page.locator('[data-models-catalog-provider="manual:qwen-cn"] button').click();
-        expect(await gateway.getRequests(rpc.detect)).toHaveLength(detectCountBeforeDismiss + 2);
+        expect(await gateway.getRequests(rpc.detect)).toHaveLength(detectCountBeforeDismiss + 1);
         await openProviderMenu();
         await selectProvider("gemini-api-key");
         await expectText(providerTrigger, "Google");

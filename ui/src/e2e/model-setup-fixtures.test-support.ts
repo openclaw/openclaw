@@ -5,7 +5,6 @@ import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support
 import type { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { pickerValue } from "../test-helpers/select-picker-e2e.ts";
 import type { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { closeReturnedProviderCatalog } from "./model-providers.test-support.ts";
 import { installSetupGateway } from "./model-setup.test-support.ts";
 
 type SetupSuite = ReturnType<typeof createControlUiE2eSuite>;
@@ -233,7 +232,6 @@ export async function returnToLocalModelSettings(
   });
   await page.setViewportSize({ height: 900, width: 1280 });
   await page.getByRole("button", { name: "Back to Models" }).click();
-  await closeReturnedProviderCatalog(page);
   await expectCount(page.locator("openclaw-modal-dialog"), 0);
   expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
   const connection = page.locator(`[data-provider-id="${provider}"]`);

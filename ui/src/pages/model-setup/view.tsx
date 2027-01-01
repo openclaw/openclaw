@@ -285,9 +285,13 @@ export function ManualModelProvider(
             {t(
               testing()
                 ? "modelSetup.candidates.testingButton"
-                : props.embedded
-                  ? "modelSetup.discovery.connectForAgent"
-                  : "modelSetup.manual.connectAndVerify",
+                : provider()?.modelTarget === "utility"
+                  ? props.detected.configuredModel
+                    ? "modelSetup.utility.useUtility"
+                    : "modelSetup.utility.useSetup"
+                  : props.embedded
+                    ? "modelSetup.discovery.useForAgent"
+                    : "modelSetup.manual.connectAndVerify",
             )}
           </button>
         </div>

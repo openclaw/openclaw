@@ -69,7 +69,7 @@ export function ProviderCatalog(props: {
   onConnect: (provider: LoginProvider, trigger: HTMLButtonElement) => void;
   connected?: ReadonlySet<string>;
   method?: HowToStartAnswer | "local";
-  inventory: Pick<ModelProvidersViewProps, "error" | "refreshing" | "onRefresh">;
+  inventory: Pick<ModelProvidersViewProps, "error" | "refreshing" | "onRefresh" | "modelRequired">;
   onBack?: () => void;
   agentLabel: string;
   onClose: () => void;
@@ -125,7 +125,8 @@ export function ProviderCatalog(props: {
               : provider.choices.some((choice) => choice.kind !== "secret"),
           )
         : props.providers;
-    const rows: CatalogEntry[] = filterLoginProviders(accounts, query()).map((provider) => ({
+    const matchingAccounts = filterLoginProviders(accounts, query());
+    const rows: CatalogEntry[] = matchingAccounts.map((provider) => ({
       id: `account:${provider.id}`,
       label: provider.label,
       brandId: provider.id,
@@ -144,7 +145,9 @@ export function ProviderCatalog(props: {
       ].join(" · "),
       action: t(
         !provider.choices.length && provider.apiKeyProviders.length === 1
-          ? "modelProviders.status.apiKey"
+          ? props.inventory.modelRequired
+            ? "modelSetup.candidates.testAndUse"
+            : "modelProviders.catalog.saveKey"
           : "modelProviders.catalog.connect",
       ),
       featured: provider.featured,
@@ -200,13 +203,26 @@ export function ProviderCatalog(props: {
       });
     }
     for (const option of detected.manualProviders) {
-      if (setup.credentialChoices?.includes(option.id) || !include(option)) {
+      if (
+        setup.credentialChoices?.includes(option.id) ||
+        !include(option) ||
+        (props.inventory.modelRequired &&
+          option.modelTarget !== "utility" &&
+          matchingAccounts.some((account) => account.apiKeyProviders.includes(option.id)))
+      ) {
         continue;
       }
       rows.push({
         ...option,
         id: `manual:${option.id}`,
-        action: t("modelProviders.status.apiKey"),
+        hint: option.hint ?? t("modelProviders.status.apiKey"),
+        action: t(
+          option.modelTarget === "utility"
+            ? detected.configuredModel
+              ? "modelSetup.utility.useUtility"
+              : "modelSetup.utility.useSetup"
+            : "modelSetup.candidates.testAndUse",
+        ),
         disabled,
         select: () => setup.onManualProviderChange(option.id),
       });
