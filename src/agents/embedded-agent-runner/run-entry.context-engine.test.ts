@@ -3,6 +3,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { registerContextEngineForOwner } from "../../context-engine/registry.js";
 import { captureContextEngineRegistryStateForTests } from "../../context-engine/registry.test-support.js";
 import { createClaudeCliBackends, testing as cliBackends } from "../cli-backends.test-support.js";
@@ -57,6 +58,17 @@ it.for(["session owner", "runtime override"])(
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
       sessionOverride: { kind: "preserve" },
       runCandidate: async (provider, model, { contextEngineLogicalTurnLease: lease }) => {
+        // Runtime-side admission (admitEmbeddedContextEngine) selects for the candidate's
+        // own harness host during dispatch.
+        lease.selectForHost({
+          host: {
+            id: "agent-harness:native-test",
+            label: 'agent harness "native-test"',
+            capabilities: [],
+          },
+          operation: "agent-run",
+          requiresDurableCommit: false,
+        });
         expect(lease.effectiveEngineId).toBe("legacy");
         expect(lease.degradedReason).toContain("agent-harness:native-test");
         return makeResult({ provider, model, text: "continued" });
@@ -94,6 +106,20 @@ it.for([
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => committed },
       sessionOverride: { kind: "preserve" },
       runCandidate: async (provider, model, { contextEngineLogicalTurnLease: lease }) => {
+        // Runtime-side admission (embedded run-loop / CLI turn admission) selects for the
+        // candidate's own host during dispatch; the entry no longer admits pre-dispatch.
+        lease.selectForHost({
+          host:
+            provider === "claude-cli"
+              ? buildGenericCliContextEngineHostSupport({ backendId: "cli" })
+              : {
+                  id: "agent-harness:openclaw",
+                  label: 'agent harness "openclaw"',
+                  capabilities: ["assemble-before-prompt"],
+                },
+          operation: "agent-run",
+          requiresDurableCommit: false,
+        });
         dispatched.push(`${model}:${lease.effectiveEngineId}`);
         if (model === "primary" && failure === "before start") {
           throw error;

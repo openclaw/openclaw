@@ -2,7 +2,6 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -20,7 +19,6 @@ import {
   readRunAccessProgramPolicy,
 } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
-import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
@@ -30,7 +28,6 @@ import {
 } from "../harness/context-engine-turn-attempt.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
-import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../live-model-switch.js";
 import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
@@ -73,7 +70,6 @@ import { resolveRunEntryModelSelection } from "./run-entry-model-selection.js";
 import {
   createRunEntryCandidatePlanner,
   resolveRunEntryCandidateRoute,
-  type RunEntryCandidateRoute,
 } from "./run-entry-runtime.js";
 import {
   buildRunEntryTerminal,
@@ -315,31 +311,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       ? params.harness.preparation.run(prepare)
       : prepare());
     preparedHarnessRuntimes.add(key);
-  };
-  const resolveCandidateHost = (
-    route: RunEntryCandidateRoute,
-    target: { provider: string; model: string },
-    agentHarnessRuntimeOverride: string | undefined,
-  ) => {
-    if (route.kind === "cli") {
-      const backend = resolveCliBackendConfig(route.backend, params.selection.cfg, {
-        agentId: params.identity.agentId,
-      });
-      return buildGenericCliContextEngineHostSupport({
-        backendId: backend?.id ?? route.backend,
-        capabilities: backend?.contextEngineHostCapabilities,
-      });
-    }
-    const harness = selectAgentHarness({
-      ...harnessContext(target.provider, target.model),
-      agentHarnessId: params.selection.pinnedHarnessId,
-      agentHarnessRuntimeOverride,
-    });
-    return {
-      id: `agent-harness:${harness.id}`,
-      label: `agent harness "${harness.id}"`,
-      capabilities: harness.contextEngineHostCapabilities ?? [],
-    };
   };
   const hasDeliveredOutput = () => {
     const evidence = readChannelDeliveryEvidence?.();
@@ -594,12 +565,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               planningTarget.model,
               agentHarnessRuntimeOverride,
             );
+            // Compatibility is checked by each runtime's own context-engine
+            // admission (embedded: admitEmbeddedContextEngine in run-loop; CLI:
+            // prepareCliContextEngine), after model redirects and the
+            // transcript-continuation guard. An incompatible host raises
+            // ContextEngineHostIncompatibilityError from inside the runtime,
+            // which the fallback loop records as a typed route_unavailable skip.
             await contextEngineLogicalTurnLease.rebind();
-            contextEngineLogicalTurnLease.selectForHost({
-              host: resolveCandidateHost(route, planningTarget, agentHarnessRuntimeOverride),
-              operation: "agent-run",
-              requiresDurableCommit: false,
-            });
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
             const result = await params
