@@ -33,6 +33,8 @@ import type {
   NativeAwareEmbeddedRunAttemptParams,
 } from "./types.js";
 
+export type RejectedPrompt = { tokens: number; contextWindow: number };
+
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
     Pick<InternalSessionEntry, "lifecycleRevision" | "activeWriterRunId">
@@ -143,6 +145,7 @@ export type EmbeddedRunAttemptInternalParams<
     fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true | CompactedTurnRetry;
     summaryFallback?: SummaryFallback;
+    rejectedPrompt?: RejectedPrompt;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;

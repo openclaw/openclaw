@@ -527,6 +527,7 @@ src/infra/database-engine/sqlite-memory-search-fragments.ts
 src/infra/database-engine/sqlite-memory-vector-schema.ts
 src/infra/database-engine/sqlite-search-schema.ts
 src/infra/database-engine/sqlite-store-inspection.ts
+src/infra/database-engine/sqlite-vector-query.ts
 src/infra/database-engine/sqlite-vector-subprocess.ts
 src/infra/database-engine/sqlite-vector-types.ts
 src/infra/database-engine/sqlite-vector.ts
@@ -2250,6 +2251,7 @@ src/shared/dot-path.ts
 src/shared/effect-authority.ts
 src/shared/env-var-candidates.ts
 src/shared/fast-mode.ts
+src/shared/fnv1a.ts
 src/shared/freebsd-process-identity-native.ts
 src/shared/freebsd-process-identity.ts
 src/shared/gateway-edge-auth-headers.ts

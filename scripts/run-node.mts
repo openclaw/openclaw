@@ -1421,7 +1421,7 @@ const syncRuntimeArtifacts = async (deps: RunNodeDeps) => {
   );
   const env = privateQaBuild ? { ...deps.env, OPENCLAW_BUILD_PRIVATE_QA: "1" } : deps.env;
   try {
-    await deps.runRuntimePostBuild({ cwd: deps.cwd, env });
+    await deps.runRuntimePostBuild({ cwd: deps.cwd, env, signal: deps.cancellation.signal });
   } catch (error) {
     logRunner(`Failed to write runtime build artifacts: ${getErrorMessage(error)}`, deps);
     return false;

@@ -375,20 +375,21 @@ the model call's `callId`. The plugin also sends
 
 ## Troubleshooting
 
-| Symptom                                          | Check                                                                                                                                   |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| No ClawRouter models                             | Confirm the plugin is enabled and allowed by `plugins.allow`, then check that the key is active and grants at least one ready provider. |
-| A configured ClawRouter model is missing         | Check its `/v1/catalog` capability and route support. Unsupported formats are not listed.                                               |
-| Model override rejected by policy                | Add the exact catalog ref or `clawrouter/*` to `agents.defaults.modelPolicy.allow`.                                                     |
-| `401` or `403` from catalog or usage             | Reissue or re-scope the ClawRouter key.                                                                                                 |
-| `402 provider_budget_exhausted`                  | Choose another provider on the same key. OpenClaw tries a configured fallback unless you pinned the model.                              |
-| `429`                                            | Rate limits and overloads don't pause the key locally. A key-wide budget denial does.                                                   |
-| OpenAI or Anthropic `429` for credit or spending | OpenClaw can try a configured fallback on the same key unless you locked the model.                                                     |
-| Model call fails after discovery                 | Check the provider connection and upstream health in ClawRouter.                                                                        |
-| Anthropic `400` with `credit balance is too low` | The upstream account needs credit; ask the ClawRouter operator. OpenClaw tries the next fallback model unless you pinned one.           |
-| `invalid_request_error`                          | Read `providerError` in the HTTP `400` `[model-fetch]` log.                                                                             |
-| Usage has totals but no percentage               | The policy has no monthly budget.                                                                                                       |
-| Pool page reports no pool status                 | The deployment does not serve `/v1/pool`, or pool status is disabled for the policy.                                                    |
+| Symptom                                            | Check                                                                                                                                                    |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No ClawRouter models                               | Confirm the plugin is enabled and allowed by `plugins.allow`, then check that the key is active and grants at least one ready provider.                  |
+| A configured ClawRouter model is missing           | Check its `/v1/catalog` capability and route support. Unsupported formats are not listed.                                                                |
+| Model override rejected by policy                  | Add the exact catalog ref or `clawrouter/*` to `agents.defaults.modelPolicy.allow`.                                                                      |
+| `401` or `403` from catalog or usage               | Reissue or re-scope the ClawRouter key.                                                                                                                  |
+| `402 provider_budget_exhausted`                    | Choose another provider on the same key. OpenClaw tries a configured fallback unless you pinned the model.                                               |
+| Anthropic `403 oauth_not_allowed_for_organization` | The upstream organization does not allow this sign-in method. Choose another model or use a configured fallback; the shared ClawRouter key stays usable. |
+| `429`                                              | Rate limits and overloads don't pause the key locally. A key-wide budget denial does.                                                                    |
+| OpenAI or Anthropic `429` for credit or spending   | OpenClaw can try a configured fallback on the same key unless you locked the model.                                                                      |
+| Model call fails after discovery                   | Check the provider connection and upstream health in ClawRouter.                                                                                         |
+| Anthropic `400` with `credit balance is too low`   | The upstream account needs credit; ask the ClawRouter operator. OpenClaw tries the next fallback model unless you pinned one.                            |
+| `invalid_request_error`                            | Read `providerError` in the HTTP `400` `[model-fetch]` log.                                                                                              |
+| Usage has totals but no percentage                 | The policy has no monthly budget.                                                                                                                        |
+| Pool page reports no pool status                   | The deployment does not serve `/v1/pool`, or pool status is disabled for the policy.                                                                     |
 
 ## Related
 
