@@ -122,6 +122,7 @@ struct RootSidebarShellInvalidationTests {
 
     @Test func `toggling the drawer does not mutate chat pane or mount anchors without a pane`() {
         let presentation = RootSidebarPresentation(isPresented: false)
+        presentation.updateLayout(isDrawerLayout: true)
         var mutations = 0
         for isPresented in [true, false, true, false] {
             var changed = false
@@ -135,6 +136,36 @@ struct RootSidebarShellInvalidationTests {
             if changed { mutations += 1 }
         }
         #expect(mutations == 0)
+    }
+
+    @Test func `split layout with reduce motion and rotation from open drawer keep chat pane state in sync`() {
+        let presentation = RootSidebarPresentation(isPresented: false)
+        presentation.updateLayout(isDrawerLayout: false)
+        #expect(presentation.chatPane.sidebarWidth == 0)
+
+        presentation.isPresented = true
+        #expect(presentation.resizesPage)
+        #expect(presentation.chatPane.animation == nil)
+        #expect(presentation.chatPane.isInset)
+
+        presentation.isPresented = false
+        #expect(presentation.resizesPage)
+        #expect(presentation.chatPane.animation == nil)
+        #expect(!presentation.chatPane.isInset)
+
+        // Open as drawer, then rotate to split layout with Reduce Motion (pageOffset stays 0).
+        presentation.updateLayout(isDrawerLayout: true)
+        presentation.isPresented = true
+        #expect(!presentation.chatPane.isInset)
+
+        presentation.updateLayout(isDrawerLayout: false)
+        presentation.place(isPresented: true)
+        #expect(presentation.resizesPage)
+        #expect(presentation.chatPane.animation == nil)
+        #expect(presentation.chatPane.isInset)
+
+        presentation.isPresented = false
+        #expect(!presentation.chatPane.isInset)
     }
 
     @Test func `covering the chat updates its readers without changing the environment`() {

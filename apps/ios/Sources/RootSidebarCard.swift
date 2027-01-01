@@ -114,6 +114,9 @@ struct RootSidebarCardMotionDriver: View {
                 self.presentation.chatPane.sidebarWidth = width
                 if width > 0 { self.presentation.chatPane.isInset = self.presentation.isPresented }
             }
+            .onChange(of: self.isDrawerLayout, initial: true) { _, isDrawer in
+                self.presentation.updateLayout(isDrawerLayout: isDrawer)
+            }
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)

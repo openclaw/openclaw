@@ -1110,6 +1110,7 @@ extension RootTabs {
         let initialVisibility = self.didResolveSidebarLayout ? nil : self.initialSidebarVisibilityOverride
         self.didResolveSidebarLayout = true
         self.isSidebarDrawerLayout = layoutMode == .drawer
+        self.sidebarPresentation.updateLayout(isDrawerLayout: layoutMode == .drawer)
         // A drawer never opens just because the window narrowed. The user's split
         // preference survives the compact interval, including an explicitly hidden sidebar.
         let isVisible = initialVisibility ?? Self.sidebarVisibility(

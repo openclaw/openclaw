@@ -6,6 +6,7 @@ import SwiftUI
 @Observable
 final class RootSidebarPresentation {
     @ObservationIgnored private var presented: Bool
+    @ObservationIgnored private var isDrawerLayout = false
 
     /// Animated card position.
     var isPresented: Bool {
@@ -16,7 +17,7 @@ final class RootSidebarPresentation {
         set {
             guard self.presented != newValue else { return }
             self.presented = newValue
-            if self.chatPane.sidebarWidth > 0 {
+            if !self.isDrawerLayout {
                 // A resize that turns back stays one; a slide cannot start from the middle of it.
                 let resizesPage = self.runningResizes > 0 || !self.chatPane.canSlide
                 if self.resizesPage != resizesPage { self.resizesPage = resizesPage }
@@ -62,7 +63,17 @@ final class RootSidebarPresentation {
     func place(isPresented: Bool) {
         self.isPresented = isPresented
         self.isSettledPresented = isPresented
+        if !self.isDrawerLayout { self.chatPane.animation = nil }
+    }
+
+    func updateLayout(isDrawerLayout: Bool) {
+        self.isDrawerLayout = isDrawerLayout
+        guard !isDrawerLayout else { return }
+        let resizesPage = self.runningResizes > 0 || !self.chatPane.canSlide
+        if self.resizesPage != resizesPage { self.resizesPage = resizesPage }
+        if self.chatPane.isInset != self.presented { self.chatPane.isInset = self.presented }
         self.chatPane.animation = nil
+        self.chatPane.isSlideCut = false
     }
 }
 
