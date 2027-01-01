@@ -549,6 +549,9 @@ export async function trySessionsSendActiveRunDelivery(
         ? undefined
         : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
       const stored = createDeferredCore<boolean>();
+      if (!childReport) {
+        recorder.prepareQueuedMessage = () => stored.promise.then(() => undefined);
+      }
       const steerTarget = () =>
         steerSessionControllerOperation({
           operation: activeOperation,
@@ -627,8 +630,9 @@ export async function trySessionsSendActiveRunDelivery(
         });
       const queue = () =>
         assertSenderWrite ? runWithoutOwnedSessionTranscriptWrites(steerTarget) : steerTarget();
-      const steer = await (
-        selection.operatorAuthority
+      let steer: Awaited<ReturnType<typeof steerTarget>> | undefined;
+      try {
+        steer = await (selection.operatorAuthority
           ? runWithInProcessGatewaySessionMutation(
               {
                 sessionKey: params.sessionKey,
@@ -641,13 +645,16 @@ export async function trySessionsSendActiveRunDelivery(
                 return queue();
               },
             )
-          : queue()
-      ).finally(() => {
+          : queue());
+      } finally {
+        if (steer?.status !== "accepted") {
+          stored.resolve(false);
+        }
         ownerSteer?.release();
         if (!accepted) {
           releaseAccess?.();
         }
-      });
+      }
       if (steer.status === "accepted") {
         const staged =
           !childReport &&
