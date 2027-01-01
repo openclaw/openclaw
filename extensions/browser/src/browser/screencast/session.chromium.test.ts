@@ -1,10 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { Browser, Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPlaywrightCore } from "../playwright-core.runtime.js";
 import { dismissPanelPasskey, watchPanelPasskeys } from "../pw-panel-passkeys.js";
-import { readJpegDimensions } from "./jpeg-dimensions.js";
+import { ensurePageState } from "../pw-session.js";
+import { runPageEmulationTransition } from "../pw-tools-core.state.js";
 import { attachBrowserScreencastViewer, stopBrowserScreencasts } from "./session.js";
 import { parseScreencastFrame, screencastParams, ScreencastViewer } from "./test-support.js";
 
@@ -17,6 +19,11 @@ vi.mock("../pw-ai-module.js", () => ({
       }
       return state.page;
     },
+    runPageEmulationTransitionForPage: <T>(
+      targetPage: Page,
+      signal: AbortSignal | undefined,
+      run: () => Promise<T>,
+    ) => runPageEmulationTransition({ state: ensurePageState(targetPage), signal, run }),
   }),
 }));
 
@@ -122,33 +129,88 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCREENCAST_E2E === "1")(
       console.log("Chromium screencast: page close -> 4004 target_closed");
     });
 
-    it("sends a 2x settled JPEG to a HiDPI viewer without changing page CSS layout or DPR", async () => {
+    it("sends a 2x settled JPEG only within each viewer's bounds and delivers same-viewport repaints to both", async () => {
       const hidpiPage = await browser.newPage({ viewport: { width: 629, height: 971 } });
       const previousPage = state.page;
       state.page = hidpiPage;
       try {
         await hidpiPage.setContent(
-          "<style>body{margin:0;height:3000px;font:14px sans-serif}</style><h1>HiDPI settled check</h1>",
+          "<style>body{margin:0;height:3000px;font:14px sans-serif}#b{position:fixed;top:8px;left:8px}</style><button id='b'>Before</button>",
         );
-        const viewer = new ScreencastViewer();
+        const hidpi = new ScreencastViewer();
+        const lowdpi = new ScreencastViewer();
         attachBrowserScreencastViewer(
           screencastParams({ targetId: "hidpi-target", maxWidth: 1258, maxHeight: 1942 }),
-          viewer as unknown as WebSocket,
+          hidpi as unknown as WebSocket,
         );
+        attachBrowserScreencastViewer(
+          screencastParams({ targetId: "hidpi-target", maxWidth: 629, maxHeight: 971 }),
+          lowdpi as unknown as WebSocket,
+        );
+        const expectLowdpiWithinBounds = async () => {
+          for (const wire of lowdpi.frames()) {
+            const dims = await getImageMetadata(parseScreencastFrame(wire).jpeg);
+            expect(dims?.width).toBeLessThanOrEqual(629);
+            expect(dims?.height).toBeLessThanOrEqual(971);
+          }
+        };
         await expect
           .poll(
-            () => {
-              const latest = viewer.frames().at(-1);
-              return latest ? readJpegDimensions(parseScreencastFrame(latest).jpeg) : undefined;
+            async () => {
+              const latest = hidpi.frames().at(-1);
+              return latest ? await getImageMetadata(parseScreencastFrame(latest).jpeg) : null;
             },
             { timeout: 5_000 },
           )
           .toEqual({ width: 1258, height: 1942 });
-        const settled = parseScreencastFrame(
-          expectDefined(viewer.frames().at(-1), "settled frame"),
-        );
-        expect(settled.header.cssWidth).toBe(629);
-        expect(settled.header.cssHeight).toBe(971);
+        const waitForTransientFrames = () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 250);
+          });
+        await waitForTransientFrames();
+        await expectLowdpiWithinBounds();
+        await hidpiPage.evaluate(() => window.scrollTo(0, 1200));
+        await expect
+          .poll(
+            async () => {
+              const latest = hidpi.frames().at(-1);
+              if (!latest) {
+                return null;
+              }
+              const parsed = parseScreencastFrame(latest);
+              const dims = await getImageMetadata(parsed.jpeg);
+              return { scrollY: parsed.header.scrollY, dims };
+            },
+            { timeout: 5_000 },
+          )
+          .toEqual({ scrollY: 1200, dims: { width: 1258, height: 1942 } });
+        await waitForTransientFrames();
+        await expectLowdpiWithinBounds();
+        const beforeCountHi = hidpi.frames().length;
+        const beforeCountLow = lowdpi.frames().length;
+        await hidpiPage.evaluate(() => {
+          const btn = document.getElementById("b");
+          if (btn) {
+            btn.textContent = "After click";
+          }
+        });
+        await expect
+          .poll(() => hidpi.frames().length, { timeout: 5_000 })
+          .toBeGreaterThan(beforeCountHi);
+        await expect
+          .poll(() => lowdpi.frames().length, { timeout: 5_000 })
+          .toBeGreaterThan(beforeCountLow);
+        await expect
+          .poll(
+            async () => {
+              const latest = hidpi.frames().at(-1);
+              return latest ? await getImageMetadata(parseScreencastFrame(latest).jpeg) : null;
+            },
+            { timeout: 5_000 },
+          )
+          .toEqual({ width: 1258, height: 1942 });
+        await waitForTransientFrames();
+        await expectLowdpiWithinBounds();
         const metrics = await hidpiPage.evaluate(() => [
           window.innerWidth,
           window.innerHeight,
