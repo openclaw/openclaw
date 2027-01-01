@@ -184,11 +184,11 @@ export type ReplyOperation = {
   markSteeredInputAccepted(params: { inboundAudio: boolean }): void;
   markSourceReplyDelivered(): void;
   onSourceReplyDelivered(listener: () => void): () => void;
-  /** @deprecated Use bindToolAuthoritySnapshotAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use bindToolAuthoritySnapshotAsync. Removal is pending until published plugins have migrated. */
   bindToolAuthoritySnapshot(snapshot: ReplyToolAuthoritySnapshot): void;
   bindToolAuthoritySnapshotAsync(snapshot: ReplyToolAuthoritySnapshot): Promise<void>;
   setAutomaticFallbackRoute(route: ReplyToolAuthorityRoute | undefined): void;
-  /** @deprecated Use projectToolAuthorityFingerprintAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use projectToolAuthorityFingerprintAsync. Removal is pending until published plugins have migrated. */
   projectToolAuthorityFingerprint(overlay: ReplyToolAuthorityOverlay): string | undefined;
   projectToolAuthorityFingerprintAsync(
     this: void,
@@ -201,7 +201,7 @@ export type ReplyOperation = {
     this: void,
     requester: ReplyToolAuthorityRequester,
   ): Promise<string | undefined>;
-  /** @deprecated Use bindToolAuthorityRouteAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use bindToolAuthorityRouteAsync. Removal is pending until published plugins have migrated. */
   bindToolAuthorityRoute(route: ReplyToolAuthorityRoute): string;
   bindToolAuthorityRouteAsync(route: ReplyToolAuthorityRoute): Promise<string>;
   updateSessionId(nextSessionId: string): void;
@@ -526,8 +526,11 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  sentByChat?: boolean;
   /** The chat still waits for a result of its own, so its last message has not come yet. */
   chatAwaitsResult?: () => boolean;
+  /** Stop held it back until someone resumes the queue. */
+  paused?: boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
   readonly continuationCaller?: Readonly<{
@@ -608,16 +611,20 @@ export function isWaitingForegroundDirectTurn(input: SessionControllerInput): bo
 
 export function waitsForChatResult(input: SessionControllerInput): boolean {
   return (
-    (input.policy.mode === "followup" || input.policy.mode === "collect") &&
-    input.steer?.requestedAtSequence === undefined &&
-    input.chatAwaitsResult?.() === true
+    input.paused === true ||
+    ((input.policy.mode === "followup" || input.policy.mode === "collect") &&
+      input.steer?.requestedAtSequence === undefined &&
+      input.chatAwaitsResult?.() === true)
   );
 }
 
 /** A held message lets others pass, the awaited result above all. */
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
-    !(input.phase === "waiting" && input.custody.enqueued && waitsForChatResult(input)) &&
+    !(
+      input.phase === "waiting" &&
+      (input.paused || (input.custody.enqueued && waitsForChatResult(input)))
+    ) &&
     (input.phase !== "replying" || input.retirementRequested === true) &&
     !input.claim?.operation?.admissionRetired
   );
@@ -699,14 +706,20 @@ export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Sender ceiling of the admitted run, kept for restart recovery. */
   permissionCeiling?: SessionPermissionMode;
+  toolsAllow?: string[];
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
   readonly signal?: AbortSignal;
   readonly requester?: Readonly<{ deviceId?: string; connectionId?: string; clientId?: string }>;
-  readonly preparation?: Readonly<{ agentId?: string }>;
+  readonly preparation?: Readonly<{
+    agentId?: string;
+    replayTarget?: Readonly<{ agentId: string; sessionKey: string; sessionId: string }>;
+  }>;
+  stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   readonly controlUiVisible?: boolean;
   readonly projectSessionActive?: boolean;
+  readonly optionalMaintenance?: true;
   readonly turnKind?: "main" | "btw";
   cancel?(reason?: unknown): void;
   cancellationAcknowledgment?(): Promise<void>;
@@ -721,7 +734,7 @@ export type SessionControllerSourceInjection = {
 };
 
 export type SessionControllerWithdrawalHold = (() => void) & {
-  release(): void;
+  release(wake?: boolean): void;
   commit(reason?: unknown): boolean;
   cancel(assertCurrent: () => void, reason?: unknown): boolean;
 };

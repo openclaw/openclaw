@@ -69,6 +69,13 @@ class DesktopScreenTest {
     }
   }
 
+  @Test
+  fun titleNamesOnlyTheMachineReportedByTheDesktopPage() {
+    assertEquals("Desktop · Studio", desktopTitle("Desktop · Studio"))
+    assertEquals("Desktop", desktopTitle("OpenClaw Control · edge"))
+    assertEquals("Desktop", desktopTitle(null))
+  }
+
   private data class DesktopUrlCase(
     val name: String,
     val baseUrl: String,

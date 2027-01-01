@@ -334,7 +334,7 @@ export class CronStreamJobOwner {
       }
       this.state = "stopped";
       if (error instanceof CronHumanOwnerUnavailableError) {
-        await this.persistState({ streamStatus: "error", streamError: error.message });
+        await this.persistOwnerFailure(error.message);
       }
       throw error;
     });
@@ -415,7 +415,7 @@ export class CronStreamJobOwner {
         this.output.cancelMatching();
         this.desiredRunning = false;
         this.state = "stopped";
-        await this.persistState({ streamStatus: "error", streamError: error.message });
+        await this.persistOwnerFailure(error.message);
         return;
       }
       await this.recoverSource(`stream source failed to start: ${String(error)}`);
@@ -625,11 +625,16 @@ export class CronStreamJobOwner {
     if (!accessMissing) {
       throw error;
     }
-    const patch = { streamStatus: "error", streamError: error.message } as const;
-    await (this.params.getJob?.(this.id)?.state.streamError === error.message
-      ? this.persistState(patch)
-      : this.persistFailure(error.message, patch));
+    await this.persistOwnerFailure(error.message);
     return true;
+  }
+
+  private async persistOwnerFailure(message: string): Promise<void> {
+    const patch = { streamStatus: "error", streamError: message } as const;
+    const { lastError, streamError } = this.params.getJob?.(this.id)?.state ?? {};
+    await (streamError === message && lastError === message
+      ? this.persistState(patch)
+      : this.persistFailure(message, patch));
   }
 
   private scheduleRestart(delayMs: number): Promise<void> {

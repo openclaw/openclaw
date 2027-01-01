@@ -106,7 +106,7 @@ export function hasOpenAICompletionsDeltaContent(delta: ChatCompletionChunk.Choi
 export type OpenAICompletionsToolCallDeltaNormalizer = ((
   delta: ChatCompletionChunk.Choice.Delta,
   finishReason: ChatCompletionChunk.Choice["finish_reason"],
-) => NormalizedOpenAICompletionsDelta[]) & { settle: () => void };
+) => NormalizedOpenAICompletionsDelta[]) & { settle: () => void; discardedLegacyCall?: boolean };
 
 export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompletionsToolCallDeltaNormalizer {
   let sawModernToolCall = false;
@@ -122,12 +122,21 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
   const modernArguments = new Map<number | string, ModernArgumentState>();
   const pendingFollowingDeltas: ChatCompletionChunk.Choice.Delta[] = [];
 
+  const discardPendingLegacyCall = () => {
+    if (pendingLegacyToolCall) {
+      normalize.discardedLegacyCall = true;
+      pendingLegacyArgumentBytes = 0;
+      pendingLegacyToolCall = undefined;
+    }
+  };
+
   // `null` means "no arguments yet" while the stream is open. A call that only
   // ever carried `null` still settles with no arguments, so keep the same
   // malformed-arguments rejection the re-encode path produced before. Called at
   // a finish_reason and again at the end of the stream, because managed streams
   // may terminate on a clean [DONE] without one.
   const settle = () => {
+    discardPendingLegacyCall();
     if ([...new Set(modernArguments.values())].some((state) => state.nullOnly)) {
       parseTerminalToolCallArguments(null);
     }
@@ -283,8 +292,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
     }
 
     if (finishReason) {
-      pendingLegacyArgumentBytes = 0;
-      pendingLegacyToolCall = undefined;
+      discardPendingLegacyCall();
       return [...leadingDeltas, ...takePendingFollowingDeltas()];
     }
 
@@ -296,22 +304,33 @@ export function finalizeOpenAICompletionsToolCalls(
   output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
   options: {
     allowSilentToolCallPromotion?: boolean;
+    preserveEmptyToolFinish?: boolean;
     onConfirmedToolCall?: (block: ToolCall, contentIndex: number) => void;
   } = {},
 ): void {
   const isToolCall = (block: AssistantMessage["content"][number]): block is ToolCall =>
     block.type === "toolCall";
   const hasToolCalls = output.content.some(isToolCall);
+  const hasVisibleText = () =>
+    output.content.some((block) => block.type === "text" && block.text.trim().length > 0);
 
   if (output.stopReason === "toolUse" && !hasToolCalls) {
-    output.stopReason = "stop";
+    if (!options.preserveEmptyToolFinish || hasVisibleText()) {
+      output.stopReason = "stop";
+    } else {
+      output.content = output.content.filter(
+        (block) =>
+          block.type !== "thinking" || block.thinking !== "" || block.thinkingSignature != null,
+      );
+    }
+    return;
   }
 
   if (
     output.stopReason === "stop" &&
     hasToolCalls &&
     options.allowSilentToolCallPromotion !== false &&
-    !output.content.some((block) => block.type === "text" && block.text.trim().length > 0)
+    !hasVisibleText()
   ) {
     output.stopReason = "toolUse";
   }

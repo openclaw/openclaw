@@ -118,11 +118,12 @@ internal fun ProviderBrandIcon(
   provider: String,
   size: Dp,
   modifier: Modifier = Modifier,
+  tint: Color? = null,
 ) {
   val slug = providerIconSlug(provider)
   val painter = rememberAsyncImagePainter(slug?.let { "file:///android_asset/ProviderIcon-$it.svg" })
   val painterState by painter.state.collectAsState()
-  val iconTint = providerBrandTintArgb(slug)?.let { argb -> Color(argb) } ?: ClawTheme.colors.text
+  val iconTint = tint ?: providerBrandTintArgb(slug)?.let { argb -> Color(argb) } ?: ClawTheme.colors.text
 
   Box(
     modifier = modifier.size(size),

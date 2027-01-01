@@ -114,6 +114,15 @@ enum ChatReplyQuote {
         return (truncated, text.utf16.count > self.previewUTF16Limit)
     }
 
+    /// The question after `/btw` or `/side`, when a selected quote can go with it.
+    static func sideQuestion(in text: String) -> String? {
+        guard let command = text.range(
+            of: #"^/(btw|side)(\s*:|\s)\s*"#,
+            options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let question = text[command.upperBound...]
+        return question.isEmpty || question.hasPrefix("/") ? nil : String(question)
+    }
+
     static func prepend(message: String, replyTarget: OpenClawChatReplyTarget) -> String {
         let senderLabel = replyTarget.senderLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = self.escapeMarkdownInline(senderLabel.isEmpty ? "User" : senderLabel)

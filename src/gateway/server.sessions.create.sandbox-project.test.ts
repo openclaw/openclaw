@@ -241,13 +241,18 @@ test.each(["all", "off"] as const)(
     await expectOptions(project.id, false, true);
     await expectOptions("workspace:main", true, true);
     await expectOptions("workspace:other", false, false);
-    for (const { projectId, worktree } of [
+    for (const { projectId, worktree, message } of [
       { projectId: project.id, worktree: false },
       { projectId: project.id, worktree: true },
       { projectId: "workspace:other", worktree: true },
+      { projectId: "workspace:other", worktree: true, message: "Start" },
     ]) {
+      const requestedKey =
+        `agent:main:dashboard:${worktree ? "worktree" : "current"}-${message ?? "blank"}-${projectId === project.id ? "project" : "outside"}`.toLowerCase();
       const [ok, result, error] = (await request("sessions.create", {
         projectId,
+        key: requestedKey,
+        ...(message ? { message } : {}),
         ...(worktree ? { worktree: true } : {}),
       }))!;
       if (worktree && projectId === project.id) {
@@ -255,20 +260,10 @@ test.each(["all", "off"] as const)(
         const { key } = expectDefined(result, "managed sandbox session payload") as {
           key: string;
         };
-        let record: Awaited<ReturnType<typeof managedWorktrees.findLiveByOwner>>;
-        await expect
-          .poll(
-            async () => {
-              record = await managedWorktrees.findLiveByOwner("session", key);
-              return Boolean(
-                record &&
-                loadSessionEntry({ agentId: "main", sessionKey: key, storePath })?.worktree,
-              );
-            },
-            { timeout: 20_000 },
-          )
-          .toBe(true);
-        const checkout = expectDefined(record, "background managed sandbox worktree");
+        const checkout = expectDefined(
+          await managedWorktrees.findLiveByOwner("session", key),
+          "managed sandbox worktree",
+        );
         expect(checkout).toMatchObject({ repoRoot: outside });
         expect(checkout.path).not.toBe(outside);
         expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toMatchObject({
@@ -285,6 +280,9 @@ test.each(["all", "off"] as const)(
           message: "sessions.create project is outside the sandboxed agent workspace",
         },
       });
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: requestedKey, storePath }),
+      ).toBeUndefined();
     }
     visibility[repository] = "private";
     expect(await request("sessions.create", { projectId: project.id, worktree: true })).toEqual([
@@ -394,17 +392,7 @@ test("role project grants open private projects only in isolated worktrees", asy
     const [localOk, localSession, localError] = await create(localProject.id);
     expect(localOk, JSON.stringify(localError)).toBe(true);
     const localKey = (expectDefined(localSession, "local granted session") as { key: string }).key;
-    let localWorktree: Awaited<ReturnType<typeof managedWorktrees.findLiveByOwner>>;
-    await expect
-      .poll(
-        async () => {
-          localWorktree = await managedWorktrees.findLiveByOwner("session", localKey);
-          const entry = loadSessionEntry({ agentId: "main", sessionKey: localKey, storePath });
-          return Boolean(localWorktree && entry?.worktree?.id === localWorktree.id);
-        },
-        { timeout: 20_000 },
-      )
-      .toBe(true);
+    const localWorktree = await managedWorktrees.findLiveByOwner("session", localKey);
     expect(loadSessionEntry({ agentId: "main", sessionKey: localKey, storePath })).toMatchObject({
       worktree: { id: localWorktree!.id },
       spawnedCwd: localWorktree!.path,
@@ -415,18 +403,8 @@ test("role project grants open private projects only in isolated worktrees", asy
     const [ok, result, error] = await create(privateProject.id);
     expect(ok, JSON.stringify(error)).toBe(true);
     const { key } = expectDefined(result, "granted session") as { key: string };
-    let worktree: Awaited<ReturnType<typeof managedWorktrees.findLiveByOwner>>;
-    await expect
-      .poll(
-        async () => {
-          worktree = await managedWorktrees.findLiveByOwner("session", key);
-          const entry = loadSessionEntry({ agentId: "main", sessionKey: key, storePath });
-          return Boolean(worktree && entry?.worktree?.id === worktree.id);
-        },
-        { timeout: 20_000 },
-      )
-      .toBe(true);
-    expect(expectDefined(worktree, "granted background worktree")).toMatchObject({
+    const worktree = await managedWorktrees.findLiveByOwner("session", key);
+    expect(expectDefined(worktree, "granted worktree")).toMatchObject({
       repoRoot: privateRepo,
     });
     expect(worktree!.path).not.toBe(privateRepo);

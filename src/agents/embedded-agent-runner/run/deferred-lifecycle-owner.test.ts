@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { resolveReplyOperationAbortReason } from "../../../auto-reply/reply/reply-operation-abort.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -19,7 +19,11 @@ import {
   captureCurrentReplyMessageInjectionTarget,
 } from "../../../sessions/session-controller.message-injection.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
-import { assertSessionControllerOperation } from "../../../sessions/session-controller.state.js";
+import {
+  assertSessionControllerOperation,
+  hasReplyOperationExecutionStarted,
+  markReplyOperationExecutionStarted,
+} from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { expectCollected, expectLiveObjects } from "../../../test-utils/retention.js";
 import { attachCliReplyBackend } from "../../cli-runner/execution-target.js";
@@ -213,9 +217,12 @@ describe("deferred logical-turn lifecycle", () => {
 
   it("leaves a browser message for followup while switching to the CLI", async () => {
     await withSessionTurn({ sessionId, sessionKey }, async (operation, signal) => {
+      assert(operation);
       const manager = managerFor("cli-handoff", { replyOperation: operation });
       try {
         manager.handoffToCli();
+        markReplyOperationExecutionStarted(operation);
+        operation.setPhase("running");
         const target = captureCurrentReplyMessageInjectionTarget(sessionKey)!;
         const attempt = await beginReplyMessageInjectionTarget(target, "followup", {
           isInboundUserMessage: true,
@@ -244,6 +251,7 @@ describe("deferred logical-turn lifecycle", () => {
     setDiagnosticsEnabledForProcess(true);
     try {
       await withSessionTurn({ sessionId, sessionKey }, async (operation) => {
+        assert(operation);
         const manager = managerFor("cli-owned-turn", { replyOperation: operation });
         try {
           const diagnosticOwner = manager.handoffToCli();
@@ -265,6 +273,9 @@ describe("deferred logical-turn lifecycle", () => {
               diagnosticOwner,
             },
             async (params) => {
+              expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+              params.onExecutionPhase?.({ phase: "process_spawned" });
+              expect(hasReplyOperationExecutionStarted(operation)).toBe(true);
               const detach = attachCliReplyBackend(params, () => {});
               try {
                 expect.soft(getActiveNativeAttempt(sessionId)).toBe(native);
