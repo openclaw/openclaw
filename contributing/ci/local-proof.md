@@ -304,8 +304,9 @@ changes to tracked files.
 If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
-are accepted. The checker ignores `PREK_BINARY` and `PREK_SKIP` so changing
-the runner preserves the pinned version and the hooks selected with `SKIP`.
+are accepted. The checker applies `SKIP` to exact hook IDs before calling prek.
+It clears `SKIP`, `PREK_SKIP` and `PREK_BINARY` for that call so prek cannot
+reinterpret project selectors or change the pinned executable.
 If no matching installation is available, pnpm runs the pinned package on
 platforms where it supplies a binary.
 

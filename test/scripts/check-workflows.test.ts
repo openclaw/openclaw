@@ -135,7 +135,7 @@ describe("check-workflows", () => {
         `exit ${scenario.go === "lint-fail" ? 7 : 0}`,
       ]);
     }
-    const checkEnv = 'test -z "$PREK_SKIP$PREK_BINARY" || exit 24';
+    const checkEnv = 'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 24';
     writeCommand(bin, "prek", [
       checkEnv,
       `if [ "$1" = --version ]; then echo "prek ${scenario.wrongPrek ? "0.6.1" : "0.6.2"}"; exit 0; fi`,
@@ -176,7 +176,7 @@ describe("check-workflows", () => {
           MARKER: marker,
         },
       });
-    const result = run();
+    const result = run(".:actionlint");
     expect(result.status, result.stderr).toBe(scenario.status ?? 0);
     const commands = readFileSync(marker, "utf8").trimEnd().split("\n");
     expect(commands.some((line) => line.split(" ")[0] === scenario.expected)).toBe(true);
@@ -235,15 +235,26 @@ describe("check-workflows", () => {
       const offline = run();
       expect(offline.status, offline.stderr).toBe(0);
       expect(readFileSync(marker, "utf8").split("\n")[0]).toBe("go");
+      chmodSync(temp, 0o770);
+      try {
+        writeFileSync(marker, "");
+        const refused = run();
+        expect(refused.status).toBe(1);
+        expect(refused.stderr).toContain("cache must be owned");
+        expect(readFileSync(marker, "utf8")).toBe("");
+      } finally {
+        chmodSync(temp, 0o700);
+      }
     }
   });
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "allows the pinned hook to run when Go cannot stage a fresh executable",
-    () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([0o555, 0o770])(
+    "allows the pinned hook to run when Go cannot use a fresh cache with mode %i",
+    (mode) => {
       const home = tempDirs.make("check-workflows-readonly-");
       const cache = path.join(home, "cache");
-      mkdirSync(cache, { mode: 0o555 });
+      mkdirSync(cache);
+      chmodSync(cache, mode);
       writeCommand(home, "go", ['test "$1" = version']);
       vi.stubEnv("XDG_CACHE_HOME", cache);
       vi.stubEnv("PATH", home);

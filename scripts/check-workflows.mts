@@ -141,7 +141,7 @@ function runActionlintHook(files: string[]) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
-    if (name === "PREK_BINARY" || name === "PREK_SKIP") {
+    if (name === "PREK_BINARY" || name === "PREK_SKIP" || name === "SKIP") {
       delete env[key];
     }
   }

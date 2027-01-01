@@ -187,6 +187,8 @@ function trustedCachePath(file: string, root: string) {
   }
 }
 
+class CacheOwnershipError extends Error {}
+
 function ownCacheDirectory(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const resolved = realpathSync(dir);
@@ -194,7 +196,9 @@ function ownCacheDirectory(dir: string) {
     !trustedCachePath(resolved, realpathSync(cacheHome())) ||
     (process.getuid && statSync(resolved).uid !== process.getuid())
   ) {
-    throw new Error("The workflow lint executable cache must be owned by the current user");
+    throw new CacheOwnershipError(
+      "The workflow lint executable cache must be owned by the current user and private",
+    );
   }
   return resolved;
 }
@@ -325,9 +329,10 @@ export function goActionlint(revision: string, validate: (file: string) => boole
   } catch (error) {
     if (
       !cached &&
-      types.isNativeError(error) &&
-      "code" in error &&
-      (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM")
+      (error instanceof CacheOwnershipError ||
+        (types.isNativeError(error) &&
+          "code" in error &&
+          (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM")))
     ) {
       console.warn("[check-workflows] Cannot write the actionlint cache. Trying the pinned hook.");
       return undefined;
