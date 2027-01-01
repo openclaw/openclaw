@@ -181,7 +181,7 @@ suite.define(() => {
         } else {
           if (recovery === "offline click") {
             await retry.focus();
-            await gateway.closeLatest(1006, "");
+            await gateway.setOnline(false);
           }
           await retry.press("Enter");
         }
@@ -191,6 +191,7 @@ suite.define(() => {
           await expect
             .poll(() => conversation.evaluate((element) => element === document.activeElement))
             .toBe(true);
+          await gateway.setOnline(true);
           await page.clock.runFor(10_000);
         }
         const read = await gateway.waitForRequest("chat.startup", { after: before.length });
