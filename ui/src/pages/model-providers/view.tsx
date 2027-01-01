@@ -75,6 +75,11 @@ export function AddProvider(
   let keyInput: HTMLInputElement | undefined;
   const displayLabel = useProviderDisplayLabel();
   const busy = () => Boolean(props.busy.add);
+  const close = () => {
+    if (!busy()) {
+      props.onAddProviderToggle();
+    }
+  };
   const disabled = () => configMutationDisabled(props) || busy();
   const replacement = createKeyReplacement(
     props,
@@ -104,11 +109,10 @@ export function AddProvider(
             : "modelProviders.add.title",
         )}
         initialFocus={() => keyInput ?? null}
+        onBack={close}
         onCancel={(event: Event) => {
           event.preventDefault();
-          if (!busy()) {
-            props.onAddProviderToggle();
-          }
+          close();
         }}
       >
         <div class="oc-dialog model-setup-wizard" data-models-key-dialog>
@@ -187,6 +191,31 @@ export function AddProvider(
           </openclaw-modal-actions>
         </div>
       </ModelDialog>
+    </Show>
+  );
+}
+
+export function ProviderInventoryError(
+  props: Pick<ModelProvidersViewProps, "error" | "refreshing" | "onRefresh"> & {
+    retryLabel?: string;
+  },
+) {
+  return (
+    <Show when={props.error}>
+      {(error) => (
+        <SettingsGroup>
+          {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
+          <button
+            type="button"
+            class="btn btn--sm"
+            aria-label={props.retryLabel}
+            disabled={props.refreshing}
+            onClick={() => props.onRefresh()}
+          >
+            {t("common.retry")}
+          </button>
+        </SettingsGroup>
+      )}
     </Show>
   );
 }
@@ -425,21 +454,7 @@ function ProviderAccess(props: ModelProvidersViewProps) {
         }
       >
         <div class="model-providers__provider-list">
-          <Show when={props.error}>
-            {(error) => (
-              <SettingsGroup>
-                {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  disabled={props.refreshing}
-                  onClick={() => props.onRefresh()}
-                >
-                  {t("common.retry")}
-                </button>
-              </SettingsGroup>
-            )}
-          </Show>
+          <ProviderInventoryError {...props} />
           {props.providerUsageFailed ? (
             <SettingsGroup>
               {renderProviderNoticeRow(t("usage.providerUsage.unavailable"))}

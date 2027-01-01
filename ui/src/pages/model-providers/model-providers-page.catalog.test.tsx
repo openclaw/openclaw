@@ -136,93 +136,108 @@ it.each([false, true])(
   },
 );
 
-it("keeps the first-run provider trigger focused after terminal recovery and closing", async () => {
-  onTestFinished(installDialogPolyfill());
-  const harness = createHarness("writer");
-  (harness.snapshot.hello!.features!.methods ??= []).push(
-    "openclaw.setup.detect",
-    "openclaw.setup.activate.start",
-    "wizard.next",
-  );
-  const original = harness.request.getMockImplementation()!;
-  harness.request.mockImplementation(async (method) => {
-    if (method === "models.authStatus") {
-      return { ts: 1, providers: [], providerCapabilities: [] };
+it.each(["manual form", "failed wizard"])(
+  "resets first-run setup and restores focus when closing the %s",
+  async (closeFrom) => {
+    onTestFinished(installDialogPolyfill());
+    const harness = createHarness("writer");
+    (harness.snapshot.hello!.features!.methods ??= []).push(
+      "openclaw.setup.detect",
+      "openclaw.setup.activate.start",
+      "wizard.next",
+    );
+    const original = harness.request.getMockImplementation()!;
+    harness.request.mockImplementation(async (method) => {
+      if (method === "models.authStatus") {
+        return { ts: 1, providers: [], providerCapabilities: [] };
+      }
+      if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
+        return {
+          candidates: [],
+          authOptions: [],
+          prepareOptions: [],
+          manualProviders: [{ id: "openai", label: "OpenAI" }],
+          workspace: "/synthetic",
+          setupComplete: false,
+        };
+      }
+      if (method === "openclaw.setup.activate.start") {
+        return { done: false, status: "running" };
+      }
+      if (method === "wizard.next") {
+        return {
+          done: true,
+          status: "error",
+          error: "HTTP 401",
+          activationRejection: { disposition: "rejected-before-promotion", status: "auth" },
+          modelActivation: { error: { status: "auth", error: "HTTP 401" } },
+        };
+      }
+      return original(method);
+    });
+    const page = mountSolid(
+      () => (
+        <ModelProvidersPage
+          routeData={{ ...createEmptyModelProvidersRouteData(harness.context), firstRun: true }}
+        />
+      ),
+      { wrapper: createSolidApplicationContextProvider(harness.context).wrapper },
+    );
+    await waitForSolid(() =>
+      expect(
+        page.container.querySelector<HTMLButtonElement>("[data-models-add-provider]")?.disabled,
+      ).toBe(false),
+    );
+    const trigger = page.container.querySelector<HTMLButtonElement>("[data-models-add-provider]")!;
+    trigger.focus();
+    trigger.click();
+    await waitForSolid(() =>
+      expect(
+        page.container.querySelector('[data-models-catalog-provider="manual:openai"] button'),
+      ).not.toBeNull(),
+    );
+    page.container
+      .querySelector<HTMLButtonElement>('[data-models-catalog-provider="manual:openai"] button')!
+      .click();
+    await waitForSolid(() =>
+      expect(
+        page.container.querySelector('.model-setup__manual input[type="password"]'),
+      ).not.toBeNull(),
+    );
+    const input = page.container.querySelector<HTMLInputElement>(
+      '.model-setup__manual input[type="password"]',
+    )!;
+    input.value = "synthetic-recovery-key";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    page.container.querySelector<HTMLButtonElement>(".model-setup__manual .btn.primary")!.click();
+    await waitForSolid(() =>
+      expect(page.container.querySelector("[role=alert]")?.textContent).toContain("HTTP 401"),
+    );
+    const key = () =>
+      page.container.querySelector<HTMLInputElement>('.model-setup__manual input[type="password"]');
+    if (closeFrom === "manual form") {
+      page.container.querySelector<HTMLButtonElement>("openclaw-modal-actions button")!.click();
+      await waitForSolid(() => expect(key()?.value).toBe("synthetic-recovery-key"));
     }
-    if (method === "openclaw.setup.detect" || method === "openclaw.setup.options") {
-      return {
-        candidates: [],
-        authOptions: [],
-        prepareOptions: [],
-        manualProviders: [{ id: "openai", label: "OpenAI" }],
-        workspace: "/synthetic",
-        setupComplete: false,
-      };
-    }
-    if (method === "openclaw.setup.activate.start") {
-      return { done: false, status: "running" };
-    }
-    if (method === "wizard.next") {
-      return {
-        done: true,
-        status: "error",
-        error: "HTTP 401",
-        modelActivation: { error: { status: "auth", error: "HTTP 401" } },
-      };
-    }
-    return original(method);
-  });
-  const page = mountSolid(
-    () => (
-      <ModelProvidersPage
-        routeData={{ ...createEmptyModelProvidersRouteData(harness.context), firstRun: true }}
-      />
-    ),
-    { wrapper: createSolidApplicationContextProvider(harness.context).wrapper },
-  );
-  await waitForSolid(() =>
-    expect(
-      page.container.querySelector<HTMLButtonElement>("[data-models-add-provider]")?.disabled,
-    ).toBe(false),
-  );
-  const trigger = page.container.querySelector<HTMLButtonElement>("[data-models-add-provider]")!;
-  trigger.focus();
-  trigger.click();
-  await waitForSolid(() =>
-    expect(
-      page.container.querySelector('[data-models-catalog-provider="manual:openai"] button'),
-    ).not.toBeNull(),
-  );
-  page.container
-    .querySelector<HTMLButtonElement>('[data-models-catalog-provider="manual:openai"] button')!
-    .click();
-  await waitForSolid(() =>
-    expect(
-      page.container.querySelector('.model-setup__manual input[type="password"]'),
-    ).not.toBeNull(),
-  );
-  const input = page.container.querySelector<HTMLInputElement>(
-    '.model-setup__manual input[type="password"]',
-  )!;
-  input.value = "synthetic-recovery-key";
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  page.container.querySelector<HTMLButtonElement>(".model-setup__manual .btn.primary")!.click();
-  await waitForSolid(() =>
-    expect(page.container.querySelector("[role=alert]")?.textContent).toContain("HTTP 401"),
-  );
-  page.container.querySelector<HTMLButtonElement>("openclaw-modal-actions button")!.click();
-  await waitForSolid(() =>
-    expect(
-      page.container.querySelector('.model-setup__manual input[type="password"]'),
-    ).not.toBeNull(),
-  );
-  page.container.querySelector<HTMLButtonElement>(".model-provider-flow__close")!.click();
-  await waitForSolid(() =>
-    expect(page.container.querySelector("openclaw-modal-dialog")).toBeNull(),
-  );
-  expect(page.container.querySelector("[data-models-add-provider]")).toBe(trigger);
-  await waitForSolid(() => expect(document.activeElement).toBe(trigger));
-});
+    page.container.querySelector<HTMLButtonElement>(".model-provider-flow__close")!.click();
+    await waitForSolid(() =>
+      expect(page.container.querySelector("openclaw-modal-dialog")).toBeNull(),
+    );
+    expect(page.container.querySelector("[data-models-add-provider]")).toBe(trigger);
+    await waitForSolid(() => expect(document.activeElement).toBe(trigger));
+    trigger.click();
+    await waitForSolid(() =>
+      expect(page.container.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(
+        false,
+      ),
+    );
+    expect(key()).toBeNull();
+    page.container
+      .querySelector<HTMLButtonElement>('[data-models-catalog-provider="manual:openai"] button')!
+      .click();
+    await waitForSolid(() => expect(key()?.value).toBe(""));
+  },
+);
 
 it.each(["summary", "restored"] as const)(
   "shows the shared first-run wizard for %s entry",
@@ -374,7 +389,8 @@ it.each([
   },
 );
 
-async function openDetectedCatalog(options: Partial<typeof detection> = {}) {
+async function openDetectedCatalog(options: Partial<typeof detection> = {}, failInventory = false) {
+  let inventoryReads = 0;
   const harness = createHarness("main");
   harness.snapshot.hello!.features!.methods!.push(
     "openclaw.setup.detect",
@@ -383,6 +399,9 @@ async function openDetectedCatalog(options: Partial<typeof detection> = {}) {
   const original = harness.request.getMockImplementation()!;
   harness.request.mockImplementation(async (method, ...args) => {
     if (method === "models.authStatus") {
+      if (failInventory && ++inventoryReads === 1) {
+        throw new Error("Account inventory unavailable");
+      }
       return {
         ts: 1,
         providers: [],
@@ -471,6 +490,39 @@ it.each(["account methods", "failed sign-in"])(
     expect(page.querySelector("[data-models-login-api-key]")).toBeNull();
   },
 );
+
+it("retries account inventory inside the catalog without losing local results or search", async () => {
+  const { page } = await openDetectedCatalog({ candidates: [localModel] }, true);
+  const catalog = page.querySelector<HTMLElement>("[data-models-catalog]")!;
+  const search = catalog.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+  const searchFor = (query: string) => {
+    search.value = query;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const local = () => catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]');
+  const retry = () =>
+    Array.from(catalog.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Retry",
+    );
+  await waitForSolid(() => expect(local()).not.toBeNull());
+  await waitForSolid(() => expect(retry()?.disabled).toBe(false));
+  expect(retry()?.getAttribute("aria-label")).toBe("Retry: Providers");
+  expect(catalog.querySelector('[role="alert"]')?.textContent).toContain(
+    "Couldn’t load model settings",
+  );
+  searchFor("nothing-matches");
+  await waitForSolid(() => expect(local()).toBeNull());
+  expect(catalog.textContent).not.toContain("No providers match your search.");
+  searchFor("ollama");
+  await waitForSolid(() => expect(local()).not.toBeNull());
+  retry()!.click();
+  await waitForSolid(() =>
+    expect(catalog.querySelector('[data-models-catalog-provider="account:ollama"]')).not.toBeNull(),
+  );
+  expect(retry()).toBeUndefined();
+  expect(local()).not.toBeNull();
+  expect(search.value).toBe("ollama");
+});
 
 it("hides the configured primary and its aliases while keeping saved sign-ins", async () => {
   const { page } = await openDetectedCatalog({

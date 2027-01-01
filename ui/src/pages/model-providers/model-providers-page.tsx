@@ -47,7 +47,7 @@ export function ModelProvidersContent(props: {
   const Login = () => (
     <ModelProviderLoginView
       controller={props.controller.login}
-      onComplete={() => {
+      onClose={() => {
         if (props.controller.discovery.busy) {
           props.controller.discovery.close();
         }
@@ -82,24 +82,12 @@ export function ModelProvidersContent(props: {
   );
   const Catalog = (data: { setup: ModelSetupViewProps | undefined }) => (
     <ProviderCatalog
-      providers={catalogProviders().filter(
-        (provider) =>
-          !catalogMethod() ||
-          catalogMethod() === "local" ||
-          (catalogMethod() === "api-key"
-            ? provider.apiKeyProviders.length > 0 ||
-              provider.choices.some((choice) => choice.kind === "secret")
-            : provider.choices.some((choice) => choice.kind !== "secret")),
-      )}
+      providers={catalogProviders()}
       connected={connectedProviders()}
-      accountsOnly={Boolean(catalogMethod()) && catalogMethod() !== "local"}
-      initialLocalOnly={catalogMethod() === "local"}
+      method={catalogMethod()}
+      inventory={current().props}
       onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
-      description={
-        catalogMethod() === "subscription"
-          ? t("modelProviders.start.subscriptionDescription")
-          : t("modelSetup.discovery.description", { agent: discoveryData().agentLabel })
-      }
+      agentLabel={discoveryData().agentLabel}
       setup={data.setup}
       active={!props.controller.login.busy && !current().props.addProviderOpen}
       disabled={!current().props.canMutate || firstRunState().unresolved}
@@ -227,6 +215,7 @@ export function ModelProvidersContent(props: {
       loginMessage={current().loginMessage}
       login={
         <ModelDialogHost
+          catalogOpen={props.controller.discovery.busy}
           open={
             props.controller.discovery.busy ||
             props.controller.login.busy ||
@@ -238,6 +227,7 @@ export function ModelProvidersContent(props: {
           }
           onClose={() => {
             if (props.controller.discovery.busy) {
+              page.setup?.().onManualProviderChange("");
               props.controller.discovery.close();
             }
           }}

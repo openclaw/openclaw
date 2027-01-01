@@ -16,7 +16,7 @@ import { hasProviderAccounts, ProviderAccountSummary } from "./profiles-view.tsx
 
 export function ModelProviderLoginView(props: {
   controller: ModelProviderLogin;
-  onComplete?: () => void;
+  onClose: () => void;
 }) {
   const picker = createMemo(() => props.controller.pickerView());
   const wizard = createMemo(() => props.controller.wizardViewProps);
@@ -31,12 +31,21 @@ export function ModelProviderLoginView(props: {
         >
           <ModelSetupWizard
             {...wizard()}
+            onBack={
+              wizard().state.phase === "done"
+                ? undefined
+                : () => {
+                    const { state, onClose, onCancel } = wizard();
+                    if (state.phase === "starting" || state.phase === "step") {
+                      onCancel();
+                    } else {
+                      onClose();
+                    }
+                  }
+            }
             onClose={() => {
-              const { state, onClose } = wizard();
-              onClose();
-              if (state.phase === "done") {
-                props.onComplete?.();
-              }
+              wizard().onClose();
+              props.onClose();
             }}
             busy={props.controller.saving()}
             doneAction={props.controller.doneAction()}

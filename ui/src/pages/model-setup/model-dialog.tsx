@@ -64,6 +64,7 @@ export function ModelDialog(props: Surface) {
 
 export function ModelDialogHost(props: {
   open: boolean;
+  catalogOpen?: boolean;
   onClose: () => void;
   children: JSX.Element;
 }) {
@@ -96,14 +97,9 @@ export function ModelDialogHost(props: {
     cancel(event);
   };
   const back = (event: Event) => {
+    event.preventDefault();
     closing = false;
-    const current = surface();
-    if (current?.onBack) {
-      event.preventDefault();
-      current.onBack();
-    } else {
-      cancel(event);
-    }
+    surface()?.onBack?.();
   };
   return (
     <ModelDialogContext value={context}>
@@ -126,16 +122,21 @@ export function ModelDialogHost(props: {
           <Show when={surface()}>
             {(current) => (
               <div class="model-provider-flow__navigation model-providers__profiles-heading">
-                <nav
-                  class="model-provider-flow__breadcrumbs model-providers__profile-actions muted"
-                  aria-label={t("modelProviders.catalog.navigation")}
+                <Show
+                  when={props.catalogOpen && current().onBack}
+                  fallback={<span>{current().label}</span>}
                 >
-                  <button type="button" class="btn btn--sm btn--ghost" onClick={back}>
-                    {t("modelProviders.catalog.title")}
-                  </button>
-                  <span aria-hidden="true">/</span>
-                  <span aria-current="page">{current().label}</span>
-                </nav>
+                  <nav
+                    class="model-provider-flow__breadcrumbs model-providers__profile-actions muted"
+                    aria-label={t("modelProviders.catalog.navigation")}
+                  >
+                    <button type="button" class="btn btn--sm btn--ghost" onClick={back}>
+                      {t("modelProviders.catalog.title")}
+                    </button>
+                    <span aria-hidden="true">/</span>
+                    <span aria-current="page">{current().label}</span>
+                  </nav>
+                </Show>
                 <IconButton
                   icon="x"
                   label={current().closeLabel ?? t("modelProviders.catalog.close")}

@@ -21,12 +21,15 @@ import { listModelSetupPrepareOptions } from "../model-setup/prepare-options.ts"
 import { manualProviderName } from "../model-setup/provider-picker.tsx";
 import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
 import { ActivationNotices, ManualModelProvider } from "../model-setup/view.tsx";
+import type { HowToStartAnswer } from "./how-to-start.tsx";
 import { filterLoginProviders, type LoginProvider } from "./login-providers.ts";
 import {
   isLocalProviderCategory,
   localAccountProviders,
   matchesProviderSearch,
 } from "./provider-catalog-options.ts";
+import type { ModelProvidersViewProps } from "./view-types.ts";
+import { ProviderInventoryError } from "./view.tsx";
 
 type CatalogEntry = {
   id: string;
@@ -62,10 +65,10 @@ export function ProviderCatalog(props: {
   searchRef: (element: HTMLInputElement) => void;
   onConnect: (provider: LoginProvider, trigger: HTMLButtonElement) => void;
   connected?: ReadonlySet<string>;
-  accountsOnly?: boolean;
-  initialLocalOnly?: boolean;
+  method?: HowToStartAnswer | "local";
+  inventory: Pick<ModelProvidersViewProps, "error" | "refreshing" | "onRefresh">;
   onBack?: () => void;
-  description?: string;
+  agentLabel: string;
   onClose: () => void;
   setup: ModelSetupViewProps | undefined;
   active: boolean;
@@ -77,7 +80,9 @@ export function ProviderCatalog(props: {
   let manualElement: HTMLDivElement | undefined;
   const routeQuery = createMemo(() => props.providerQuery ?? "");
   const [query, setQuery] = createSignal(() => routeQuery());
-  const [localOnly, setLocalOnly] = createSignal(() => props.initialLocalOnly === true);
+  const [localOnly, setLocalOnly] = createSignal(() => props.method === "local");
+  const accountsOnly = () =>
+    !localOnly() && (props.method === "subscription" || props.method === "api-key");
   const result = () => (props.setup?.page.phase === "ready" ? props.setup.page.result : undefined);
   const detectionIdentity = createMemo(() => props.setup?.detectionIdentity());
   const detection: () => null = createDeferred(
@@ -93,7 +98,16 @@ export function ProviderCatalog(props: {
     const setup = props.setup;
     const disabled =
       props.disabled || setup?.actionsDisabled === true || setup?.activationUnresolved === true;
-    const accounts = localOnly() ? localAccountProviders(props.providers) : props.providers;
+    const accounts = localOnly()
+      ? localAccountProviders(props.providers)
+      : accountsOnly()
+        ? props.providers.filter((provider) =>
+            props.method === "api-key"
+              ? provider.apiKeyProviders.length > 0 ||
+                provider.choices.some((choice) => choice.kind === "secret")
+              : provider.choices.some((choice) => choice.kind !== "secret"),
+          )
+        : props.providers;
     const rows: CatalogEntry[] = filterLoginProviders(accounts, query()).map((provider) => ({
       id: `account:${provider.id}`,
       label: provider.label,
@@ -121,7 +135,7 @@ export function ProviderCatalog(props: {
       select: (trigger) => props.onConnect(provider, trigger),
     }));
     const detected = result();
-    if (!setup || !detected || props.accountsOnly) {
+    if (!setup || !detected || accountsOnly()) {
       return rows;
     }
     const include = (entry: {
@@ -357,9 +371,11 @@ export function ProviderCatalog(props: {
               {t("modelProviders.start.back")}
             </button>
           </Show>
-          <Show when={props.description}>
-            <p class="oc-dialog__description">{props.description}</p>
-          </Show>
+          <p class="oc-dialog__description">
+            {accountsOnly() && props.method === "subscription"
+              ? t("modelProviders.start.subscriptionDescription")
+              : t("modelSetup.discovery.description", { agent: props.agentLabel })}
+          </p>
           <IconButton
             size={28}
             icon="refresh"
@@ -423,6 +439,13 @@ export function ProviderCatalog(props: {
               setLocalOnly(value === "local");
             }}
           />
+          <ProviderInventoryError
+            {...props.inventory}
+            retryLabel={t("modelProviders.actionNamed", {
+              action: t("common.retry"),
+              name: t("modelProviders.accessTitle"),
+            })}
+          />
           <Show when={props.setup}>{(setup) => <ActivationNotices {...setup()} />}</Show>
           <Show when={popular().length}>
             <h3>
@@ -452,7 +475,7 @@ export function ProviderCatalog(props: {
           <Show when={props.setup}>
             {(setup) => (
               <>
-                <Show when={!props.accountsOnly && result()}>
+                <Show when={!accountsOnly() && result()}>
                   {(detected) => <ConfiguredUtilityModel {...setup()} result={detected()} />}
                 </Show>
                 <Show
@@ -485,6 +508,7 @@ export function ProviderCatalog(props: {
                         <Show
                           when={
                             !entries().length &&
+                            !props.inventory.error &&
                             setup().page.phase === "ready" &&
                             !setup().detecting
                           }
@@ -512,6 +536,7 @@ export function ProviderCatalog(props: {
         <ModelDialog
           label={manualLabel()}
           initialFocus={() => manualInput ?? null}
+          onBack={() => props.setup?.onManualProviderChange("")}
           onCancel={() => props.setup?.onManualProviderChange("")}
         >
           <div

@@ -167,6 +167,7 @@ it("asks again after a saved free sign-in fails its first reply, and retries dir
         "The model check failed.",
       ),
     );
+    expect(page.querySelector(".model-provider-flow__breadcrumbs button")).toBeNull();
     page.querySelector<HTMLElement>('.model-setup-wizard button[aria-label="Close"]')!.click();
     await waitForSolid(() => expect(page.querySelector(".model-setup-wizard")).toBeNull());
 
@@ -348,6 +349,54 @@ it.each([
     unmount();
   }
 });
+
+it.each(["I have an API key", "Yes, use my subscription"])(
+  "can browse local runtimes from %s and return to the original choices",
+  async (answer) => {
+    const { context, request } = startHarness();
+    context.gateway.snapshot.hello!.features!.methods!.push(
+      "openclaw.setup.detect",
+      "openclaw.setup.prepare.start",
+    );
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method, ...args) => {
+      const response = await original(method, ...args);
+      return method === "openclaw.setup.detect"
+        ? {
+            ...(response as object),
+            prepareOptions: [{ id: "llama-app", brandId: "llama-app", label: "Llama.app" }],
+          }
+        : response;
+    });
+    const { container, load, unmount } = mountFirstRunPage(context);
+    try {
+      load();
+      await clickAnswer(container, answer);
+      const provider = () => container.querySelector(catalogProvider("example"));
+      const runtime = () => container.querySelector('[data-prepare-choice="llama-app"]');
+      const tab = (name: string) =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[data-models-catalog] [role="tab"]'),
+        ).find((t) => t.textContent === name)!;
+      await waitForSolid(() => expect(provider()).not.toBeNull());
+      expect(runtime()).toBeNull();
+      tab("Local models").click();
+      await waitForSolid(() => expect(runtime()).not.toBeNull());
+      expect(container.querySelector("[data-models-catalog]")?.textContent).not.toContain(
+        "Sign in with the account you pay for",
+      );
+      expect(provider()).toBeNull();
+      tab("All providers").click();
+      await waitForSolid(() => expect(provider()).not.toBeNull());
+      expect(runtime()).toBeNull();
+      expect(Boolean(container.querySelector(catalogProvider("plan")))).toBe(
+        answer.startsWith("Yes"),
+      );
+    } finally {
+      unmount();
+    }
+  },
+);
 
 it("does not repeat the free sign-in among the local models", async () => {
   const { context, request } = startHarness();
