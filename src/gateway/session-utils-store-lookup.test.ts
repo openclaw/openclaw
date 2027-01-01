@@ -464,6 +464,15 @@ describe("retained exact row publications", () => {
               storePath: selected.storePath,
             });
             assertCurrent();
+            if (mode === "qualified") {
+              sessionChanges.emit({
+                sessionKey: key,
+                storePath: selected.storePath,
+                scope: "transcript",
+                facts: { kind: "unchanged" },
+              });
+              expect(assertCurrent, "finished history rebuild").not.toThrow();
+            }
           });
           await read((assertCurrent) => {
             addSessionMember(

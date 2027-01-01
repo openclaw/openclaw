@@ -410,7 +410,7 @@ async function collectInstalledPathErrors(params: {
   if (actualSet !== null && params.unexpectedMessage) {
     const expectedSet = new Set(params.expectedFiles);
     for (const relativePath of params.actualFiles ?? []) {
-      if (!expectedSet.has(relativePath)) {
+      if (!expectedSet.has(relativePath) && path.basename(relativePath) !== ".DS_Store") {
         errors.push(params.unexpectedMessage(relativePath));
       }
     }

@@ -23,6 +23,7 @@ import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
+  createDiagnosticTraceContext,
   parseDiagnosticTraceparent,
   runWithDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
@@ -177,17 +178,20 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (closeInvalidatedClient(client, req.method, isCommittedGrantCurrent)) {
       return;
     }
-    if (sendResponse === send && client.internal?.openclawIdPrincipal) {
+    const wireRequest = sendResponse === send;
+    if (wireRequest && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
     const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
     const requestTrace = upstreamTrace
       ? createChildDiagnosticTraceContext(upstreamTrace)
-      : undefined;
+      : wireRequest
+        ? undefined
+        : createDiagnosticTraceContext();
     const createDiagnostics = () =>
       createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
         clientKind: client.connect.client.id,
-        source: sendResponse === send ? "wire" : "internal",
+        source: wireRequest ? "wire" : "internal",
         params: req.params,
       });
     const inRequestTrace = <T>(run: () => T): T =>
@@ -433,12 +437,9 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           let responseError = error;
           const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
           let sendResult =
-            observeWrite && ok && sendResponse === send && clients.has(client)
+            observeWrite && ok && wireRequest && clients.has(client)
               ? send(frame, observeWrite)
-              : !observeWrite &&
-                  ok &&
-                  sendResponse === send &&
-                  req.method === "sessions.messages.subscribe"
+              : !observeWrite && ok && wireRequest && req.method === "sessions.messages.subscribe"
                 ? send(frame, undefined, req.method)
                 : sendResponse(frame);
           if (sendResult.kind === "serialization") {

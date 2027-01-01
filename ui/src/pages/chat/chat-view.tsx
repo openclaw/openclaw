@@ -219,6 +219,7 @@ function ChatComposerView(input: ChatViewInput) {
       progressCard={showProgress() ? input.props.progressCard : null}
       progressCardInitialLoading={showProgress() && input.props.progressCardInitialLoading}
       displayQueue={input.frame.displayQueue}
+      onSteerNow={input.frame.onSteerNow}
       footerContent={
         <ChatFooterContent
           {...input}
@@ -253,11 +254,13 @@ function ChatComposerView(input: ChatViewInput) {
 }
 
 function ChatComposerCompanion(input: ChatViewInput) {
-  const composer = createMemo(() => merge(input.props, { displayQueue: input.frame.displayQueue }));
-  const questionPanel = createComposerQuestionPanel(
-    () => input.questions,
-    () => input.getTranscriptElement,
+  const composer = createMemo(() =>
+    merge(input.props, {
+      displayQueue: input.frame.displayQueue,
+      onSteerNow: input.frame.onSteerNow,
+    }),
   );
+  const questionPanel = createComposerQuestionPanel(() => input.questions);
   return (
     <div class="chat-footer__context">
       <ChatFooterContent {...input} toolbar={false} />

@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateExportHtmlVendorAssets } from "../../../scripts/runtime-postbuild.mts";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import {
   createPluginInlineViewResult,
   bindPluginInlineViewInvocation,
@@ -177,13 +178,7 @@ describe("buildExportSessionReply", () => {
       __openclaw: { runId: "run-1" },
     };
     hoisted.sessionTranscriptEvents = [
-      {
-        type: "message",
-        id: "display-1",
-        parentId: null,
-        timestamp: "2026-10-19T12:00:00Z",
-        message,
-      },
+      timedMessageEvent("display-1", null, "2026-10-19T12:00:00Z", message),
     ];
     const restored = sessionDataFromHtml(await exportHtml());
     expect(restored.entries).toEqual(hoisted.sessionTranscriptEvents);
@@ -220,13 +215,10 @@ describe("buildExportSessionReply", () => {
 
   it("preserves an explicitly empty branch selected by a terminal leaf control", async () => {
     const entries = [
-      {
-        type: "message",
-        id: "inactive-tail",
-        parentId: null,
-        timestamp: "2026-06-15T00:00:01.000Z",
-        message: { role: "assistant", content: "inactive" },
-      },
+      timedMessageEvent("inactive-tail", null, "2026-06-15T00:00:01.000Z", {
+        role: "assistant",
+        content: "inactive",
+      }),
       {
         type: "leaf",
         id: "empty-leaf",

@@ -3,7 +3,7 @@
 // beside this tree, naming the launcher. Service definitions, PATH shims and scripts written
 // before the conversion keep naming this tree and reach the current release through it.
 // A tree inside the releases directory never forwards (it is what the launcher starts).
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -90,7 +90,8 @@ export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
     beforeProfileLaunch &&
     process.platform === "linux" &&
     path.basename(path.dirname(root)) === "node_modules" &&
-    process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile="))
+    (process.env.OPENCLAW_PROFILE?.trim() ||
+      process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile=")))
   ) {
     const candidate = await import(new URL("dist/cli/profile-launcher.js", rootUrl).href)
       .then(({ resolveProfileLauncher }) => resolveProfileLauncher(root, marker))
@@ -110,6 +111,7 @@ export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
     return false;
   }
   process.env[FORWARDED_ENV] = "1";
+  const invoked = process.argv[1];
   // The launcher reads process.argv; argv[1] names it so its own classification applies.
   process.argv[1] = launcher;
   try {
@@ -118,10 +120,17 @@ export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
     if (!isUnreadableWindowsReleaseLink(error, launcher)) {
       throw error;
     }
-    console.error(
-      "OpenClaw couldn’t start because Windows couldn’t open the link to the installed version. If you’re connected over SSH, open PowerShell directly on the Windows PC and try the command there.",
+    process.argv[1] = invoked;
+    const selected = path.resolve(
+      path.dirname(launcher),
+      readlinkSync(path.join(path.dirname(launcher), "openclaw")),
     );
-    process.exitCode = 1;
+    if (path.relative(root, selected) !== "") {
+      console.error(
+        `OpenClaw: Windows couldn’t open the link to the updated version, so this command runs the installed package in ${root}. To use the updated version, open PowerShell directly on the Windows PC.`,
+      );
+    }
+    return false;
   }
   return true;
 }

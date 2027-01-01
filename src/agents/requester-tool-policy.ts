@@ -355,7 +355,13 @@ function intersectToolPolicies(
 export function resolveRequesterConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
-  const policy = resolveConversationToolPolicy(params);
+  const asker = params.requesterOrigin?.asker;
+  let policy = resolveConversationToolPolicy(params);
+  if (asker) {
+    const { config, senderPolicyMode } = params;
+    const source = { config, senderPolicyMode, requesterOrigin: asker };
+    policy = intersectToolPolicies(policy, resolveConversationToolPolicy(source));
+  }
   const ceiling = params.toolPolicyCeilingOrigin;
   return ceiling
     ? intersectToolPolicies(
@@ -483,7 +489,11 @@ function resolveScheduledOwnerToolPolicy(
   if (!owner) {
     return undefined;
   }
-  const sender = { ...NO_REQUESTER_SENDER, senderId: owner.senderId };
+  const sender = {
+    ...NO_REQUESTER_SENDER,
+    senderId: owner.senderId,
+    senderAliases: owner.senderAliases,
+  };
   const ownerGroupPolicy = resolveRequesterConversationToolPolicy({
     ...params,
     ...sender,
@@ -523,10 +533,11 @@ export function resolveRequesterToolPolicies(
     !delegatedPolicy.delegated ||
     (delegatedPolicy.source === "persisted-child" && params.requesterOrigin !== undefined);
   const requester = params.requesterOrigin ?? params;
+  const sender = params.requesterOrigin?.asker ?? requester;
   const senderPolicyMode = params.senderPolicyMode ?? "always";
   const shouldResolveSenderPolicy =
     senderPolicyMode === "always" ||
-    (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId));
+    (senderPolicyMode === "when-sender-id" && Boolean(sender.senderId));
   const conversationParams = {
     ...params,
     conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
@@ -540,12 +551,12 @@ export function resolveRequesterToolPolicies(
           config: params.config,
           agentId: params.agentId,
           sessionKey: requester.sessionKey,
-          messageProvider: requester.messageProvider,
-          senderId: requester.senderId,
-          senderAliases: requester.senderAliases,
-          senderName: requester.senderName,
-          senderUsername: requester.senderUsername,
-          senderE164: requester.senderE164,
+          messageProvider: sender.messageProvider,
+          senderId: sender.senderId,
+          senderAliases: sender.senderAliases,
+          senderName: sender.senderName,
+          senderUsername: sender.senderUsername,
+          senderE164: sender.senderE164,
         })
       : undefined;
   const senderPolicy = params.scheduledOwnerSender

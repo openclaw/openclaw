@@ -648,11 +648,12 @@ extension OpenClawChatSQLiteTranscriptCache {
         do {
             try await self.databases.stateQueue.write { db in
                 // A send interrupted by process death may have reached the gateway;
-                // keep that uncertainty so a post-park retry mints a fresh identity.
+                // keep that uncertainty so the next flush asks for its receipt first.
                 try db.execute(
                     sql: """
                     UPDATE outbox_commands
-                    SET status = 'failed', last_error = ?, had_unacknowledged_send = 1
+                    SET status = 'queued', last_error = ?, had_unacknowledged_send = 1,
+                        attempt_version = attempt_version + 1
                     WHERE gateway_id = ? AND status = 'sending'
                     """,
                     arguments: [Self.outboxUnconfirmedError, gatewayID])
@@ -842,7 +843,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 let wasBranchParked = lastError.contains("\n# branch-park:")
                 let parkedWasAccepted: Int = row["parked_was_accepted"]
                 let hadUnacknowledgedSend: Int = row["had_unacknowledged_send"]
-                let wasPossiblyAccepted = wasBranchParked &&
+                let wasPossiblyAccepted = ChatDroppedInput(error: lastError) != nil || wasBranchParked &&
                     (parkedWasAccepted != 0 || hadUnacknowledgedSend != 0)
                 let nextID = replacementID?.trimmedNonEmpty ?? UUID().uuidString
                 let updateID = wasPossiblyAccepted ? nextID : id
@@ -1011,6 +1012,30 @@ extension OpenClawChatSQLiteTranscriptCache {
             """,
             arguments: [gatewayID, id, attemptVersion])
         return db.changesCount > 0
+    }
+
+    public func markCommandDropped(
+        id: String,
+        attemptVersion: Int,
+        lastError: String) async -> OpenClawChatOutboxUpdateResult
+    {
+        guard !self.isRetired else { return .unavailable }
+        let gatewayID = self.gatewayID
+        do {
+            let (updated, isProven) = try await self.decideAgainstCanonicalProof(commandID: id) { db, isProven in
+                guard !isProven else { return false }
+                try db.execute(
+                    sql: """
+                    UPDATE outbox_commands SET status = 'failed', retry_count = 0, last_error = ?
+                    WHERE gateway_id = ? AND client_uuid = ? AND attempt_version = ?
+                    """,
+                    arguments: [lastError, gatewayID, id, attemptVersion])
+                return db.changesCount > 0
+            }
+            return isProven ? .confirmed : updated ? .updated : .missing
+        } catch {
+            return .unavailable
+        }
     }
 
     public func confirmCommand(
@@ -1251,7 +1276,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: defersToGateway ? state.lastActiveLeafEntryID : leaf,
+                        lastActiveLeafEntryID: defersToGateway
+                            ? (previousState.lastActiveLeafEntryID ?? state.lastActiveLeafEntryID) : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)

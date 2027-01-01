@@ -4,7 +4,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { createEmptyTransportUsage } from "openclaw/plugin-sdk/provider-stream-shared";
+import {
+  createEmptyTransportUsage,
+  providerRequestObservation,
+} from "openclaw/plugin-sdk/provider-stream-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import eventFixture from "./fixtures/converse-eventstream.json" with { type: "json" };
@@ -246,11 +249,31 @@ it.each(["native", "manifest"] as const)(
     vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "synthetic-upstream-key-must-not-run");
     vi.stubEnv("AWS_REGION", "synthetic-invalid-region");
     await withFixture(async (f) => {
-      const stream = await f.call()(f.model, context, {
-        apiKey: KEY,
-        headers: { Authorization: "Bearer synthetic-wrong-key" },
-      });
+      const options = providerRequestObservation.attach(
+        {
+          apiKey: KEY,
+          headers: { Authorization: "Bearer synthetic-wrong-key" },
+        },
+        {},
+      );
+      const stream = await f.call()(f.model, context, options);
       const result = await stream.result();
+      const replayed = [];
+      for await (const event of stream) {
+        if (
+          event.type === "text_delta" ||
+          event.type === "thinking_delta" ||
+          event.type === "toolcall_delta"
+        ) {
+          replayed.push(event.type);
+          expect(event.buffered).toBe(true);
+        }
+      }
+      expect(replayed).toEqual(expect.arrayContaining(["text_delta", "toolcall_delta"]));
+      expect(providerRequestObservation.get(options)?.snapshot).toEqual({
+        kind: "buffered",
+        timestamp: expect.any(Number),
+      });
       expect(result.stopReason, result.errorMessage).toBe("toolUse");
       expect(result.model).toBe(ID);
       expect(result.content).toEqual(
@@ -388,6 +411,20 @@ it("does not consult AWS auth when the proxy key is absent", async () => {
     expect(f.requests).toHaveLength(0);
   });
 });
+
+it.each(["provider_budget_exhausted", "budget_exhausted"])(
+  "preserves a Converse %s denial without retrying",
+  async (code) => {
+    await withFixture(async (f) => {
+      f.state.response = () =>
+        Response.json({ error: { code, message: "Denied" } }, { status: 402 });
+      const result = await (await f.call()(f.model, context, { apiKey: KEY })).result();
+      expect(result).toMatchObject({ stopReason: "error", errorCode: code });
+      expect(result.errorMessage).toContain("API error (402)");
+      expect(f.requests).toHaveLength(1);
+    });
+  },
+);
 
 it.each(["truncated", "wrong MIME", "server error"])(
   "does not retry an unusable %s response",

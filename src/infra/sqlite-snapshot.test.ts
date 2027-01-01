@@ -5,6 +5,7 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as hostMemory from "./host-memory.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   createPrivateSqliteDirectory,
@@ -45,7 +46,10 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
   };
 });
 
-import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
+import {
+  configureSqliteSnapshotReadCache,
+  createVerifiedSqliteSnapshot,
+} from "./sqlite-snapshot.js";
 
 function isDirectoryOpen(flags: string | number | undefined): boolean {
   return (
@@ -911,6 +915,129 @@ describe("createVerifiedSqliteSnapshot", () => {
     },
   );
 
+  it("reserves more index pages only after repeated disk reads on a large snapshot", () => {
+    const mib = 1024 ** 2;
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      availableBytes: 1024 * mib,
+      limitBytes: Infinity,
+    });
+    const image = {
+      sourceBytes: 512 * mib,
+      publishedBytes: 512 * mib,
+      sourceDiskReadBytes: 1024 * mib,
+    };
+    execSource("CREATE TABLE records(value TEXT);");
+    using reader = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    using ordinary = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    const cacheSize = () => reader.prepare("PRAGMA cache_size").get()?.cache_size;
+    configureSqliteSnapshotReadCache(reader, image);
+    configureSqliteSnapshotReadCache(ordinary);
+    expect(ordinary.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
+    expect(cacheSize()).toBe(-65536);
+    const mapping = ordinary.prepare("PRAGMA mmap_size").get()?.mmap_size;
+    if (mapping !== undefined) {
+      expect(reader.prepare("PRAGMA mmap_size").get()?.mmap_size).toBe(
+        Math.min(Number(mapping), 192 * mib),
+      );
+    }
+    for (const sample of [
+      undefined,
+      { ...image, sourceBytes: 256 * mib },
+      { ...image, publishedBytes: 256 * mib },
+      { ...image, sourceDiskReadBytes: image.sourceDiskReadBytes - 1 },
+    ]) {
+      configureSqliteSnapshotReadCache(reader, sample);
+      expect(cacheSize()).toBe(-16384);
+    }
+    expect(memory).toHaveBeenCalledTimes(1);
+    memory.mockReturnValue({ availableBytes: 1024 * mib, limitBytes: 2 ** 64 });
+    configureSqliteSnapshotReadCache(reader, image);
+    expect(cacheSize()).toBe(-65536);
+    configureSqliteSnapshotReadCache(reader, {
+      ...image,
+      sourceBytes: 2048 * mib,
+      sourceDiskReadBytes: 4096 * mib,
+    });
+    expect(
+      cacheSize(),
+      "measured rereads still qualify when the source exceeds available memory",
+    ).toBe(-65536);
+    for (const sample of [
+      { availableBytes: undefined, limitBytes: Infinity },
+      { availableBytes: 512 * mib, limitBytes: Infinity },
+      { availableBytes: 4096 * mib, limitBytes: 512 * mib },
+      { availableBytes: 4096 * mib, limitBytes: 0 },
+    ]) {
+      memory.mockReturnValue(sample);
+      configureSqliteSnapshotReadCache(reader, image);
+      expect(cacheSize()).toBe(-16384);
+    }
+  });
+
+  it("budgets index pages for a large source only with interleaved rows at both ends", () => {
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      availableBytes: 2 ** 30,
+      limitBytes: Infinity,
+    });
+    const index = { table: "events", name: "by_session", columns: ["id", "seq"] } as const;
+    const indexes = `
+      CREATE INDEX by_session ON events(id, seq);
+      CREATE INDEX by_sequence ON events(seq);
+      CREATE UNIQUE INDEX by_pair ON events(seq, id);
+    `;
+    execSource(`
+      PRAGMA page_size = 4096;
+      CREATE TABLE events(id INTEGER, seq INTEGER, _RowId_ INTEGER);
+      WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
+        INSERT INTO events(id, seq) SELECT i % 3000, i / 3000 FROM sample;
+      ${indexes}
+    `);
+    const cache = (sourceBytes = 512 * 1024 ** 2) => {
+      using reader = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+      reader.exec("PRAGMA trusted_schema = OFF; BEGIN;");
+      configureSqliteSnapshotReadCache(reader, { sourceBytes, index });
+      return reader.prepare("PRAGMA cache_size").get()?.cache_size;
+    };
+    expect(cache(256 * 1024 ** 2)).toBe(-16384);
+    expect(memory).not.toHaveBeenCalled();
+    memory.mockReturnValueOnce({ availableBytes: 2 ** 30, limitBytes: 2 ** 31 });
+    expect(cache()).toBe(-16384);
+    expect(cache(2 ** 30 + 1), "an oversized cold source can slow down despite fewer reads").toBe(
+      -16384,
+    );
+    expect(cache(2 ** 30), "the id sort key must refer to the indexed column").toBe(-65536);
+    expect(cache(), "a declared _RowId_ leaves other physical row aliases available").toBe(-65536);
+
+    for (const edge of ["id < 6", "id >= 2994"]) {
+      execSource(`UPDATE events SET rowid = 1000000 + seq + id * 96 WHERE ${edge}`);
+      expect(cache()).toBe(-16384);
+      execSource(`UPDATE events SET rowid = 1 + id + seq * 3000 WHERE ${edge}`);
+      expect(cache()).toBe(-65536);
+    }
+    execSource("UPDATE events SET rowid = 1000000 + id + seq * 7000 WHERE id < 6");
+    expect(cache()).toBe(-16384);
+    execSource("UPDATE events SET rowid = 1 + id + seq * 3000 WHERE id < 6");
+    expect(cache()).toBe(-65536);
+
+    execSource("DELETE FROM events WHERE seq BETWEEN 1 AND 94 AND id BETWEEN 6 AND 2993");
+    expect(cache(), "only the outermost strides are dense").toBe(-16384);
+    execSource("DELETE FROM events WHERE id BETWEEN 6 AND 2993");
+    expect(cache(), "deleted rows still leave large rowid gaps").toBe(-16384);
+    execSource("DROP INDEX by_session; CREATE INDEX by_session ON events(seq, id)");
+    expect(cache()).toBe(-16384);
+    execSource("DROP INDEX by_session");
+    expect(cache()).toBe(-16384);
+    execSource(`
+      DROP TABLE events;
+      CREATE TABLE events(id INTEGER, seq INTEGER, _RowId_ INTEGER, RowID INTEGER, OID INTEGER);
+      WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
+        INSERT INTO events SELECT i / 96, i % 96, id, id, id
+        FROM (SELECT i, 1 + i / 96 + (i % 96) * 3000 AS id FROM sample);
+      ${indexes}
+    `);
+    expect(cache(), "declared columns shadow all three physical row aliases").toBe(-16384);
+  });
+
   it("validates source and transformed isolated snapshot", async () => {
     const removedValue = `removed-secret-${"x".repeat(256)}`;
     const source = new sqlite.DatabaseSync(sourcePath);
@@ -926,9 +1053,7 @@ describe("createVerifiedSqliteSnapshot", () => {
         database.prepare("INSERT INTO records VALUES (?)").run("new");
       },
       validate: (database, label) => {
-        if (label === targetPath) {
-          expect(database.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
-        }
+        expect(database.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
         validatedValues.set(label, database.prepare("SELECT value FROM records").get()?.value);
       },
     });

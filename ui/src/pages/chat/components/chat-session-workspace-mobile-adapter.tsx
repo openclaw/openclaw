@@ -24,7 +24,10 @@ import { createScrollPosition } from "../../../lib/reactive/scroll-state.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { WorkspaceTranscriptAttachments } from "./chat-session-workspace-attachments.tsx";
 import { workspaceFolderTrail } from "./chat-session-workspace-catalog.ts";
-import { createSessionWorkspaceRead } from "./chat-session-workspace-read.ts";
+import {
+  createSessionWorkspaceRead,
+  createWorkspaceReveal,
+} from "./chat-session-workspace-read.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 import { hasTranscriptAttachments, representedArtifactIds } from "./chat-transcript-attachments.ts";
 import "./chat-session-workspace-mobile.css";
@@ -111,7 +114,10 @@ function MobileFileName(props: { name: string; directory?: boolean }) {
   );
 }
 
+type MobileReveal = ReturnType<typeof createWorkspaceReveal<HTMLButtonElement>>;
+
 function MobileFileRow(props: {
+  reveal?: MobileReveal;
   name: string;
   path: string;
   directory?: boolean;
@@ -121,11 +127,15 @@ function MobileFileRow(props: {
   icon: IconName;
   onOpen: () => void;
 }) {
+  let row: HTMLButtonElement;
+  onSettled(() => props.reveal?.register(props.path, row));
   return (
     <li class="chat-workspace-mobile__item">
       <button
         type="button"
+        ref={(button) => (row = button)}
         class="chat-workspace-mobile__row"
+        aria-current={props.reveal?.path() === props.path ? "true" : undefined}
         aria-label={props.path || props.name}
         onClick={() => props.onOpen()}
       >
@@ -209,6 +219,7 @@ function MobileFolderHeader(props: {
 }
 
 function MobileGroupRows(props: {
+  reveal: MobileReveal;
   group: SessionWorkspaceMobileGroup;
   folder: boolean;
   search: string;
@@ -257,6 +268,7 @@ function MobileGroupRows(props: {
         <For each={workspace()?.entries} keyed={(entry) => entry.path}>
           {(entry) => (
             <MobileFileRow
+              reveal={props.reveal}
               name={entry().name}
               path={entry().path}
               directory={entry().kind === "directory"}
@@ -297,7 +309,7 @@ export function MobileWorkspaceContents(props: {
     onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   };
 }) {
-  const { read, scope } = createSessionWorkspaceRead(() => props.workspace);
+  const { read, scope, inlineError } = createSessionWorkspaceRead(() => props.workspace);
   const sessionKey = createMemo(() => props.workspace.sessionKey);
   const attachments = createMemo(() => props.workspace.transcriptAttachments);
   const list = createMemo(() => props.workspace.list);
@@ -469,27 +481,28 @@ export function MobileWorkspaceContents(props: {
       breadcrumbs: [{ path: "", label: t("chat.workspaceFiles.root") }, ...folders],
     };
   });
-  const [scrollElement, onScrollElement] = createSignal<HTMLDivElement | null>(null);
   const destination = createMemo(() => JSON.stringify([sessionKey(), path(), query()]));
-  createScrollPosition(() => {
-    const element = scrollElement();
-    return {
-      restore:
-        model().status.kind === "ready"
-          ? {
-              identity: [destination(), element],
-              target: element,
-              top: props.workspace.mobileNavigation?.scrollTop ?? 0,
-            }
-          : undefined,
-    };
-  });
   const onScroll = (top: number) => {
     if (model().status.kind === "ready") {
       props.workspace.onMobileScroll?.(top);
     }
   };
   function View(view: { status: SessionWorkspaceMobileStatus; refreshing?: boolean }) {
+    const [scrollElement, onScrollElement] = createSignal<HTMLDivElement>();
+    const reveal = createWorkspaceReveal<HTMLButtonElement>(() => props.workspace, scrollElement);
+    createScrollPosition(() => {
+      const element = scrollElement();
+      return {
+        restore:
+          model().status.kind === "ready"
+            ? {
+                identity: [destination(), element],
+                target: element,
+                top: props.workspace.mobileNavigation?.scrollTop ?? 0,
+              }
+            : undefined,
+      };
+    });
     let scroll!: HTMLDivElement;
     let content!: HTMLDivElement;
     let searchField: HTMLInputElement | undefined;
@@ -500,6 +513,14 @@ export function MobileWorkspaceContents(props: {
     const folder = () => Boolean(folderLocation());
     const searchLabel = () => folderLocation()?.searchLabel ?? t("chat.workspaceFiles.search");
     const busy = () => view.status.kind === "loading" || view.refreshing;
+    const notice = () => {
+      const status = view.status;
+      if (status.kind === "error" || status.kind === "unavailable") {
+        return status;
+      }
+      const message = inlineError();
+      return message ? { kind: "error" as const, message, onRetry } : undefined;
+    };
     const updateFades = () => {
       scroll.toggleAttribute("data-fade-top", scroll.scrollTop > 1);
       scroll.toggleAttribute(
@@ -517,7 +538,6 @@ export function MobileWorkspaceContents(props: {
       return () => {
         observer.disconnect();
         releaseScrollPort?.();
-        onScrollElement(null);
       };
     });
     return (
@@ -589,11 +609,7 @@ export function MobileWorkspaceContents(props: {
             <Show when={view.status.kind === "loading"}>
               <PanelLoadingSkeleton variant="files" label={t("chat.workspaceFiles.loading")} />
             </Show>
-            <Show
-              when={
-                (view.status.kind === "error" || view.status.kind === "unavailable") && view.status
-              }
-            >
+            <Show when={notice()}>
               {(status) => (
                 <div
                   class="chat-workspace-mobile__state"
@@ -640,6 +656,7 @@ export function MobileWorkspaceContents(props: {
                     </Show>
                     <Show when={folder() || group().expanded}>
                       <MobileGroupRows
+                        reveal={reveal}
                         group={group()}
                         folder={folder()}
                         search={query()}

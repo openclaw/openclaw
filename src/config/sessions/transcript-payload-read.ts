@@ -12,6 +12,7 @@ import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 
 export const MAX_COMPRESSED_EVENT_BYTES = 4 * 1024 * 1024;
 export type TranscriptPayloadAlias = "transcript_events" | "event" | "te" | "parent";
+
 const DECODE_FUNCTION = "openclaw_transcript_payload_decode";
 const FIELD_FUNCTION = "openclaw_transcript_payload_field";
 const FIELDS_FUNCTION = "openclaw_transcript_payload_fields";

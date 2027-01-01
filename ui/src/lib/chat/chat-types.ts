@@ -61,6 +61,12 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
   destinationSessionKey?: string;
 };
 
+export type RecordingTarget = {
+  runId: string;
+  sessionId: string;
+  leaf: string | null;
+};
+
 export type ChatAttachment = {
   id: string;
   dataUrl?: string;
@@ -69,6 +75,7 @@ export type ChatAttachment = {
   origin?: "paste" | "file";
   recordedAudio?: true;
   recordingRevision?: string;
+  recordingTarget?: RecordingTarget;
   fileName?: string;
   sizeBytes?: number;
   imageSize?: { width: number; height: number };
@@ -186,13 +193,17 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  unconfirmed?: true;
   waitingFor?: "automation" | "background";
+  steering?: true;
+  sendNow?: true;
   removing?: boolean;
   cancelled?: true;
 };
 
 export type ChatQueueItem = {
   id: string;
+  savedRecording?: "send" | "local";
   storageScope?: string;
   asyncQuestionItemId?: string;
   appContext?: ChatAppContextAttachment[];
@@ -212,7 +223,6 @@ export type ChatQueueItem = {
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
-  displayTargetRunId?: string | null;
   waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;

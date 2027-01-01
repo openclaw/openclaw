@@ -66,7 +66,10 @@ class GatewayRestartTransaction {
   constructor(private readonly options: GatewayRestartCoordinatorOptions) {}
 
   readonly isStopped = () => this.stopped;
-  acceptConfig() {
+  acceptConfig(restoredConfig?: OpenClawConfig) {
+    if (restoredConfig) {
+      setGatewayRestartPolicy({ allowExternal: isRestartEnabled(restoredConfig) });
+    }
     if (this.operation?.state !== "rejected") {
       return { retireRejectedRestart: false };
     }

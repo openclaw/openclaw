@@ -168,7 +168,7 @@ function formatMatrixCliRecoveryKeyStdinCommand(command: string, accountId?: str
 export function formatMatrixCliCommandParts(parts: string[], accountId?: string): string {
   const normalizedAccountId = normalizeAccountId(accountId);
   const command = ["openclaw", "matrix", ...parts];
-  if (normalizedAccountId !== "default") {
+  if (normalizedAccountId !== "default" || accountId?.trim().toLowerCase() === "default") {
     const optionTerminatorIndex = command.indexOf("--");
     if (optionTerminatorIndex >= 0) {
       command.splice(optionTerminatorIndex, 0, "--account", normalizedAccountId);

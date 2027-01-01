@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// Where a forwarded message sits among consecutive messages from one chat. The first names the chat;
-/// each one draws its own bubble.
+/// Where a forwarded message sits among consecutive messages from one chat. The first or only one names the
+/// chat; each one draws its own bubble at the leading edge, without the assistant's avatar.
 struct ChatForwardedPlacement: Hashable {
     let showsSource: Bool
 }
 
 extension EnvironmentValues {
-    /// Set on a message that belongs to a run of forwarded messages from one chat.
+    /// Set on a text message that another chat sent into this one.
     @Entry var openClawChatForwardedRun = false
 }
 
@@ -15,19 +15,14 @@ extension EnvironmentValues {
 enum ChatForwardedRuns {
     static func placements(in rows: [ChatTranscriptRow]) -> [UUID: ChatForwardedPlacement] {
         var placements: [UUID: ChatForwardedPlacement] = [:]
-        var previous: (id: UUID, source: String)?
+        var previous: String?
         for row in rows {
             guard case let .message(message) = row, let source = self.source(of: message) else {
                 previous = nil
                 continue
             }
-            if let previous, previous.source == source {
-                if placements[previous.id] == nil {
-                    placements[previous.id] = ChatForwardedPlacement(showsSource: true)
-                }
-                placements[message.presentationID] = ChatForwardedPlacement(showsSource: false)
-            }
-            previous = (message.presentationID, source)
+            placements[message.presentationID] = ChatForwardedPlacement(showsSource: source != previous)
+            previous = source
         }
         return placements
     }
