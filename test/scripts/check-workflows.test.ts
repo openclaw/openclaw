@@ -352,6 +352,40 @@ describe("check-workflows", () => {
     expectContains(result.stderr, field, "[check-workflows] FAILED (exit 1)");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "preserves the hook runner's scalar spellings after filtering anchor owners",
+    () => {
+      const { temp, config, configPath } = workflowFixture();
+      writeFileSync(
+        configPath,
+        config
+          .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
+          .replace(
+            "- id: zizmor",
+            '- id: zizmor\n        <<: {files: *selector, always_run: true}\n        alias: "0123"\n        name: "no"',
+          ),
+      );
+      writeCommand(temp, "node", ["exit 0"]);
+      writeCommand(temp, "pre-commit", [
+        'if [ "$1" = --version ] || [ "$4" = actionlint ]; then exit 0; fi',
+        'test "$4" = zizmor && /bin/cp "$3" selected',
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { HOME: temp, PATH: temp, SKIP: "actionlint" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const selected = readFileSync(path.join(temp, "selected"), "utf8");
+      expect(selected).not.toContain("actionlint");
+      expect(selected).not.toContain("*selector");
+      expect(selected).toMatch(/files: 0129$/mu);
+      expect(parse(selected, { schema: "yaml-1.1" })).toMatchObject({
+        repos: [{ hooks: [{ id: "zizmor", always_run: true, alias: "0123", name: "no" }] }],
+      });
+    },
+  );
+
   it.each(["actionlint", "zizmor"])(
     "rejects a second, unpinned %s hook before either scanner starts",
     (id) => {
@@ -1209,8 +1243,17 @@ describe("check-workflows", () => {
         const warmed = "warmed " + realpathSync(home);
         expect(repeat(inactive)).toBe(warmed);
         expect(repeat({ ...inactive, alias: "other", stages: ["manual"] })).toBe(warmed);
-        expect(repeat({ language: "system" })).toBe(warmed);
-        expect(repeat({ language: "script" })).toBe(warmed);
+        for (const language of [
+          "system",
+          "unsupported",
+          "script",
+          "unsupported_script",
+          "pygrep",
+          "fail",
+          "docker_image",
+        ]) {
+          expect(repeat({ language }), language).toBe(warmed);
+        }
         expect(repeat({ ...inactive, alias: "other", files: "^never$" })).toMatch(/^private /u);
         writeFileSync(head, "0".repeat(40));
         expect(repeat(inactive)).toMatch(/^private /u);

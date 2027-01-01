@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
-import { parse } from "yaml";
+import { parseDocument, Scalar, type SchemaOptions, stringify, visit } from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
@@ -130,6 +130,48 @@ const workflowConfig = z.looseObject({
   ),
 });
 
+// The hook runner owns numeric resolution. Its YAML reader can interpret
+// 0129 as a filename regex, while a YAML 1.2 round trip changes it to 129.
+const hookSchema: SchemaOptions = { schema: "failsafe", customTags: ["bool", "null"], merge: true };
+
+function readWorkflowConfig() {
+  const document = parseDocument(readFileSync(configPath, "utf8"), hookSchema);
+  if (document.errors.length) {
+    throw document.errors[0];
+  }
+  const config = workflowConfig.parse(document.toJS());
+
+  // Resolve aliases and merge keys before filtering out their anchors. Preserve
+  // explicit strings such as "0123" and "no" when emitting the selected hooks.
+  visit(document, {
+    Scalar(key, node) {
+      if (
+        key !== "key" &&
+        typeof node.value === "string" &&
+        (node.type !== Scalar.PLAIN || node.tag)
+      ) {
+        const quoted = new Scalar(node.value);
+        quoted.type = Scalar.QUOTE_DOUBLE;
+        node.value = quoted;
+      }
+    },
+  });
+  const source: { repos: { hooks: unknown[] }[] } = document.toJS();
+  return { config, source };
+}
+
+// Pre-commit installs no environment for these languages. Check the pinned
+// checkout for both the historical names and their 4.x replacements.
+const checkoutLanguages = new Set([
+  "system",
+  "unsupported",
+  "script",
+  "unsupported_script",
+  "docker_image",
+  "fail",
+  "pygrep",
+]);
+
 const stockHooks = {
   actionlint: { id: "actionlint" },
   zizmor: {
@@ -146,20 +188,23 @@ const stockHooks = {
 };
 
 function workflowPlan(
-  config: z.infer<typeof workflowConfig>,
+  { config, source }: ReturnType<typeof readWorkflowConfig>,
   tool: HookCache["tool"],
   repo: string,
   revision: string,
 ) {
   const { repos, ...settings } = config;
   const matches: typeof repos = [];
-  for (const entry of repos) {
+  const projected = [];
+  for (const [index, entry] of repos.entries()) {
     if (entry.repo !== repo) {
       continue;
     }
-    const hooks = entry.hooks.filter((hook) => hook.id === tool);
+    const original = source.repos[index]!;
+    const hooks = entry.hooks.flatMap((hook, i) => (hook.id === tool ? [i] : []));
     if (hooks.length) {
-      matches.push({ ...entry, hooks });
+      matches.push({ ...entry, hooks: hooks.map((i) => entry.hooks[i]!) });
+      projected.push({ ...original, hooks: hooks.map((i) => original.hooks[i]) });
     }
   }
   if (!matches.length) {
@@ -170,7 +215,6 @@ function workflowPlan(
   }
   const hooks = matches.flatMap((entry) => entry.hooks);
   const first = hooks[0]!;
-  const configText = JSON.stringify({ ...settings, repos: matches });
   if (
     isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }]) &&
     !Object.keys(settings).length
@@ -178,14 +222,14 @@ function workflowPlan(
     return {
       kind: "stock" as const,
       tool,
-      configText,
+      configText: JSON.stringify({ ...settings, repos: matches }),
       cache: { tool, repo, revision, args: first.args },
     };
   }
   return {
     kind: "configured" as const,
     tool,
-    configText,
+    configText: stringify({ ...source, repos: projected }, { ...hookSchema, lineWidth: 0 }),
     caches: hooks.map((hook) => {
       const stages = hook.stages?.length ? hook.stages : settings.default_stages;
       const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
@@ -196,7 +240,7 @@ function workflowPlan(
         repo,
         revision,
         selected,
-        checkoutOnly: !selected || skip || language === "system" || language === "script",
+        checkoutOnly: !selected || skip || checkoutLanguages.has(language),
         args: hook.args,
         dependencies: hook.additional_dependencies,
         languageVersion:
@@ -488,7 +532,7 @@ async function runZizmor(cache: HookCache, filenames: string[]) {
 }
 
 try {
-  const config = workflowConfig.parse(parse(readFileSync(configPath, "utf8"), { merge: true }));
+  const config = readWorkflowConfig();
   const workflows = readdirSync(WORKFLOW_DIR, { withFileTypes: true })
     .filter((entry) => /\.ya?ml$/u.test(entry.name))
     .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));

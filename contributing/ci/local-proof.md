@@ -397,10 +397,12 @@ a writable general cache. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the
 base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
 and each dependency checkout must match the configured revision. The checker
-resolves YAML merges before passing the configuration to the runner and asks
-for the `pre-commit` stage explicitly. A hook restricted to `pre-push` cannot
-satisfy this check. Skipped aliases, other stages and `system` or `script`
-hooks require the checkouts, but no installed environment.
+resolves YAML merges before selecting hooks and preserves the runner's
+interpretation of filters such as `files: 0129`. It asks for the `pre-commit`
+stage explicitly. A hook restricted to `pre-push` cannot satisfy this check.
+Skipped aliases, other stages and languages that run without an installed
+environment need only the checkouts. This includes `unsupported` and
+`unsupported_script`, formerly `system` and `script`.
 For hooks with extra dependencies, the recorded list must also match in order.
 This distinguishes [cache keys that join packages with commas](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L115-L129).
 If the store does not qualify, the checker uses a private store for this
