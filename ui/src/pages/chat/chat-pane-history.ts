@@ -207,8 +207,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       );
       this.resumeTranscriptReads();
     };
-    const timer = setTimeout(() => void check(), this.#transcriptRetryDelayMs);
-    retry.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    setTimeout(() => void check(), this.#transcriptRetryDelayMs);
   }
 
   protected resumeTranscriptReads(): void {

@@ -138,7 +138,7 @@ it.each(["hidden", "closed"])("cancels a running check when the chat is %s", asy
   let signal: AbortSignal | undefined;
   gateway.check = (value) => {
     signal = value;
-    return new Promise(() => undefined);
+    return Promise.withResolvers<void>().promise;
   };
   await vi.advanceTimersByTimeAsync(11_000);
   expect(signal?.aborted).toBe(false);
