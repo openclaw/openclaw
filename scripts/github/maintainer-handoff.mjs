@@ -11,6 +11,17 @@ import {
   time,
 } from "./barnacle-state.mjs";
 
+const QUOTA_BLOCKING_LABELS = new Set([
+  WAITING,
+  DECISION,
+  "status: ⏳ waiting on author",
+  "status: 🛠️ actively grinding",
+  "status: 📣 needs proof",
+  "status: 🔁 re-review loop",
+  "security-review-required",
+  "clawsweeper:needs-security-review",
+]);
+
 const REVIEW_STATUS = new Map([
   ["ready_for_maintainer_look", READY_FOR_MAINTAINER],
   ["waiting_on_maintainer", WAITING],
@@ -210,20 +221,7 @@ export function quotaIneligibility(pr) {
   if (!labels.includes(READY_FOR_MAINTAINER)) {
     return "not-handed-off";
   }
-  if (
-    labels.some((name) =>
-      [
-        WAITING,
-        DECISION,
-        "status: ⏳ waiting on author",
-        "status: 🛠️ actively grinding",
-        "status: 📣 needs proof",
-        "status: 🔁 re-review loop",
-        "security-review-required",
-        "clawsweeper:needs-security-review",
-      ].includes(name),
-    )
-  ) {
+  if (labels.some((name) => QUOTA_BLOCKING_LABELS.has(name))) {
     return "outstanding-action";
   }
   return null;
@@ -429,9 +427,10 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     !Number.isSafeInteger(ciRun.run_attempt) ||
     ciRun.run_attempt <= 0 ||
     jobs?.length !== 1 ||
-    job.id !== gate.id ||
+    !gate.url ||
+    job.check_run_url !== gate.url ||
     job.run_id !== ciRun.id ||
-    job.run_attempt !== ciRun.run_attempt ||
+    (job.run_attempt !== undefined && job.run_attempt !== ciRun.run_attempt) ||
     job.head_sha !== pr.head.sha ||
     job.status !== gate.status ||
     job.conclusion !== gate.conclusion
@@ -454,13 +453,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     ...snapshot.timeline
       .filter(
         (event) =>
-          event.event === "labeled" &&
-          [
-            "status: ⏳ waiting on author",
-            "status: 🛠️ actively grinding",
-            "status: 📣 needs proof",
-            "status: 🔁 re-review loop",
-          ].includes(event.label?.name?.toLowerCase()),
+          ["closed", "reopened", "convert_to_draft", "ready_for_review"].includes(event.event) ||
+          (["labeled", "unlabeled"].includes(event.event) &&
+            QUOTA_BLOCKING_LABELS.has(event.label?.name?.toLowerCase())),
       )
       .map((event) => time(event.created_at)),
   );
@@ -479,7 +474,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     since = Math.min(since, assigned);
   }
-  since = Math.max(since, time(assignment.created_at));
+  since = Math.max(since, time(assignment.created_at), interruptedAt);
   return { state: "ready", since };
 }
 

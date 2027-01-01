@@ -105,6 +105,7 @@ function entry(number, ready = false) {
     });
     snapshot.runs.push({
       id: number,
+      url: `https://api.github.com/repos/openclaw/openclaw/check-runs/${number}`,
       check_suite: { id: number },
       name: "openclaw/ci-gate",
       head_sha: sha,
@@ -116,6 +117,7 @@ function entry(number, ready = false) {
   if (ready) {
     snapshot.ciGateJobs.push({
       id: number,
+      check_run_url: `https://api.github.com/repos/openclaw/openclaw/check-runs/${number}`,
       name: "openclaw/ci-gate",
       run_id: number,
       run_attempt: 1,
@@ -298,6 +300,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
             .filter((check) => check.name === "openclaw/ci-gate")
             .map((check) => ({
               id: check.id,
+              check_run_url: check.url,
               name: check.name,
               run_id,
               run_attempt: attempt_number,
@@ -3245,8 +3248,8 @@ describe("protected contributor capacity", () => {
     "wrong-head",
     "unavailable",
     "duplicate-gate",
-    "wrong-id",
-    "missing-attempt",
+    "wrong-link",
+    "missing-link",
   ]) {
     it(`reconciles an unverified CI gate attempt on a non-default base: ${failure}`, async () => {
       const h = harness(inventory(21, 1));
@@ -3279,10 +3282,10 @@ describe("protected contributor capacity", () => {
               job.run_attempt = 1;
             } else if (failure === "wrong-run") {
               job.run_id = 999;
-            } else if (failure === "wrong-id") {
-              job.id += 1;
-            } else if (failure === "missing-attempt") {
-              delete job.run_attempt;
+            } else if (failure === "wrong-link") {
+              job.check_run_url = "https://api.github.com/repos/openclaw/openclaw/check-runs/999";
+            } else if (failure === "missing-link") {
+              delete job.check_run_url;
             } else {
               job.head_sha = "f".repeat(40);
             }
@@ -3297,6 +3300,35 @@ describe("protected contributor capacity", () => {
       verified = true;
       await h.run();
       assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
+    });
+  }
+
+  for (const attempt of ["present", "absent"]) {
+    it(`accepts attempt-scoped jobs with a distinct job ID and ${attempt} optional attempt`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.pr.base.ref = "release";
+      s.workflowRuns[0].pull_requests[0].base.ref = "release";
+      s.workflowRuns[0].run_attempt = 2;
+      s.statuses = [];
+      const read = h.github.rest.actions.listJobsForWorkflowRunAttempt;
+      const attempts = [];
+      h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
+        attempts.push(params.attempt_number);
+        const response = await read(params);
+        for (const job of response.data.jobs) {
+          job.id += 5000;
+          if (attempt === "absent") {
+            delete job.run_attempt;
+          }
+        }
+        return response;
+      };
+      assert.equal((await h.read()).status, "admit");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
+      assert.ok(attempts.includes(2));
     });
   }
 
@@ -4469,6 +4501,101 @@ describe("protected contributor capacity", () => {
     s.statuses[0].created_at = reviewed;
     assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
+
+  for (const interruption of [
+    "approved",
+    "dismissed",
+    "reopened",
+    "ready_for_review",
+    "status: ⏳ waiting on author",
+    "status: 🛠️ actively grinding",
+    "status: 📣 needs proof",
+    "status: 🔁 re-review loop",
+    "status: ⏳ waiting on maintainer",
+    "status: needs maintainer proof decision",
+    "security-review-required",
+    "clawsweeper:needs-security-review",
+  ]) {
+    it(`restarts protected priority after ${interruption} on the same head`, async () => {
+      const h = harness(inventory(12, 11));
+      const s = h.state.get(11);
+      const original = "2026-12-19T00:00:00Z";
+      const stopped = "2026-12-21T00:00:00Z";
+      const resumed = "2026-12-22T00:00:00Z";
+      s.timeline.forEach((event) => {
+        event.created_at = original;
+      });
+      s.comments[0].created_at = s.comments[0].updated_at = original;
+      s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20T00:00:00Z", original);
+      assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      if (["approved", "dismissed"].includes(interruption)) {
+        const review = {
+          id: "review",
+          databaseId: 901,
+          author: { __typename: "User", id: 900, login: "reviewer" },
+          state: interruption === "dismissed" ? "DISMISSED" : "CHANGES_REQUESTED",
+          submittedAt: stopped,
+          commit: { oid: s.pr.head.sha },
+          lastEditedAt: null,
+        };
+        s.reviews.push(review);
+        if (interruption === "approved") {
+          s.reviews.push({
+            ...review,
+            id: "approval",
+            databaseId: 902,
+            state: "APPROVED",
+            submittedAt: resumed,
+          });
+        } else {
+          s.timeline.push({
+            id: 902,
+            event: "review_dismissed",
+            actor: { ...author },
+            dismissed_review: { review_id: 901, state: "changes_requested" },
+            created_at: resumed,
+          });
+        }
+        const permission = h.github.rest.repos.getCollaboratorPermissionLevel;
+        h.github.rest.repos.getCollaboratorPermissionLevel = async (params) =>
+          params.username === "reviewer"
+            ? { data: { permission: "write", user: { id: 900 } } }
+            : permission(params);
+      } else if (["reopened", "ready_for_review"].includes(interruption)) {
+        s.timeline.push(
+          {
+            id: 901,
+            event: interruption === "reopened" ? "closed" : "convert_to_draft",
+            actor: { ...author },
+            created_at: stopped,
+          },
+          { id: 902, event: interruption, actor: { ...author }, created_at: resumed },
+        );
+      } else {
+        s.timeline.push(
+          {
+            id: 901,
+            event: "labeled",
+            label: { name: interruption },
+            actor: { ...sweeper },
+            created_at: stopped,
+          },
+          {
+            id: 902,
+            event: "unlabeled",
+            label: { name: interruption },
+            actor: { ...sweeper },
+            created_at: resumed,
+          },
+        );
+      }
+      assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      h.state.get(1).pr.state = "closed";
+      assert.ok((await h.read()).protectedNumbers.includes(11));
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
 
   it("does not inherit protected-slot priority from reviews before a base retarget", async () => {
     const h = harness(inventory(12, 11));
