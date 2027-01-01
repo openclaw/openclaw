@@ -247,7 +247,7 @@ export function createCodexAttemptServerRequestController(
             await lifecycle.observeTerminalToolInput(call, signal);
             const others = [...pendingOpenClawDynamicToolCompletionIds]
               .filter((callId) => !pauseCallIds.has(callId))
-              .map((callId) => openClawDynamicToolExecutions.get({ ...call, callId }));
+              .flatMap((callId) => openClawDynamicToolExecutions.get({ ...call, callId }) ?? []);
             await waitForPromiseOrAbort(Promise.allSettled(others), signal);
           }
           diagnostics.started();
