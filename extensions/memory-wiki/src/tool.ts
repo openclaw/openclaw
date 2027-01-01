@@ -129,6 +129,7 @@ const WikiApplySchema = Type.Object(
 );
 
 type WikiToolMemoryContext = {
+  assertCompleteResult?: OpenClawPluginToolContext["assertCompleteResult"];
   agentId?: string;
   agentSessionKey?: string;
   sandboxed?: boolean;
@@ -323,10 +324,16 @@ export function createWikiGetTool(
       if (!result) {
         return textResult(`Wiki page not found: ${lookup}`, { found: false });
       }
-      const content =
-        result.corpus === "wiki" && result.truncated === true
-          ? `${result.content}\n\n[More content available. Use fromLine=${result.fromLine + result.lineCount} to continue.]`
-          : result.content;
+      let content = result.content;
+      if (result.corpus === "wiki" && result.truncated && memoryContext.assertCompleteResult) {
+        const hinted = `${content}\n\n[More content available. Use fromLine=${result.fromLine + result.lineCount} to continue.]`;
+        try {
+          memoryContext.assertCompleteResult(hinted);
+          content = hinted;
+        } catch {
+          memoryContext.memoryContext?.assertCurrent();
+        }
+      }
       return textResult(content, { found: true, ...result });
     },
   };
