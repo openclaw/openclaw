@@ -25,11 +25,14 @@ afterEach(async () => {
 });
 
 it("keeps the live repair profile out of history when the owed write fails", () => {
-  const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-update-owed-") } };
+  const options = {
+    env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-update-owed-") },
+    redactPaths: ["/a", "/b"],
+  };
   const { runId } = ledger.createUpdateRun({ trigger: "cli" }, options);
   using writer = new DatabaseSync(state.openOpenClawStateDatabase(options).path);
   writer.exec("BEGIN IMMEDIATE");
-  const step = { id: "shell-completion" as const, reason: "read-only cache".padEnd(915, "x") };
+  const step = { id: "shell-completion" as const, reason: "read-only /a /b ".padEnd(915, "x") };
   const recorded = recordOwedUpdateStep({ runId, ...options, busyTimeoutMs: 1 }, step);
   writer.exec("ROLLBACK");
   expect(recorded).toBe(false);
@@ -44,11 +47,13 @@ it("keeps the live repair profile out of history when the owed write fails", () 
   const saved = ledger.getUpdateRun(runId, options);
   expect(saved?.status).toBe("succeeded");
   const warning = saved?.steps.find((row) => row.step === "warning:shell-completion");
-  expect(warning?.detail).toContain("openclaw update repair");
+  expect(warning?.detail).toContain("read-only [path] [path]");
+  expect(warning?.detail).toContain("`openclaw update`; run `openclaw update repair`");
   expect(warning?.detail).not.toContain("--profile");
   for (const profile of ["other", "default"]) {
     const rendered = formatUpdateOwedWarning(warning?.detail ?? "", { OPENCLAW_PROFILE: profile });
-    expect(rendered).toContain(`openclaw --profile ${profile} update repair`);
+    const cli = `openclaw --profile ${profile}`;
+    expect(rendered).toContain(`\`${cli} update\`; run \`${cli} update repair\` to retry it now.`);
   }
 });
 

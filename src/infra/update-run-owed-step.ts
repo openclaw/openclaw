@@ -143,11 +143,15 @@ function formatRetry(retry: string, env: Record<string, string | undefined>): st
 export function formatUpdateOwedWarning(
   warning: string,
   env: Record<string, string | undefined>,
+  maxLength = Infinity,
 ): string {
-  const fallback = Object.values(UPDATE_OWED_STEPS).find(
-    ({ label, retry }) => warning.startsWith(`${label} is owed: `) && warning.endsWith(retry),
-  );
-  return fallback
-    ? warning.slice(0, -fallback.retry.length) + formatRetry(fallback.retry, env)
-    : warning;
+  for (const [id, { label, retry }] of Object.entries(UPDATE_OWED_STEPS)) {
+    const prefix = `${label} is owed: `;
+    const suffix = `. ${retry}`;
+    if (warning.startsWith(prefix) && warning.endsWith(suffix)) {
+      const reason = warning.slice(prefix.length, -suffix.length);
+      return formatUpdateOwedStep({ id, reason }, env, maxLength);
+    }
+  }
+  return truncateUtf16Safe(warning, maxLength);
 }
