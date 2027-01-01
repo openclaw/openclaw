@@ -16,7 +16,7 @@ type FrameSample = {
   rowKeys: string[];
   imageCount: number;
   loadedImageCount: number;
-  enteringBubbleCount: number;
+  bubbleVisible: boolean;
 };
 
 type SamplerWindow = Window & {
@@ -50,6 +50,9 @@ async function startFrameSampler(page: Page, probeText = PROBE_TEXT): Promise<vo
       const images = rows.flatMap((row) => [
         ...row.querySelectorAll<HTMLImageElement>(".chat-message-image"),
       ]);
+      const bubble = rows[0]?.querySelector<HTMLElement>(".chat-bubble");
+      const bounds = bubble?.getBoundingClientRect();
+      const clip = bubble?.closest(".chat-thread-content")?.getBoundingClientRect();
       frames.push({
         t: performance.now(),
         present: rows.length > 0,
@@ -58,9 +61,13 @@ async function startFrameSampler(page: Page, probeText = PROBE_TEXT): Promise<vo
         loadedImageCount: images.filter(
           (image) => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0,
         ).length,
-        enteringBubbleCount: rows.reduce(
-          (count, row) => count + row.querySelectorAll(".chat-bubble--enter").length,
-          0,
+        bubbleVisible: Boolean(
+          bounds &&
+          clip &&
+          bounds.height > 0 &&
+          bounds.top >= clip.top &&
+          bounds.bottom <= clip.bottom &&
+          bubble?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
         ),
       });
       requestAnimationFrame(sample);
@@ -618,9 +625,7 @@ suite.define(() => {
           await expect
             .poll(async () => (await readFrames(page)).some(isHealthyImageFrame))
             .toBe(true);
-          expect((await readFrames(page)).some((frame) => frame.enteringBubbleCount === 1)).toBe(
-            true,
-          );
+          expect((await readFrames(page)).find((frame) => frame.present)?.bubbleVisible).toBe(true);
           await gateway.deferNext("chat.history");
         } else {
           await gateway.setHistoryMessages([...BASE_HISTORY, echo]);

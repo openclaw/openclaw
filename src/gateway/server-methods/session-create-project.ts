@@ -7,11 +7,13 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createCausedAbortError } from "../../agents/run-termination.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
@@ -271,6 +273,7 @@ export function prepareSessionWorkspace(params: {
   const preparation = prepareSessionWorkspaceForRun({
     ...session,
     entry,
+    resolvedWorktreeBase: admission.resolvedWorktreeBase,
     runId: clientRunId,
     context,
     signal,
@@ -322,6 +325,7 @@ export function prepareSessionWorkspace(params: {
     .then(async () => {
       assertRunOwnership();
       await ensureSessionDiffBaseline({
+        cfg: session.cfg,
         agentId: session.agentId,
         cwd: entry.spawnedCwd!,
         entry,
@@ -339,7 +343,10 @@ export function prepareSessionWorkspace(params: {
           error,
           "Workspace preparation failed; check the repository and retry.",
         );
-        requestRpcSourceCancellation(admission.activeRunAbort.entry, preparationFailure);
+        requestRpcSourceCancellation(
+          admission.activeRunAbort.entry,
+          createCausedAbortError("workspace-preparation"),
+        );
       }
       const failure = preparationFailure ?? error;
       promptReady.reject(failure);
@@ -364,8 +371,7 @@ function sameSetupIntent(
   return (
     before !== undefined &&
     after !== undefined &&
-    before.sessionId === after.sessionId &&
-    before.lifecycleRevision === after.lifecycleRevision &&
+    isSameSessionOccurrence(before, after) &&
     before.projectId === after.projectId &&
     before.pendingProjectGitUrl === after.pendingProjectGitUrl &&
     before.sandbox === after.sandbox &&
@@ -432,6 +438,7 @@ function retainSetupIntent(
 
 export async function prepareSessionWorkspaceForRun(params: {
   entry: InternalSessionEntry;
+  resolvedWorktreeBase?: string;
   cfg: OpenClawConfig;
   agentId: string;
   runId: string;
@@ -499,20 +506,15 @@ export async function prepareSessionWorkspaceForRun(params: {
             }
           : undefined,
       );
-      if (
-        !initial ||
-        initial.sessionId !== entry.sessionId ||
-        initial.lifecycleRevision !== entry.lifecycleRevision
-      ) {
+      if (!initial || !isSameSessionOccurrence(initial, entry)) {
         throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
       }
       let saved = initial;
-      const assertSavedWorkspaceIntent = (current: Partial<typeof saved> | undefined) => {
+      const assertSavedWorkspaceIntent = (current: InternalSessionEntry | undefined) => {
         assertRunOwnership();
         if (
           !current ||
-          current.sessionId !== entry.sessionId ||
-          current.lifecycleRevision !== entry.lifecycleRevision ||
+          !isSameSessionOccurrence(current, entry) ||
           current.projectId !== saved.projectId ||
           current.pendingProjectGitUrl !== saved.pendingProjectGitUrl ||
           !isDeepStrictEqual(current.pendingWorktree, saved.pendingWorktree)
@@ -713,6 +715,11 @@ export async function prepareSessionWorkspaceForRun(params: {
         name: pending.name,
         baseRef: pending.baseRef,
         checkoutCommit: pending.baseCommit,
+        checkoutFromRef:
+          pending.baseRef !== undefined &&
+          (acceptedBase !== undefined ||
+            (pending.baseCommit !== undefined &&
+              pending.baseCommit === params.resolvedWorktreeBase)),
         label: resolveExplicitSessionName(saved),
         runSetupScript:
           setup && repository && setup.allows(worktreeTarget)

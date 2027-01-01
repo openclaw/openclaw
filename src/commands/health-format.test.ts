@@ -199,6 +199,23 @@ describe("formatHealthChannelLines", () => {
     expectHealth(summary, "Matrix: ok (@sibling:1:1ms, @selected:9:12ms)", { accountMode: "all" });
   });
 
+  it("reports a logged-out sibling only for scopes that include it", () => {
+    const summary = createMultiAccountHealthSummary({
+      linked: false,
+      statusState: "not-linked",
+      healthState: "logged-out",
+    });
+    expectHealth(summary, "Matrix: logged-out");
+    expectHealth(summary, "Matrix: logged-out", { accountMode: "all" });
+    expectHealth(summary, "Matrix: ok (12ms)", { accountIdsByChannel: { matrix: ["main"] } });
+    for (const account of [
+      { linked: false },
+      { linked: false, healthState: "logged-out", enabled: false },
+      { linked: false, healthState: "logged-out", configured: false },
+    ]) {
+      expectHealth(createMultiAccountHealthSummary(account), "Matrix: ok (12ms)");
+    }
+  });
   it("does not promote stale failures from an intentionally disabled account", () => {
     const summary = createMultiAccountHealthSummary({
       healthState: "blocked",

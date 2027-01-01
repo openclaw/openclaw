@@ -34,6 +34,8 @@ import {
   renderSessionLogPreview,
   usageTimestampMatcher,
   foldSessionUsageTimeSeries,
+  completeEntryCost,
+  usagePointCost,
   type UsageTimeFilter,
 } from "./session-cost-usage-details.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
@@ -132,14 +134,14 @@ export async function loadSessionCostSummary(params: {
 }): Promise<SessionCostSummary | null> {
   const source = await resolveUsageSessionSource(params);
   params.reportSignal?.throwIfAborted();
-  const prepared =
-    source && prepareUsageCostWorker({ ...params, sessionFiles: [source.sessionFile] });
+  const report = { ...params, sessionFiles: source && [source.sessionFile] };
+  const prepared = source && prepareUsageCostWorker(report);
   params.onSourceCaptured?.();
   if (!source || !prepared) {
     return null;
   }
   const { sessionFile } = source;
-  const result = await runUsageReportAfterRefresh(prepared, params, () =>
+  const result = await runUsageReportAfterRefresh(prepared, report, () =>
     loadCapturedSessionCostSummariesFromCache(
       {
         ...params,
@@ -233,7 +235,7 @@ export async function loadSessionUsageTimeSeries(
         points.push({
           timestamp,
           ...computeUsageTokenTotals(entry.usage),
-          cost: entry.costTotal ?? 0,
+          ...usagePointCost(entry),
         });
       }
     }
@@ -290,7 +292,7 @@ export async function loadSessionLogs(
         timestamp: entry?.timestamp?.getTime() ?? 0,
         ...preview,
         tokens: usage ? computeUsageTokenTotals(usage).totalTokens : undefined,
-        cost: usage ? entry?.costTotal : undefined,
+        cost: usage && entry ? completeEntryCost(entry) : undefined,
       });
       if (logs.length > retentionLimit) {
         logs.sort((a, b) => a.timestamp - b.timestamp);

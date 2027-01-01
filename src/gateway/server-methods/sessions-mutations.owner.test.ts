@@ -9,6 +9,7 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { createDashboardTool } from "../../agents/tools/dashboard-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -729,17 +730,13 @@ describe("sessions.assignOwner", () => {
         if (!target) {
           throw new Error("expected lifecycle assignment target");
         }
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const enteredGate = createEnteredGate();
         const lifecycle = runSessionMutation({
           scope: target.storePath,
           identities: [target.storeKey, sessionId],
-          run: async () => {
-            entered.resolve();
-            await release.promise;
-          },
+          run: enteredGate.wait,
         });
-        await entered.promise;
+        await enteredGate.entered;
         let requesterCurrent = true;
         const assignment = invoke(
           { key: sessionKey, owner: researchAgent() },
@@ -770,7 +767,7 @@ describe("sessions.assignOwner", () => {
             requesterCurrent = false;
           }
         } finally {
-          release.resolve();
+          enteredGate.release();
           await lifecycle;
         }
         if (revokeRequester) {

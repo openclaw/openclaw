@@ -40,7 +40,6 @@ function setup() {
     scrollHeight: { configurable: true, get: () => height },
   });
   scrollport.scrollTop = 1500;
-  state.chatLastScrollTop = scrollport.scrollTop;
   state.chatScrollElement = () => scrollport;
   state.chatScrollToEnd = () => {
     scrollport.scrollTop = height - scrollport.clientHeight;

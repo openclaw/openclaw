@@ -2,10 +2,7 @@ import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/
 import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
-import {
-  scheduleLineageOfBinding,
-  type ClientRecoveryTrustSource,
-} from "./client-recovery-operations.js";
+import type { ClientRecoveryTrustSource } from "./client-recovery-operations.js";
 import { matchesRecoveryRegistration } from "./client-recovery.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { listOwnerAttention } from "./owner-attention.js";
@@ -30,7 +27,11 @@ function recoveryCounts(trust: ClientTrust, source: ClientRecoveryTrustSource, n
   };
   for (const { registration, devices, pending } of trust.subjects) {
     const grant = source.liveGrant(trust.binding, registration.accountId);
-    if (!grant || !matchesRecoveryRegistration(trust.binding, registration, grant)) {
+    if (
+      !registration.recoveryKey ||
+      !grant ||
+      !matchesRecoveryRegistration(trust.binding, registration, grant)
+    ) {
       continue;
     }
     const { role, scopeDigest } = grant;
@@ -38,13 +39,7 @@ function recoveryCounts(trust: ClientTrust, source: ClientRecoveryTrustSource, n
     counts[role === "owner" ? "ownerDevices" : "memberDevices"] += devices.filter(
       (device) => device.scopeDigest === scopeDigest,
     ).length;
-    if (
-      pending &&
-      pending.expiresAtMs > nowMs &&
-      pending.scopeDigest === scopeDigest &&
-      pending.predecessorRevision === trust.revision &&
-      pending.predecessorDigest === trust.digest
-    ) {
+    if (pending && pending.expiresAtMs > nowMs && pending.scopeDigest === scopeDigest) {
       counts.pendingRequests++;
     }
   }
@@ -65,7 +60,6 @@ export function clientResetImpact(
   }
   const nowMs = Date.now();
   const inventory = source?.resetInventory?.(trust.binding, nowMs);
-  const lineage = scheduleLineageOfBinding(trust.binding);
   return {
     claw_id: trust.binding.clawId,
     hostname: inventory?.hostname ?? null,
@@ -76,7 +70,7 @@ export function clientResetImpact(
     openInvites: inventory?.openInvites ?? null,
     pendingApprovals: inventory?.pendingApprovals ?? null,
     recovery: source ? recoveryCounts(trust, source, nowMs) : null,
-    scheduledWork: scheduler?.openClawIdResetImpact?.(lineage) ?? null,
+    scheduledWork: scheduler?.openClawIdResetImpact?.() ?? null,
   };
 }
 
@@ -103,7 +97,6 @@ export function resetImpact(
     pendingApprovals: listOwnerAttention(record, now).filter(
       ({ kind }) => kind === "member-join" || kind === "node-join" || kind === "browser-request",
     ).length,
-    scheduledWork:
-      scheduledWorkImpact?.({ clawId: state.claw_id, rootPub: state.anchor.root_pub }) ?? null,
+    scheduledWork: scheduledWorkImpact?.() ?? null,
   };
 }

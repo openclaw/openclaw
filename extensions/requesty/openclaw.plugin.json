@@ -1,6 +1,9 @@
 {
   "id": "requesty",
   "categories": ["models"],
+  "homepage": "https://www.requesty.ai/",
+  "privacyPolicyUrl": "https://www.requesty.ai/privacy",
+  "termsOfServiceUrl": "https://www.requesty.ai/terms",
   "activation": {
     "onStartup": false
   },

@@ -32,12 +32,13 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../execution-error-constants.js";
+import { eligibleRetirementTime } from "../retired-jobs.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
-import { planCronJobMutation } from "./job-mutations.js";
+import { createCronCreatorChannelGuard, planCronJobMutation } from "./job-mutations.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { revokeCronJobStandingGrants, updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
@@ -45,6 +46,7 @@ import {
   activateCronRunReceiptInDatabase,
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
+  listActiveCronRunReceiptJobIdsInDatabase,
 } from "./run-receipt-store.js";
 import { retireCronRunTriggerStateInDatabase } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -168,7 +170,7 @@ function applyCronReceiptMutation(
   }
 }
 
-function cancelChangedQueuedRuns(
+function reconcileChangedCronRuns(
   db: EngineConnection,
   input: MutationInput,
   changes: PreparedCronStoreChanges,
@@ -178,7 +180,11 @@ function cancelChangedQueuedRuns(
 ): void {
   const currentJobs = new Map(currentStore.jobs.map((job) => [job.id, job]));
   for (const previous of previousJobs) {
-    if (previous.state.queuedAtMs === undefined || !changes.changedIds.has(previous.id)) {
+    const resume = previous.state.restartResume;
+    if (
+      (!resume && previous.state.queuedAtMs === undefined) ||
+      !changes.changedIds.has(previous.id)
+    ) {
       continue;
     }
     const current = currentJobs.get(previous.id);
@@ -188,11 +194,11 @@ function cancelChangedQueuedRuns(
       !previous.enabled &&
       current.enabled &&
       cronSchedulingInputsEqual({ ...previous, enabled: true }, current);
-    if (
+    const keepsSchedule =
       current &&
       !current.openClawIdSuspension &&
-      (cronSchedulingInputsEqual(previous, current) || rearmedExit)
-    ) {
+      (cronSchedulingInputsEqual(previous, current) || rearmedExit);
+    if (keepsSchedule && !resume) {
       continue;
     }
     const receipt = findActiveCronRunReceiptInDatabase({
@@ -200,11 +206,52 @@ function cancelChangedQueuedRuns(
       storePath: input.storeKey,
       jobId: previous.id,
     });
-    const error = current
-      ? current.enabled
-        ? CRON_QUEUED_JOB_RESCHEDULED
-        : "cron: queued job schedule changed or was disabled"
-      : CRON_QUEUED_JOB_REMOVED;
+    const ownsResume = resume && receipt?.receiptId === resume.receiptId;
+    if (
+      keepsSchedule &&
+      ownsResume &&
+      current.state.restartResume?.receiptId === receipt.receiptId
+    ) {
+      const revision = resolveCronJobConfigRevision(previous);
+      if (
+        receipt.configRevision === revision &&
+        revision ===
+          resolveCronJobConfigRevision({
+            ...current,
+            name: previous.name,
+            displayName: previous.displayName,
+            description: previous.description,
+          })
+      ) {
+        activateCronRunReceiptInDatabase({
+          database: db,
+          handle: { ...receipt, configRevision: resolveCronJobConfigRevision(current) },
+          startedAtMs: receipt.startedAtMs,
+        });
+        continue;
+      }
+    }
+    if (previous.state.queuedAtMs === undefined) {
+      if (
+        ownsResume &&
+        resume.phase === "pending" &&
+        current?.state.restartResume?.receiptId === receipt.receiptId
+      ) {
+        delete current.state.restartResume;
+        updateCronRuntimeRow(db, input.storeKey, current);
+      }
+      continue;
+    }
+    if (keepsSchedule && !ownsResume) {
+      continue;
+    }
+    const error = keepsSchedule
+      ? "cron: interrupted job is no longer eligible to resume"
+      : current
+        ? current.enabled
+          ? CRON_QUEUED_JOB_RESCHEDULED
+          : "cron: queued job schedule changed or was disabled"
+        : CRON_QUEUED_JOB_REMOVED;
     if (receipt && receipt.startedAtMs === previous.state.queuedAtMs) {
       finishCronRunReceiptInDatabase({
         database: db,
@@ -249,7 +296,6 @@ export function mutateCronJobsInWorker(
   const scheduler = input.snapshot.scheduler
     ? installCronSchedulerSnapshot(input.storeKey, input.snapshot.scheduler, database.path)
     : getCronSchedulerSnapshot(input.storeKey, database.path);
-  const mutationSnapshot = { ...scheduler?.config, nowMs: input.snapshot.nowMs };
   const preconditionJob = input.preconditionJob
     ? {
         ...input.preconditionJob,
@@ -311,7 +357,32 @@ export function mutateCronJobsInWorker(
             expectedCurrent !== undefined &&
             input.jobMutation.kind !== "remove" &&
             restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
-          const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
+          let mutation = input.jobMutation;
+          if (mutation.kind === "remove" && mutation.retiredThroughMs !== undefined) {
+            const cutoff = mutation.retiredThroughMs;
+            const proposed = new Set(mutation.ids);
+            const active = listActiveCronRunReceiptJobIdsInDatabase(db, input.storeKey);
+            const ids = previous.jobs
+              .filter((job) => {
+                const retiredAtMs = eligibleRetirementTime(job);
+                return (
+                  proposed.has(job.id) &&
+                  !active.has(job.id) &&
+                  retiredAtMs !== undefined &&
+                  retiredAtMs <= cutoff
+                );
+              })
+              .map((job) => job.id);
+            mutation = { ...mutation, ids };
+          }
+          const plan = planCronJobMutation(previous, mutation, {
+            ...scheduler?.config,
+            nowMs: input.snapshot.nowMs,
+            requireCreatorChannels: createCronCreatorChannelGuard(
+              input.snapshot,
+              (agentId) => !isAgentDeletionBlocked(agentId, {}, db),
+            ),
+          });
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
             input.jobMutation.kind === "add" && plan.created === false && plan.updated === false;
@@ -349,38 +420,6 @@ export function mutateCronJobsInWorker(
             hooks: {
               beforeWrite: () => {
                 applyCronReceiptMutation(db, input, changes);
-                for (const id of changes.changedIds) {
-                  const previousJob = changes.previousById.get(id);
-                  const nextJob = changes.nextById.get(id);
-                  if (
-                    !previousJob?.state.restartResume ||
-                    !nextJob?.state.restartResume ||
-                    resolveCronJobConfigRevision(previousJob) !==
-                      resolveCronJobConfigRevision({
-                        ...nextJob,
-                        name: previousJob.name,
-                        displayName: previousJob.displayName,
-                        description: previousJob.description,
-                      })
-                  ) {
-                    continue;
-                  }
-                  const receipt = findActiveCronRunReceiptInDatabase({
-                    database: db,
-                    storePath: input.storeKey,
-                    jobId: id,
-                  });
-                  if (receipt?.receiptId === previousJob.state.restartResume.receiptId) {
-                    activateCronRunReceiptInDatabase({
-                      database: db,
-                      handle: {
-                        ...receipt,
-                        configRevision: resolveCronJobConfigRevision(nextJob),
-                      },
-                      startedAtMs: receipt.startedAtMs,
-                    });
-                  }
-                }
                 if (input.jobMutation.kind === "suspend-openclaw-id") {
                   for (const id of changes.changedIds) {
                     const next = changes.nextById.get(id);
@@ -407,7 +446,7 @@ export function mutateCronJobsInWorker(
             undefined,
             hooks,
           );
-          cancelChangedQueuedRuns(db, input, changes, previous.jobs, store, receiptSchema);
+          reconcileChangedCronRuns(db, input, changes, previous.jobs, store, receiptSchema);
           if (input.jobMutation.kind === "suspend-openclaw-id") {
             const grants = operatorStandingGrantPublication.capture(db, () => {
               for (const id of changes.changedIds) {

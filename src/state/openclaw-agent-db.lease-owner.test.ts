@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as databaseProcessRole from "../infra/database-engine/admission-scope.js";
@@ -50,17 +49,11 @@ import { claimOpenClawStateOwnership } from "./openclaw-state-ownership-operatio
 
 describe("agent database lease acquisition owner", () => {
   const tempDirs = createTempDirTracker();
-  const connections: DatabaseSync[] = [];
   const admitted: OpenClawAgentDatabaseWriteAdmission = async (run) => run(() => {});
 
   afterEach(() => {
     vi.restoreAllMocks();
     closeOpenClawAgentDatabasesForTest();
-    for (const connection of connections.splice(0)) {
-      if (connection.isOpen) {
-        connection.close();
-      }
-    }
     closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
     tempDirs.cleanup();
@@ -235,6 +228,25 @@ describe("agent database lease acquisition owner", () => {
         owner.env.OPENCLAW_SUPERVISOR_MODE = "external";
       }
       vi.stubEnv("OPENCLAW_STATE_DIR", owner.stateDir);
+    }
+  });
+
+  it("skips WAL checkpointing on worker close when skipCheckpoint is requested", async () => {
+    const owner = createOwner();
+    const database = openOpenClawAgentDatabase({ agentId: "main", env: owner.env });
+    const walClose = vi.spyOn(database.walMaintenance, "close");
+    try {
+      expect(
+        await settleOpenClawAgentDatabaseWorkerClose(database.path, { skipCheckpoint: true }),
+      ).toEqual({
+        errors: [],
+        settled: true,
+      });
+      expect(walClose).not.toHaveBeenCalled();
+      expect(database.db.isOpen).toBe(false);
+      expect(owner.leases()).toEqual([]);
+    } finally {
+      walClose.mockRestore();
     }
   });
 

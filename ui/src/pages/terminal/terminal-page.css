@@ -1,4 +1,5 @@
 main.content:where(.content--terminal-page) {
+  --content-gap: 0;
   overflow: hidden;
   padding: 0;
 }

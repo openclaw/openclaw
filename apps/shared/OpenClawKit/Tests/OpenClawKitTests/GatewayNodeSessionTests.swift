@@ -1580,6 +1580,18 @@ struct GatewayNodeSessionTests {
         for _ in 0..<20 {
             try await WebSocketTaskBox(task: task).sendPing(timeout: .seconds(5))
         }
+        let held = FakeGatewayWebSocketTask()
+        held.holdPongs()
+        let socket = WebSocketTaskBox(task: held)
+        try await socket.sendPing(timeout: .zero) {
+            await held.waitForPings(count: 1)
+            task.sendPing { _ in held.finishPongs() }
+            return true
+        }
+        #expect(held.snapshotPingCount() == 1)
+        await #expect(throws: URLError(.timedOut)) {
+            try await WebSocketTaskBox(task: PingWebSocketTask(.omitted)).sendPing(timeout: .zero) { false }
+        }
     }
 
     @Test
@@ -1599,6 +1611,34 @@ struct GatewayNodeSessionTests {
         } catch let error as URLError {
             #expect(error.code == firstError.code)
         }
+    }
+
+    @Test
+    func `a login outlives a pause but not a disconnect or another Gateway`() async throws {
+        let (session, gateway) = makeGatewaySessionPair()
+        let options = nodeConnectOptions()
+        let first = try testURL("ws://first.example.invalid")
+        try await gateway.connectForTest(first, options: options, session: session)
+        let route = try #require(await gateway.currentRoute())
+        await gateway.pause()
+        #expect(await gateway.currentRoute() == nil)
+        #expect(await gateway.currentRemoteAddress() == nil)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        try await gateway.connectForTest(first, options: options, session: session)
+        let resumed = try #require(await gateway.currentRoute())
+        #expect(resumed != route)
+        #expect(await gateway.hasSameLogin(as: route))
+
+        await gateway.pause()
+        try await gateway.connectForTest(
+            testURL("ws://second.example.invalid"), options: options, session: session)
+        let second = try #require(await gateway.currentRoute())
+        #expect(await !(gateway.hasSameLogin(as: route)))
+        #expect(await gateway.hasSameLogin(as: second))
+
+        await gateway.disconnect()
+        #expect(await !(gateway.hasSameLogin(as: second)))
     }
 
     @Test

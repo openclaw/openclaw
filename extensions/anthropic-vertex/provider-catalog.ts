@@ -1,5 +1,6 @@
 import {
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
@@ -29,6 +30,8 @@ const ANTHROPIC_VERTEX_CLAUDE_5_MAX_TOKENS = 128_000;
 const CLAUDE_5_SUPPORTED_REGIONS = new Set(["global", "us", "eu"]);
 const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
 
+type RegionalCost = Record<"global" | "multiRegion", ProviderRuntimeModel["cost"]>;
+
 const OPUS_5_COST = {
   global: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
   multiRegion: { input: 5.5, output: 27.5, cacheRead: 0.55, cacheWrite: 6.875 },
@@ -53,7 +56,7 @@ function buildAnthropicVertexModel(
 
 function resolveClaude5Cost(
   region: string,
-  costs: typeof OPUS_5_COST | typeof SONNET_5_COST,
+  costs: RegionalCost,
 ): ProviderRuntimeModel["cost"] | undefined {
   const normalizedRegion = normalizeLowercaseStringOrEmpty(region);
   return CLAUDE_5_SUPPORTED_REGIONS.has(normalizedRegion)
@@ -61,12 +64,7 @@ function resolveClaude5Cost(
     : undefined;
 }
 
-function buildRegionalClaude5Models(
-  region: string,
-  id: string,
-  name: string,
-  costs: typeof OPUS_5_COST | typeof SONNET_5_COST,
-) {
+function buildRegionalClaude5Models(region: string, id: string, name: string, costs: RegionalCost) {
   const cost = resolveClaude5Cost(region, costs);
   return cost
     ? [
@@ -77,7 +75,9 @@ function buildRegionalClaude5Models(
           mediaInput: {
             image: { maxSidePx: 2576, preferredSidePx: 2576, tokenMode: "provider" },
           },
-          thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+          thinkingLevelMap: resolveClaudeOpusSonnet56ModelIdentity({ id })
+            ? { minimal: "low", xhigh: "xhigh", max: "max" }
+            : { xhigh: "xhigh", max: "max" },
         }),
       ]
     : [];
@@ -90,6 +90,14 @@ function buildAnthropicVertexCatalog(region: string) {
       name: "Claude Fable 5",
       cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
       thinkingLevelMap: { off: "low", minimal: "low", xhigh: "xhigh", max: "max" },
+    }),
+    ...buildRegionalClaude5Models(region, "claude-opus-5-6", "Claude Opus 5.6", {
+      global: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+      multiRegion: { input: 4.4, output: 22, cacheRead: 0.22, cacheWrite: 5.5 },
+    }),
+    ...buildRegionalClaude5Models(region, "claude-sonnet-5-6", "Claude Sonnet 5.6", {
+      global: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+      multiRegion: { input: 2.2, output: 11, cacheRead: 0.11, cacheWrite: 2.75 },
     }),
     ...buildRegionalClaude5Models(region, "claude-opus-5", "Claude Opus 5", OPUS_5_COST),
     buildAnthropicVertexModel({
@@ -161,8 +169,9 @@ export function normalizeAnthropicVertexResolvedModel(
     (!(fable5 || mythos5) ||
       (model.thinkingLevelMap.off === "low" && model.thinkingLevelMap.minimal === "low"));
   const region = resolveAnthropicVertexClientRegion({ baseUrl: model.baseUrl });
-  const cost =
-    opus5 && !resolveClaudeOpus55ModelIdentity(ref)
+  const cost = resolveClaudeOpusSonnet56ModelIdentity(ref)
+    ? undefined
+    : opus5 && !resolveClaudeOpus55ModelIdentity(ref)
       ? resolveClaude5Cost(region, OPUS_5_COST)
       : sonnet5 && !resolveClaudeSonnet55ModelIdentity(ref)
         ? resolveClaude5Cost(region, SONNET_5_COST)

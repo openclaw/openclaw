@@ -290,6 +290,40 @@ it("owns resize observation and wheel interception with the rendered viewport", 
   expectRequest(gateway, { path: "/tabs" });
 });
 
+it.each([false, true])(
+  "keeps control when chat prefers a sign-in on another profile (manual: %s)",
+  async (manual) => {
+    const tab = { ...hostTab, profile: "accounts", targetId: "account" };
+    const gateway = browserGateway(({ path }) =>
+      path === "/control"
+        ? {
+            available: true,
+            controlled: true,
+            byYou: true,
+            login: manual ? { id: "login", tab } : null,
+          }
+        : undefined,
+    );
+    const panel = await mountPanel(gateway.client);
+    await waitForTitle(panel, "managed");
+    await waitForSolid(() =>
+      expect(
+        getQueriesForElement(panel).getByRole("button", { name: "Release control" }),
+      ).toBeTruthy(),
+    );
+    panel.preferredTab = { tab, revision: "requested" };
+    await panel.updateComplete;
+    await flush();
+    expect(
+      requests(gateway).filter((r) => r.method === "DELETE" && r.path === "/control"),
+    ).toHaveLength(0);
+    expect(pageTitle(panel)).toBe("managed");
+    if (manual) {
+      expect(panel.querySelector(".bp-sign-in strong")?.textContent).toBe("Sign in");
+    }
+  },
+);
+
 it("follows each session result once on presentation and clears session/gateway ownership", async () => {
   const gateway = browserGateway();
   const focusCount = () =>

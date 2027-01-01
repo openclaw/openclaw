@@ -11,6 +11,7 @@ import {
 } from "../agents/model-thinking-default-core.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
@@ -28,6 +29,33 @@ import { getResolvedLoggerSettings } from "../logging.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { collectEnabledInsecureOrDangerousFlagsFromCurrentSnapshot } from "../security/dangerous-config-flags-current.js";
 import { VERSION } from "../version.js";
+
+export async function collectBlockedChannelWarnings(
+  params: Pick<
+    Parameters<typeof logGatewayStartup>[0],
+    "cfg" | "activationSourceConfig" | "env" | "manifestRecords" | "ambientEnvTriggers"
+  >,
+  installedPluginIds?: ReadonlySet<string>,
+): Promise<string[]> {
+  const blockers = await import("../commands/doctor/shared/channel-plugin-blockers.js");
+  const hits = blockers.scanConfiguredChannelPluginBlockers(
+    params.cfg,
+    params.env,
+    params.activationSourceConfig,
+    { manifestRecords: params.manifestRecords, ambientEnvTriggers: params.ambientEnvTriggers },
+  );
+  return blockers
+    .collectConfiguredChannelPluginBlockerWarnings(
+      installedPluginIds
+        ? hits.filter(
+            (hit) =>
+              installedPluginIds.has(hit.pluginId) &&
+              (hit.reason === "missing explicit enablement" || hit.reason === "not in allowlist"),
+          )
+        : hits,
+    )
+    .map((warning) => `configured channel warning: ${warning.replace(/^[-]\s*/u, "")}`);
+}
 
 export async function logGatewayStartup(params: {
   cfg: OpenClawConfig;
@@ -52,7 +80,7 @@ export async function logGatewayStartup(params: {
     });
   } else {
     params.log.info(
-      "agent model: not configured (choose one in Settings → Models or run `openclaw models set <provider/model>`)",
+      `agent model: not configured (choose one in Settings → Models or run \`${formatRecoveryCommand("openclaw models set <provider/model>", params.env)}\`)`,
     );
   }
   const startupDurationMs =
@@ -133,17 +161,10 @@ export async function logGatewayStartup(params: {
   }
 
   const { cfg, activationSourceConfig, ambientEnvTriggers, env, manifestRecords } = params;
-  const [blockerModule, presencePolicyModule] = await Promise.all([
-    import("../commands/doctor/shared/channel-plugin-blockers.js"),
+  const [blockerWarnings, presencePolicyModule] = await Promise.all([
+    collectBlockedChannelWarnings(params),
     import("../plugins/channel-presence-policy.js"),
   ]);
-  const hits = blockerModule.scanConfiguredChannelPluginBlockers(cfg, env, activationSourceConfig, {
-    manifestRecords,
-    ambientEnvTriggers,
-  });
-  const blockerWarnings = blockerModule
-    .collectConfiguredChannelPluginBlockerWarnings(hits)
-    .map((warning) => `configured channel warning: ${warning.replace(/^[-]\s*/u, "")}`);
   const missingOwnerWarnings = presencePolicyModule
     .resolveConfiguredChannelPresencePolicy({
       config: cfg,

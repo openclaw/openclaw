@@ -27,7 +27,7 @@ let fixtureDatabase: DatabaseSync | undefined;
 const futureSchemaSql = `
   CREATE TABLE preserved_sentinel (value TEXT NOT NULL) STRICT;
   INSERT INTO preserved_sentinel (value) VALUES ('keep-me');
-  PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};
+  PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};
 `;
 
 afterEach(async () => {

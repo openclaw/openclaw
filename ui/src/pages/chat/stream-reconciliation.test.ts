@@ -1,23 +1,21 @@
 import { expect, it } from "vitest";
+import { historyReplacedVisibleStream } from "./chat-history-held-gap.ts";
+import {
+  persistedCurrentToolStreamIds as persistedToolIds,
+  prunePersistedToolStreamMessages as prunePersistedTools,
+} from "./chat-history-tool-reconciliation.ts";
 // @vitest-environment node
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   appendTerminalAssistantMessage as appendTerminal,
-  historyReplacedVisibleStream,
   materializeVisibleStreamState,
   visibleAssistantStreamParts as visibleParts,
   visibleCurrentAssistantStreamTail as currentTail,
 } from "./stream-reconciliation.ts";
-import {
-  prunePersistedAssistantStreamSegments as prunePersistedAssistant,
-  prunePersistedToolStreamMessages as prunePersistedTools,
-} from "./stream-segment-pruning.ts";
+import { prunePersistedAssistantStreamSegments as prunePersistedAssistant } from "./stream-segment-pruning.ts";
 import { rememberLiveTerminalRun } from "./terminal-message-identity.ts";
 import type { ToolStreamEntry } from "./tool-stream-contract.ts";
-import {
-  buildToolStreamIdentity as toolIdentity,
-  persistedCurrentToolStreamIds as persistedToolIds,
-} from "./tool-stream-identity.ts";
+import { buildToolStreamIdentity as toolIdentity } from "./tool-stream-identity.ts";
 
 type StreamReconciliationState = Parameters<typeof materializeVisibleStreamState>[1];
 
@@ -292,6 +290,20 @@ it.each([true, false])(
   },
 );
 
+it("only retires completed results from earlier turns with matching run and call IDs", () => {
+  const { state, toolCallId, backgroundIdentity } = createConcurrentToolStreamState();
+  const previous = state.toolStreamById.get(backgroundIdentity)!;
+  previous.resultReceived = true;
+  const result = { role: "toolResult", toolCallId, content: "done" };
+  const next = user("next turn");
+  expect(persistedToolIds([result, { ...result, runId: "run-foreground" }, next], state)).toEqual(
+    new Set(),
+  );
+  expect(persistedToolIds([{ ...result, runId: previous.runId }, next], state)).toEqual(
+    new Set([backgroundIdentity]),
+  );
+});
+
 it("reconciles a whitespace call ID through its serialized live identity", () => {
   const toolCallId = " ";
   const runId = "run-live";
@@ -424,4 +436,23 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   const terminal = rememberLiveTerminalRun(assistant("A B Final", 4), "active-run");
   const next = appendTerminal(materialized, terminal);
   expectTexts(next, "latest ask", "A B Final");
+});
+
+it("replaces only the saved occurrence of a CLI note after reconnect", () => {
+  const notes = ["Loading.", "Checking."].map((text, i) => {
+    const itemId = `cli-assistant:run:interim:${i}`;
+    const meta = { runId: "run", idempotencyKey: itemId };
+    const openclawStreamFallback = { itemId, source: "segment" };
+    return nativeMessage("assistant", text, i, meta, { openclawStreamFallback });
+  });
+  const messages = [...notes, assistant("Done.")];
+  const saved = (prefix: string, text: string) => {
+    const chatStream = `${prefix}\n\n${text}`;
+    const chatStreamSegments = [streamSegment(prefix, 1, { persisted: true })];
+    return reconcileHistory(messages, idle({ chatRunId: "run", chatStream, chatStreamSegments }));
+  };
+  expect(saved("Loading.", "Check")).toBe(true);
+  expect(saved("Loading.", "Load")).toBe(false);
+  expect(saved("Opening.\n\nLoading.\n\nChecking.", "Loading.\n\nCheck")).toBe(false);
+  expect(saved('I wrote "Done." in the log.', "Do")).toBe(true);
 });

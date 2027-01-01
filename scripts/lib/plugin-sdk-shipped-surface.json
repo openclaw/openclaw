@@ -1,5 +1,5 @@
 {
-  "commit": "5a832c27afe8ceb5d5b6b5c215d6f2199bf7d7a8",
+  "commit": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -236,6 +236,7 @@
       "disposeRegisteredAgentHarnesses",
       "embeddedAgentLog",
       "emitAgentEvent",
+      "emitAgentEventWithAssistantSourceIfCurrent",
       "emptyAgentHarnessUserInputAnswers",
       "estimateRenderedLlmBoundaryTokenPressure",
       "execPolicy",
@@ -478,6 +479,7 @@
     ],
     "agent-workspace-runtime": [
       "AgentWorkspaceAccess",
+      "AgentWorkspaceMemoryResourceV1",
       "WorkspaceAccessUnavailableError",
       "createWorkspaceAttachmentPreparer",
       "createWorkspaceBootstrapFilePolicy",
@@ -874,6 +876,8 @@
       "ChannelAgentTool",
       "ChannelApprovalAdapter",
       "ChannelApprovalCapability",
+      "ChannelBotSettingChange",
+      "ChannelBotSettingsAdapter",
       "ChannelCapabilities",
       "ChannelCommandConversationContext",
       "ChannelDirectoryAdapter",
@@ -4242,6 +4246,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.15",
+  "release": "v2026.12.26",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

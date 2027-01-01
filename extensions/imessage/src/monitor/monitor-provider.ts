@@ -847,6 +847,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       durable: ctxPayload.To
         ? {
             to: ctxPayload.To,
+            ...(decision.isGroup && decision.replyContext?.id && ctxPayload.MessageSidFull
+              ? { replyToId: ctxPayload.MessageSidFull }
+              : {}),
             deps: {
               imessage: createIMessageEchoCachingSend({
                 accountId: accountInfo.accountId,

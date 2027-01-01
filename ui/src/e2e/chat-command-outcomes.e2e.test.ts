@@ -62,10 +62,11 @@ suite.define(() => {
       );
       await gateway.resolveDeferred("chat.send", { runId: requestRunId, status: "started" });
       if (command === "steer") {
-        const correction = page.getByText(message, { exact: true });
-        await correction.waitFor();
-        const status = page.locator(".chat-group.user", { has: correction }).getByRole("status");
-        await expect.poll(() => status.allTextContents()).toEqual(["Sending…"]);
+        const waiting = page.locator(".chat-queue__item");
+        const prompts = page.locator(".chat-group.user");
+        await expect.poll(() => waiting.count()).toBe(1);
+        expect(await waiting.textContent()).toContain("Steering…");
+        expect(await prompts.count()).toBe(1);
         const second = "Keep the examples short.";
         await gateway.deferNext("chat.send");
         await composer.fill("/steer " + second);
@@ -76,7 +77,8 @@ suite.define(() => {
           "second correction",
         );
         await gateway.resolveDeferred("chat.send", { runId: secondRunId, status: "started" });
-        await expect.poll(() => page.getByText("Sending…", { exact: true }).count()).toBe(2);
+        await expect.poll(() => waiting.count()).toBe(2);
+        const reads = (await gateway.getRequests("chat.history")).length;
         await gateway.setMethodResponse("chat.history", {
           ...history,
           messages: history.historyMessages,
@@ -101,11 +103,13 @@ suite.define(() => {
           reason: "agent.input.steering",
           updatedAt: Date.now(),
         });
-        await expect.poll(() => page.getByText("Sending…", { exact: true }).count()).toBe(0);
-        expect(await correction.count()).toBe(1);
-        expect(await page.getByText(second, { exact: true }).count()).toBe(1);
-        expect(await page.locator(".chat-steer-now [role=status]").count()).toBe(0);
-        expect(await page.getByText("Steering…", { exact: true }).count()).toBe(0);
+        await gateway.waitForRequest("chat.history", { after: reads });
+        await expect.poll(() => waiting.count()).toBe(2);
+        for (const text of [message, second]) {
+          expect(await page.getByText(text, { exact: true }).count()).toBe(1);
+        }
+        expect(await waiting.getByText("Steering…", { exact: true }).count()).toBe(2);
+        expect(await prompts.count()).toBe(1);
       }
       const notice = page.getByText(requested ?? message, { exact: true }).first();
       await notice.waitFor();

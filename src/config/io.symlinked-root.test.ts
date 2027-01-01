@@ -2,17 +2,17 @@ import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createConfigIO } from "./io.factory.js";
 import { mutateConfigFile } from "./mutate.js";
 
 describe("config writes through a symlinked state root", () => {
   const roots = createSuiteTempRootTracker({ prefix: "openclaw-config-symlink-" });
   beforeAll(() => roots.setup());
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
   });
   afterAll(() => roots.cleanup());
 

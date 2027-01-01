@@ -186,6 +186,9 @@ it("dispatches the four-role onboarding question without tools", async () => {
 
   const [request, , internalOptions] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toContain("pt-BR");
+  expect(request.params.message).toContain("Ask only about the role in this opening turn");
+  expect(request.params.message).toContain("After the user replies, ask one open-ended follow-up");
+  expect(request.params.message).toContain("Continue with this existing agent");
   for (const role of ["Chief of staff", "Researcher", "Writer", "Reviewer"]) {
     expect(request.params.message).toContain(role);
   }
@@ -208,7 +211,7 @@ it("dispatches the four-role onboarding question without tools", async () => {
   expect(waitForAgentJob).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledOnce();
 });
-it("starts one Template greeting without tools and waits for its settlement", async () => {
+it("waits for a fresh tool-free greeting on each import of the same Template agent", async () => {
   const release = vi.fn();
   const options = invocation();
   options.sessionMutationAuthorization = {
@@ -221,6 +224,9 @@ it("starts one Template greeting without tools and waits for its settlement", as
   expect(sendInternalChat).toHaveBeenCalledOnce();
   const [request, , internal] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toContain("SOUL");
+  expect(request.params.message).toContain("Use the role provided by the Template");
+  expect(request.params.message).toContain("Leave the remaining setup to the shared installer");
+  expect(request.params.message).not.toMatch(/setup is continuing|pending|integrations|schedules/i);
   expect(request.params.message).not.toContain("Chief of staff");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
@@ -232,11 +238,16 @@ it("starts one Template greeting without tools and waits for its settlement", as
     deferWorkspaceBootstrap: true,
   });
   expect(waitForAgentJob).toHaveBeenCalledWith({
-    runId: "agents.create:scout:template-greeting",
+    runId: request.params.idempotencyKey,
     source: "chat",
     timeoutMs: 120_000,
   });
   expect(release).toHaveBeenCalledOnce();
+
+  await startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template");
+  expect(sendInternalChat.mock.calls[1]![0].params.idempotencyKey).not.toBe(
+    request.params.idempotencyKey,
+  );
 });
 
 it("runs a chat-based Template opening hidden, under the agent's own tool policy", async () => {

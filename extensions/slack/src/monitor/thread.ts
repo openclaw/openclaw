@@ -3,6 +3,7 @@ import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
+  asOptionalRecord,
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -19,6 +20,7 @@ import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
 
 export type SlackThreadStarter = {
   text: string;
+  deleted?: true;
   userId?: string;
   botId?: string;
   ts?: string;
@@ -26,6 +28,7 @@ export type SlackThreadStarter = {
   attachments?: SlackAttachment[];
 };
 
+const deletedThreadStarter: SlackThreadStarter = { text: "", deleted: true };
 const threadStarterCache = createStaleWhileRevalidateCache<SlackThreadStarter | null>({
   maxEntries: 2000,
   maxPending: Number.POSITIVE_INFINITY,
@@ -90,6 +93,10 @@ function resolveSlackAttachmentFallbackText(
   return result.length > 0 ? result.join("\n") : undefined;
 }
 
+export function resolveSlackForwardedAttachmentText(attachments?: SlackAttachment[]) {
+  return resolveSlackAttachmentFallbackText(attachments?.filter((item) => item.is_share === true));
+}
+
 function resolveSlackMessageText(
   message: {
     text?: string;
@@ -114,9 +121,7 @@ function resolveSlackMessageText(
     { preserveMessageTextWhitespace: true },
   );
   const forwardedText = primaryText
-    ? resolveSlackAttachmentFallbackText(
-        message.attachments?.filter((attachment) => attachment.is_share === true),
-      )
+    ? resolveSlackForwardedAttachmentText(message.attachments)
     : undefined;
   return resolveSharedSlackMessageText(
     {
@@ -142,8 +147,14 @@ function threadStarterKey(params: SlackThreadStarterKey): string {
   ]);
 }
 
-export function invalidateSlackThreadStarter(params: SlackThreadStarterKey): void {
-  threadStarterCache.delete(threadStarterKey(params));
+export async function invalidateSlackThreadStarter(
+  params: SlackThreadStarterKey & { deleted?: boolean },
+): Promise<void> {
+  const key = threadStarterKey(params);
+  threadStarterCache.delete(key);
+  if (params.deleted) {
+    await threadStarterCache.read(key, async () => deletedThreadStarter);
+  }
 }
 
 export async function resolveSlackThreadStarter(
@@ -156,7 +167,10 @@ export async function resolveSlackThreadStarter(
   try {
     const { value } = await threadStarterCache.read(
       threadStarterKey(params),
-      async () => {
+      async (cached) => {
+        if (cached?.deleted) {
+          return cached;
+        }
         const response = await params.client.conversations.replies({
           channel: params.channelId,
           ts: params.threadTs,
@@ -164,6 +178,9 @@ export async function resolveSlackThreadStarter(
           inclusive: true,
         });
         const message = response?.messages?.[0];
+        if (message?.ts === params.threadTs && asOptionalRecord(message)?.subtype === "tombstone") {
+          return deletedThreadStarter;
+        }
         const text = message ? resolveSlackMessageText(message) : undefined;
         const files = message?.files?.length ? message.files : undefined;
         if (!message || (!text && !files)) {

@@ -3,7 +3,7 @@ import {
   readSessionMessageIdentity,
   sameTranscriptIdentity,
 } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
-import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatInputDraft, ChatReplyTarget, HumanMention } from "../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
 import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
@@ -29,6 +29,7 @@ export type ChatInputRecall = {
   items: Array<string | { messageId: string | null }>;
   index: number;
   draft: ChatInputDraft;
+  replyTarget?: ChatReplyTarget | null;
   pending?: { controller: AbortController; result: Promise<boolean>; current(): boolean };
 };
 
@@ -53,6 +54,7 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 };
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
+  chatReplyTarget?: ChatReplyTarget | null;
   connected: boolean;
   connectionEpoch?: number;
   currentSessionId?: string | null;
@@ -96,6 +98,22 @@ export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, te
 export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
   state.chatInputRecall?.pending?.controller.abort();
   state.chatInputRecall = undefined;
+}
+
+export function cancelChatInputRecall(state: ChatInputHistoryState) {
+  const recall = activeChatInputRecall(state);
+  if (recall && (recall.sessionId ?? null) === (state.currentSessionId ?? null)) {
+    Object.assign(state, recall.draft);
+  }
+  resetChatInputHistoryNavigation(state);
+}
+
+export function clearSubmittedChatInput(state: ChatDraftWithRecall) {
+  const recall = activeChatInputRecall(state);
+  const previousRecall = recall && recall.index >= 0 ? recall : undefined;
+  Object.assign(state, previousRecall?.draft ?? { chatMessage: "", chatMentions: [] });
+  resetChatInputHistoryNavigation(state);
+  return previousRecall;
 }
 
 export function handleChatDraftChange(
@@ -175,6 +193,7 @@ export function handleChatInputHistoryKey(
   state: ChatInputHistoryState,
   input: ChatInputHistoryKeyInput,
   read?: (round: ChatInputRecall, index: number) => Promise<boolean> | null,
+  canRecall = !state.chatLoading,
 ): boolean | Promise<boolean> {
   const recall = activeChatInputRecall(state);
   if (recall !== state.chatInputRecall) {
@@ -187,7 +206,7 @@ export function handleChatInputHistoryKey(
     recall.pending = undefined;
   }
   if (
-    state.chatLoading ||
+    !canRecall ||
     input.modified ||
     input.selectionStart !== input.selectionEnd ||
     (input.selectionStart !== 0 && (up || input.selectionEnd !== state.chatMessage.length)) ||
@@ -208,6 +227,7 @@ export function handleChatInputHistoryKey(
     items: collectChatInputHistory(state),
     index: -1,
     draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
+    replyTarget: state.chatReplyTarget,
   };
   let index = round.index + (up ? 1 : -1);
   if (!up || !state.connected) {

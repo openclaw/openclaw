@@ -63,7 +63,7 @@ function stubGoogleHttp(
         apiKey: url.searchParams.has("key") ? null : request.headers.get("x-goog-api-key"),
       });
       if (url.pathname.endsWith("/interactions")) {
-        return (await overrides.create?.(request.signal)) ?? interactionResponse();
+        return (await overrides.create?.(init?.signal ?? request.signal)) ?? interactionResponse();
       }
       if (url.pathname.endsWith(":download")) {
         return (
@@ -503,7 +503,11 @@ describe("google video generation provider", () => {
   });
 
   it.each([
-    ["exceeds the media cap", () => new Response("too-large"), "exceeds 1 bytes"],
+    [
+      "exceeds the media cap",
+      () => new Response("too-large", { headers: { "content-type": "video/mp4" } }),
+      "exceeds 1 bytes",
+    ],
     [
       "is not a video",
       () => Response.json({ error: "denied" }),
@@ -590,11 +594,12 @@ describe("google video generation provider", () => {
     const calls = stubGoogleHttp({
       create: (signal) =>
         new Promise<Response>((_resolve, reject) => {
-          signal.addEventListener(
-            "abort",
-            () => reject(new Error("create aborted", { cause: signal.reason })),
-            { once: true },
-          );
+          const abort = () => reject(new Error("create aborted", { cause: signal.reason }));
+          if (signal.aborted) {
+            abort();
+          } else {
+            signal.addEventListener("abort", abort, { once: true });
+          }
         }),
     });
 

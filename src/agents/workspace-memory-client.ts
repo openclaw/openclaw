@@ -90,15 +90,31 @@ export function createWorkspaceMemoryFileClient(options: {
       readDreams: (file) => maintain("readDreams", host(file)),
     },
     assertCurrent: () => options.signal.throwIfAborted(),
-    async listFiles(_workspace, extraPaths, multimodal, skipped, excludePaths) {
-      const result = await call<{ files: string[]; skipped: string[] }>({
+    async listFiles(
+      _workspace,
+      extraPaths,
+      multimodal,
+      skipped,
+      excludePaths,
+      _discovery,
+      unreadable,
+    ) {
+      const result = await call<{
+        files: string[];
+        skipped: string[];
+        unreadable?: Array<{ path: string; code?: string }>;
+      }>({
         operation: "list",
         extraPaths: extra(extraPaths),
         multimodal,
         excludePaths,
+        ...(unreadable ? { reportUnreadable: true } : {}),
       });
       for (const file of result.skipped) {
         skipped?.(gateway(file));
+      }
+      for (const directory of result.unreadable ?? []) {
+        unreadable?.(directory.path, directory.code);
       }
       return result.files.map(gateway);
     },

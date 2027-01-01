@@ -14,7 +14,11 @@ import {
 } from "../../agents/embedded-agent-runner/runs.js";
 import { captureDormantSubagentStop } from "../../agents/subagents/dormant-stop.js";
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  composeSessionSourceAssertion,
+  sessionEntryCommitGuardOptions,
+} from "../../config/sessions/session-source-authority.js";
 import { resolveExistingAgentSessionStoreTargetsAsync } from "../../config/sessions/targets-runtime.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -22,6 +26,7 @@ import {
 } from "../../infra/agent-events.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   getRpcSourceIdentity,
@@ -37,6 +42,7 @@ import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-int
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { resolveSessionForRun } from "../server-session-key.js";
+import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -45,11 +51,13 @@ import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
 import { descendantAbortError } from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import { abortDormantSubagentSession } from "./chat-abort-runtime.js";
+import type { ChatAbortPhase } from "./chat-abort-runtime.types.js";
 import { broadcastChatTerminal } from "./chat-broadcast.js";
 import { stopEmbeddedSessionRun } from "./embedded-run-stop.js";
 import { respondError } from "./response.js";
@@ -66,8 +74,13 @@ import { requireSessionKey } from "./sessions-shared.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-function sessionAbortResult(abortedRunId: string | null, aborted: boolean) {
-  return { ok: true, abortedRunId, status: aborted ? "aborted" : "no-active-run" };
+function sessionAbortResult(abortedRunId: string | null, aborted: boolean, queuePaused?: boolean) {
+  return {
+    ok: true,
+    abortedRunId,
+    status: aborted ? "aborted" : "no-active-run",
+    ...(queuePaused === undefined ? {} : { queuePaused }),
+  };
 }
 
 export const sessionAbortHandlers: GatewayRequestHandlers = {
@@ -77,6 +90,27 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsAbortParams, "sessions.abort", respond)) {
       return;
     }
+    if (params.pauseQueued && (params.runId || params.clearQueued)) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "pauseQueued stops the whole session; it cannot be combined with runId or clearQueued",
+      );
+      return;
+    }
+    using timing =
+      context.logGateway &&
+      startSlowRequestDiagnostics<
+        | "preflight"
+        | "loadSession"
+        | "embeddedStop"
+        | "dormant"
+        | "lifecycle"
+        | ChatAbortPhase
+        | "settlePersistence"
+        | "stoppedYields"
+        | "response"
+      >(context.logGateway, "slow session abort", "sessions.abort", "preflight");
     context.logGateway.info(formatStopRequest("sessions.abort", client, params));
     const p = params;
     const cfg = context.getRuntimeConfig();
@@ -156,7 +190,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       workerRunTarget?.sessionKey ??
       embeddedRunSessionKey;
     if (!keyCandidate && requestedRunId) {
-      respond(true, sessionAbortResult(null, false));
+      respond(true, sessionAbortResult(null, false, params.pauseQueued && false));
       return;
     }
     const key = requireSessionKey(keyCandidate, respond);
@@ -174,15 +208,18 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     }
     const targetAgentId = requestedGlobalAgent.agentId;
     const configuredTarget = isConfiguredSessionStoreAgentId(cfg, targetAgentId);
+    timing?.mark("loadSession");
     const existingTargets = configuredTarget
       ? []
       : await resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId);
     const stableTargetOwner = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
+    const pointRead =
+      configuredTarget && isBrowserSessionStop("sessions.abort", p, client) ? true : undefined;
     const loadedSession =
       configuredTarget || existingTargets.length > 0
         ? await withGatewaySessionEntry(
             key,
-            { agentId: targetAgentId },
+            { agentId: targetAgentId, pointRead },
             (selected) => selected,
             cfg,
           )
@@ -317,6 +354,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       !activeRun &&
       (!requestedRunId || !getRpcSourceForGateway(requestedRunId, context.resolveGatewayContext))
     ) {
+      timing?.mark("embeddedStop");
       const { aborted, descendants } = await stopEmbeddedSessionRun({
         embeddedRun,
         cfg,
@@ -332,7 +370,10 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       if (error) {
         respond(false, undefined, error);
       } else {
-        respond(true, sessionAbortResult(aborted ? embeddedRun.runId : null, aborted));
+        respond(
+          true,
+          sessionAbortResult(aborted ? embeddedRun.runId : null, aborted, p.pauseQueued && false),
+        );
       }
       if (aborted) {
         emitSessionsChanged(context, {
@@ -358,7 +399,14 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) => matchesGateway(ref.input))
         : [],
     );
-    const preAbortDedupe = new Map(context.dedupe);
+    const dedupeKeyForRun = (runId: string) =>
+      `${preAbortRuns.get(runId)?.adapter.kind === "agent" ? "agent" : "chat"}:${runId}`;
+    const preAbortDedupe = new Map(
+      [...preAbortRuns.keys()].map((runId) => {
+        const dedupeKey = dedupeKeyForRun(runId);
+        return [dedupeKey, context.dedupe.get(dedupeKey)] as const;
+      }),
+    );
     const preAbortSessions = new Map(
       [...preAbortRuns].map(([runId, entry]) => [
         runId,
@@ -402,6 +450,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         : undefined;
     const stoppedYields = new Map<string, { sessionId: string; lifecycleRevision?: string }>();
     const settleAbortPersistence = async (runIds: readonly string[], stopSucceeded: boolean) => {
+      timing?.mark("settlePersistence");
       await Promise.all(
         runIds.flatMap((runId) => {
           const entry = preAbortRuns.get(runId);
@@ -418,12 +467,15 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         (p.clearQueued === true || canonicalKey === "global")
       ) {
         assertAbortCurrent();
-        await retireSessionMcpRuntime({
+        void retireSessionMcpRuntime({
           sessionId: persistedSessionId,
           reason: "session-stop",
+          onError: (error) =>
+            context.logGateway.warn(`session stop MCP cleanup failed: ${String(error)}`),
         });
       }
       if (loadedSession && stoppedYields.size) {
+        timing?.mark("stoppedYields");
         const chat = chatRef({
           agentId: targetAgentId,
           storePath: loadedSession.storePath,
@@ -450,12 +502,42 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         }
       }
     };
+    let pausePersistence: Promise<unknown> | undefined;
+    const pauseQueued =
+      p.pauseQueued && loadedSession
+        ? (queued: readonly SessionControllerInput[], profileId?: string) => {
+            const queuePausedAt = Date.now();
+            const held = queued.filter((input) => !input.paused);
+            for (const input of held) {
+              input.paused = true;
+            }
+            pausePersistence = patchSessionEntryCore(
+              {
+                agentId: targetAgentId,
+                sessionKey: canonicalKey,
+                storePath: loadedSession.storePath,
+              },
+              ({ queuePausedFor }) =>
+                profileId
+                  ? { queuePausedFor: { ...queuePausedFor, [profileId]: queuePausedAt } }
+                  : { queuePausedAt },
+              { preserveActivity: true, ...sessionEntryCommitGuardOptions(assertAbortCurrent) },
+            );
+            void pausePersistence.catch(() => {
+              for (const input of held) {
+                input.paused = undefined;
+                input.mailbox.wake();
+              }
+            });
+          }
+        : undefined;
     const dormant = captureDormantSubagentStop({
       sessionKey: canonicalKey,
       agentId: targetAgentId,
       runId: requestedRunId,
     });
     if (dormant) {
+      timing?.mark("dormant");
       const result = await abortDormantSubagentSession(
         {
           context,
@@ -471,24 +553,31 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
           stopSource: requestedRunId ? "client-run" : "client-session",
+          onSessionQueueClearApplied: options.onSessionQueueClearApplied,
           hookContext: stopHookContext,
           assertCurrent: assertAbortCurrent,
         },
         dormant,
       );
       await settleAbortPersistence(result.ok ? result.value.runIds : [], result.ok);
+      await pausePersistence;
       if (!result.ok) {
         respond(false, undefined, result.error);
       } else {
         respond(
           true,
-          sessionAbortResult(result.value.runIds[0] ?? null, result.value.aborted),
+          sessionAbortResult(
+            result.value.runIds[0] ?? null,
+            result.value.aborted,
+            p.pauseQueued ? pausePersistence !== undefined : undefined,
+          ),
           undefined,
           undefined,
         );
       }
       return;
     }
+    timing?.mark("lifecycle");
     await handleChatAbortRequestWithLifecycle(
       bindGatewayRequestHandlerMutationAuthority(
         options,
@@ -520,8 +609,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
               const endedAt = Date.now();
               const abortedRun = preAbortRuns.get(firstAbortedRunId);
               const runKind = abortedRun?.adapter.kind;
-              const dedupePrefix = runKind === "agent" ? "agent" : "chat";
-              const dedupeKey = `${dedupePrefix}:${firstAbortedRunId}`;
+              const dedupeKey = dedupeKeyForRun(firstAbortedRunId);
               if (context.dedupe.get(dedupeKey) !== preAbortDedupe.get(dedupeKey)) {
                 return;
               }
@@ -559,8 +647,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
         ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
+        onStopAuthorized: pauseQueued,
+        pointRead,
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
+        markPhase: (phase) => timing?.mark(phase),
         onDescendantsCancelled: (result) => {
           for (const fact of result.cancelledRequesters) {
             if (fact.agentId === targetAgentId && fact.sessionKey === canonicalKey) {
@@ -571,13 +662,24 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       },
     );
     await settleAbortPersistence(abortedRunIds, chatAbortSucceeded);
+    await pausePersistence;
     if (!chatAbortSucceeded) {
       if (failedResponse) {
         respond(...failedResponse);
       }
       return;
     }
-    respond(true, sessionAbortResult(abortedRunIds[0] ?? null, aborted), undefined, responseMeta);
+    timing?.mark("response");
+    respond(
+      true,
+      sessionAbortResult(
+        abortedRunIds[0] ?? null,
+        aborted,
+        p.pauseQueued ? pausePersistence !== undefined : undefined,
+      ),
+      undefined,
+      responseMeta,
+    );
     if (aborted) {
       emitSessionsChanged(context, {
         sessionKey: canonicalKey,

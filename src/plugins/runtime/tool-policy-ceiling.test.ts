@@ -35,7 +35,6 @@ it("caps only with a requesting group's recorded conversation", async () => {
     groupChannel: "#ops",
     groupSpace: "guild-1",
   });
-  // A thread without its own entry falls back to the parent channel's entry.
   expect(await readToolPolicyCeilingOrigin(cfg, thread)).toMatchObject({
     groupId: "777",
     groupParentId: "246",

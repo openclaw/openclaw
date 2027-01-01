@@ -40,6 +40,14 @@ afterEach(() => {
   vi.doUnmock("../../gateway/call.js");
 });
 
+it("keeps the explicit URL for JSON health auth diagnostics", async () => {
+  const url = "ws://127.0.0.1:19084";
+  mocks.callGateway.mockRejectedValue(new Error("gateway auth required"));
+  mocks.emitReachableGatewayAuthDiagnostic.mockResolvedValue(true);
+  await runGatewayHealthJsonRoute({ rpc: { url, json: true } }, runtime);
+  expect(mocks.emitReachableGatewayAuthDiagnostic.mock.calls[0]?.[0]).toMatchObject({ url });
+});
+
 it("projects a local port into the routed config", async () => {
   mocks.callGateway.mockResolvedValue({ ok: true });
   mocks.readNonObservingHealthConfig.mockResolvedValue({ gateway: { auth: { mode: "token" } } });

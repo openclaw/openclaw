@@ -4,7 +4,9 @@ import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/computer-tool-schema.js";
 import {
   applySessionForkRequest,
+  applySettledTurnRequest,
   listSessionForkTools,
+  readAttemptAccount,
   selectCompatibleSessionFork,
   type SessionForkPin,
 } from "./session-fork-request.js";
@@ -14,6 +16,20 @@ const responses = { api: "openai-responses" as const, allowedTools: [] };
 const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
 const call = (id: string) => ({ type: "function_call", call_id: id, name: "lookup" });
 const output = (id: string) => ({ type: "function_call_output", call_id: id, output: "1" });
+
+it("notices a replaced saved key but not a renamed one", () => {
+  const keyHash = (fields: { key: string; displayName?: string; email?: string }) =>
+    readAttemptAccount({
+      runtimePlan: { auth: { forwardedAuthProfileId: "openai:work" } },
+      authProfileStore: {
+        profiles: { "openai:work": { type: "api_key", provider: "openai", ...fields } },
+      },
+    }).keyHash;
+  const served = keyHash({ key: "first" });
+  expect(served).toBeDefined();
+  expect(keyHash({ key: "first", displayName: "Work", email: "work@example.com" })).toBe(served);
+  expect(keyHash({ key: "second" })).not.toBe(served);
+});
 
 it("sends the parent's request, then only the fork's own items, in the parent's ID spelling", () => {
   const parent = {
@@ -135,7 +151,11 @@ it.each([
 ] as const)("disables %s tools %j in a tool-free fork", (api, tool, failure) => {
   const payload = { tools: [tool], tool_choice: "auto" };
   const apply = () =>
-    applySessionForkRequest(payload, { ownOutputLimit: false }, { api, allowedTools: [] });
+    applySessionForkRequest(
+      payload,
+      { ownOutputLimit: false },
+      { api, allowedTools: [], nativeWebSearchAllowedByToolPolicy: true },
+    );
   if (failure) {
     expect(apply).toThrow(failure);
     return;
@@ -168,6 +188,67 @@ it("replays for a fork that runs tools only when the parent lists them", () => {
   expect(fork([{ type: "function", name: "other" }])).toEqual(own);
 });
 
+it.each([
+  [true, true, true],
+  [false, false, false],
+  [undefined, false, false],
+  [true, false, false],
+  [false, true, false],
+] as const)(
+  "keeps the current Messages search grant when reusing a prepared prefix (%s, %s)",
+  (admission, listed, expected) => {
+    const note = { name: "note", input_schema: { type: "object" } };
+    const search = { name: "web_search", type: "web_search_20250305" };
+    const question = { role: "user", content: "Question" };
+    const preparedRequest = { system: "Parent", messages: [question], tools: [note, search] };
+    const payload = {
+      system: "Current",
+      messages: [question, { role: "user", content: "Review" }],
+      tools: listed ? [note, search] : [note],
+    };
+    applySessionForkRequest(
+      payload,
+      { preparedRequest, ownOutputLimit: false },
+      {
+        api: "anthropic-messages",
+        allowedTools: ["note"],
+        nativeWebSearchAllowedByToolPolicy: admission,
+      },
+    );
+    expect(payload.tools).toEqual(expected ? [note, search] : [note]);
+    expect(payload.system).toBe(expected ? "Parent" : "Current");
+  },
+);
+
+it("keeps the fork's own search limits instead of a differently configured prefix", () => {
+  const search = { type: "web_search_20250305", name: "web_search", max_uses: 1 };
+  const note = { name: "note", input_schema: { type: "object" } };
+  const messages = [{ role: "user", content: "Question" }];
+  const preparedRequest = { system: "Parent", messages, tools: [note, { ...search, max_uses: 2 }] };
+  const payload = { system: "Current", messages, tools: [note, search] };
+  applySessionForkRequest(
+    payload,
+    { preparedRequest, ownOutputLimit: false },
+    { api: "anthropic-messages", allowedTools: ["note"], nativeWebSearchAllowedByToolPolicy: true },
+  );
+  expect(payload).toEqual({ system: "Current", messages, tools: [note, search] });
+});
+
+it("does not reuse a Messages request after an opaque alias changes upstream", () => {
+  const messages = [{ role: "user", content: "Question" }];
+  const preparedRequest = { model: "target-a", system: "Saved", messages };
+  const payload = { model: "target-b", system: "Fresh", messages };
+  const run = { api: "anthropic-messages" as const, allowedTools: ["note"] };
+  const fork = { preparedRequest, ownOutputLimit: false };
+  applySessionForkRequest(payload, fork, { ...run, allowedTools: [] });
+  expect(payload).toEqual({ model: "target-b", system: "Fresh", messages });
+  for (const mode of ["cachePrewarm", "cachedReply"] as const) {
+    expect(() => applySessionForkRequest(payload, { ...fork, [mode]: true }, run)).toThrow(
+      /model/i,
+    );
+  }
+});
+
 it("keeps the session's tool choice in a cache prewarm", () => {
   const request = () => ({
     model: "m",
@@ -193,7 +274,7 @@ it("retains pinned schema bytes when an equivalent rebuilt tool orders its field
   expect(listed!.execute).toBe(tool.execute);
 });
 
-it("replays only the source tool definitions when discovery changes before a cache prewarm", () => {
+it("replays only the source tool definitions when discovery changes before a cache read", () => {
   const computer = {
     ...createStubTool("computer"),
     parameters: createComputerToolSchema(COMPUTER_TOOL_ACTIONS),
@@ -207,9 +288,11 @@ it("replays only the source tool definitions when discovery changes before a cac
   const pin = { prefix: "System", tools: [missing, computer].map(describeSessionToolDefinition) };
   const rebuilt = [extra, updated];
 
-  const prewarm = listSessionForkTools(pin, rebuilt, { cachePrewarm: true });
-  expect(prewarm.map(describeSessionToolDefinition)).toEqual(pin.tools);
-  expect(prewarm.some(isAgentToolExecutionAvailable)).toBe(false);
+  for (const cacheRead of [{ cachePrewarm: true }, { cachedReply: true }] as const) {
+    const listed = listSessionForkTools(pin, rebuilt, cacheRead);
+    expect(listed.map(describeSessionToolDefinition)).toEqual(pin.tools);
+    expect(listed.some(isAgentToolExecutionAvailable)).toBe(false);
+  }
 
   const ordinary = listSessionForkTools(pin, rebuilt);
   expect(ordinary.map(describeSessionToolDefinition)).toEqual(
@@ -292,6 +375,11 @@ it.each(["pinned", "live"] as const)("binds a %s fork to the original model rout
       : { liveTarget: target, livePromptCacheKey: "parent" }),
   };
   expect(selectCompatibleSessionFork(fork, target)).toBe(fork);
+  const alias = { ...target, id: "public-alias", wireModelId: target.id };
+  expect(selectCompatibleSessionFork(fork, alias)).toBe(fork);
+  expect(selectCompatibleSessionFork(fork, { ...alias, wireModelId: "wire-b" })).toEqual({
+    ownOutputLimit: true,
+  });
   for (const next of [
     { ...target, baseUrl: "https://second.example/v1" },
     { ...target, api: "openai-completions" },
@@ -315,4 +403,111 @@ it("drops a live cache key before the parent has sent a request when its target 
   };
   expect(selectCompatibleSessionFork(fork, { id: "wire-a" })).toBe(fork);
   expect(selectCompatibleSessionFork(fork, { id: "wire-b" })).toEqual({ ownOutputLimit: false });
+});
+
+it("does not replay a prepared request across wire APIs and keeps the active API tool_choice shape", () => {
+  const messages = [{ role: "user", content: "Question" }];
+  const preparedRequest = {
+    model: "local-model",
+    system: "Parent Messages prompt",
+    messages,
+    tools: [{ name: "exec", input_schema: { type: "object" } }],
+  };
+  const payload: Record<string, unknown> = {
+    model: "local-model",
+    messages: [...messages, { role: "user", content: "Structured follow-up" }],
+    tools: [{ type: "function", function: { name: "exec" } }],
+    response_format: { type: "json_schema" },
+  };
+  const fork = {
+    preparedRequest,
+    preparedRequestApi: "anthropic-messages" as const,
+    ownOutputLimit: false,
+  };
+  applySessionForkRequest(payload, fork, {
+    api: "openai-completions",
+    allowedTools: [],
+  });
+  expect(payload).toEqual({
+    model: "local-model",
+    messages: [...messages, { role: "user", content: "Structured follow-up" }],
+    tools: [{ type: "function", function: { name: "exec" } }],
+    response_format: { type: "json_schema" },
+    tool_choice: "none",
+  });
+  for (const mode of ["cachePrewarm", "cachedReply"] as const) {
+    expect(() =>
+      applySessionForkRequest(
+        payload,
+        { ...fork, [mode]: true },
+        { api: "openai-completions", allowedTools: [] },
+      ),
+    ).toThrow(/model/i);
+  }
+  expect(
+    selectCompatibleSessionFork(
+      { ...fork, liveTarget: { id: "local-model", api: "openai-completions" } },
+      { id: "other-model", api: "openai-completions" },
+    ),
+  ).toEqual({ ownOutputLimit: false });
+});
+
+it("applies settled-turn replay only on cache-neutral wire APIs with matching tool_choice shape", () => {
+  const tool = { name: "exec", input_schema: { type: "object" } };
+  const parentMessage = { role: "user", content: "Question" };
+  const prepared = {
+    model: "local-model",
+    system: "Stable",
+    messages: [parentMessage],
+    tools: [tool],
+  };
+
+  const messagesPayload: Record<string, unknown> = {
+    model: "local-model",
+    system: "Fresh",
+    messages: [parentMessage, { role: "user", content: "Finalize" }],
+    tools: [tool],
+  };
+  applySettledTurnRequest(messagesPayload, prepared, "anthropic-messages");
+  expect(messagesPayload).toEqual({
+    model: "local-model",
+    system: "Stable",
+    messages: [parentMessage, { role: "user", content: "Finalize" }],
+    tools: [tool],
+    tool_choice: { type: "none" },
+  });
+
+  const completionsPayload: Record<string, unknown> = {
+    model: "local-model",
+    messages: [parentMessage, { role: "user", content: "Finalize" }],
+    response_format: { type: "json_schema" },
+  };
+  applySettledTurnRequest(completionsPayload, prepared, "openai-completions");
+  expect(completionsPayload).toEqual({
+    model: "local-model",
+    messages: [parentMessage, { role: "user", content: "Finalize" }],
+    response_format: { type: "json_schema" },
+  });
+});
+
+it("keeps the fresh settled-turn request when the payload model instance changed", () => {
+  const tool = { name: "exec", input_schema: { type: "object" } };
+  const parentMessage = { role: "user", content: "Question" };
+  const prepared = {
+    model: "instance-a",
+    system: "Saved prefix",
+    messages: [parentMessage],
+    tools: [tool],
+  };
+  const payload: Record<string, unknown> = {
+    model: "instance-b",
+    system: "Fresh recovery",
+    messages: [parentMessage, { role: "user", content: "Finalize" }],
+  };
+  applySettledTurnRequest(payload, prepared, "anthropic-messages");
+  expect(payload).toEqual({
+    model: "instance-b",
+    system: "Fresh recovery",
+    messages: [parentMessage, { role: "user", content: "Finalize" }],
+  });
 });
