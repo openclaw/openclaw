@@ -326,7 +326,7 @@ export function assertSqliteIndexRowsPresent(database: DatabaseSync, findings: r
       }
       if (suspect) {
         throw new SqliteIntegrityError(
-          `A table row may be missing from ${table} (index ${index.name}). ${findings[0]}`,
+          `A table row may be missing from ${table} (index ${index.name}). ${String(findings[0])}`,
         );
       }
     }
