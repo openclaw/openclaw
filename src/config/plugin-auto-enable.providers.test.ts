@@ -163,6 +163,14 @@ it("auto-enables selected web search provider plugins under restrictive allowlis
 it("respects the plugin allowlist when web fetch is the only selection", () => {
   const config = { tools: { web: { fetch: { provider: "firecrawl" } } } };
   expect(restricted(config).config.plugins).toEqual({ allow: ["telegram"] });
+  const saved = applyPluginAutoEnable({
+    config: { ...config, plugins: { allow: ["telegram"] } },
+    env: { ...env, TELEGRAM_BOT_TOKEN: "test-token" },
+  }).config;
+  expect(saved.channels?.telegram?.enabled).toBe(true);
+  expect(saved.plugins).toEqual({ allow: ["telegram"] });
+  expect(autoEnable(saved).config.plugins).toEqual({ allow: ["telegram"] });
+
   expect(autoEnable(config).config.plugins?.entries?.firecrawl?.enabled).toBe(true);
   const plugins = [provider("fetch-owner", { webFetchProviders: ["firecrawl"] }, "bundled")];
   const listed = autoEnable(

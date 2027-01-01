@@ -254,11 +254,8 @@ function hasNonFetchAutoEnableTrigger(
   );
 }
 
-function configMayNeedPluginManifestRegistry(cfg: OpenClawConfig): boolean {
-  if (cfg.plugins?.enabled === false) {
-    return false;
-  }
-  if (hasNonFetchAutoEnableTrigger(cfg) || hasEnabledWebProvider(cfg.tools?.web?.fetch)) {
+function hasNonFetchManifestTrigger(cfg: OpenClawConfig): boolean {
+  if (hasNonFetchAutoEnableTrigger(cfg)) {
     return true;
   }
   const configuredChannels = cfg.channels as Record<string, unknown> | undefined;
@@ -486,7 +483,11 @@ export function resolvePluginAutoEnableManifestRegistry(params: {
   if (params.manifestRegistry) {
     return params.manifestRegistry;
   }
-  if (!configMayNeedPluginManifestRegistry(params.config)) {
+  if (params.config.plugins?.enabled === false) {
+    return EMPTY_PLUGIN_MANIFEST_REGISTRY;
+  }
+  const fetchOnly = !hasNonFetchManifestTrigger(params.config);
+  if (fetchOnly && !hasEnabledWebProvider(params.config.tools?.web?.fetch)) {
     return EMPTY_PLUGIN_MANIFEST_REGISTRY;
   }
   let snapshot = getCurrentPluginMetadataSnapshot({
@@ -504,11 +505,28 @@ export function resolvePluginAutoEnableManifestRegistry(params: {
       snapshot = candidate;
     }
   }
-  return (
+  const registry =
     snapshot?.manifestRegistry ??
     loadPluginMetadataSnapshot({
       config: params.config,
       env: params.env,
-    }).manifestRegistry
-  );
+    }).manifestRegistry;
+  if (fetchOnly && params.config.plugins?.allow?.length) {
+    const owner = resolvePluginIdForConfiguredWebProvider(
+      params.config.tools?.web?.fetch?.provider,
+      registry,
+      "webFetchProviders",
+    );
+    if (
+      owner &&
+      needsPluginAllowlistRepair(
+        params.config,
+        normalizePluginsConfig(params.config.plugins),
+        normalizePluginId(owner),
+      )
+    ) {
+      return EMPTY_PLUGIN_MANIFEST_REGISTRY;
+    }
+  }
+  return registry;
 }
