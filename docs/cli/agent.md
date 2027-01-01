@@ -258,6 +258,8 @@ These fields do not prove that the run stopped, and their absence does not prove
 
 With `--json --deliver`, the response includes `deliveryStatus`. Gateway runs also return it at `result.deliveryStatus`.
 
+Without `--json`, a Gateway run with best-effort delivery prints `Reply not delivered to <channel>: <reason>` on stderr when the send fails. The command still exits `0`, or `1` if the Gateway could not record the delivery and did not send the reply.
+
 ```json
 {
   "payloads": [{ "text": "Report ready", "mediaUrl": null }],
