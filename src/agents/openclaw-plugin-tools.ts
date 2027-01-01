@@ -16,7 +16,7 @@ import {
   NODE_PLUGIN_TOOL_CALL_GATEWAY_TIMEOUT_MS,
   NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS,
 } from "../infra/node-commands.js";
-import { resolveAgentScopedOutboundMediaAccessAsync } from "../media/read-capability.js";
+import { resolveAgentScopedOutboundMediaAccess } from "../media/read-capability.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import {
@@ -229,7 +229,7 @@ function createPluginToolDelivery(params: {
   };
   const resolveMediaAccess = () => {
     const caller = getGatewayToolCallerIdentity();
-    return resolveAgentScopedOutboundMediaAccessAsync({
+    return resolveAgentScopedOutboundMediaAccess({
       cfg: bindingConfig,
       agentId,
       workspaceDir: params.context.workspaceDir,
@@ -249,7 +249,7 @@ function createPluginToolDelivery(params: {
   return {
     send: async ({ text, mediaUrl }) => {
       resolveAuthorization();
-      const mediaAccess = await resolveMediaAccess();
+      const mediaAccess = resolveMediaAccess();
       const { runMessageAction } = await loadMessageActionRunner();
       const authorization = resolveAuthorization();
       const cfg = params.resolveConfig();

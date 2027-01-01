@@ -14,6 +14,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as outboundAttachment from "../media/outbound-attachment.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -291,8 +292,21 @@ it.each([
   const media = path.join(state.workspaceDir, "report.txt");
   await fs.writeFile(media, "report");
 
+  const stage = vi.spyOn(outboundAttachment, "resolveOutboundAttachmentFromUrl");
   const text = await sendMessage({}, { provider: "webchat" });
   expect(text.result?.isError, JSON.stringify(text)).toBe(false);
   const file = await sendMessage({ media }, { provider: "webchat" });
   expect(file.result?.isError, JSON.stringify(file)).toBe(refused);
+  expect(stage).toHaveBeenCalledOnce();
+  const staged = stage.mock.results[0]?.value;
+  stage.mockRestore();
+  if (refused) {
+    expect(file.result?.content?.[0]?.text).toContain("Current-source media could not be staged.");
+    await expect(staged).rejects.toMatchObject({
+      name: "LocalMediaAccessError",
+      code: "path-not-allowed",
+    });
+  } else {
+    await expect(staged).resolves.toMatchObject({ contentType: "text/plain" });
+  }
 });
