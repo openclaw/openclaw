@@ -433,6 +433,7 @@ async function sendSubagentAnnounceDirectlyBound(
               }
             : undefined,
         settleWakeSourceSessionKeys: params.settleWakeSourceSessionKeys,
+        settleWakePersonAwaitsReply: params.settleWakePersonAwaitsReply,
         ...(parentOnly ? { privateCompletion: true as const } : {}),
         delegatedToolPolicyHandoff:
           ((isSubagentCompletion && trustedCompletionEvent) ||

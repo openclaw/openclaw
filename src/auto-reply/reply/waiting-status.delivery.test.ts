@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SubagentRegistryWriteError } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import type * as SubagentRegistry from "../../agents/subagents/registry/subagent-registry.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
@@ -345,3 +346,19 @@ it.each(["replacement", "rebound key", "rebound session", "retained abort"] as c
     }
   },
 );
+
+it.each([
+  { name: "a person's turn", hiddenHelper: false, owed: true },
+  { name: "a helper turn an agent drives", hiddenHelper: true, owed: false },
+])("tells the settle wake whether $name that yields is owed to a person", async (row) => {
+  registerAgentRunContext(runId, {
+    sessionKey: "agent:main:waiting-progress",
+    ...(row.hiddenHelper ? { hiddenHelper: true } : {}),
+  });
+  onTestFinished(() => clearAgentRunContext(runId));
+  const settlement = await prepareContinuation();
+  await settlement.settle(true);
+  expect(settleRequester.mock.calls.map(([params]) => params.personAwaitsReply)).toEqual([
+    row.owed,
+  ]);
+});

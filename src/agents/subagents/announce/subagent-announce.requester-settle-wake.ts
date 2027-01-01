@@ -678,6 +678,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             directOrigin,
             sourceSessionKey: batchSessionKeys[0],
             settleWakeSourceSessionKeys: batchSessionKeys,
+            ...(state.personAwaitsReply ? { settleWakePersonAwaitsReply: true as const } : {}),
             sourceTool: "subagent_settle",
             targetRequesterSessionKey: requesterSessionKey,
             requesterIsSubagent: requesterDepth >= 1,

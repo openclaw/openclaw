@@ -77,6 +77,7 @@ export type SubagentAnnounceDirectParams = {
   oneShotSourceRevision?: string;
   sourceTool?: string;
   settleWakeSourceSessionKeys?: readonly string[];
+  settleWakePersonAwaitsReply?: true;
   isSourceSessionEffectsAllowed?: () => boolean;
   sourceReceiptAdmission?: GatewayToolCallerReceiptAdmission;
   isSourceSessionAdmissionAllowed?: () => boolean;

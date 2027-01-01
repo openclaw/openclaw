@@ -300,6 +300,9 @@ export function readSharedBatchState(
     ...(states.some((state) => state.afterRequesterYield === true)
       ? { afterRequesterYield: true }
       : {}),
+    ...(states.some((state) => state.personAwaitsReply === true)
+      ? { personAwaitsReply: true }
+      : {}),
     ...(source?.yieldedFinalDeliverable === true ? { yieldedFinalDeliverable: true } : {}),
     ...(source?.rearmGeneration !== undefined ? { rearmGeneration: source.rearmGeneration } : {}),
   };

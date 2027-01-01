@@ -12,6 +12,7 @@ import {
   type ProgressContinuationCapability,
   type ProgressContinuationDraft,
 } from "../../channels/progress-continuation.js";
+import { captureNotificationRunFacts } from "../../gateway/notification-run-facts.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
@@ -205,6 +206,7 @@ export async function prepareWaitingStatusContinuation(params: {
     }
   };
   assertRequesterCurrent();
+  const personAwaitsReply = captureNotificationRunFacts(runId)?.hiddenHelper !== true;
   let settlementPromise: Promise<void> | undefined;
   const settlement: PendingContinuationSettlement = {
     settle: (statusDelivered) =>
@@ -218,6 +220,7 @@ export async function prepareWaitingStatusContinuation(params: {
             requesterSessionKey,
             requesterAgentId: followupRun.run.agentId,
             requesterTurnRunId: runId,
+            personAwaitsReply,
             acceptedSessionSpawns,
             requesterYielded:
               statusDelivered && resolveReplyOperationAbortReason(replyOperation) === undefined,

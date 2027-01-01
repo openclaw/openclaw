@@ -438,6 +438,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
   requesterAgentId?: string;
   requesterTurnRunId: string;
   requesterYielded: boolean;
+  personAwaitsReply?: boolean;
   acceptedSessionSpawns: readonly AcceptedSessionSpawn[];
   progressPresentation?: ProgressContinuationState;
   runs: Map<string, SubagentRunRecord>;
@@ -617,6 +618,9 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
             wake.requesterYieldBatch = true;
             wake.requesterRunId = requesterTurnRunId;
             wake.yieldedFinalDeliverable = true;
+            if (params.personAwaitsReply) {
+              wake.personAwaitsReply = true;
+            }
             wake.progressOperationId = params.progressPresentation?.operationId;
             if (hasSubagentRunEnded(entry)) {
               wake.afterRequesterYield = true;

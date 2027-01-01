@@ -45,6 +45,7 @@ export async function runAnnounceAgentCall(params: {
   agentToolCaller?: import("../../../gateway/server-methods/client-types.js").TrustedAgentToolCaller;
   typing?: Omit<GatewayLifecycleTypingParams, "isCurrent">;
   settleWakeSourceSessionKeys?: readonly string[];
+  settleWakePersonAwaitsReply?: true;
   delegatedToolPolicyHandoff?: SubagentCompletionToolHandoffRegistration;
   expectFinal?: boolean;
   onAccepted?: (payload: unknown) => void;
@@ -105,6 +106,7 @@ export async function runAnnounceAgentCall(params: {
           settleWakeReplay: params.settleWakeSourceSessionKeys
             ? {
                 sourceSessionKeys: params.settleWakeSourceSessionKeys,
+                ...(params.settleWakePersonAwaitsReply ? { personAwaitsReply: true as const } : {}),
                 assertCurrent: () => {
                   if (!params.isExecutionAllowed()) {
                     throw new SourceOwnerChangedError();

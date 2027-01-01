@@ -664,6 +664,46 @@ describe("requester settle dispatch deadline", () => {
     },
   );
 
+  it.each([true, false])(
+    "tells the dispatch a person awaits the wake's reply: %s",
+    async (person) => {
+      const requesterSessionKey = "agent:main:subagent:middle";
+      const requester: SubagentRunRecord = {
+        ...settledChild(),
+        runId: "yielded-requester",
+        childSessionKey: requesterSessionKey,
+        pauseReason: "sessions_yield",
+        runTimeoutSeconds: 0,
+      };
+      registryRead.getLatestLiveSubagentRunByChildSessionKey.mockImplementation(
+        (sessionKey, matches) =>
+          sessionKey === requesterSessionKey && (!matches || matches(requester))
+            ? requester
+            : undefined,
+      );
+      const child = settledChild();
+      child.delivery = { status: "pending" };
+      child.requesterSessionKey = requesterSessionKey;
+      child.requesterSettleWake = {
+        status: "pending",
+        attemptCount: 0,
+        batchRunIds: [child.runId],
+        requesterYieldBatch: true,
+        rearmGeneration: 1,
+        ...(person ? { personAwaitsReply: true as const } : {}),
+      };
+      const { params } = dispatchFixture(child);
+      deliver.mockResolvedValue({ delivered: true, path: "direct" });
+
+      await expect(maybeWakeRequesterAfterAllChildrenSettled(params)).resolves.toBe(true);
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(deliver.mock.calls[0]?.[0]).toMatchObject({ sourceTool: "subagent_settle" });
+      expect(deliver.mock.calls[0]?.[0]?.settleWakePersonAwaitsReply).toBe(
+        person ? true : undefined,
+      );
+    },
+  );
+
   it("queues a pause notice behind the requester's current turn and delivers it once", async () => {
     vi.useFakeTimers();
     const context = createContext();

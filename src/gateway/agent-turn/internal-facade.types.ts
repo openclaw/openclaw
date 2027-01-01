@@ -26,6 +26,7 @@ export type AgentTurnStartOwner = {
 
 export type RequesterSettleWakeReplay = {
   sourceSessionKeys: readonly string[];
+  personAwaitsReply?: true;
   assertCurrent: () => void;
 };
 

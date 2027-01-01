@@ -108,6 +108,7 @@ export type RequesterSettleWakeState = {
   requesterRunId?: string;
   afterRequesterYield?: true;
   yieldedFinalDeliverable?: true;
+  personAwaitsReply?: true;
   rearmGeneration?: number;
   progressOperationId?: string;
   lastError?: string | null;
