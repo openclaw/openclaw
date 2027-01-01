@@ -418,8 +418,8 @@ export async function runPreparedEmbeddedLoop(
           failoverRetryController.sharedTpmRetryDeadline,
           () =>
             runWithAgentHarnessUserInputContinuation(
-              (input) => {
-                unconsumedUserInput = input;
+              (acceptedInput) => {
+                unconsumedUserInput = acceptedInput;
               },
               () => sessionPromptState.withSessionWriterContext(dispatchAttempt),
             ),
