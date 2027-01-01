@@ -346,9 +346,7 @@ async function restoreDurableProcesses(
 ) {
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
-  const taskCleanup = records.some(
-    (record) => !record.kind && !record.result && record.startedByTaskRunId,
-  )
+  const taskCleanup = records.some((record) => !record.kind && record.startedByTaskRunId)
     ? await import("./subagents/registry/subagent-registry-execution-cleanup.js")
     : undefined;
   const restoredTasks = new Map<string, () => void>();
@@ -382,13 +380,12 @@ async function restoreDurableProcesses(
       finishedOnRestore && (task || isSubagentSessionKey(record.sessionKey))
         ? createDeferredCore()
         : undefined;
-    const restoreTask =
-      task && !finishedOnRestore
-        ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)
-        : undefined;
+    const restoreTask = task
+      ? taskCleanup?.captureRestoredSubagentProcessTask(task, record)
+      : undefined;
     const session = createProcessSession({
       ...record,
-      startedByTaskRunId: restoreTask ? task : undefined,
+      startedByTaskRunId: restoreTask && !finishedOnRestore ? task : undefined,
       taskOwnershipChecked: Boolean(task),
       totalOutputChars: 0,
       pendingStdoutChars: 0,
@@ -438,7 +435,7 @@ async function restoreDurableProcesses(
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
-        if (finishedOnRestore) {
+        if (finishedOnRestore && restoreTask) {
           session.startedByTaskRunId = record.startedByTaskRunId;
         }
         const outcome = buildExecExitOutcome({
