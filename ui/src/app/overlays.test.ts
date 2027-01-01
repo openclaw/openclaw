@@ -1190,11 +1190,13 @@ describe("application approval overlays", () => {
   it.each([
     [
       "the tool for the session",
+      "plugin",
       { kind: "participant-session-grant", participant: "Carol", tool: "write" },
       "Allowed for this session: echo late",
     ],
     [
       "an automation's command for a limited time",
+      "exec",
       {
         kind: "standing-grant",
         automation: "Nightly backup",
@@ -1203,22 +1205,28 @@ describe("application approval overlays", () => {
       },
       "Allowed for later runs too: echo late",
     ],
-  ] as const)("says that someone else allowed %s", async (_name, scope, text) => {
+    ["a command for good", "exec", undefined, "Always allowed: echo late"],
+    ["a plugin request without a saved grant", "plugin", undefined, "Allowed: echo late"],
+  ] as const)("says that someone else allowed %s", async (_name, kind, scope, text) => {
     vi.mocked(showToast).mockClear();
+    const { approval: saved } = record("late", "allowed", "allow-always");
+    const allowedDecisions = ["allow-once", "allow-always", "deny"] as const;
+    const presentation =
+      kind === "exec"
+        ? { ...saved.presentation, allowedDecisions }
+        : {
+            kind,
+            title: "echo late",
+            description: "",
+            severity: "warning",
+            allowedDecisions,
+            scope: scope ?? null,
+          };
     const { overlays } = fixture(
-      replyRequest(
-        Promise.resolve({ applied: false, ...record("late", "allowed", "allow-always") }),
-      ),
+      replyRequest(Promise.resolve({ applied: false, approval: { ...saved, presentation } })),
     );
     const pending = approval("late", 1_000);
-    const projected = {
-      ...pending,
-      kind: "plugin" as const,
-      request: {
-        ...pending.request,
-        scope,
-      },
-    };
+    const projected = { ...pending, kind, request: { ...pending.request, scope } };
     await overlays.decideApproval("allow-once", "late", projected);
     expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([text]);
   });

@@ -41,7 +41,9 @@ export function createOverlayReadback(host: {
           ? "execApproval.allowedForSession"
           : approval.request.scope?.kind === "standing-grant"
             ? "execApproval.allowedForLaterRuns"
-            : "execApproval.allowedAlways";
+            : approval.kind === "exec"
+              ? "execApproval.allowedAlways"
+              : APPROVAL_OUTCOME_LABELS.allowed;
       showToast({
         severity: "info",
         message: t("execApproval.decisionRequest", {
