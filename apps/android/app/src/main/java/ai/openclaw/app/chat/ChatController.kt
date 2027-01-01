@@ -3337,10 +3337,10 @@ class ChatController internal constructor(
     }
   }
 
-  internal fun homeSessionKey(): String? {
+  internal fun homeSessionKey(selectedAgentId: String? = null): String? {
     val routing = sessionRouting()
     if (routing?.mainSessionKey == "global") return "global"
-    val agentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
+    val agentId = selectedAgentId ?: resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
     if (routing == null) {
       val home =
         _sessions.value.firstOrNull {

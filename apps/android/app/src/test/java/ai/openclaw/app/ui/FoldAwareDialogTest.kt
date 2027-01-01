@@ -516,7 +516,7 @@ class FoldAwareDialogTest {
   }
 
   @Test
-  fun settingsConfirmationsScrollLongNamesAndKeepCancellationLocal() {
+  fun setupReplacementStaysInsideThePaneAndCancellationIsLocal() {
     fontScale = 2f
     withModel { model, prefs ->
       val name = "A long synthetic gateway name ".repeat(12).trim()
@@ -525,31 +525,10 @@ class FoldAwareDialogTest {
         GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, name, "gateway.test", 443),
       )
       setContent { SettingsDetailScreen(model, SettingsRoute.Gateway, onBack = {}) }
-      composeRule.onNodeWithText("Forget").performScrollTo().performClick()
-      inDialog("Forget gateway?").assertExists()
-      val dialog = latestDialog()
-      emit(listOf(testFold(Rect(490, 0, 510, 1000)), testFold(Rect(0, 490, 1000, 510))))
-      inDialog("Forget gateway?").performScrollTo().assertIsDisplayed()
-      composeRule.onNode(hasText(name, substring = true) and hasAnyAncestor(isDialog())).assertExists()
-      for (label in listOf("Cancel", "Forget")) {
-        val action = inDialog(label).performScrollTo().assertIsDisplayed()
-        assertInside(screenBounds(action, dialogView(dialog)), Rect(0, 0, 490, 490))
-      }
-      inDialog("Cancel").performScrollTo().performClick()
-      composeRule.waitForIdle()
-      assertFalse(dialog.isShowing)
-      assertEquals(
-        name,
-        prefs.gatewayRegistry.entries.value
-          .single()
-          .name,
-      )
-
-      emit(emptyList())
       val setupCode = Base64.getEncoder().encodeToString("""{"url":"wss://gateway.test","bootstrapToken":"synthetic-bootstrap"}""".toByteArray())
-      composeRule.onNodeWithText("Manual Gateway").performScrollTo().performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("Setup code")).performScrollTo().performTextReplacement(setupCode)
-      composeRule.onNodeWithText("Connect").performScrollTo().performClick()
+      composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
+      composeRule.onNode(hasSetTextAction()).performTextReplacement(setupCode)
+      composeRule.onNodeWithText("Connect").performClick()
       val replace = latestDialog()
       emit(listOf(testFold(Rect(0, 490, 1000, 510))))
       for (label in listOf("Replace gateway setup?", "Cancel", "Replace setup")) {

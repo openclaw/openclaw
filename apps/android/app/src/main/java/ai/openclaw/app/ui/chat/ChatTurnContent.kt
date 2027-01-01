@@ -276,6 +276,7 @@ internal fun ChatBubble(
                   kind = if (part.isAudioAttachment()) GatewayMediaKind.Audio else GatewayMediaKind.Video,
                   playbackBlocked = inlineMediaPlaybackBlocked,
                   loadMedia = loadMediaArtifact,
+                  resolverReady = inlineWidgetResolverReady,
                 )
               }
 

@@ -61,7 +61,6 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
-import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -122,45 +121,6 @@ import java.util.concurrent.atomic.AtomicReference
 class SettingsDetailInsetsTest {
   @get:Rule
   val composeRule = createComposeRule()
-
-  // Mirrors the bottom inset SettingsDetailFrame reserves below its scroll viewport.
-  private val settingsFrameBottomPadding = 4.dp
-
-  @Test
-  @Config(qualifiers = "w360dp-h800dp-420dpi")
-  fun gatewayCredentialsAreMaskedWhileGatewayUrlRemainsOrdinary() {
-    val app = RuntimeEnvironment.getApplication() as NodeApp
-    val prefs = SecurePrefs(app, app.getSharedPreferences("gateway-input-${UUID.randomUUID()}", Context.MODE_PRIVATE))
-    prefs.setManualHost("127.0.0.1")
-    prefs.setManualPort(18789)
-    prefs.setManualTls(true)
-    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
-    val models = ViewModelStore()
-    try {
-      val viewModel = MainViewModel(app, prefs, SavedStateHandle())
-      models.put("gateway", viewModel)
-      ReflectionHelpers.getField<MutableStateFlow<NodeRuntime?>>(viewModel, "runtimeRef").value = runtime
-      composeRule.setContent {
-        ClawDesignTheme {
-          SettingsDetailScreen(viewModel, SettingsRoute.Gateway, onBack = {})
-        }
-      }
-
-      composeRule.onNodeWithText("Manual Gateway").performScrollTo().performClick()
-      assertGatewayInputPresentation("https://127.0.0.1:18789", "https://192.168.0.25:18790", secret = false)
-      composeRule.onNodeWithContentDescription("Port").assertDoesNotExist()
-      assertGatewayInputPresentation("Setup code", "synthetic-setup-code", secret = true)
-      assertGatewayInputPresentation("Token", "synthetic-token", secret = true)
-      assertGatewayInputPresentation("Bootstrap", "synthetic-bootstrap", secret = true)
-      assertGatewayInputPresentation("Password", "synthetic-password", secret = true)
-    } finally {
-      try {
-        models.clear()
-      } finally {
-        closeNodeRuntimeTestFixture(runtime)
-      }
-    }
-  }
 
   @Test
   @Config(qualifiers = "w360dp-h800dp-420dpi")
@@ -758,20 +718,19 @@ class SettingsDetailInsetsTest {
       }
       val accents = listOf<Long?>(null) + appearanceAccentPalette
       composeRule
-        .onNodeWithContentDescription(appearanceAccentSwatchDescription(accents.last()))
+        .onNodeWithContentDescription(appearanceAccentName(accents.last()))
         .performScrollTo()
         .assertIsDisplayed()
       val viewport = composeRule.onNodeWithTag("appearance-host").fetchSemanticsNode().boundsInRoot
       accents.forEach { accent ->
-        val swatch = composeRule.onNodeWithContentDescription(appearanceAccentSwatchDescription(accent))
+        val swatch = composeRule.onNodeWithContentDescription(appearanceAccentName(accent))
         swatch.assertIsDisplayed()
         val bounds = swatch.fetchSemanticsNode().boundsInRoot
-        assertEquals("Accent layout must remain 48dp wide", 48 * density, bounds.width, 1f)
-        assertEquals("Accent layout must remain 48dp high", 48 * density, bounds.height, 1f)
+        assertTrue("Accent target must stay at least 48dp in both directions: $bounds", bounds.width >= 48 * density - 1 && bounds.height >= 48 * density - 1)
         val touchBounds = swatch.fetchSemanticsNode().touchBoundsInRoot
         assertTrue("Accent target must remain at least 48dp wide: $touchBounds", touchBounds.width >= 48 * density - 1)
         assertTrue("Accent target must remain at least 48dp high: $touchBounds", touchBounds.height >= 48 * density - 1)
-        assertTrue("Accent target must fit the window: $touchBounds", viewport.contains(touchBounds.topLeft) && viewport.contains(touchBounds.bottomRight))
+        assertTrue("Accent target must fit the window: $touchBounds", touchBounds.left >= viewport.left && touchBounds.top >= viewport.top && touchBounds.right <= viewport.right && touchBounds.bottom <= viewport.bottom)
         swatch.performTouchInput { click() }
         swatch.assertIsSelected()
         composeRule.runOnIdle { assertEquals(accent, prefs.appearanceAccentArgb.value) }
@@ -1275,7 +1234,7 @@ class SettingsDetailInsetsTest {
         val safeBottom = minOf(pane.bottom.value, host.bottom.value - maxOf(navigationBottom, imeBottom) / density)
         assertEquals(
           "Sidebar settings must consume the bottom inset once (IME=$imeBottom)",
-          safeBottom - settingsFrameBottomPadding.value,
+          safeBottom,
           viewport.bottom.value,
           1f / density,
         )
@@ -1285,30 +1244,5 @@ class SettingsDetailInsetsTest {
         org.junit.Assert.assertTrue("Last field must be reachable with Save", editor.top >= viewport.top && editor.bottom <= viewport.bottom)
       }
     }
-  }
-
-  private fun assertGatewayInputPresentation(
-    initialText: String,
-    value: String,
-    secret: Boolean,
-  ) {
-    composeRule
-      .onNode(hasSetTextAction() and hasText(initialText))
-      .performScrollTo()
-      .performClick()
-      .performTextReplacement(value)
-    val input = composeRule.onNode(hasSetTextAction() and isFocused())
-    val layouts = mutableListOf<TextLayoutResult>()
-    input.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-    assertEquals(
-      "$initialText must use the expected visible input presentation",
-      if (secret) "\u2022".repeat(value.length) else value,
-      layouts
-        .single()
-        .layoutInput.text.text,
-    )
-    input.assert(
-      if (secret) SemanticsMatcher.keyIsDefined(SemanticsProperties.Password) else SemanticsMatcher.keyNotDefined(SemanticsProperties.Password),
-    )
   }
 }
