@@ -1586,6 +1586,67 @@ describe("protected contributor capacity", () => {
       });
     }
   }
+  for (const [count, ready] of [
+    [20, 0],
+    [21, 1],
+    [21, 0],
+  ]) {
+    it(`cleans only the legacy quota label on synchronize with ${count} open and ${ready} ready`, async () => {
+      const h = harness(inventory(count, ready), count, "synchronize");
+      const target = h.state.get(count);
+      target.pr.labels.push({ name: "r: too-many-prs" }, { name: "bug" });
+      h.context.payload.pull_request = structuredClone(target.pr);
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(target.comments.length, 0);
+      assert.deepEqual(
+        h.writes.map((write) => write.method),
+        count - ready <= 20 ? ["unlabel"] : [],
+      );
+      assert.equal(
+        target.pr.labels.some((label) => label.name === "r: too-many-prs"),
+        count - ready > 20,
+      );
+      assert.ok(target.pr.labels.some((label) => label.name === "bug"));
+    });
+  }
+
+  for (const fault of ["incomplete", "unavailable", "changed"]) {
+    it(`leaves legacy quota cleanup pending on ${fault} inventory and recovers`, async () => {
+      const h = harness(inventory(20), 20, "synchronize");
+      const target = h.state.get(20);
+      target.pr.labels.push({ name: "r: too-many-prs" });
+      h.context.payload.pull_request = structuredClone(target.pr);
+      const read = h.github.graphql;
+      h.github.graphql = async (query, variables) => {
+        const response = await read(query, variables);
+        if (variables.login) {
+          if (fault === "unavailable") {
+            throw new Error("Inventory unavailable");
+          }
+          if (fault === "changed") {
+            target.pr.head.sha =
+              target.pr.head.sha === "c".repeat(40) ? "d".repeat(40) : "c".repeat(40);
+          } else {
+            response.user.pullRequests.totalCount++;
+          }
+        }
+        return response;
+      };
+      await h.run();
+      assert.deepEqual(h.writes, []);
+      h.github.graphql = read;
+      h.context.payload.pull_request = structuredClone(target.pr);
+      await h.run();
+      assert.deepEqual(
+        h.writes.map((write) => write.method),
+        ["unlabel"],
+      );
+      assert.equal(target.comments.length, 0);
+      assert.deepEqual(closed(h), []);
+    });
+  }
+
   for (const receipt of ["valid", "spoofed", "edited", "deleted"]) {
     it(`cleans a settled admission on synchronize only with a ${receipt} receipt`, async () => {
       const h = harness(inventory(20));
@@ -1601,6 +1662,7 @@ describe("protected contributor capacity", () => {
       if (receipt === "deleted") {
         target.comments = [];
       }
+      h.state.set(21, entry(21));
       target.pr.labels.push({ name: "r: too-many-prs" });
       h.context.payload = { action: "synchronize", pull_request: structuredClone(target.pr) };
       const before = h.writes.length;

@@ -1,3 +1,4 @@
+import { workflowAttemptMatches } from "./actions-attempt.mjs";
 import {
   admissionKey,
   BARNACLE,
@@ -24,6 +25,14 @@ const ORIGINAL_PROTECTED_PR_LIMIT = 10;
 const PROTECTED_PR_LIMIT = 10;
 const CAPACITY_LABEL = "r: too-many-prs";
 const CAPACITY_OVERRIDE = "r: too-many-prs-override";
+
+export async function canClearCapacityRestriction(options) {
+  const decision = await readContributorCapacity(options);
+  return (
+    decision.status === "admit" &&
+    (decision.open <= ACTIVE_PR_LIMIT || decision.active <= ACTIVE_PR_LIMIT)
+  );
+}
 
 export function capacityAdmissionKey(pr) {
   return JSON.stringify([
@@ -874,13 +883,7 @@ async function completeCapacityGates(snapshot, io, checksGithub) {
         { run_id: run.id, attempt_number: attempt },
         "checks",
       );
-      if (
-        !data ||
-        data.run_attempt !== attempt ||
-        ["id", "head_sha", "check_suite_id", "workflow_id", "run_number", "event"].some(
-          (field) => data[field] !== run[field],
-        )
-      ) {
+      if (!workflowAttemptMatches(data, run, attempt)) {
         throw new Error("Incomplete or unrelated workflow attempt evidence");
       }
       snapshot.requiredWorkflowAttempts.set(key, data);

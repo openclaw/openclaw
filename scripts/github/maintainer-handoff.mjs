@@ -1,4 +1,9 @@
 import {
+  canRetainOmittedActionsJob,
+  verifiedActionsAttempt,
+  workflowAttemptMatches,
+} from "./actions-attempt.mjs";
+import {
   CLAWSWEEPER,
   GITHUB_ACTIONS_BOT,
   READY_FOR_MAINTAINER,
@@ -20,16 +25,6 @@ const QUOTA_BLOCKING_LABELS = new Set([
   "status: 🔁 re-review loop",
   "security-review-required",
   "clawsweeper:needs-security-review",
-]);
-
-const TERMINAL_ACTIONS_CONCLUSIONS = new Set([
-  "cancelled",
-  "failure",
-  "neutral",
-  "skipped",
-  "stale",
-  "success",
-  "timed_out",
 ]);
 
 const REVIEW_STATUS = new Map([
@@ -526,27 +521,6 @@ function latestWorkflowRun(runs) {
   return runs.toSorted((a, b) => b.run_number - a.run_number)[0];
 }
 
-function verifiedActionsAttempt(check, run, jobs) {
-  const matching = jobs?.filter((job) => job.name === check.name);
-  const job = matching?.[0];
-  return (
-    Number.isSafeInteger(run?.id) &&
-    run.id > 0 &&
-    Number.isSafeInteger(run.run_attempt) &&
-    run.run_attempt > 0 &&
-    Number.isSafeInteger(check.id) &&
-    check.id > 0 &&
-    matching?.length === 1 &&
-    Boolean(check.url) &&
-    job.check_run_url === check.url &&
-    job.run_id === run.id &&
-    (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
-    job.head_sha === run.head_sha &&
-    job.status === check.status &&
-    job.conclusion === check.conclusion
-  );
-}
-
 function requiredActionsAttempt(snapshot, check, selectedRun) {
   let run = selectedRun;
   const unknown = () => ({
@@ -566,21 +540,7 @@ function requiredActionsAttempt(snapshot, check, selectedRun) {
     if (jobs.some((job) => job.name === check.name)) {
       return verifiedActionsAttempt(check, run, jobs) ? null : unknown();
     }
-    if (
-      run.status !== "completed" ||
-      !TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion) ||
-      run.run_attempt <= 1 ||
-      !jobs.every(
-        (job) =>
-          typeof job.name === "string" &&
-          job.name &&
-          job.run_id === run.id &&
-          job.head_sha === run.head_sha &&
-          (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
-          job.status === "completed" &&
-          TERMINAL_ACTIONS_CONCLUSIONS.has(job.conclusion),
-      )
-    ) {
+    if (!canRetainOmittedActionsJob(run, jobs)) {
       return unknown();
     }
     const attempt = run.run_attempt - 1;
@@ -588,7 +548,7 @@ function requiredActionsAttempt(snapshot, check, selectedRun) {
     if (!run) {
       return request(attempt);
     }
-    if (run.status !== "completed" || !TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion)) {
+    if (!workflowAttemptMatches(run, selectedRun, attempt)) {
       return unknown();
     }
   }

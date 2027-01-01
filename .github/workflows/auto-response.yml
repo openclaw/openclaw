@@ -52,6 +52,7 @@ jobs:
           sparse-checkout: |
             /scripts/github/barnacle-auto-response.mjs
             /scripts/github/barnacle-state.mjs
+            /scripts/github/actions-attempt.mjs
             /scripts/github/maintainer-handoff.mjs
             /scripts/github/pr-capacity.mjs
             /scripts/github/labeler-labels.mjs

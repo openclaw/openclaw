@@ -170,6 +170,7 @@ jobs:
             /scripts/github/guard-review.mjs
             /scripts/github/guard-shared.mjs
             /scripts/github/security-review-policy.mjs
+            /scripts/github/actions-attempt.mjs
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
@@ -199,6 +200,7 @@ jobs:
             /scripts/github/guard-review.mjs
             /scripts/github/guard-shared.mjs
             /scripts/github/security-review-policy.mjs
+            /scripts/github/actions-attempt.mjs
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs

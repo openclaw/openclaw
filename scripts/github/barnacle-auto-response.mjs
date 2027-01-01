@@ -17,6 +17,7 @@ import {
 } from "./barnacle-state.mjs";
 import {
   admittedCapacity,
+  canClearCapacityRestriction,
   capacityAdmissionKey,
   capacityEpisode,
   capacityNotice,
@@ -1008,9 +1009,19 @@ export async function runBarnacleAutoResponse({
             !snapshot.historyProtection &&
             !snapshot.activityProtection &&
             capacityAdmissionKey(snapshot.pr) === capacityAdmissionKey(current) &&
-            admittedCapacity(snapshot);
+            (admittedCapacity(snapshot) ||
+              (await canClearCapacityRestriction({
+                github,
+                checksGithub,
+                context,
+                candidate: current,
+              })));
         }
         if (cleanup) {
+          const fresh = await freshTarget(github, context, current.number);
+          if (capacityAdmissionKey(fresh) !== capacityAdmissionKey(current)) {
+            return;
+          }
           await removeLabels(github, context, current.number, [activePrLimitLabel], labels);
           return;
         }

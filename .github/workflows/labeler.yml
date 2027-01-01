@@ -51,6 +51,7 @@ jobs:
             /.github/labeler.yml
             /scripts/github/labeler-labels.mjs
             /scripts/github/pr-capacity.mjs
+            /scripts/github/actions-attempt.mjs
             /scripts/github/maintainer-handoff.mjs
             /scripts/github/barnacle-state.mjs
           sparse-checkout-cone-mode: false

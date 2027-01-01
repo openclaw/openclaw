@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 
 import { appendFile } from "node:fs/promises";
+import {
+  canRetainOmittedActionsJob,
+  verifiedActionsAttempt,
+  workflowAttemptMatches,
+} from "./actions-attempt.mjs";
 import { reviewDependencyChanges } from "./dependency-guard.mjs";
 import {
   ObsoleteReviewError,
@@ -335,67 +340,95 @@ async function ciState(review) {
     let passed;
     let checkSuiteId;
     try {
-      const jobs = [];
-      for (let perPage = 100, page = 1; ; page += 1) {
-        let result;
-        try {
-          result = await api.request(
-            `${root}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=${perPage}&page=${page}`,
-            { retryServerErrors: perPage === 25 },
-          );
-        } catch (error) {
-          if (perPage === 25 || !(error?.status >= 500)) {
-            throw error;
+      let attemptRun = run;
+      for (;;) {
+        const jobs = [];
+        for (let perPage = 100, page = 1; ; page += 1) {
+          let result;
+          try {
+            result = await api.request(
+              `${root}/actions/runs/${run.id}/attempts/${attemptRun.run_attempt}/jobs?per_page=${perPage}&page=${page}`,
+              { retryServerErrors: perPage === 25 },
+            );
+          } catch (error) {
+            if (perPage === 25 || !(error?.status >= 500)) {
+              throw error;
+            }
+            perPage /= 2;
+            page = 2 * page - 2;
+            continue;
           }
-          perPage /= 2;
-          page = 2 * page - 2;
-          continue;
+          if (!Array.isArray(result.jobs)) {
+            throw new Error("CI returned an invalid job list.");
+          }
+          let newerAttempt = attemptRun.run_attempt;
+          for (const job of result.jobs) {
+            if (
+              job?.run_id === run.id &&
+              job.head_sha === run.head_sha &&
+              Number.isSafeInteger(job.run_attempt) &&
+              job.run_attempt > newerAttempt
+            ) {
+              newerAttempt = job.run_attempt;
+            }
+          }
+          if (newerAttempt > observedCiRuns.get(run.id).run_attempt) {
+            observeCiRun({
+              id: run.id,
+              run_number: run.run_number,
+              run_attempt: newerAttempt,
+            });
+          }
+          if (!Number.isSafeInteger(result.total_count)) {
+            throw new Error("CI returned an invalid job list.");
+          }
+          jobs.push(...result.jobs);
+          if (jobs.length >= result.total_count) {
+            break;
+          }
+          if (result.jobs.length === 0 || page >= 100) {
+            throw new Error("CI did not return the complete job list.");
+          }
         }
-        if (!Array.isArray(result.jobs)) {
-          throw new Error("CI returned an invalid job list.");
+        const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
+        if (
+          gates.some(
+            (job) =>
+              (job.run_id !== undefined && job.run_id !== run.id) ||
+              (job.run_attempt !== undefined && job.run_attempt !== attemptRun.run_attempt) ||
+              (job.head_sha !== undefined && job.head_sha !== run.head_sha),
+          )
+        ) {
+          throw new GitHubCiEvidenceError("CI returned inconsistent primary gate evidence.");
         }
-        let newerAttempt = run.run_attempt;
-        for (const job of result.jobs) {
+        if (gates.length > 0 || !canRetainOmittedActionsJob(attemptRun, jobs)) {
           if (
-            job?.run_id === run.id &&
-            job.head_sha === run.head_sha &&
-            Number.isSafeInteger(job.run_attempt) &&
-            job.run_attempt > newerAttempt
+            attemptRun.run_attempt < run.run_attempt &&
+            gates.length === 1 &&
+            !verifiedActionsAttempt(
+              {
+                ...gates[0],
+                url: `https://api.github.com${root}/check-runs/${gates[0].id}`,
+              },
+              attemptRun,
+              jobs,
+            )
           ) {
-            newerAttempt = job.run_attempt;
+            throw new GitHubCiEvidenceError("The retained CI gate has unrelated job evidence.");
           }
-        }
-        if (newerAttempt > observedCiRuns.get(run.id).run_attempt) {
-          observeCiRun({
-            id: run.id,
-            run_number: run.run_number,
-            run_attempt: newerAttempt,
-          });
-        }
-        if (!Number.isSafeInteger(result.total_count)) {
-          throw new Error("CI returned an invalid job list.");
-        }
-        jobs.push(...result.jobs);
-        if (jobs.length >= result.total_count) {
+          passed =
+            gates.length === 1 &&
+            gates[0].status === "completed" &&
+            gates[0].conclusion === "success";
           break;
         }
-        if (result.jobs.length === 0 || page >= 100) {
-          throw new Error("CI did not return the complete job list.");
+        const attempt = attemptRun.run_attempt - 1;
+        const previous = await api.request(`${root}/actions/runs/${run.id}/attempts/${attempt}`);
+        if (!workflowAttemptMatches(previous, run, attempt)) {
+          throw new GitHubCiEvidenceError("The retained CI gate has unverified workflow history.");
         }
+        attemptRun = previous;
       }
-      const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
-      if (
-        gates.some(
-          (job) =>
-            (job.run_id !== undefined && job.run_id !== run.id) ||
-            (job.run_attempt !== undefined && job.run_attempt !== run.run_attempt) ||
-            (job.head_sha !== undefined && job.head_sha !== run.head_sha),
-        )
-      ) {
-        throw new GitHubCiEvidenceError("CI returned inconsistent primary gate evidence.");
-      }
-      passed =
-        gates.length === 1 && gates[0].status === "completed" && gates[0].conclusion === "success";
     } catch (error) {
       if (
         error instanceof GitHubCiEvidenceError ||

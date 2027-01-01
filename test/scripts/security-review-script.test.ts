@@ -2057,6 +2057,111 @@ describe("combined security review entry point", () => {
     expect(requestsFor(result, gatePath)).toHaveLength(1);
   });
 
+  it.each(["success", "failure"])(
+    "publishes fresh combined success after a partial rerun with %s outcome retains its gate",
+    (conclusion) => {
+      const current = { ...run, run_attempt: 3, conclusion };
+      const prior = { ...current, run_attempt: 2 };
+      const original = { ...current, run_attempt: 1 };
+      const omitted = (attempt: number) => ({
+        total_count: 1,
+        jobs: [{ ...gate, id: 80 + attempt, name: "other", run_attempt: attempt, conclusion }],
+      });
+      const result = evaluate({
+        ...listedRuns([current]),
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/3/jobs`]: omitted(3),
+        [`GET ${actions}/runs/10/attempts/2`]: prior,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: omitted(2),
+        [`GET ${actions}/runs/10/attempts/1`]: original,
+      });
+      expectReview(result, ["pending", "success"], 0, []);
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+        expect(
+          result.reviews.findLast((review) => review.body?.context === context)?.body?.state,
+        ).toBe("success");
+      }
+    },
+  );
+
+  it.each([
+    "approval-blocked-workflow",
+    "approval-blocked-job",
+    "wrong-attempt",
+    "wrong-head",
+    "unfinished-attempt",
+    "missing-attempt",
+    "wrong-check-url",
+    "newer-failing-gate",
+    "pending-security",
+  ])("does not publish retained-gate success with %s", (fault) => {
+    const current = { ...run, run_attempt: 3, conclusion: "success" };
+    const prior = {
+      ...current,
+      run_attempt: fault === "wrong-attempt" ? 1 : 2,
+      head_sha: fault === "wrong-head" ? "c".repeat(40) : head,
+      status: fault === "unfinished-attempt" ? "in_progress" : "completed",
+      conclusion: fault === "approval-blocked-workflow" ? "action_required" : "success",
+    };
+    const omitted = (attempt: number) => ({
+      total_count: 1,
+      jobs: [
+        {
+          ...gate,
+          id: 80 + attempt,
+          name: "other",
+          run_attempt: attempt,
+          conclusion: fault === "approval-blocked-job" ? "action_required" : "success",
+        },
+      ],
+    });
+    const result = evaluate({
+      ...listedRuns([current]),
+      [`GET ${actions}/runs/10`]: current,
+      [`GET ${actions}/runs/10/attempts/3/jobs`]: omitted(3),
+      [`GET ${actions}/runs/10/attempts/2`]:
+        fault === "missing-attempt" ? { httpError: 404 } : prior,
+      [`GET ${actions}/runs/10/attempts/2/jobs`]:
+        fault === "newer-failing-gate"
+          ? { total_count: 1, jobs: [{ ...secondGate, conclusion: "failure" }] }
+          : omitted(2),
+      [`GET ${actions}/runs/10/attempts/1`]: { ...current, run_attempt: 1 },
+      [jobsPath]:
+        fault === "wrong-check-url"
+          ? {
+              total_count: 1,
+              jobs: [
+                {
+                  ...gate,
+                  check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/99",
+                },
+              ],
+            }
+          : jobs,
+      ...(fault === "pending-security" ? { [rolePath]: { role_name: "read" } } : {}),
+    });
+    const uncertain = [
+      "approval-blocked-workflow",
+      "wrong-attempt",
+      "wrong-head",
+      "unfinished-attempt",
+      "missing-attempt",
+      "wrong-check-url",
+    ].includes(fault);
+    expectReview(result, false, uncertain ? 1 : 0);
+    expect(result.combined[0]).toBe("pending");
+    if (fault === "pending-security") {
+      expect(
+        result.reviews.some(
+          (review) =>
+            review.body?.context === "openclaw/security-sensitive-review" &&
+            review.body.state !== "success",
+        ),
+      ).toBe(true);
+    }
+  });
+
   it("accepts only the current native gate from a suite containing an older failed attempt", () => {
     const current = { ...run, run_attempt: 2 };
     const result = evaluate({
