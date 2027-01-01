@@ -74,8 +74,13 @@ import { requireSessionKey } from "./sessions-shared.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-function sessionAbortResult(abortedRunId: string | null, aborted: boolean) {
-  return { ok: true, abortedRunId, status: aborted ? "aborted" : "no-active-run" };
+function sessionAbortResult(abortedRunId: string | null, aborted: boolean, queuePaused?: boolean) {
+  return {
+    ok: true,
+    abortedRunId,
+    status: aborted ? "aborted" : "no-active-run",
+    ...(queuePaused === undefined ? {} : { queuePaused }),
+  };
 }
 
 export const sessionAbortHandlers: GatewayRequestHandlers = {
@@ -185,7 +190,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       workerRunTarget?.sessionKey ??
       embeddedRunSessionKey;
     if (!keyCandidate && requestedRunId) {
-      respond(true, sessionAbortResult(null, false));
+      respond(true, sessionAbortResult(null, false, params.pauseQueued && false));
       return;
     }
     const key = requireSessionKey(keyCandidate, respond);
@@ -365,7 +370,10 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       if (error) {
         respond(false, undefined, error);
       } else {
-        respond(true, sessionAbortResult(aborted ? embeddedRun.runId : null, aborted));
+        respond(
+          true,
+          sessionAbortResult(aborted ? embeddedRun.runId : null, aborted, p.pauseQueued && false),
+        );
       }
       if (aborted) {
         emitSessionsChanged(context, {
@@ -497,7 +505,10 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     let pausePersistence: Promise<unknown> | undefined;
     const pauseQueued =
       p.pauseQueued && loadedSession
-        ? (queued: readonly SessionControllerInput[]) => {
+        ? (queued: readonly SessionControllerInput[], canStopSession: boolean) => {
+            if (!queued.length && !canStopSession) {
+              return;
+            }
             const queuePausedAt = Date.now();
             const held = queued.filter((input) => !input.paused);
             for (const input of held) {
@@ -555,7 +566,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       } else {
         respond(
           true,
-          sessionAbortResult(result.value.runIds[0] ?? null, result.value.aborted),
+          sessionAbortResult(
+            result.value.runIds[0] ?? null,
+            result.value.aborted,
+            p.pauseQueued ? pausePersistence !== undefined : undefined,
+          ),
           undefined,
           undefined,
         );
@@ -655,7 +670,16 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       return;
     }
     timing?.mark("response");
-    respond(true, sessionAbortResult(abortedRunIds[0] ?? null, aborted), undefined, responseMeta);
+    respond(
+      true,
+      sessionAbortResult(
+        abortedRunIds[0] ?? null,
+        aborted,
+        p.pauseQueued ? pausePersistence !== undefined : undefined,
+      ),
+      undefined,
+      responseMeta,
+    );
     if (aborted) {
       emitSessionsChanged(context, {
         sessionKey: canonicalKey,

@@ -250,8 +250,7 @@ SSH sandboxes copy files up to the largest of 50 MiB, `agents.defaults.mediaMaxM
 
 - Text chunks use `channels.slack.textChunkLimit` (default `8000`, capped at Slack's message-length limit).
 - Long captions use the first chunk as the upload comment and send the rest as follow-up messages.
-- Outbound defaults (MB): images 6, audio/video 16, documents 100. Account/channel caps override them; agent-only caps cannot raise them.
-- Oversized generations aren’t retried. Replies explain limits and alternatives; restart recovery may remain silent.
+- Defaults: images 6MB, audio/video 16MB, documents 100MB. Only account/channel settings raise limits. Oversized files aren’t retried; restart recovery may be silent.
 
 ### Delivery targets
 
@@ -398,7 +397,7 @@ To route prompts to other chats, use the shared `approvals.exec` and `approvals.
 
 ## Events and operational behavior
 
-- Message edits and deletes, reactions, member joins and leaves, channel creation and renames, pins, shortcuts, block actions, and modals become system events. Thread broadcasts are processed as normal messages.
+- Message edits and deletes, reactions, member joins and leaves, channel creation and renames, pins, shortcuts, block actions, and modals become system events. Thread broadcasts are processed as normal messages. Deletion notices also withdraw waiting text. Deletes reported as edits are not covered.
 - Reaction, pin, member, edit/delete, and interaction events are dropped when OpenClaw cannot learn the conversation type. Grant `channels:read`, `groups:read`, and `mpim:read` to avoid this.
 - When the bot joins an allowed channel, it posts one introduction. Disable it with `channels.slack.joinIntro: false` or `channels.slack.accounts.<accountId>.joinIntro`. See [group join introductions](/channels#group-join-introductions).
 - `channel_id_changed` can migrate channel config keys when `configWrites` is enabled.
