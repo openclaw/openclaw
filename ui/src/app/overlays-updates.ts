@@ -56,19 +56,10 @@ type UpdateAdmissionAttempt = {
   connection: number;
   before: GatewayHelloOk["server"];
   wantedVersion: string | undefined;
-  judge: ReturnType<typeof loadMissingRunJudge>;
+  judge?: typeof import("./update-missing-run.runtime.ts").judgeMissingRun;
 };
 
 const GATEWAY_RETURN_TIMEOUT_MS = 5 * 60_000;
-
-async function loadMissingRunJudge() {
-  try {
-    const { judgeMissingRun } = await import("./update-missing-run.runtime.ts");
-    return judgeMissingRun;
-  } catch {
-    return undefined;
-  }
-}
 
 export function createApplicationUpdateOverlays(
   gateway: ApplicationGateway,
@@ -204,17 +195,16 @@ export function createApplicationUpdateOverlays(
   const awaitsGateway = () =>
     lacksResult() && connectedSource === null && !snapshot.updateStatusBanner;
 
-  const missingRunBanner = async () => {
-    const attempt = updateAttempt;
-    const judge = await attempt?.judge;
-    return (
-      (attempt &&
-        attempt.connection !== connectionSerial &&
-        !snapshot.updateStatusCheckBanner &&
-        judge?.(attempt.before, activeHello?.server, attempt.wantedVersion)) ||
-      resolveUnknownUpdateOutcomeBanner()
-    );
-  };
+  const missingRunBanner = () =>
+    (updateAttempt &&
+      updateAttempt.connection !== connectionSerial &&
+      !snapshot.updateStatusCheckBanner &&
+      updateAttempt.judge?.(
+        updateAttempt.before,
+        activeHello?.server,
+        updateAttempt.wantedVersion,
+      )) ||
+    resolveUnknownUpdateOutcomeBanner();
 
   function publish(syncCampaign = false) {
     const campaign = snapshot.updateSchedule?.campaign;
@@ -342,13 +332,9 @@ export function createApplicationUpdateOverlays(
           void refreshUpdateStatus("completion");
         }
       } else {
-        const updateStatusBanner = await missingRunBanner();
-        if (!isCurrent()) {
-          return;
-        }
         runId = null;
         setCurrentFailure(null);
-        snapshot = { ...snapshot, updateRun: null, updateStatusBanner };
+        snapshot = { ...snapshot, updateRun: null, updateStatusBanner: missingRunBanner() };
         publish();
       }
     } catch (error) {
@@ -429,9 +415,8 @@ export function createApplicationUpdateOverlays(
     const attempt = updateAttempt;
     const epoch = connectedEpoch;
     await refreshUpdateStatus("completion");
-    const updateStatusBanner = await missingRunBanner();
     if (attempt === updateAttempt && epoch === connectedEpoch && lacksResult()) {
-      snapshot = { ...snapshot, updateStatusBanner };
+      snapshot = { ...snapshot, updateStatusBanner: missingRunBanner() };
       publish();
     }
   };
@@ -643,9 +628,14 @@ export function createApplicationUpdateOverlays(
         connection: connectionSerial,
         before: activeHello?.server,
         wantedVersion: snapshot.updateAvailable?.latestVersion,
-        judge: loadMissingRunJudge(),
       };
       updateAttempt = attempt;
+      void import("./update-missing-run.runtime.ts").then(
+        (module) => {
+          attempt.judge = module.judgeMissingRun;
+        },
+        () => {},
+      );
       runId = null;
       updateRequestRunning = true;
       setCurrentFailure(null);
