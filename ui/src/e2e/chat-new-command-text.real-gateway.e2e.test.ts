@@ -132,13 +132,15 @@ suite.define(() => {
         run: () =>
           suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
             await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-            let holdCreate = false;
-            const created = Promise.withResolvers<() => void>();
+            let holdRequest:
+              | ((method: string | undefined, sessionKey: unknown) => boolean)
+              | undefined;
+            let heldResponse = Promise.withResolvers<() => void>();
             const sends: Record<string, unknown>[] = [];
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               const server = socket.connectToServer();
               const frames = new ControlUiWebSocketFrames();
-              let createId: string | undefined;
+              let heldId: string | undefined;
               const held: (string | Buffer)[] = [];
               socket.onMessage((message) => {
                 frames.sent(message);
@@ -150,19 +152,19 @@ suite.define(() => {
                 if (frame.method === "chat.send" && frame.params) {
                   sends.push(frame.params);
                 }
-                if (holdCreate && frame.method === "sessions.create") {
-                  createId = frame.id;
-                  holdCreate = false;
+                if (holdRequest?.(frame.method, frame.params?.sessionKey)) {
+                  heldId = frame.id;
+                  holdRequest = undefined;
                 }
                 server.send(message);
               });
               server.onMessage((message) => {
                 const frame = frames.received(message);
-                if (createId && frame?.responseId === createId) {
+                if (heldId && frame?.responseId === heldId) {
                   held.push(message);
                   if (frame.complete) {
-                    created.resolve(() => {
-                      createId = undefined;
+                    heldResponse.resolve(() => {
+                      heldId = undefined;
                       for (const part of held.splice(0)) {
                         socket.send(part);
                       }
@@ -220,10 +222,10 @@ suite.define(() => {
             const sendCount = sends.length;
             const inputCount = userInputs.length;
             const imageCount = imageInputs.length;
-            holdCreate = true;
+            holdRequest = (method) => method === "sessions.create";
             await composer.fill(`/new ${firstMessage}`);
             await send.click();
-            const releaseCreate = await created.promise;
+            const releaseCreate = await heldResponse.promise;
             await page.evaluate(async () => {
               const canvas = document.createElement("canvas");
               canvas.width = 480;
@@ -267,6 +269,21 @@ suite.define(() => {
             expect(imageInputs.slice(imageCount)).toHaveLength(1);
             expect(await thumbnails.count()).toBe(0);
             await screenshot(page, "chat-race-3-explicit-send-delivered-screenshot");
+
+            const pathMessage = "/tmp/report.log needs investigation";
+            const beforePathSend = sends.length;
+            const sourceSessionKey = sends.at(-1)?.sessionKey;
+            holdRequest = (method, key) =>
+              key !== sourceSessionKey && (method === "chat.startup" || method === "chat.history");
+            heldResponse = Promise.withResolvers<() => void>();
+            await composer.fill(`/new ${pathMessage}`);
+            await send.click();
+            const releaseHistory = await heldResponse.promise;
+            expect(sends).toHaveLength(beforePathSend);
+            releaseHistory();
+            await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(beforePathSend + 1);
+            expect(sends.at(-1)?.message).toBe(pathMessage);
+            await bubble("Hello back.").waitFor({ timeout: 30_000 });
           }),
       }),
     180_000,

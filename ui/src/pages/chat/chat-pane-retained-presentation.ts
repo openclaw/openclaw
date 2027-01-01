@@ -6,6 +6,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionProgressCardRefreshAction } from "../../components/session-progress-card.ts";
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
+import { canSubmitBeforeChatHistory } from "../../lib/chat/commands.ts";
 import { focusComposerInput, selectComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
@@ -781,13 +782,14 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           return;
         }
         const load = getChatHistoryLoadState(state);
-        const ready = submission
-          ? Promise.resolve()
-          : load.phase === "in-flight"
-            ? load.promise
-            : load.phase === "idle" && isInitialChatHistoryUnavailable(state)
-              ? loadChatHistory(state, { startup: true, deferBranches: true })
-              : Promise.resolve();
+        const ready =
+          submission && canSubmitBeforeChatHistory(submission.text)
+            ? Promise.resolve()
+            : load.phase === "in-flight"
+              ? load.promise
+              : load.phase === "idle" && isInitialChatHistoryUnavailable(state)
+                ? loadChatHistory(state, { startup: true, deferBranches: true })
+                : Promise.resolve();
         void ready
           .then(async () => {
             if (isCurrent()) {
