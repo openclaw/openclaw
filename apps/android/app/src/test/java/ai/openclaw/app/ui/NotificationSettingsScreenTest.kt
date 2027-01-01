@@ -35,9 +35,11 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onChildren
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import org.junit.After
@@ -56,6 +58,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowNotificationManager
 import java.util.UUID
+import android.text.format.DateFormat as AndroidDateFormat
+import androidx.compose.material3.R as Material3R
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -209,6 +213,75 @@ class NotificationSettingsScreenTest {
 
     composeRule.onNodeWithText("Use Main Thread").performScrollTo().performClick()
     composeRule.runOnIdle { assertNull(prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+  }
+
+  @Test
+  fun quietHoursTimeRowsAppearOnlyWhileEnabled() {
+    showNotificationSettings()
+    composeRule.onAllNodesWithText("Start Time").assertCountEquals(0)
+    composeRule.onAllNodesWithText("End Time").assertCountEquals(0)
+
+    composeRule.onNodeWithText("Quiet Hours").performScrollTo().performClick()
+    composeRule.waitForIdle()
+
+    assertTrue(prefs.notificationForwardingQuietHoursEnabled.value)
+    composeRule.onNodeWithText("Start Time").performScrollTo().assertExists()
+    composeRule.onNodeWithText("End Time").performScrollTo().assertExists()
+    composeRule.onNodeWithText("22:00").assertExists()
+    composeRule.onNodeWithText("07:00").assertExists()
+  }
+
+  @Test
+  fun quietHoursPickerSavesStartTimeAndKeepsQuietHoursEnabled() {
+    prefs.setNotificationForwardingQuietHours(enabled = true, start = "22:00", end = "07:00")
+    showNotificationSettings()
+
+    composeRule.onNodeWithText("Start Time").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule
+      .onNodeWithContentDescription(app.getString(Material3R.string.m3c_time_picker_toggle_touch))
+      .performClick()
+    composeRule.waitForIdle()
+    val use24Hour = AndroidDateFormat.is24HourFormat(app)
+    composeRule
+      .onNodeWithContentDescription(app.getString(Material3R.string.m3c_time_picker_hour_text_field))
+      .performTextReplacement(if (use24Hour) "23" else "11")
+    composeRule.waitForIdle()
+    if (use24Hour) {
+      composeRule
+        .onNodeWithContentDescription(app.getString(Material3R.string.m3c_time_picker_minute_selection))
+        .performClick()
+      composeRule.waitForIdle()
+    }
+    composeRule
+      .onNodeWithContentDescription(app.getString(Material3R.string.m3c_time_picker_minute_text_field))
+      .performTextReplacement("30")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Save").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.runOnIdle {
+      assertTrue(prefs.notificationForwardingQuietHoursEnabled.value)
+      assertEquals("23:30", prefs.notificationForwardingQuietStart.value)
+      assertEquals("07:00", prefs.notificationForwardingQuietEnd.value)
+    }
+  }
+
+  @Test
+  fun cancelingQuietHoursPickerKeepsStoredTimes() {
+    prefs.setNotificationForwardingQuietHours(enabled = true, start = "22:00", end = "07:00")
+    showNotificationSettings()
+
+    composeRule.onNodeWithText("Start Time").performScrollTo().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Cancel").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithText("Save").assertDoesNotExist()
+    composeRule.runOnIdle {
+      assertEquals("22:00", prefs.notificationForwardingQuietStart.value)
+      assertEquals("07:00", prefs.notificationForwardingQuietEnd.value)
+    }
   }
 
   @Test

@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 
 private val nativeChannelNotificationPackages =
   setOf(
@@ -87,6 +88,16 @@ internal fun parseLocalHourMinute(raw: String): Int? {
   val normalized = normalizeLocalHourMinute(raw) ?: return null
   val (hour, minute) = normalized.split(':')
   return hour.toInt() * 60 + minute.toInt()
+}
+
+/** Formats an hour and minute as strict local HH:mm text. */
+internal fun formatLocalHourMinute(
+  hour: Int,
+  minute: Int,
+): String {
+  require(hour in 0..23)
+  require(minute in 0..59)
+  return String.format(Locale.ROOT, "%02d:%02d", hour, minute)
 }
 
 /** Fixed-window limiter that bounds notification bursts per wall-clock minute. */
