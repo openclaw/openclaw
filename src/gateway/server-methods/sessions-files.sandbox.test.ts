@@ -223,8 +223,18 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             code: "FORBIDDEN",
           });
           expect(inspect).toHaveBeenCalledTimes(3);
-          expect(daemon).toHaveBeenCalledTimes(3);
+          expect(daemon).toHaveBeenCalledTimes(6);
           expect(namespace).toHaveBeenCalled();
+
+          mount("a", state.path("other"));
+          daemon
+            .mockResolvedValueOnce(engine.DOCKER_SANDBOX_ENGINE)
+            .mockRejectedValueOnce(new Error("Docker daemon changed during inspection"));
+          await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
+            code: "FORBIDDEN",
+          });
+          expect(inspect).toHaveBeenCalledTimes(4);
+          await expectContent("guest.txt", "guest work");
         }
         await removeRegistryEntry("previous-shared");
         await fs.mkdir(state.path("archive"));
