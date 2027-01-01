@@ -1,10 +1,10 @@
-import { shouldForwardModelCommandToServer } from "../../../../src/auto-reply/commands-registry.shared.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
@@ -22,13 +22,17 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
   captureChatCommandComposerRecovery,
-  localCommandAttachmentRetention,
   restoreRejectedChatDelivery,
-  retainsAttachment,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
+import {
+  outboxPayloadError,
+  prepareOutboxPayload,
+  retireOutboxPayload,
+} from "./outbox-payloads.ts";
+import { isChatStopCommand } from "./run-lifecycle.ts";
 
 type SessionOperation = {
   state: ChatPageHost;
@@ -85,7 +89,6 @@ export async function createCapturedChatSession({
   harnessUpdateSummary,
   newCommandText,
   newCommandAttachments = [],
-  queuedCommandId,
   readCreateAccess,
   confirmReset,
   signal,
@@ -97,7 +100,6 @@ export async function createCapturedChatSession({
   harnessUpdateSummary?: string;
   newCommandText?: string;
   newCommandAttachments?: readonly ChatAttachment[];
-  queuedCommandId?: string;
   readCreateAccess: () => SessionMethodAccess;
   confirmReset: () => Promise<boolean>;
   signal: AbortSignal;
@@ -151,7 +153,7 @@ export async function createCapturedChatSession({
   ) {
     return false;
   }
-  if (!canCreateChatSession(state, queuedCommandId)) {
+  if (!canCreateChatSession(state)) {
     setChatError(state, t("chat.sendErrors.newSessionBusy"));
     return false;
   }
@@ -177,99 +179,84 @@ export async function createCapturedChatSession({
     ) {
       return false;
     }
-    const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
-    const recovery = captureChatCommandComposerRecovery(
-      state,
-      resolveStoredUiConversationIdentity(state, previousSessionKey),
-      { previousDraft: newCommandText, previousAttachments: attachments },
-    );
-    let retainedText = newCommandText;
-    let retainedAttachments: readonly ChatAttachment[] = attachments;
-    if (resetResult === "completed") {
-      const handled = queuedCommandId ? Promise.withResolvers<void>() : undefined;
-      const sending = state.handleSendChat(newCommandText, {
-        attachmentsOverride: attachments,
-        replyTargetOverride: null,
-        queuedCommandId,
-        onInputHandled: (remaining) => {
-          retainedText = "";
-          retainedAttachments = remaining;
-          handled?.resolve();
-        },
-      });
-      await (handled ? Promise.race([sending, handled.promise]) : sending);
-    }
-    if (retainedText || retainedAttachments.length) {
-      if (
-        signal.aborted ||
-        !isCurrent() ||
-        !submittedCommandScopeIsVisible(state, recovery) ||
-        (recovery.owner && recovery.owner.resolveOwner() !== state)
-      ) {
-        releaseChatAttachmentPayloads(attachments);
-        return false;
-      }
-      const command = parseSlashCommand(retainedText);
-      const forwardsInlineHelp =
-        command?.command.key === "help" &&
-        (parseSlashCommand(newCommandText.trim().split(/\r?\n/u, 1)[0] ?? "")?.args ?? "") !== "";
-      const localCommand =
-        command?.command.executeLocal &&
-        !forwardsInlineHelp &&
-        !(command.command.key === "model" && shouldForwardModelCommandToServer(command.args));
-      const admission = captureChatOutboxAdmission(state, previousSessionKey);
-      const owner = chatOutboxOwner(state);
-      const unused =
-        command && localCommand
-          ? retainedAttachments.filter((attachment) =>
-              retainsAttachment(localCommandAttachmentRetention(command.command.key), attachment),
-            )
-          : [];
-      const queued = owner.stage(state, admission.scope, {
-        id: generateUUID(),
-        text: retainedText,
-        attachments: retainedAttachments.filter((attachment) => !unused.includes(attachment)),
-        createdAt: Date.now(),
-        sendState: "failed",
-        sendError: state.chatError ?? undefined,
-        ...admission.scope,
-        routingSessionKey: resolveUiConversationIdentity(
-          state,
-          previousSessionKey,
-          admission.scope.agentId,
-        ).sessionKey,
-        ...(command && localCommand
-          ? { localCommandName: command.command.key, localCommandArgs: command.args }
-          : {}),
-      });
-      if (
-        !restoreRejectedChatDelivery(state, queued, {
-          ...recovery.composer,
-          previousDraft: retainedText,
-          previousAttachments: [...retainedAttachments],
-        })
-      ) {
-        const pending = [queued];
-        if (unused.length) {
-          pending.push(
-            owner.stage(state, admission.scope, {
-              ...queued,
-              id: generateUUID(),
-              createdAt: Date.now(),
-              text: "",
-              attachments: unused,
-              localCommandName: undefined,
-              localCommandArgs: undefined,
-            }),
-          );
+    if (!parseSlashCommand(newCommandText) && !isChatStopCommand(newCommandText)) {
+      const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
+      const recovery = captureChatCommandComposerRecovery(
+        state,
+        resolveStoredUiConversationIdentity(state, previousSessionKey),
+        { previousDraft: newCommandText, previousAttachments: attachments },
+      );
+      const canRecover = () =>
+        !signal.aborted &&
+        isCurrent() &&
+        submittedCommandScopeIsVisible(state, recovery) &&
+        (!recovery.owner || recovery.owner.resolveOwner() === state);
+      let admitted = false;
+      const sent =
+        resetResult === "completed"
+          ? await state.handleSendChat(newCommandText, {
+              attachmentsOverride: attachments,
+              replyTargetOverride: null,
+              onOutboxAdmitted: () => {
+                admitted = true;
+              },
+            })
+          : false;
+      if (!admitted && sent !== true) {
+        if (!canRecover()) {
+          releaseChatAttachmentPayloads(attachments);
+          return false;
         }
-        for (const item of pending) {
-          const result = owner.admit(state, admission, item);
+        const admission = captureChatOutboxAdmission(state, previousSessionKey);
+        const owner = chatOutboxOwner(state);
+        let queued: ChatQueueItem = {
+          id: generateUUID(),
+          sendRunId: generateUUID(),
+          storageScope: outboxStorageScope(state),
+          text: newCommandText,
+          attachments,
+          createdAt: Date.now(),
+          sendState: "failed",
+          sendError: state.chatError ?? undefined,
+          ...admission.scope,
+          routingSessionKey: resolveUiConversationIdentity(
+            state,
+            previousSessionKey,
+            admission.scope.agentId,
+          ).sessionKey,
+        };
+        const payload = await prepareOutboxPayload(state, queued);
+        if (!canRecover()) {
+          if (payload.status === "ready") {
+            retireOutboxPayload(payload.update);
+          }
+          releaseChatAttachmentPayloads(attachments);
+          return false;
+        }
+        queued =
+          payload.status === "ready"
+            ? { ...queued, ...payload.update }
+            : { ...queued, sendError: queued.sendError ?? outboxPayloadError(payload.reason) };
+        queued = owner.stage(state, admission.scope, queued);
+        if (restoreRejectedChatDelivery(state, queued, recovery.composer)) {
+          retireOutboxPayload(queued);
+        } else {
+          const result = owner.admit(state, admission, queued);
           if (result !== "admitted" && result !== "unverified") {
-            owner.keep(state, admission.scope, item, true);
+            owner.keep(state, admission.scope, queued, true);
           }
         }
       }
+      return true;
+    }
+    state.chatAttachments = [
+      ...state.chatAttachments,
+      ...cloneChatAttachmentsForIndependentOwner(newCommandAttachments),
+    ];
+    state.handleChatDraftChange(newCommandText, []);
+    state.composerDraftChanged?.();
+    if (resetResult === "completed") {
+      await state.handleSendChat();
     }
     return true;
   }
@@ -279,11 +266,7 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent()) {
     return false;
   }
-  if (
-    !nextSessionKey ||
-    state.sessionKey !== previousSessionKey ||
-    !canCreateChatSession(state, queuedCommandId)
-  ) {
+  if (!nextSessionKey || state.sessionKey !== previousSessionKey || !canCreateChatSession(state)) {
     if (!nextSessionKey) {
       setChatError(
         state,

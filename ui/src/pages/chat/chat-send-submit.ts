@@ -64,8 +64,6 @@ import {
   chatSubmitKey,
   clearSubmittedComposerState,
   type ChatComposerRetention,
-  localCommandAttachmentRetention,
-  retainsAttachment,
   settleChatCommandComposer,
   snapshotChatAttachments,
   submittedCommandScopeIsVisible,
@@ -268,34 +266,25 @@ async function submitChat(
       recordNonTranscriptInputHistory(host, userMessage);
     }
   };
-  let retainedAttachments = draftAttachments ?? [];
-  const inputHandled = () => opts.onInputHandled?.(retainedAttachments);
   const clearComposer = (
     retainAttachments: ChatComposerRetention = "references",
     sentReplyTarget = false,
-  ) => {
-    const retention: ChatComposerRetention = keepsDraftInput
-      ? "draft"
-      : draftPolicy
-        ? { pastedText: "keep", otherAttachments: retainAttachments }
-        : retainAttachments;
-    if (opts.onInputHandled) {
-      retainedAttachments = attachmentsToSend.filter((attachment) =>
-        retainsAttachment(retention, attachment),
-      );
-    }
-    return fromComposer
+  ) =>
+    fromComposer
       ? clearSubmittedComposerState(
           host,
           previousDraft,
           attachmentsToSend,
           previousMentions,
           previousReplyTarget,
-          retention,
+          keepsDraftInput
+            ? "draft"
+            : draftPolicy
+              ? { pastedText: "keep", otherAttachments: retainAttachments }
+              : retainAttachments,
           sentReplyTarget,
         )
       : {};
-  };
   const hasAttachments = draft.attachments.length > 0;
   if (
     draft.attachments.some((item) => !item.selectionAnnotation && !item.workContext) &&
@@ -371,7 +360,6 @@ async function submitChat(
       ) {
         clearComposer("all");
         recordHistory();
-        inputHandled();
       }
       return replaced;
     }
@@ -411,7 +399,6 @@ async function submitChat(
       host.chatRunError = null;
       recordHistory();
       await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
-      inputHandled();
       return undefined;
     }
 
@@ -444,10 +431,7 @@ async function submitChat(
         if (waitForOpen && (!(await open()) || !submitGuardOptions.isCurrent())) {
           return;
         }
-        const composer = clearComposer(
-          localCommandAttachmentRetention(parsed.command.key),
-          Boolean(reply && !keepReply),
-        );
+        const composer = clearComposer("annotations", Boolean(reply && !keepReply));
         if (keepReply && composer.previousReplyTarget) {
           host.chatReplyTarget = composer.previousReplyTarget;
           host.composerDraftChanged?.();
@@ -458,9 +442,6 @@ async function submitChat(
           composer,
         );
         const opened = waitForOpen || (await open());
-        if (opened === true) {
-          inputHandled();
-        }
         settleChatCommandComposer(
           host,
           recovery,
@@ -502,7 +483,6 @@ async function submitChat(
           host.chatRunError = null;
           clearComposer();
           recordHistory();
-          inputHandled();
           return "handled" as const;
         },
       );
@@ -544,13 +524,10 @@ async function submitChat(
         recordHistory();
         const recoveryScope = submittedStoredScope;
         scheduleChatScroll(host, true, false, { source: "manual" });
-        const completed = await sendDetachedCommandMessage(host, message, {
+        await sendDetachedCommandMessage(host, message, {
           attachments,
           recovery: captureChatCommandComposerRecovery(host, recoveryScope, cleared),
         });
-        if (completed) {
-          inputHandled();
-        }
       });
       return undefined;
     }
@@ -570,7 +547,7 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
-          clearComposer(localCommandAttachmentRetention(key));
+          clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
@@ -586,9 +563,6 @@ async function submitChat(
           queued.sendState = reconnectSafeQueuedSendState(host);
           const result = chatOutboxOwner(host).admit(host, admission, queued);
           if (result !== "admitted") {
-            if (result === "unverified") {
-              inputHandled();
-            }
             if (result !== "unverified") {
               chatOutboxOwner(host).remove(host, queued.id);
             }
@@ -603,7 +577,6 @@ async function submitChat(
             return;
           }
           retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
-          inputHandled();
           if (!chatOutboxItemWaits(host, admission.scope, queued)) {
             scheduleChatScroll(host, true, false, { source: "manual" });
           }
@@ -643,7 +616,10 @@ async function submitChat(
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined
-          : clearComposer(localCommandAttachmentRetention(key), Boolean(newChatReply));
+          : clearComposer(
+              forksConversation ? "all" : isRunCommand ? "annotations" : "references",
+              Boolean(newChatReply),
+            );
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
         if (isRunCommand) {
           scheduleChatScroll(host, true, false, { source: "manual" });
@@ -653,12 +629,8 @@ async function submitChat(
           key,
           newChatReply ? prependReplyQuote(parsed.args, newChatReply) : parsed.args,
           isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
-          opts.queuedCommandId,
         );
         const completed = dispatchResult === "completed";
-        if (completed) {
-          inputHandled();
-        }
         if (
           exportsSession &&
           completed &&
@@ -948,7 +920,7 @@ async function submitChat(
       }
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
       if (admissionResult === "unverified") {
-        inputHandled();
+        opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
       }
       return false;
     }
@@ -962,8 +934,8 @@ async function submitChat(
     }
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
-    inputHandled();
     if (queued.savedRecording) {
+      opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
       return false;
     }
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);

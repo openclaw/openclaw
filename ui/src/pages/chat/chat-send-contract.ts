@@ -24,8 +24,6 @@ export type ChatSendSubmitOptions = {
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
   widgetPrompt?: true;
-  queuedCommandId?: string;
-  onInputHandled?: (retainedAttachments: readonly ChatAttachment[]) => void;
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
   resumeQueuedMessageEditId?: string;
@@ -50,5 +48,9 @@ export type ChatHost = ToolStreamHost &
     settings: Pick<UiSettings, "lastActiveSessionKey"> & Partial<UiSettings>;
     applySettings: (patch: Partial<UiSettings>) => void;
     chatFollowUpMode?: ControlUiFollowUpMode;
+    openSessionCompanion?: (
+      question: string,
+      attachments?: ChatAttachment[],
+    ) => Promise<boolean> | boolean;
     dispatchClientPresentation?: (action: CommandClientPresentationAction) => Promise<boolean>;
   };

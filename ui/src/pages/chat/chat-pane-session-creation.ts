@@ -293,7 +293,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     harnessUpdateSummary?: string,
     newCommandText?: string,
     newCommandAttachments?: readonly ChatAttachment[],
-    queuedCommandId?: string,
   ): Promise<boolean> => {
     const state = this.state;
     if (
@@ -337,7 +336,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     const scope = { context, state, client, generation: this.connectionGeneration };
     const isCurrent = () =>
       this.isConnectionScopeCurrent(scope) && this.context.sessions === sessions;
-    if (!canCreateChatSession(state, queuedCommandId)) {
+    if (!canCreateChatSession(state)) {
       setChatError(state, t("chat.sendErrors.newSessionBusy"));
       return false;
     }
@@ -368,7 +367,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         harnessUpdateSummary,
         newCommandText,
         newCommandAttachments,
-        queuedCommandId,
         readCreateAccess,
         signal,
         isCurrent,

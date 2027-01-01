@@ -41,13 +41,8 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
     createChatSession?: (
       newCommandText?: string,
       newCommandAttachments?: readonly ChatAttachment[],
-      queuedCommandId?: string,
     ) => Promise<boolean>;
     forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
-    openSessionCompanion?: (
-      question: string,
-      attachments?: ChatAttachment[],
-    ) => Promise<boolean> | boolean;
     confirmConversationReset?: () => Promise<boolean>;
     exportCurrentChat?: () => Promise<ChatExportResult> | ChatExportResult;
   } & UiSessionDefaultsHost &
@@ -179,7 +174,6 @@ export async function dispatchChatSlashCommand(
   name: string,
   args: string,
   attachments?: readonly ChatAttachment[],
-  queuedCommandId?: string,
 ): Promise<ChatCommandDispatchResult> {
   if (name === "stop") {
     if (!requireChatSessionAction(host, "abort")) {
@@ -224,7 +218,6 @@ export async function dispatchChatSlashCommand(
       isCurrent,
       runId,
       request,
-      queuedCommandId,
     );
   } catch (error) {
     if (isCurrent()) {

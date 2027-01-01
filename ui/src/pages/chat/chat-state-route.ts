@@ -52,19 +52,13 @@ export function bindChatPageSession(
   }
 }
 
-export function canCreateChatSession(state: ChatPageHost, queuedCommandId?: string) {
+export function canCreateChatSession(state: ChatPageHost) {
   return (
     !(state.chatLoading && isInitialChatHistoryUnavailable(state)) &&
     !state.chatSending &&
     !state.chatRunId &&
     state.chatStream === null &&
-    (state.chatQueue.every(
-      (item) =>
-        item.id === queuedCommandId &&
-        item.localCommandName === "new" &&
-        item.sendState === "executing-command",
-    ) ||
-      isExpiredIncognitoSession(state))
+    (state.chatQueue.length === 0 || isExpiredIncognitoSession(state))
   );
 }
 
