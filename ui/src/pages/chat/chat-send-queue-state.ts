@@ -206,6 +206,7 @@ export function waitForQueuedChatHistory(
       settled.phase === "committed" ? settled.sessionInfo : getAcceptedChatHistorySession(host);
     const ready =
       current.queueMode &&
+      !current.replacesQueued &&
       current.sendState !== "failed" &&
       !current.sendAttempts &&
       session?.hasActiveRun === false &&

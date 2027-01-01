@@ -150,6 +150,34 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
 );
 
 it.each([
+  { name: "nothing when the turn had already finished", finished: true, saved: 0 },
+  { name: "once when the message and its turn are both stopped", finished: false, saved: 1 },
+])("saves $name", ({ finished, saved }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const producer = createDeferred<unknown>();
+    const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+    try {
+      if (finished) {
+        producer.resolve(undefined);
+        await producer.promise;
+      }
+      run.stop("watchdog");
+      run.stop("rpc");
+      producer.resolve(undefined);
+      await run.entry.adapter.abortedPartialSave;
+      const events = await loadTranscriptEvents(run.scope);
+      expect(events.filter((event) => JSON.stringify(event).includes(run.text))).toHaveLength(
+        saved,
+      );
+    } finally {
+      producer.resolve(undefined);
+      await run.entry.adapter.abortedPartialSave;
+      run.registration.cleanup();
+    }
+  }),
+);
+
+it.each([
   ["part of", ["Tail."], "Saved.\n\nTail.", [{ type: "text", text: "Tail." }]],
   ["all of", [], "Saved.", []],
   ["but did not publish", ["Tail."], "Saved.\n\nTail.", [{ type: "text", text: "Tail." }]],

@@ -329,7 +329,7 @@ class SessionDiffContentTest {
         val endHandle = composeRule.onNodeWithContentDescription("Selection end, $side")
         endHandle.performTouchInput {
           down(center)
-          moveTo(center + Offset(0f, 18f), delayMillis = 100)
+          moveTo(center + Offset(0f, 22f), delayMillis = 100)
         }
         composeRule.onNodeWithText("To chat").assertDoesNotExist()
         assertHandles(active = "Selection end, $side")
@@ -340,7 +340,7 @@ class SessionDiffContentTest {
         val startHandle = composeRule.onNodeWithContentDescription("Selection start, $startSide")
         startHandle.performTouchInput {
           down(center)
-          moveTo(center + Offset(0f, 36f), delayMillis = 100)
+          moveTo(center + Offset(0f, 44f), delayMillis = 100)
         }
         assertHandles(active = "Selection start, $startSide")
         composeRule.waitForIdle()
@@ -385,7 +385,7 @@ class SessionDiffContentTest {
         }
         composeRule.onNodeWithContentDescription("Selection end, right").performTouchInput {
           down(center)
-          moveTo(center + Offset(0f, 18f), delayMillis = 100)
+          moveTo(center + Offset(0f, 22f), delayMillis = 100)
           up()
         }
         composeRule.onNodeWithText("To chat").performClick()
@@ -519,7 +519,7 @@ class SessionDiffContentTest {
       moveTo(center, delayMillis = 700)
       up()
     }
-    scroller.performScrollToIndex(7)
+    scroller.performScrollToIndex(11)
     val selectedTop = line.fetchSemanticsNode().positionInWindow.y
     val popupHeight =
       composeRule

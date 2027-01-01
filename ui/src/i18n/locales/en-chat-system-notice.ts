@@ -36,6 +36,8 @@ const catalog = {
       steerBusy: "OpenClaw is still handling this message. It remains queued for now.",
       steerIncompatible:
         "The current reply can’t take this message, so it waits for the next turn.",
+      steerIncompatiblePaused:
+        "The current reply can’t take this message. It stays paused until you choose Resume.",
       steerRefused: "Couldn’t steer this message. It remains queued.",
       steerUnavailable:
         "OpenClaw was restarting or suspended and couldn’t take this message. It remains queued. Steer it again once OpenClaw is available.",

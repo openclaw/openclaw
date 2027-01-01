@@ -33,6 +33,7 @@ import {
   getChatPendingInputs,
   loadOwnCancelledInputs,
   mutateChatPendingInput,
+  replaceQueuedInput,
   requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
@@ -90,13 +91,17 @@ const rowNotes = (view: ChatPendingInputView) =>
   buildPendingInputQueueItems(
     collectUnreadSteers(new Map(), [...view.queuedInputs, ...view.page.items], "active-run"),
     view.cancelling,
+    undefined,
     view.steerFeedback,
   ).map(({ steerNote: note }) => note?.text);
 
 const queuedNotes = (view: ChatPendingInputView) =>
-  buildPendingInputQueueItems(view.queuedInputs, view.cancelling, view.steerFeedback).map(
-    ({ steerNote: note }) => note?.text,
-  );
+  buildPendingInputQueueItems(
+    view.queuedInputs,
+    view.cancelling,
+    undefined,
+    view.steerFeedback,
+  ).map(({ steerNote: note }) => note?.text);
 
 describe("chat composer steering queue", () => {
   it("opens the reason a message waits only on request", async () => {
@@ -302,6 +307,7 @@ describe("chat composer steering queue", () => {
       displayQueue: buildPendingInputQueueItems(
         view.queuedInputs,
         view.cancelling,
+        undefined,
         view.steerFeedback,
       ),
     });
@@ -567,12 +573,26 @@ describe("chat composer steering queue", () => {
     await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
     for (let refresh = 0; refresh < 2; refresh += 1) {
       applyChatPendingInputs(host, page("incompatible", true));
-      expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerIncompatible")]);
+      expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerIncompatiblePaused")]);
     }
     applyChatPendingInputs(host, page("incompatible"));
     expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerIncompatible")]);
-    applyChatPendingInputs(host, page("incompatible", true));
-    expect(queuedNotes(view)).toEqual([undefined]);
+    const reopened = pendingSteerFixture({});
+    applyChatPendingInputs(reopened.host, page("incompatible", true));
+    expect(queuedNotes(reopened.view)).toEqual([t("chat.pendingInputs.steerIncompatiblePaused")]);
+  });
+
+  it("drops the old steer reason from a message that is being replaced", () => {
+    const { queued } = pendingSteerFixture({});
+    const original = {
+      ...queued,
+      steerOutcome: { status: "queued" as const, reason: "incompatible" as const },
+    };
+    const edited = replaceQueuedInput(original, { ...waiting("edited", 1), sendRunId: "edited" });
+    const notes = [original, edited].map(
+      (item) => buildPendingInputQueueItems([item])[0]?.steerNote?.text,
+    );
+    expect(notes).toEqual([t("chat.pendingInputs.steerIncompatible"), undefined]);
   });
 
   it("keeps a fresh result while history still has the older one", async () => {
@@ -1075,6 +1095,56 @@ describe("chat composer queue reordering", () => {
       container.querySelector<HTMLButtonElement>(".chat-queue__edit-submit")!.click();
       expect(submit).toHaveBeenCalledOnce();
     }
+  });
+
+  it("keeps a blocked correction visible, cancellable and editable again after recovery", () => {
+    const source = waiting("failed", 1, { sendState: "failed", sendSubmittedAtMs: 1 });
+    const cancel = vi.fn();
+    const submit = vi.fn();
+    const draft = "Send the notes on Friday";
+    const props = {
+      queue: [source],
+      onQueueRemove: vi.fn(),
+      queuedEdit: { source, editingId: source.id, editingText: draft, onCancel: cancel },
+    };
+    const enabled = {
+      ...props,
+      queuedEdit: { ...props.queuedEdit, onEditChange: vi.fn(), onEditSubmit: submit },
+    };
+    const mounted = renderQueue(enabled);
+    const { container } = mounted;
+    const editor = container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!;
+    const send = find(container, "edit-submit")!;
+    const blocked = (providerPaused: boolean) => {
+      const disabledReason = providerPaused
+        ? null
+        : "You need permission to send messages in this session.";
+      mounted.update({
+        ...props,
+        availability: { canSend: false, connected: true, providerPaused, disabledReason },
+      });
+      const reason = disabledReason ?? "Review the provider’s findings to resume";
+      expect(editor.disabled).toBe(true);
+      expect(send.hasAttribute("disabled")).toBe(true);
+      expect(text(container, "error")).toBe(reason);
+      expect(editor.title).toBe(reason);
+      expect(send.title).toBe(reason);
+      expect(editor.value).toBe(draft);
+      expect(find(container, "edit-cancel")?.hasAttribute("disabled")).toBe(false);
+      send.click();
+      expect(submit).not.toHaveBeenCalled();
+    };
+    blocked(true);
+    blocked(false);
+    find(container, "edit-cancel")!.click();
+    expect(cancel).toHaveBeenCalledOnce();
+    mounted.update(enabled);
+    expect(find(container, "edit-input")).toBe(editor);
+    expect(editor.disabled).toBe(false);
+    expect(editor.value).toBe(draft);
+    expect(find(container, "error")).toBeNull();
+    send.click();
+    expect(submit).toHaveBeenCalledOnce();
   });
 
   it("leaves queue editor shortcuts to IME confirmation until keyup", () => {

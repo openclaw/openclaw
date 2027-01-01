@@ -529,7 +529,11 @@ class SecurePrefsTest {
 
     val restored = SecurePrefs(context, securePrefs)
     assertEquals(mapOf("ui.theme" to "rose"), restored.pendingAppearancePreferenceEntries(profileScope))
+    val waiting = appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = false)
+    assertTrue(waiting.pending)
+    assertEquals("Other devices keep the theme from before the first offline edit", mapOf("ui.theme" to "claw"), waiting.shared)
     assertTrue(restored.completePendingAppearancePreferenceWrite("ui.theme", "rose", profileScope))
+    assertFalse(appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = true).pending)
     assertEquals(AppearanceThemeFamily.Rose, SecurePrefs(context, securePrefs).appearanceThemeFamily.value)
   }
 

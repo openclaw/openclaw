@@ -27,6 +27,7 @@ export function isMovableGatewayQueueItem(item: ChatQueueDisplayItem): boolean {
     item.serverQueued === true &&
     item.orderKey !== undefined &&
     !item.steering &&
+    !item.unconfirmed &&
     !item.cancelled &&
     !item.removing
   );

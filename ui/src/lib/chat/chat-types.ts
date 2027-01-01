@@ -233,6 +233,7 @@ export type ChatQueueItem = {
   retryAbortedAttempt?: string;
   retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
+  replacesQueued?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;

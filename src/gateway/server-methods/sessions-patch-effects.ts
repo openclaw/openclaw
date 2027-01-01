@@ -36,6 +36,7 @@ export async function publishSessionPatchEffects(params: {
     assertCurrent: () => void;
     target: {
       canonicalKey: string;
+      rowAlreadyPublished?: true;
       fullPatch: SessionsPatchParams;
       initialEntry?: SessionEntry;
       requestedAgentId?: string;
@@ -89,7 +90,9 @@ export async function publishSessionPatchEffects(params: {
       },
       {
         accessChanged,
-        ...(target.fullPatch.archived === true ? { rowAlreadyPublished: true } : {}),
+        ...(target.fullPatch.archived === true || (target.rowAlreadyPublished && !accessChanged)
+          ? { rowAlreadyPublished: true }
+          : {}),
       },
     );
     if (target.accessProgramChange) {

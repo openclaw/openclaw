@@ -61,7 +61,14 @@ const queuedSteerTexts: Partial<Record<NonNullable<QueuedSteerReason>, string>> 
 export function describeQueuedSteer(
   reason: QueuedSteerReason,
   t: PendingInputPreparation["t"],
+  paused?: boolean,
 ): NonNullable<ChatQueueDisplayItem["steerNote"]> {
+  if (paused && reason === "incompatible") {
+    return {
+      label: t("chat.pendingInputs.steerLabel.refused"),
+      text: t("chat.pendingInputs.steerIncompatiblePaused"),
+    };
+  }
   const text = reason && queuedSteerTexts[reason];
   return {
     label: t(`chat.pendingInputs.steerLabel.${text ? reason : "queued"}`),
@@ -75,14 +82,19 @@ function describeSteer(
   t: PendingInputPreparation["t"],
 ): ChatQueueDisplayItem["steerNote"] {
   const outcome = input.steerOutcome ?? note?.previousOutcome;
-  const recorded = outcome && describeQueuedSteer(outcome.reason, t);
+  const recorded = outcome && describeQueuedSteer(outcome.reason, t, input.paused);
   if (!note) {
-    return input.steering || input.paused ? undefined : recorded;
+    const stopped =
+      input.paused && (outcome?.reason === "target_ended" || outcome?.reason === "no_active_run");
+    return input.steering || stopped ? undefined : recorded;
   }
   if (note.kind === "recorded") {
     return recorded;
   }
-  const { label, text } = note;
+  const { label, text } =
+    note.kind === "queued" && note.outcome
+      ? describeQueuedSteer(note.outcome.reason, t, input.paused)
+      : note;
   if (!recorded || note.kind === "queued") {
     return { label, text };
   }
@@ -94,6 +106,7 @@ export function preparePendingInputQueueItems(
   inputs: readonly UnreadSteer[],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
+  canEdit = true,
   steerFeedback?: ChatSteerFeedback,
 ): ChatQueueDisplayItem[] {
   return inputs
@@ -123,6 +136,7 @@ export function preparePendingInputQueueItems(
         paused: input.paused,
         orderKey: input.order,
         editable:
+          canEdit &&
           asNullableRecord(asNullableRecord(input.message)?.["__openclaw"])?.truncated !== true &&
           !readPersistedMediaFacts(asNullableRecord(input.message) ?? {})?.length &&
           normalizedMessage.content.every((part) => part.type === "text"),

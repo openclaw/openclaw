@@ -737,6 +737,36 @@ describe("server-owned pending input pagination", () => {
     expect(rows).toEqual([held, updated, arrival]);
   });
 
+  it("puts an edit in the place of its original when it arrives before the send is answered", async () => {
+    const host = makeHost({ sessionId, messages: [] });
+    const [first, original, last] = ["first", "original", "last"].map((id, at) =>
+      queuedInput(id, at),
+    );
+    applyChatPendingInputs(host, {
+      items: [first!, original!, last!],
+      total: 3,
+      queuedCount: 3,
+    });
+    host.chatQueue = [
+      {
+        id: "edit",
+        text: "edited",
+        createdAt: 1,
+        sendRunId: "edited",
+        sendAttempts: 1,
+        sendState: "sending",
+        replacesQueued: "original",
+      },
+    ];
+    applyChatPendingInputs(host, {
+      items: [queuedInput("row", 1, undefined, "edited")],
+      total: 3,
+      queuedCount: 3,
+      nextBefore: 3,
+    });
+    expect(await queueText(host)).toEqual(["first", "row", "last"]);
+  });
+
   it("discovers the whole queue without changing pages and retains it until an exact receipt", async () => {
     let queued = true;
     const oldest = queuedInput("old", 1, "pending:old");

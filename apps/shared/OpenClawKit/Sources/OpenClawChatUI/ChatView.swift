@@ -1486,10 +1486,7 @@ extension OpenClawChatView {
     #if os(iOS)
     private func sentMessage(_ item: ChatTranscriptRow.SentMessages.Item) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            ChatForwardedAttributionLine(
-                source: self.viewModel.recipient(of: item.sent),
-                sharingChanges: self.viewModel.forwardedSharingChanges,
-                showsAssistantAvatar: false)
+            ChatSentMessageTitle(viewModel: self.viewModel, sent: item.sent, sentAt: item.message.timestamp)
             ChatMessageBubble(
                 message: item.message,
                 style: self.style,
@@ -1502,8 +1499,8 @@ extension OpenClawChatView {
                 inlineWidgetScope: self.inlineWidgetScope,
                 mediaPlaybackAllowed: self.mediaPlaybackAllowed)
                 .environment(\.openClawChatForwardedRun, true)
-            if let uncertainty = item.sent.uncertainty {
-                Text(verbatim: uncertainty)
+            if let error = self.viewModel.error(of: item.sent) {
+                Text(verbatim: error)
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(OpenClawChatTheme.placeholder)
             }
