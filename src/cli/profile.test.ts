@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatCliCommand } from "./command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -168,5 +168,18 @@ describe("formatCliCommand", () => {
     ],
   ])("formats %s with %j", (cmd, env, expected = cmd) => {
     expect(formatCliCommand(cmd, env)).toBe(expected);
+  });
+});
+
+describe("formatRecoveryCommand", () => {
+  it.each<[string, NodeJS.ProcessEnv, string?]>([
+    ["openclaw doctor", { OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor"],
+    ["openclaw doctor", { OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor"],
+    ["openclaw doctor", { OPENCLAW_PROFILE: "bad profile" }],
+    ["openclaw doctor", { OPENCLAW_PROFILE: "" }],
+    ["openclaw --dev doctor", { OPENCLAW_PROFILE: "work" }],
+    ["pnpm openclaw doctor", { OPENCLAW_PROFILE: "work" }, "pnpm openclaw --profile work doctor"],
+  ])("formats %s with %j", (cmd, env, expected = cmd) => {
+    expect(formatRecoveryCommand(cmd, env)).toBe(expected);
   });
 });
