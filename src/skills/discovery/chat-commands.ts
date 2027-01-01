@@ -101,7 +101,7 @@ function hasRemoteWorkspace(workspaceDir: string): boolean {
   }
 }
 
-/** @deprecated Await prepareSkillCommandsForWorkspace; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await prepareSkillCommandsForWorkspace; removal is pending until published plugins have migrated. */
 export function listSkillCommandsForWorkspace(
   params: WorkspaceSkillCommandParams,
 ): SkillCommandSpec[] {
@@ -252,7 +252,7 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
   yield* workspaceAgents;
 }
 
-/** @deprecated Await prepareSkillCommandsForAgents; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await prepareSkillCommandsForAgents; removal is pending until published plugins have migrated. */
 export function listSkillCommandsForAgents(params: AgentSkillCommandParams): SkillCommandSpec[] {
   warnPluginSdkDeprecation({
     family: "skill-command-discovery",

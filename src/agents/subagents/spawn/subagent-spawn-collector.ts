@@ -1,3 +1,4 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { hasRetainedPluginRuntimeCloseError } from "../../../plugins/runtime-close-error.js";
 import { getCanonicalGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -154,6 +155,14 @@ export function createCollectorLaunchCallbacks(params: {
       assertLaunchCurrent();
       dispatchAttempted = true;
       const launch = await params.launchChildRun(assertLaunchCurrent);
+      const response = asOptionalObjectRecord(launch.response);
+      if (
+        response?.status === "timeout" &&
+        response.timeoutPhase === "queue" &&
+        response.providerStarted === false
+      ) {
+        throw new Error("Collector stopped before launch");
+      }
       const gatewayRunId = readGatewayRunId(launch.response) ?? childRunId;
       if (registrationScope?.canAcceptLaunch() === false) {
         await terminateAcceptedCollectorRun({

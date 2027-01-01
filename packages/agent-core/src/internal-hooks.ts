@@ -313,3 +313,15 @@ export function acknowledgeInternalToolResult(value: object): void {
   toolResultAcknowledgementByValue.delete(value);
   acknowledge();
 }
+
+const beforeNextModelByOwner = new WeakMap<object, () => boolean>();
+export function setInternalBeforeNextModel(owner: object, hook: (() => boolean) | undefined): void {
+  if (hook) {
+    beforeNextModelByOwner.set(owner, hook);
+  } else {
+    beforeNextModelByOwner.delete(owner);
+  }
+}
+export function getInternalBeforeNextModel(owner: object): (() => boolean) | undefined {
+  return beforeNextModelByOwner.get(owner);
+}

@@ -3,7 +3,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { AUTO_AGENT_RUNTIME_ID, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import { resolveContextTokensForModel } from "./context.js";
+import { classifyFailoverSignal } from "./failover/classify.js";
+import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { SAFETY_MARGIN } from "./sessions/context-token-pressure.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 import type { UtilityCheckpointWriter } from "./utility-checkpoint.types.js";
@@ -113,17 +116,34 @@ export async function createUtilityCheckpointWriter(params: {
             throw new Error("The conversation is too long for the utility model.");
           }
         }
-        const result = await runUtilityCompletion({
-          ...prepared,
-          agentHarnessRuntimeOverride: OPENCLAW_AGENT_RUNTIME_ID,
-          purpose: "transcript-summary",
-          systemPrompt: SYSTEM_PROMPT,
-          prompt: `<conversation>\n${history}\n</conversation>\n\n${instruction}`,
-          timeoutMs: params.timeoutMs,
-          abortSignal: signal,
-          answerTokenBudget: REPLY_TOKENS,
-          ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
-          ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
+        const deadline = Date.now() + params.timeoutMs;
+        const complete = () =>
+          runUtilityCompletion({
+            ...prepared,
+            agentHarnessRuntimeOverride: OPENCLAW_AGENT_RUNTIME_ID,
+            purpose: "transcript-summary",
+            systemPrompt: SYSTEM_PROMPT,
+            prompt: `<conversation>\n${history}\n</conversation>\n\n${instruction}`,
+            timeoutMs: deadline - Date.now(),
+            abortSignal: signal,
+            answerTokenBudget: REPLY_TOKENS,
+            ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
+            ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
+          });
+        const result = await complete().catch((error: unknown) => {
+          const failure = error instanceof IsolatedCompletionError ? error.cause : undefined;
+          const classification = failure ? classifyFailoverSignal(failure) : null;
+          if (
+            signal.aborted ||
+            Date.now() >= deadline ||
+            !failure ||
+            classification?.kind !== "reason" ||
+            classification.reason !== "timeout" ||
+            !shouldRetryFailoverSignal({ classification, signal: failure })
+          ) {
+            throw error;
+          }
+          return complete();
         });
         writer.route = { provider: result.provider, model: result.model };
         return {

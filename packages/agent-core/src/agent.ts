@@ -14,9 +14,11 @@ import { TranscriptNotContinuableError } from "./errors.js";
 import {
   attachInternalSyncSteeringGetter,
   getInternalBeforeRequest,
+  getInternalBeforeNextModel,
   getInternalToolRepeatPolicy,
   getInternalToolTurnCompletion,
   setInternalBeforeRequest,
+  setInternalBeforeNextModel,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import { PendingMessageQueue, type SteeringTiming } from "./pending-message-queue.js";
@@ -496,6 +498,7 @@ export class Agent {
         this.steeringQueue.consumeCancellation(message) ||
         this.followUpQueue.consumeCancellation(message),
     };
+    setInternalBeforeNextModel(config, getInternalBeforeNextModel(this));
     const beforeRequest = getInternalBeforeRequest(this);
     if (beforeRequest) {
       setInternalBeforeRequest(config, async (signal) => {

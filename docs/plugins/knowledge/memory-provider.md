@@ -84,8 +84,12 @@ vault holds. No setting controls it.
 - A vault of that size still gets the full index before the first search, after
   Knowledge notices an outside change (until a later search updates its tables),
   when its latest saves cannot show that the shorter index is complete, when a
-  recent record names no type or was left out of the last search, with
-  `writesEnabled: false`, and while an interrupted edit waits.
+  recent record names no type, with `writesEnabled: false`, and while an
+  interrupted edit waits.
+- If the last search left out a recent record because its evidence, or a record it
+  depends on, is missing or damaged, the shorter index leaves it out too. Once
+  everything is back, the full index lists it again. If a page comes back under a
+  different filename, that takes a search first.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session

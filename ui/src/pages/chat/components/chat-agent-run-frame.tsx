@@ -17,7 +17,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
+import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   agentRunFrameActiveStatusParts,
@@ -47,7 +47,7 @@ import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
 
 const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
-  export: "ChatSourcePreviews",
+  export: "AnswerSourcePreviews",
 });
 
 type AgentRunFrameOptions = {
@@ -244,6 +244,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     isStreaming: frame.outcome.kind === "active",
     runId: frame.runId,
   };
+  const viewer = opts.renderGroupOptions(shell);
   const frameReplyLine =
     fragment && !fragment.first
       ? NO_REPLY_LINE
@@ -254,8 +255,9 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
               shell),
             replyPreviousMessageId: shell.replyPreviousMessageId,
           },
-          opts.renderGroupOptions(shell).resolveReplyPreview,
+          viewer.resolveReplyPreview,
           groups.flatMap((group) => group.messages),
+          viewer,
         );
   const bodyParts = frame.parts.flatMap<BodyPart>((part) =>
     part.kind === "stream-run" ? part.parts : [part],
@@ -276,22 +278,24 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         )
         .at(0) ?? null);
   const replyGroups = source.detachedGroups ? [...source.detachedGroups, ...groups] : groups;
-  const sourcePreviews = actionOwner
-    ? extractChatSourcePreviews({
-        groups: replyGroups,
-        answer: actionOwner.message,
-        runId: frame.runId,
-        basePath: opts.basePath,
-        sessionPublicOrigin: opts.sessionPublicOrigin,
-      })
-    : [];
+  const hasWebSources =
+    actionOwner &&
+    replyGroups.some((group) =>
+      group.messages.some(
+        ({ message }) =>
+          message !== actionOwner.message &&
+          extractToolCardsCached(message).some(
+            (card) => card.name === "web_search" || card.name === "web_fetch",
+          ),
+      ),
+    );
   return {
     shell,
     actionOwner,
     frameReplyLine,
     bodyParts,
     firstBubbleKey,
-    sourcePreviews,
+    hasWebSources,
     replyGroups,
     resumes: agentRunFrameResumes(source),
   };
@@ -304,10 +308,14 @@ function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFram
       <Show when={props.frame.outcome.kind !== "active" && last()}>
         <McpConnectCards groups={props.state.replyGroups} />
       </Show>
-      <Show when={props.state.sourcePreviews.length > 0}>
+      <Show when={props.state.hasWebSources}>
         <ChatLazyBoundary>
           <ChatSourcePreviews
-            sources={props.state.sourcePreviews}
+            groups={props.state.replyGroups}
+            answer={props.state.actionOwner?.message}
+            runId={props.frame.runId}
+            basePath={props.options.basePath}
+            sessionPublicOrigin={props.options.sessionPublicOrigin}
             fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
           />
         </ChatLazyBoundary>
@@ -338,7 +346,10 @@ function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
       <Show when={!props.frame.peerReplyOnly && work().parts.length > 0}>
         <RunFrame frame={work()} options={props.options} continues />
       </Show>
-      <MessageGroup group={props.reply} options={{ ...replyOptions(), frameOutcome }} />
+      <MessageGroup
+        group={props.reply}
+        options={{ ...replyOptions(), frameOutcome, frameFooter: !props.frame.sendContinues }}
+      />
     </>
   );
 }
@@ -514,7 +525,7 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
         frameReplyLine: state().frameReplyLine,
         frameActionOwner: state().actionOwner,
         frameHeader: props.frame.continuesAfterSend ? false : props.frame.fragment?.first,
-        frameFooter: props.frame.fragment?.last,
+        frameFooter: props.continues ? false : props.frame.fragment?.last,
         frameGap: props.frame.fragment?.gap,
       }}
     />
