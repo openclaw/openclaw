@@ -1,4 +1,8 @@
-import { createChannelInboundEnvelopeBuilderAsync } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createChannelInboundEnvelopeBuilderAsync,
+  readAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -156,8 +160,19 @@ export async function dispatchA2aInbound(params: {
   }
   let queuedAsFollowup = false;
   let runStarted = false;
-  let runFailed = false;
-  let runCompleted = false;
+  let terminalOutcome: AgentRunTerminalOutcome | undefined;
+  const recordTerminalOutcome = (outcome: AgentRunTerminalOutcome | undefined) => {
+    if (!outcome) {
+      return;
+    }
+    if (
+      outcome === "failed" ||
+      (outcome === "aborted" && terminalOutcome !== "failed") ||
+      (outcome === "completed" && terminalOutcome === undefined)
+    ) {
+      terminalOutcome = outcome;
+    }
+  };
   try {
     const dispatch = await params.channelRuntime.inbound.dispatch({
       cfg: params.config,
@@ -167,7 +182,12 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final" && !completionRetained) {
+          if (
+            info.kind === "final" &&
+            !completionRetained &&
+            terminalOutcome !== "failed" &&
+            terminalOutcome !== "aborted"
+          ) {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
@@ -176,7 +196,7 @@ export async function dispatchA2aInbound(params: {
           if (completionRetained) {
             return;
           }
-          runFailed = true;
+          recordTerminalOutcome("failed");
           void params.store.fail(params.taskId, error).catch(reportPersistenceError);
         },
       },
@@ -195,11 +215,13 @@ export async function dispatchA2aInbound(params: {
           if (completionRetained) {
             return;
           }
-          if (outcome === "completed") {
-            runCompleted = true;
-          } else if (outcome === "failed") {
-            runFailed = true;
+          recordTerminalOutcome(outcome);
+          if (outcome === "failed") {
             void params.store.fail(params.taskId, "Agent run failed").catch(reportPersistenceError);
+          } else if (outcome === "aborted" && terminalOutcome === "aborted") {
+            void params.store
+              .fail(params.taskId, "Agent run aborted")
+              .catch(reportPersistenceError);
           }
         },
       },
@@ -233,19 +255,29 @@ export async function dispatchA2aInbound(params: {
         activeRuns.delete(route.sessionKey);
       }
     } else if (!dispatch.dispatchResult.deferredToActiveRun) {
-      await params.store.complete(params.taskId, undefined);
+      recordTerminalOutcome(readAgentRunTerminalOutcome(dispatch.dispatchResult));
+      if (terminalOutcome === undefined && params.signal?.aborted) {
+        recordTerminalOutcome("aborted");
+      }
+      if (terminalOutcome === "failed") {
+        await params.store.fail(params.taskId, "Agent run failed");
+      } else if (terminalOutcome === "aborted") {
+        await params.store.fail(params.taskId, "Agent run aborted");
+      } else {
+        await params.store.complete(params.taskId, undefined);
+      }
     }
   } catch (error) {
     if (!completionRetained) {
-      runFailed = true;
+      recordTerminalOutcome("failed");
       throw error;
     }
   } finally {
     if (!queuedAsFollowup && !completionRetained) {
       await finishRun(
-        runFailed
+        terminalOutcome === "failed"
           ? { kind: "failed", error: "Agent run failed" }
-          : runCompleted
+          : terminalOutcome === "completed"
             ? { kind: "completed" }
             : { kind: "aborted" },
       );

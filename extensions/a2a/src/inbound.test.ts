@@ -126,15 +126,20 @@ describe("A2A channel inbound dispatch", () => {
     });
   });
 
-  it.each([false, true])(
-    "records a prompt-free task failure without sending an error message (queued: %s)",
-    async (queued) => {
+  it.each([
+    ["failed", false, "Agent run failed"],
+    ["failed", true, "Agent run failed"],
+    ["aborted", false, "Agent run aborted"],
+    ["aborted", true, "Agent run aborted"],
+  ] as const)(
+    "records a prompt-free task failure for %s outcome without sending an error message (queued: %s)",
+    async (outcome, queued, expectedMessage) => {
       registerChannel();
       fixture.reply.mockImplementation(async (turn) => {
         if (queued) {
           return { ...createA2aDispatchResult(), deferredToActiveRun: "followup" };
         }
-        turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
+        turn.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
         await fixture.store.wait(fixture.task, 0);
         const dispatcher = createReplyDispatcher(turn.dispatcherOptions);
         dispatcher.sendFinalReply({ text: "private prompt in provider error", isError: true });
@@ -146,16 +151,116 @@ describe("A2A channel inbound dispatch", () => {
       if (queued) {
         expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
         const turn = fixture.dispatch.mock.calls[0]![0];
-        turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
+        turn.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
         await fixture.store.wait(fixture.task, 0);
       }
       expect(fixture.task.status).toMatchObject({
         state: "TASK_STATE_FAILED",
-        message: { parts: [{ text: "Agent run failed" }] },
+        message: { parts: [{ text: expectedMessage }] },
       });
       expect(fixture.task.artifacts).toEqual([]);
     },
   );
+
+  it.each([
+    ["aborted", "Agent run aborted"],
+    ["failed", "Agent run failed"],
+  ] as const)(
+    "settles host and steered tasks from recorded dispatchResult %s outcome without callback",
+    async (outcome, expectedMessage) => {
+      const complete = vi.spyOn(fixture.store, "complete");
+      const run = Promise.withResolvers<void>();
+      const steered = fixture.store.create(fixture.task.contextId, "hermes", "steered");
+      fixture.store.start(steered.id);
+      fixture.dispatch
+        .mockImplementationOnce(async (turn) => {
+          await run.promise;
+          const result = dispatched(turn);
+          Object.assign(result.dispatchResult, {
+            [Symbol.for("openclaw.agentRunTerminalOutcome")]: outcome,
+          });
+          return result;
+        })
+        .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
+      const host = fixture.run();
+      await vi.waitFor(() => expect(fixture.dispatch).toHaveBeenCalledTimes(1));
+      await fixture.run({ taskId: steered.id, messageId: "steered" });
+      run.resolve();
+      await host;
+      expect(complete).not.toHaveBeenCalled();
+      for (const task of [fixture.task, steered]) {
+        expect(task.status).toMatchObject({
+          state: "TASK_STATE_FAILED",
+          message: { parts: [{ text: expectedMessage }] },
+        });
+        expect(task.artifacts).toEqual([]);
+      }
+    },
+  );
+
+  it.each([
+    ["before completion", undefined, "TASK_STATE_FAILED", "Agent run aborted"],
+    ["after completion", "completed", "TASK_STATE_COMPLETED", "Agent completed without reply text"],
+  ] as const)(
+    "handles params.signal abort %s without overriding completed runs",
+    async (_label, outcome, expectedState, expectedMessage) => {
+      const controller = new AbortController();
+      fixture.dispatch.mockImplementationOnce(async (turn) => {
+        if (outcome) {
+          turn.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
+        }
+        controller.abort();
+        return dispatched(turn);
+      });
+      await fixture.run({ signal: controller.signal });
+      expect(fixture.task.status).toMatchObject({
+        state: expectedState,
+        message: { parts: [{ text: expectedMessage }] },
+      });
+      expect(fixture.task.artifacts).toEqual([]);
+    },
+  );
+
+  it("enforces outcome precedence, ignores late finals, and awaits abort persistence", async () => {
+    const complete = vi.spyOn(fixture.store, "complete");
+    const persist = Promise.withResolvers<void>();
+    const originalFail = fixture.store.fail.bind(fixture.store);
+    const fail = vi.spyOn(fixture.store, "fail").mockImplementation(async (taskId, error) => {
+      await persist.promise;
+      return await originalFail(taskId, error);
+    });
+    const run = Promise.withResolvers<void>();
+    const steered = fixture.store.create(fixture.task.contextId, "hermes", "steered");
+    fixture.store.start(steered.id);
+    fixture.dispatch
+      .mockImplementationOnce(async (turn) => {
+        await run.promise;
+        turn.replyOptions?.onAgentRunTerminalOutcome?.("completed");
+        turn.replyOptions?.onAgentRunTerminalOutcome?.("aborted");
+        await turn.delivery.deliver({ text: "late final after abort" }, { kind: "final" });
+        return dispatched(turn);
+      })
+      .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
+    const host = fixture.run();
+    const settled = vi.fn();
+    void host.then(settled);
+    await vi.waitFor(() => expect(fixture.dispatch).toHaveBeenCalledTimes(1));
+    await fixture.run({ taskId: steered.id, messageId: "steered" });
+    run.resolve();
+    await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    persist.resolve();
+    await host;
+    expect(complete).not.toHaveBeenCalled();
+    for (const task of [fixture.task, steered]) {
+      expect(task.status).toMatchObject({
+        state: "TASK_STATE_FAILED",
+        message: { parts: [{ text: "Agent run aborted" }] },
+      });
+      expect(task.artifacts).toEqual([]);
+    }
+  });
 
   it("lets only the retained batch write the task after a direct dispatch failure", async () => {
     const fail = vi.spyOn(fixture.store, "fail");
