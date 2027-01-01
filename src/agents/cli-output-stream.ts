@@ -856,13 +856,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         finalStreamedMessageText,
       });
       if (restart && resolved && !current && !resolved.pendingNativeText) {
-        const covered = nativeReplies.coveredByResult(
+        resolved.coveredNativeReplies = nativeReplies.coveredByResult(
           finalStreamedMessageText(),
           resumeCheckpointId,
         );
-        if (covered) {
-          resolved.coveredNativeReplies = covered;
-        }
       }
       return resolved;
     },

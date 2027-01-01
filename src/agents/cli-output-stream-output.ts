@@ -15,6 +15,7 @@ type StreamOutputState = {
   assistantText: string;
   afterRejection: boolean;
   restart?: boolean;
+  pendingNativeText?: string;
   sessionId: string | undefined;
   usage: CliOutput["usage"];
   resumeCheckpointId: string | undefined;
@@ -32,7 +33,6 @@ export function resolveCliStreamOutput(
     output: CliOutput | null;
     parseErrorText: string;
     diagnosticUsage?: CliOutput["diagnosticUsage"];
-    pendingNativeText?: string;
   },
 ): ParsedOutput | null {
   const { output, sessionId, usage, diagnosticUsage, parseErrorText } = state;
@@ -92,6 +92,7 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
       if (!isInsideCode(match.index + match[0].lastIndexOf("<"), codeRegions)) {
         const prefix = text.slice(0, match.index).trim();
         if (state.restart && prefix) {
+          state.pendingNativeText = state.pendingNativeText?.slice(0, match.index - text.length);
           return { ...partialOutput, text: prefix };
         }
         return {

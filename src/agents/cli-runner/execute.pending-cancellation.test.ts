@@ -323,6 +323,7 @@ describe("CLI execution cancellation", () => {
     ["completed native before result", [note, saved, done], "Done."],
     ["later reasoning", [note, tool, ...later], "One.\n\nTwo."],
     ["identical tail", [note, tool, secondFrame, delta("Checking")], "Checking"],
+    ["protocol tail", [note, tool, secondFrame, delta("Ready.\n<invoke>")], "Ready."],
   ] as const)("keeps only the uncovered text on restart: %s", async (name, frames, text) => {
     const rows = await interrupt(frames);
     expect(rows).toMatchObject([
