@@ -54,7 +54,6 @@ function cacheProcessDeviceIdentity(cacheKey: string, identity: DeviceIdentity):
   return identity;
 }
 
-/** Resolve private signing material without opening the selected Gateway database. */
 export async function loadOrCreateDeviceIdentityAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<DeviceIdentity> {
@@ -76,7 +75,6 @@ export async function loadOrCreateDeviceIdentityAsync(
   };
 }
 
-/** Keep the existing process-lifetime identity cache without opening SQLite on a warm hit. */
 export async function loadOrCreateProcessDeviceIdentityAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<DeviceIdentity> {
@@ -94,7 +92,6 @@ export async function loadOrCreateProcessDeviceIdentityAsync(
   return cacheProcessDeviceIdentity(cacheKey, identity);
 }
 
-/** Chat admission consumes an existing identity without creating or replacing one. */
 export async function loadChatRequestIdentityKeyAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<Buffer | null> {
@@ -107,9 +104,7 @@ export async function loadChatRequestIdentityKeyAsync(
     if (identity) {
       return getChatRequestIdentityKey(cacheProcessDeviceIdentity(cacheKey, identity));
     }
-  } catch {
-    // Optional retry fingerprints must not turn identity read failures into a chat outage.
-  }
+  } catch {}
   if (!warnedUnavailableChatIdentity) {
     warnedUnavailableChatIdentity = true;
     log.warn(
@@ -119,7 +114,6 @@ export async function loadChatRequestIdentityKeyAsync(
   return null;
 }
 
-/** Existing-only reads never create a local store or a signing identity. */
 export async function loadDeviceIdentityIfPresentAsync(
   options: DeviceIdentityStoreOptions = {},
 ): Promise<DeviceIdentity | null> {

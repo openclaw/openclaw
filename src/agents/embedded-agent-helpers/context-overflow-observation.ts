@@ -54,6 +54,14 @@ export function extractObservedOverflowTokenCount(errorMessage?: string): number
   return undefined;
 }
 
+export function extractObservedOverflowInputLimit(errorMessage?: string): number | undefined {
+  const capture = errorMessage?.match(/tokens?\s*>\s*([\d,]+)\s+maximum/i)?.[1];
+  const stated = capture ? Number(capture.replaceAll(",", "")) : Number.NaN;
+  return Number.isSafeInteger(stated) && stated > 0
+    ? stated
+    : extractObservedOverflowContextWindow(errorMessage);
+}
+
 const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
   /available context size\s+\(([\d,]+)\s+tokens?\)/i,
   /maximum context length is\s+([\d,]+)\s+tokens/i,
@@ -62,9 +70,10 @@ const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
   /longer than the maximum model length of\s+([\d,]+)/i,
   /exceeds the max_model_len\s+([\d,]+)/i,
   /"n_ctx"\s*:\s*(\d+)\s*[,}]/i,
+  /exceeds the model's maximum context length of\s+([\d,]+)\s+tokens/i,
+  /longer than the model's context length\s+\(([\d,]+)\s+tokens?\)/i,
 ];
 
-/** Server-stated serving capacity, not the configured window or requested output budget. */
 export function extractObservedOverflowContextWindow(errorMessage?: string): number | undefined {
   for (const pattern of OBSERVED_OVERFLOW_CONTEXT_PATTERNS) {
     const capture = errorMessage?.match(pattern)?.[1];

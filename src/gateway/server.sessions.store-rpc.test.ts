@@ -3,9 +3,6 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, test, vi } from "vitest";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
-/**
- * Gateway session store RPC tests.
- */
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { CronJob } from "../cron/types.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -319,7 +316,6 @@ test("sessions.list configuredAgentsOnly keeps configured-agent children and hid
       agentId: "local",
       entries: { main: { sessionId: "sess-local", updatedAt: 10 } },
     });
-    // Physical stores hydrate once before either warm selection policy runs.
     await directSessionHandlerReq("sessions.list", { includeGlobal: false, includeUnknown: false });
     const configuredOnly = await directSessionHandlerReq<SessionsListResult>("sessions.list", {
       includeGlobal: false,
@@ -358,7 +354,6 @@ test("write-scoped operators manage chat organization but not admin session sett
       "topic-a": {
         sessionId: "sess-topic-a",
         updatedAt: now - 60_000,
-        // Stored channel-derived name; a user rename (label) must beat it.
         displayName: "channel topic",
       },
       "topic-b": { sessionId: "sess-topic-b", updatedAt: now - 30_000 },
@@ -366,7 +361,6 @@ test("write-scoped operators manage chat organization but not admin session sett
   });
 
   const { getRuntimeConfig, writeConfigFile } = await getGatewayConfigModule();
-  // Catalog workers need the fixture model in configuration, not a host-only discovery mock.
   await writeConfigFile({
     ...getRuntimeConfig(),
     models: {
@@ -454,8 +448,6 @@ test("write-scoped operators manage chat organization but not admin session sett
       modelOverride: "gpt-test-a",
       providerOverride: "openai",
     });
-    // Sticky configured-default persistence is handler policy and is covered by
-    // sessions-mutations.sticky-model.test.ts; this dispatch proof asserts session state only.
   } finally {
     ws.close();
   }
@@ -477,7 +469,6 @@ test("chat.inject writes to the transcript owner after the requested row's facts
   const rowsBefore = (await ownerRows()).length;
   const { ws } = await openClient();
   try {
-    // Reading the base row must not make it the owner of the shared transcript.
     expect((await rpcReq(ws, "sessions.abort", { key: baseKey })).ok).toBe(true);
     for (const message of ["first", "second"]) {
       const injected = await rpcReq(ws, "chat.inject", { sessionKey: baseKey, message });
@@ -540,21 +531,19 @@ test.each([false, true])(
       },
     );
     const cron = {
-      list: async () => jobs,
+      list: vi.fn(async () => jobs),
       updateWithPrecondition: update,
       getDefaultAgentId: () => "main",
     };
 
-    const archived = await directSessionHandlerReq(
-      "sessions.patch",
-      {
-        key,
-        agentId: "main",
-        archived: true,
-        expectedSessionId: "sess-bound",
-      },
-      { context: { cron } },
-    );
+    type Client = NonNullable<Parameters<typeof directSessionHandlerReq>[2]>["client"];
+    const patch = (archived: boolean, client?: Client) =>
+      directSessionHandlerReq(
+        "sessions.patch",
+        { key, agentId: "main", archived, expectedSessionId: "sess-bound" },
+        { context: { cron }, client },
+      );
+    const archived = await patch(true);
     if (global) {
       expect(archived).toMatchObject({
         ok: false,
@@ -563,42 +552,73 @@ test.each([false, true])(
       expect(update).not.toHaveBeenCalled();
       return;
     }
-    expect([archived.ok, archived.error]).toEqual([true, undefined]);
+    expect(archived).toMatchObject({
+      ok: true,
+      payload: { automationPause: { status: "completed", paused: 1 } },
+    });
     expect(update.mock.calls.map((call) => call.slice(0, 2))).toEqual([
       ["bound", { enabled: false }],
     ]);
 
-    // Restoring must not silently re-arm schedules that archive disabled.
     update.mockClear();
-    const restored = await directSessionHandlerReq(
-      "sessions.patch",
+    const restored = await patch(false);
+    expect(restored.ok).toBe(true);
+    expect(restored.payload).not.toHaveProperty("automationPause");
+    expect(update).not.toHaveBeenCalled();
+
+    const writeScopedClient = {
+      connect: { scopes: ["operator.write"] },
+    } as unknown as Client;
+    const writeScopedArchive = await patch(true, writeScopedClient);
+    expect(writeScopedArchive.ok).toBe(true);
+    expect(writeScopedArchive.payload).toHaveProperty("automationPause", {
+      status: "skipped",
+      reason: "requires-admin",
+    });
+    expect(update).not.toHaveBeenCalled();
+
+    expect((await patch(false)).ok).toBe(true);
+    jobs.push({ ...jobs[0]!, id: "second" });
+    update.mockImplementationOnce(async () => {
+      jobs[0]!.enabled = false;
+      throw new Error("lost acknowledgement");
+    });
+    const partial = await patch(true);
+    expect(partial.payload).toHaveProperty("automationPause", { status: "completed", paused: 2 });
+    expect(update.mock.calls.map(([id]) => id)).toEqual(["bound", "second"]);
+    expect((await patch(false)).ok).toBe(true);
+    update.mockClear();
+    cron.list
+      .mockRejectedValueOnce(new Error("scheduler unavailable"))
+      .mockRejectedValueOnce(new Error("scheduler unavailable"));
+    const unavailable = await patch(true);
+    expect(unavailable).toMatchObject({
+      ok: true,
+      payload: { automationPause: { status: "failed", reason: "list" } },
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect((await patch(false)).ok).toBe(true);
+    update.mockImplementationOnce(async () => {
+      await patch(false);
+      throw new Error("interrupted");
+    });
+    const batch = await directSessionHandlerReq(
+      "sessions.patchMany",
       {
-        key,
-        agentId: "main",
-        archived: false,
-        expectedSessionId: "sess-bound",
+        targets: [{ key, agentId: "main", expectedSessionId: "sess-bound" }],
+        patch: { archived: true },
       },
       { context: { cron } },
     );
-    expect(restored.ok).toBe(true);
-    expect(update).not.toHaveBeenCalled();
-
-    // Cron mutations are admin surface: a write-scoped operator can archive but
-    // must not cascade into disabling admin-managed schedules.
-    const writeScopedClient = {
-      connect: { scopes: ["operator.write"] },
-    } as unknown as NonNullable<Parameters<typeof directSessionHandlerReq>[2]>["client"];
-    const writeScopedArchive = await directSessionHandlerReq(
-      "sessions.patch",
-      {
-        key,
-        agentId: "main",
-        archived: true,
-        expectedSessionId: "sess-bound",
+    expect(batch.payload).toMatchObject({
+      outcomes: [{ ok: true }],
+      automationPause: {
+        status: "failed",
+        reason: "update",
+        paused: 0,
+        failures: { enabled: 1, disabled: 0, unknown: 0 },
       },
-      { context: { cron }, client: writeScopedClient },
-    );
-    expect(writeScopedArchive.ok).toBe(true);
-    expect(update).not.toHaveBeenCalled();
+    });
+    expect(update).toHaveBeenCalledOnce();
   },
 );

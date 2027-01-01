@@ -1,4 +1,8 @@
 import {
+  computerUseForGateway,
+  GATEWAY_SERVER_CAPS,
+} from "../../../packages/gateway-protocol/src/frame-guards.js";
+import {
   ErrorCodes,
   errorShape,
   validateComputerInvokeParams,
@@ -77,7 +81,19 @@ export const computerHandlers: GatewayRequestHandlers = {
         ? await context.gatewayComputerService.status(params)
         : { available: false, configured: false };
       caller.assertCurrent();
-      respond(true, result);
+      const client = options.client;
+      const supportsSteps =
+        client?.internal?.syntheticClient === true ||
+        client?.connect.caps?.includes(GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS) === true;
+      respond(
+        true,
+        result.computerUse
+          ? {
+              ...result,
+              computerUse: computerUseForGateway(result.computerUse, supportsSteps),
+            }
+          : result,
+      );
     });
   },
   "computer.invoke": async (options) => {
@@ -95,15 +111,12 @@ export const computerHandlers: GatewayRequestHandlers = {
       return;
     }
     await respondUnavailableOnThrow(respond, async () => {
-      // Closing can only retire this caller's existing execution; the service
-      // verifies its owner and never grants fresh input authority from cleanup.
       const purpose =
         params.command === "computer.act" && params.params.action === "__close_execution"
           ? "close"
           : "invoke";
       const caller = resolveComputerCaller(options, purpose);
       caller.assertCurrent();
-      // The service composes this guard into its final dispatch after preparing the desktop.
       const payload = await service.invoke({ ...params, ...caller });
       respond(true, { payload });
     });

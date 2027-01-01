@@ -44,6 +44,11 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  applyArtifactSummaryWorkerSync,
+  isCacheableArtifactSummaryListQuery,
+  prepareArtifactSummaryWorkerSeed,
+} from "./session-artifact-read.js";
 import { expectMessageIds, messageEvent } from "./session-history-events.test-support.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
@@ -113,7 +118,13 @@ it("pages retained cold branches and resets without changing cursor identity or 
       messageEvent("off-path", { role: "assistant", content: "Other branch" }, "old-user"),
       messageEvent("kept-user", { role: "user", content: "Keep this" }, "old-answer"),
       messageEvent("kept-answer", { role: "assistant", content: "雪🦞".repeat(2048) }, "kept-user"),
-      { type: "reset", id: "reset", parentId: "kept-answer", firstKeptEntryId: "kept-user" },
+      {
+        type: "reset",
+        id: "reset",
+        parentId: "kept-answer",
+        firstKeptEntryId: "kept-user",
+        timestamp: "2026-10-11T00:00:00.000Z",
+      },
       messageEvent("new-user", { role: "user", content: "New question" }, "reset"),
       messageEvent("new-answer", { role: "assistant", content: "New answer" }, "new-user"),
       messageEvent(
@@ -212,6 +223,33 @@ it("pages retained cold branches and resets without changing cursor identity or 
     expect(await reader.readSessionMessageByIdAsync(transcript, "off-path")).toMatchObject({
       found: false,
     });
+    const messageIds = [
+      "human-answer",
+      "old-answer",
+      "off-path",
+      "kept-user",
+      "reset",
+      "worker-answer",
+      "missing",
+    ];
+    const lookupOptions = { historyVisibility: { requireVisible: true } };
+    const expected = await Promise.all(
+      messageIds.map((id) => reader.readSessionMessageByIdAsync(transcript, id, lookupOptions)),
+    );
+    const batch = await reader.readSessionMessagesByIdsAsync(transcript, {
+      messageIds,
+      options: lookupOptions,
+    });
+    expect(batch).toEqual(expected);
+    expect(batch).toMatchObject([
+      { found: true, seq: 9 },
+      { found: true, seq: 2 },
+      { found: false },
+      { found: true, seq: 1 },
+      { found: true, seq: 3 },
+      { found: false, historyHidden: true },
+      { found: false },
+    ]);
     expect(readSessionColdTranscript(database.db, transcript.sessionId)).toEqual(archive);
     const chunk = readSessionColdChunks(database.db, archive!)[0] ?? archive!;
     const archivePath = resolveSessionColdArchivePath(database.path, chunk.archive_name);
@@ -380,19 +418,30 @@ it.each([
         content: [{ type: "file", title, ...source, mimeType: "text/plain" }],
       });
       const read = async (assistantOnly = false, includeDownloadData = false) => {
+        const query = {
+          kind: "list" as const,
+          sessionKey: transcript.sessionKey,
+          includeDownloadData,
+          includeAttachments: true,
+          ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
+        };
+        const cacheScope = {
+          databasePath: target.database.path,
+          agentId: transcript.agentId,
+          sessionId: transcript.sessionId,
+        };
+        const prepared = isCacheableArtifactSummaryListQuery(query)
+          ? prepareArtifactSummaryWorkerSeed(cacheScope, query)
+          : undefined;
         const result = await owner.run(target.database, () =>
           readSessionHistoryRequest(
             {
               kind: "artifacts",
               params: {
                 target: transcript,
-                query: {
-                  kind: "list",
-                  sessionKey: transcript.sessionKey,
-                  includeDownloadData,
-                  includeAttachments: true,
-                  ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
-                },
+                query: prepared?.workerQuery ?? query,
+                ...(prepared?.seed ? { summarySeed: prepared.seed } : {}),
+                ...(prepared?.derivedFromFiles ? { assistantFallback: true } : {}),
               },
             },
             target,
@@ -401,7 +450,15 @@ it.each([
         if (result.kind !== "artifacts" || result.result.kind !== "list") {
           throw new Error("expected artifact list");
         }
-        return result.result;
+        return prepared && result.summarySync
+          ? applyArtifactSummaryWorkerSync(
+              cacheScope,
+              query,
+              result.result,
+              result.summarySync,
+              prepared,
+            )
+          : result.result;
       };
       const readArtifacts = async (assistantOnly = false) => (await read(assistantOnly)).artifacts;
       const replace = async (title: string) => {
@@ -437,7 +494,6 @@ it.each([
         );
       try {
         await replace("first.txt");
-        // Cold canonical admission uses a publication scope, which cannot populate derived caches.
         await owner.run(target.database, () =>
           createReadonlySessionHistoryReader(target).readSessionMessageCountAsync(transcript),
         );
@@ -499,11 +555,9 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
       const selectedConnections: DatabaseSync[] = [];
       try {
         if (admission === "cold") {
-          // The host fixture writer can already have published canonical admission.
           markCanonicalSessionValidationPending(database);
         } else {
           expectMessageIds((await read()).messages, ["requested-message"]);
-          // The race must reach SQLite while canonical admission stays warm.
           const missingEntryReader = createReadonlySessionHistoryReader({
             ...target,
             entryValidationKey: "agent:main:missing-row",
@@ -538,8 +592,6 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
           ) {
             selectedConnections.push(this);
             selectedInTransaction = this.isTransaction;
-            // Commit after admission but before the exact row read. The same snapshot
-            // must protect both row validation and the history payload returned to callers.
             runSqliteImmediateTransactionSync(external, () => {
               external
                 .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
@@ -770,7 +822,6 @@ it("keeps display history separate from the current-turn context cutoff", async 
         await readRecent();
         const admission = { ...anchor, logicalTurnId: "read-fence", role: "user" as const };
         const page = await runWithSessionTranscriptReadFence(admission, () => {
-          // Context excludes the admitted turn; display history retains it and validates its identity.
           expect(
             readLatestSessionTranscriptMessageEvent({
               ...target.transcript,

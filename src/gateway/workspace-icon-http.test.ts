@@ -83,8 +83,6 @@ function holdIconRead() {
 const roots = useAutoCleanupTempDirTracker(afterEach);
 
 async function makeWorkspace(files: Record<string, Buffer>): Promise<string> {
-  // Canonicalize first: macOS tmp is a /var -> /private/var symlink and the
-  // resolver returns realpaths, so a raw mkdtemp root would not compare equal.
   const root = await fs.realpath(roots.make("openclaw-ws-icon-"));
   for (const [relative, body] of Object.entries(files)) {
     const absolute = path.join(root, relative);
@@ -166,7 +164,6 @@ describe("handleWorkspaceIconHttpRequest", () => {
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     publishPluginMetadata();
-    // Gateway startup admits the physical store before serving prepared reads.
     seedSession(undefined, "agent:main:fixture");
     projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     server = createServer((req, res) => {
@@ -197,7 +194,6 @@ describe("handleWorkspaceIconHttpRequest", () => {
   let sessionVisible = true;
 
   beforeEach(() => {
-    // The shared test setup retires plugin runtime metadata after every case.
     publishPluginMetadata();
     sessionVisible = true;
     mocks.authorize.mockReset().mockImplementation(() => ({
@@ -417,9 +413,6 @@ describe("handleWorkspaceIconHttpRequest", () => {
   it("never reads a workspace when authorization answers 401", async () => {
     await seedIcon("agent:main:hidden");
     const reads = vi.spyOn(boundaryFileRead, "openRootFile");
-    // `sessions.list` hides incognito and non-owner draft sessions per client.
-    // Without that filter here, the read scope alone would let a caller who
-    // knows such a key pull bytes derived from a session it cannot list.
     mocks.authorize.mockImplementation(
       async (params: { res: { statusCode: number; end: () => void } }) => {
         params.res.statusCode = 401;

@@ -6,7 +6,10 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
-import { resolveContextEngineOwnerPluginId } from "../../context-engine/registry.js";
+import {
+  resolveContextEngineOwnerPluginId,
+  runScheduledContextEngineMaintenance,
+} from "../../context-engine/registry.js";
 import type {
   ContextEngine,
   ContextEngineMaintenanceResult,
@@ -101,6 +104,7 @@ function buildContextEngineMaintenanceRuntimeContext(
       return result;
     },
   } satisfies ContextEngineRuntimeContext;
+  delete runtimeContext.requestFromEntryId;
   const source = readCompactionAccountingRecorder(params.runtimeContext);
   if (source) {
     attachCompactionAccountingRecorder(runtimeContext, source);
@@ -119,7 +123,7 @@ export async function executeContextEngineMaintenance(
   }
   params.abortSignal?.throwIfAborted();
   params.assertActive?.();
-  const result = await params.contextEngine.maintain({
+  const input = {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     sessionTarget: params.sessionTarget,
@@ -133,8 +137,11 @@ export async function executeContextEngineMaintenance(
       allowDeferredCompactionExecution: params.executionMode === "background",
     }),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
-  });
-  if (result.changed) {
+  };
+  const result = await (params.executionMode === "background"
+    ? runScheduledContextEngineMaintenance(params.contextEngine, input)
+    : params.contextEngine.maintain(input));
+  if (result?.changed) {
     log.info(
       `[context-engine] maintenance(${params.reason}) changed transcript ` +
         `rewrittenEntries=${result.rewrittenEntries} bytesFreed=${result.bytesFreed} ` +

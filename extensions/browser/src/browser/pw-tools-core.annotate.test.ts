@@ -31,7 +31,7 @@ beforeEach(() => {
   screenshot.mockReset().mockResolvedValue(Buffer.from("PNG"));
   boundingBox.mockReset().mockResolvedValue(box([0, 0, 1, 1]));
   harness.setPwToolsCoreCurrentPage({ evaluate, screenshot, url: () => "https://example.com" });
-  harness.setPwToolsCoreCurrentRefLocator({ boundingBox });
+  harness.setPwToolsCoreCurrentRefLocator({ boundingBox, waitFor: async () => {} });
 });
 
 it.each([false, true])(
@@ -80,6 +80,7 @@ it("captures the resolved element and projects annotations relative to it", asyn
   const elementScreenshot = vi.fn(async () => Buffer.from("ELEM"));
   harness.setPwToolsCoreCurrentRefLocator({
     boundingBox,
+    waitFor: async () => {},
     elementHandle: async () => ({
       screenshot: elementScreenshot,
       scrollIntoViewIfNeeded: async () => {},

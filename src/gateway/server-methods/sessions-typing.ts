@@ -71,7 +71,7 @@ export const sessionTypingHandler: GatewayRequestHandlers[string] = async (optio
     },
   );
   if (!actorFacts) {
-    while (projection.needsMembershipPreparation()) {
+    if (projection.needsMembershipPreparation()) {
       await projection.prepareMembership();
     }
   }
@@ -118,7 +118,6 @@ export const sessionTypingHandler: GatewayRequestHandlers[string] = async (optio
   }
   const actor = gatewayClientSessionCreator(client);
   const canType = (current: NonNullable<ReturnType<typeof readTarget>>, access = sharing()) => {
-    // Throttled refreshes keep the original narrow grant bound to its creator.
     if (
       (ownSessionOnly &&
         (!actor ||
@@ -199,7 +198,6 @@ export const sessionTypingHandler: GatewayRequestHandlers[string] = async (optio
       ) {
         return false;
       }
-      // Connected viewers outlive the bounded legacy presence cache.
       const liveIdentities = liveViewerIdentities(context.getPresenceSnapshot(), sessionKeys);
       const actorKey = presenceUserKey({
         id: actor.id,

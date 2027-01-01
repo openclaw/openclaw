@@ -54,8 +54,6 @@ async function finishFromPublishedDriver(
   options: { env: NodeJS.ProcessEnv },
 ): Promise<void> {
   const entry = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.daemon);
-  // Published managed drivers call this stable export without awaiting it.
-  // Their child exits naturally after the finalizer settles the ledger.
   const result = await runCliProcessChild({
     nodeArgs: [
       ...resolveRuntimeWorkerArgv(entry).slice(0, -1),
@@ -135,7 +133,7 @@ it.each(["terminal", "captured"] as const)(
     closeOpenClawStateDatabaseForTest();
     {
       using database = new DatabaseSync(resolveOpenClawStateSqlitePath(options.env));
-      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
     }
     expect(() => getUpdateRun(run.runId, options)).toThrow(/newer schema/);
     await printResult(

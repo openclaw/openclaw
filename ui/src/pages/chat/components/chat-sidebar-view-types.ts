@@ -44,13 +44,11 @@ type SessionWorkspaceOptionalKey =
 export type SessionWorkspaceProps = Omit<SessionWorkspaceView, SessionWorkspaceOptionalKey> &
   Partial<Pick<SessionWorkspaceView, SessionWorkspaceOptionalKey>>;
 
-/** Navigation facts/operations supplied by the workspace/tab owner, never a reader-local stack. */
 export type FileReaderWorkspace = {
   path: string;
   rootLabel: string;
   sourceLabel?: string;
   catalog: SessionWorkspaceProps;
-  /** The tab owner switches the content mode of this same document tab. */
   showingFolder: boolean;
   onBrowsePath: (path: string) => void;
 };
@@ -61,7 +59,6 @@ export type ChatDetailPanelProps = {
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   panelPresentation?: "desktop" | "mobile";
   panelActive?: boolean;
-  /** Supplied by the native shell; a narrow desktop panel is still desktop. */
   filePresentation?: "desktop" | "mobile";
   fileBack?: MobileFileBack | null;
   filePresented?: boolean;

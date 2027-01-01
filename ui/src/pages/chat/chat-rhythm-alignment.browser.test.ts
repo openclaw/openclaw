@@ -18,7 +18,6 @@ function iconSvg() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>';
 }
 
-/** A group thread (avatars shown) above the desktop composer action row. */
 function rhythmHtml() {
   return `
     <div class="shell shell--chat">
@@ -149,6 +148,9 @@ function composerPaneHtml(id: string, widthPx: number) {
                           </div>
                         </span>
                         <span class="chat-desktop-primary-action">
+                          <button class="chat-send-btn chat-send-btn--send" aria-label="Send">${iconSvg()}</button>
+                        </span>
+                        <span class="chat-mobile-primary-action">
                           <button class="chat-send-btn chat-send-btn--send" aria-label="Send mobile">${iconSvg()}</button>
                         </span>
                       </div>
@@ -212,16 +214,12 @@ describeBrowserLayout("chat rhythm alignment", () => {
           expectFiniteRect(rect);
         }
 
-        // The user's trailing avatar column mirrors the assistant's leading one:
-        // both lanes stop the same distance inside the transcript edges.
         const { transcript, assistantLane, userLane } = geometry;
         expect(transcript.x + transcript.width - (userLane.x + userLane.width)).toBeCloseTo(
           assistantLane.x - transcript.x,
           0,
         );
 
-        // Icon buttons, labelled chips and the primary action share one box and
-        // one centre line on desktop; touch layouts raise the chips separately.
         expect(geometry.actionRow.length).toBeGreaterThanOrEqual(5);
         const [first] = geometry.actionRow;
         for (const control of geometry.actionRow) {

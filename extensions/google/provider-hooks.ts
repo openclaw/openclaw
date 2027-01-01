@@ -6,7 +6,8 @@ import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-mod
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { stripGoogleProviderPrefix } from "./model-id.js";
+import { normalizeGoogleModelId, stripGoogleProviderPrefix } from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import {
   isGoogleVertexBaseUrl,
   resolveGoogleServiceTier,
@@ -14,23 +15,12 @@ import {
 } from "./provider-policy.js";
 import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
 
-function supportsGoogleInteractionsSystemInput(api?: string | null, modelId?: string): boolean {
-  const id = stripGoogleProviderPrefix(normalizeLowercaseStringOrEmpty(modelId)).replace(
-    /^models\//u,
-    "",
-  );
-  return (
-    api === "google-interactions" &&
-    (id === "gemini-4-carbon" || id === "gemini-4-neon" || id === "gemini-4-hydrogen")
-  );
-}
-
 export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({ family: "google-gemini" }),
   ...buildProviderToolCompatFamilyHooks("gemini"),
   resolveThinkingProfile: resolveGoogleThinkingProfile,
   wrapStreamFn: (ctx: ProviderWrapStreamFnContext) => {
-    const wrapped = createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload, model }) => {
+    return createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload, model }) => {
       if (
         model.api !== "google-generative-ai" &&
         model.api !== "google-vertex" &&
@@ -39,17 +29,20 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         return;
       }
       if (model.api === "google-generative-ai" || model.api === "google-vertex") {
+        const modelId = stripGoogleProviderPrefix(model.id).replace(/^models\//u, "");
         sanitizeGoogleThinkingPayload({
           payload,
-          modelId: stripGoogleProviderPrefix(model.id).replace(/^models\//u, ""),
+          modelId,
           thinkingLevel: ctx.thinkingLevel,
+          thinkingLevelMap:
+            model.thinkingLevelMap ??
+            GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(normalizeGoogleModelId(modelId))?.thinkingLevelMap,
         });
       }
       if (
         model.api === "google-interactions" &&
         normalizeLowercaseStringOrEmpty(model.provider) === "google" &&
         !isGoogleVertexBaseUrl(model.baseUrl) &&
-        // Plan (per-user quota) requests accept only Google's documented fields.
         ctx.auth?.mode !== "oauth"
       ) {
         const serviceTier = resolveGoogleServiceTier(ctx.extraParams);
@@ -58,23 +51,13 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         }
       }
     });
-    return ((model, context, options) => {
-      if (model.api !== "google-interactions") {
-        return wrapped(model, context, options);
-      }
-      const resolvedOptions = {
-        ...options,
-        supportsSystemInput: supportsGoogleInteractionsSystemInput(model.api, model.id),
-      };
-      return wrapped(model, context, resolvedOptions);
-    }) satisfies typeof ctx.streamFn;
   },
-  // Google-family gRPC status codes stay with the shared Gemini provider hook.
   classifyFailoverReason: ({ code }: ProviderFailoverErrorContext) => {
     switch (code?.trim().toUpperCase()) {
       case "UNAVAILABLE":
         return "overloaded" as const;
       case "DEADLINE_EXCEEDED":
+      case "MALFORMED_RESPONSE":
         return "timeout" as const;
       case "INTERNAL":
         return "server_error" as const;

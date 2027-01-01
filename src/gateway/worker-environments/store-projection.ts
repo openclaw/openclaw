@@ -19,6 +19,7 @@ import {
 } from "./store-commit-authority.js";
 import {
   WorkerEnvironmentInventoryClosedError,
+  WorkerEnvironmentMutationPendingError,
   unreadableWorkerEnvironmentMessage,
 } from "./store-errors.js";
 import type {
@@ -109,9 +110,7 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
     const mutation = pending.get(id);
     const unchanged = mutation?.[`${authority}AuthorityUnchanged`];
     if (mutation && mutation.token !== ownAdmission.getStore() && !unchanged) {
-      throw new Error(
-        `Worker environment ${id} has an unsettled mutation; retry after it completes`,
-      );
+      throw new WorkerEnvironmentMutationPendingError(id);
     }
   };
   const compare = (a: WorkerEnvironmentRecord, b: WorkerEnvironmentRecord) =>
@@ -131,7 +130,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
   };
   return {
     incarnation: randomUUID(),
-    // Subscriptions belong to live store facades, across database generations.
     revocationListeners,
     get active() {
       return active;
@@ -191,7 +189,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
         pending.set(environmentId, {
           token,
           attachmentAuthorityUnchanged,
-          // The touch command changes only activity. Cleanup still needs the timestamp fence.
           attachmentBindingAuthorityUnchanged:
             attachmentActivityOnly || attachmentAuthorityUnchanged,
           environmentAuthorityUnchanged:
@@ -229,7 +226,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
     },
     install(facts: WorkerEnvironmentFacts, revision: number, notify = true) {
       assertActive();
-      // Worker replies already own their rows; freeze each published revision for shared reads.
       const changed = new Set(facts.ids);
       const retainedSessions = new Set(
         facts.attachments
@@ -330,7 +326,6 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
     },
     hasNodeEnrollmentOwner(nodeId: string) {
       assertActive();
-      // An unreadable row may own this node; do not retire or reuse its pairing role.
       if (unreadable.size) {
         return true;
       }
@@ -386,6 +381,8 @@ function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: st
       return {
         environment: {
           ownerEpoch: row.ownerEpoch,
+          provisionOperationId: row.provisionOperationId,
+          preparation: row.preparation,
           attachedSessionIds: row.attachedSessionIds,
           destroyRequestedAtMs: row.destroyRequestedAtMs,
           state: row.state,
@@ -477,7 +474,6 @@ function createWorkerEnvironmentProjectionRegistry() {
       if (!entry.owner.active && !includeRetired) {
         return undefined;
       }
-      // First creation promotes the existing admission even through another filesystem alias.
       if (identity.key.startsWith("file:") && key !== identity.key) {
         owners.delete(key);
         owners.set(identity.key, entry);

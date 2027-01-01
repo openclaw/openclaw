@@ -136,7 +136,6 @@ function hasCanonicalAuditIdentityKeyTable(db: DatabaseSync): boolean {
 
 export function hasCanonicalAuditEventsSchema(db: DatabaseSync): boolean {
   const schema = getAdmittedSqliteSchemaFacts(db);
-  // Exact CREATE definitions include the required primary keys and UNIQUE constraints.
   if (
     schema &&
     CANONICAL_AUDIT_TABLES.every(
@@ -151,7 +150,6 @@ export function hasCanonicalAuditEventsSchema(db: DatabaseSync): boolean {
       !tableExists(db, "audit_identity_keys")
     );
   }
-  // Schema generation imports migration owners before its new catalog exists.
   auditSchemaCatalog ??= {
     tables: expectDefined(
       readGeneratedSqliteCatalog(OPENCLAW_STATE_SCHEMA_SQL),
@@ -187,9 +185,6 @@ export function hasCanonicalAuditEventsSchema(db: DatabaseSync): boolean {
 }
 
 export function canRepairLegacyAuditEventsSchema(db: DatabaseSync): boolean {
-  // Our own transactional repair cannot leave audit_events_migration_new
-  // behind, so an existing one is foreign data; fail closed rather than let
-  // repair silently drop it.
   if (
     !tableExists(db, "audit_events") ||
     tableExists(db, "audit_events_migration_new") ||
@@ -250,10 +245,6 @@ export function repairAuditEventsSchema(db: DatabaseSync): boolean {
     return false;
   }
   const sequenceHighWater = readAuditEventSequenceHighWater(db);
-  // This is the only shipped legacy shape. The surrounding doctor transaction
-  // rolls back the table swap and sequence restore together on any bad row.
-  // canRepairLegacyAuditEventsSchema refuses foreign audit_events_migration_new
-  // tables, so this CREATE never clobbers existing data.
   db.exec(`
     CREATE TABLE audit_events_migration_new (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -316,8 +307,6 @@ export function repairAuditEventsSchema(db: DatabaseSync): boolean {
       created_at INTEGER NOT NULL
     );
   `);
-  // AUTOINCREMENT is part of the stable cursor contract. Rebuilding an empty
-  // or sparsely retained table must not reuse a sequence already handed out.
   restoreAuditEventSequenceHighWater(db, sequenceHighWater);
   return true;
 }

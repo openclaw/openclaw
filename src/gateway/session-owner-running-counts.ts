@@ -19,13 +19,13 @@ import type {
 } from "./session-utils-contracts.js";
 import { resolveSessionChildOwners, shouldPropagateChildActivity } from "./session-utils-core.js";
 
-/** Open membership is metadata; running state is read from the current runtime owners. */
 export function projectSessionOwnerRunningCounts(
   selection: SessionEntrySelection,
   projection: Pick<SessionRowProjection, "selectEntries" | "readLinkedWorkParents" | "capture">,
   presentation: {
     rowContext: SessionListRowContext;
-    executionCandidates?: () => ReadonlySet<string> | undefined;
+    workingCandidateSessionIdsOrKeys(): ReadonlySet<string> | undefined;
+    working(row: EntryRow): boolean;
     active(row: EntryRow): ReturnType<SessionListActiveRunProjector> | undefined;
     canReadLinkedEntry?: ReturnType<typeof prepareLinkedSessionEntryFilter>;
   },
@@ -39,7 +39,7 @@ export function projectSessionOwnerRunningCounts(
   }
   const { rowContext, canReadLinkedEntry } = presentation;
   const registered = rowContext.subagentRuns.activeChildRunDeadlines();
-  const candidates = presentation.executionCandidates?.();
+  const candidates = presentation.workingCandidateSessionIdsOrKeys();
   if (!registered.size && !candidates?.size) {
     return selection;
   }
@@ -64,7 +64,6 @@ export function projectSessionOwnerRunningCounts(
     ) {
       return { parents, requester: undefined };
     }
-    // Plugin completions may return to a conversation distinct from the controller indexed for navigation.
     const requester = parents.find(
       (parent) =>
         parent.key === run.requesterSessionKey &&
@@ -95,7 +94,6 @@ export function projectSessionOwnerRunningCounts(
       return [];
     }
     const { parents, requester } = links(child, run);
-    // A registered worker reports to its requester; its controller may only route execution.
     const durable =
       !run &&
       execution &&
@@ -114,7 +112,6 @@ export function projectSessionOwnerRunningCounts(
     if (!supervised.length || !canReadLinkedEntry) {
       return supervised;
     }
-    // An unreadable physical competitor excludes this key for its own parents.
     let hiddenParents: Set<EntryRow> | undefined;
     for (const other of projection.selectEntries({ key: child.key, sortBy: null }, true)) {
       if (other !== child && !readable(other)) {
@@ -148,24 +145,22 @@ export function projectSessionOwnerRunningCounts(
     }
   };
   for (const row of rows) {
-    const direct =
-      candidates?.has(row.key) || candidates?.has(row.entry.sessionId)
-        ? presentation.active(row)
-        : undefined;
+    const candidate = candidates?.has(row.key) || candidates?.has(row.entry.sessionId);
+    const direct = candidate ? presentation.active(row) : undefined;
     if (direct?.active && direct.status === "queued") {
       continue;
     }
-    const executing = direct?.active === true;
-    if (executing) {
-      include(row, Infinity);
-    }
-    if (!executing && !registered.has(row.key)) {
+    const working = Boolean(candidate && presentation.working(row));
+    const deadline = working ? Infinity : registered.get(row.key);
+    if (deadline === undefined) {
       continue;
     }
-    const deadline = executing ? Infinity : registered.get(row.key)!;
+    if (working || registration(row)) {
+      include(row, deadline);
+    }
     const seen = new Set([row]);
     for (const child of seen) {
-      for (const parent of visibleParents(child, child !== row || executing)) {
+      for (const parent of visibleParents(child, child !== row || working)) {
         if (!seen.has(parent)) {
           include(parent, deadline);
           seen.add(parent);

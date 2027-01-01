@@ -53,15 +53,15 @@
 		<string>_openclaw-gw._tcp</string>
 	</array>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>OpenClaw uses your calendars to show events and scheduling context when you enable calendar access.</string>
+	<string>OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>OpenClaw uses your calendars to show events and scheduling context when you enable calendar access.</string>
+	<string>OpenClaw uses your calendars to show events and scheduling context when you enable calendar access. When your assistant uses event details, OpenClaw sends them through your paired Gateway to your configured AI provider.</string>
 	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
-	<string>OpenClaw uses your calendars to add events when you enable calendar access.</string>
+	<string>OpenClaw uses your calendars to add events when you enable calendar access. When your assistant adds an event, OpenClaw sends its details through your paired Gateway to your configured AI provider.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>OpenClaw uses the camera when you scan a Gateway or device setup QR code or ask your paired Gateway or assistant to capture a photo or short video from this iPhone, for example to connect to your Gateway or show your assistant a document, device screen, or workspace.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>OpenClaw uses your contacts so you can search and reference people while using the assistant.</string>
+	<string>OpenClaw uses your contacts so you can search and reference people while using the assistant. When your assistant uses contact details, OpenClaw sends them through your paired Gateway to your configured AI provider.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>OpenClaw reads your steps, sleep, resting heart rate, and workouts from the Apple Health app to create summaries you request and send them through your Gateway to your configured AI provider.</string>
 	<key>NSHealthUpdateUsageDescription</key>
@@ -69,13 +69,13 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>OpenClaw discovers and connects to your OpenClaw gateway on the local network.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>OpenClaw can share your location in the background when you enable Always.</string>
+	<string>OpenClaw can share your location in the background when you enable Always. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>OpenClaw uses your location when you allow location sharing.</string>
+	<string>OpenClaw uses your location when you allow location sharing. When your assistant uses your location, OpenClaw sends it through your paired Gateway to your configured AI provider.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>OpenClaw uses the microphone for realtime chat, voice wake, push-to-talk, and voice notes.</string>
 	<key>NSMotionUsageDescription</key>
-	<string>OpenClaw may use motion data to support device-aware interactions and automations.</string>
+	<string>OpenClaw may use motion data to support device-aware interactions and automations. When your assistant uses motion data, OpenClaw sends it through your paired Gateway to your configured AI provider.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>OpenClaw lets your assistant read photos you allow and lets you choose photos to share.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>

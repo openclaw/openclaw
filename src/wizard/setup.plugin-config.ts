@@ -18,7 +18,6 @@ type ConfigurablePlugin = {
   id: string;
   name: string;
   uiHints: Record<string, PluginConfigUiHint>;
-  /** JSON schema from the plugin manifest (used for type/enum info). */
   jsonSchema?: JsonSchemaObject;
 };
 
@@ -50,7 +49,6 @@ function resolvePluginField(
   const pathSegments = segments.map((segment) => {
     const schema =
       cursor && typeof cursor === "object" ? (cursor as Record<string, unknown>) : undefined;
-    // Existing containers own their shape; the schema recovers arrays not created yet.
     const arrayContainer = Array.isArray(value) || (value == null && schema?.type === "array");
     const arrayIndex =
       typeof segment === "string" && arrayContainer
@@ -132,15 +130,62 @@ async function listEnabledConfigurableManifestPlugins(params: {
   config: OpenClawConfig;
   workspaceDir?: string;
 }): Promise<readonly PluginManifestRecord[]> {
-  const { loadPluginMetadataSnapshot } = await loadPluginMetadataSnapshotModule();
+  const [
+    { loadPluginMetadataSnapshot },
+    { applyPluginAutoEnable },
+    { withBundledPluginEnablementCompat },
+    { isBundledProviderCompatPlugin },
+    { resolvePluginActivationSourceConfig },
+    { createPluginActivationSource, normalizePluginsConfig, resolveEffectivePluginActivationState },
+    { isPluginEnabledByDefaultForPlatform },
+  ] = await Promise.all([
+    loadPluginMetadataSnapshotModule(),
+    import("../config/plugin-auto-enable.js"),
+    import("../plugins/bundled-compat.js"),
+    import("../plugins/bundled-provider-compat.js"),
+    import("../plugins/activation-source-config.js"),
+    import("../plugins/config-state.js"),
+    import("../plugins/default-enablement.js"),
+  ]);
   const snapshot = loadPluginMetadataSnapshot({
     config: params.config,
     workspaceDir: params.workspaceDir,
     env: process.env,
   });
+  const autoEnabled = applyPluginAutoEnable({
+    config: params.config,
+    env: process.env,
+    manifestRegistry: snapshot.manifestRegistry,
+    discovery: snapshot.discovery,
+  });
+  const normalized = normalizePluginsConfig(autoEnabled.config.plugins);
+  const bundledConfig = withBundledPluginEnablementCompat({
+    config: autoEnabled.config,
+    env: process.env,
+    pluginIds: snapshot.plugins.filter(isBundledProviderCompatPlugin).map((plugin) => plugin.id),
+    activation: "defaults",
+  });
+  const bundledNormalized =
+    bundledConfig === autoEnabled.config
+      ? normalized
+      : normalizePluginsConfig(bundledConfig?.plugins);
+  const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
+  const activationSource = createPluginActivationSource({
+    config: sourceConfig,
+    plugins: sourceConfig.plugins === autoEnabled.config.plugins ? normalized : undefined,
+  });
   return snapshot.plugins.filter((plugin) => {
-    const entry = params.config.plugins?.entries?.[plugin.id];
-    return plugin.enabledByDefault || entry?.enabled === true;
+    const bundledProvider = isBundledProviderCompatPlugin(plugin);
+    return resolveEffectivePluginActivationState({
+      id: plugin.id,
+      origin: plugin.origin,
+      channelIds: plugin.channels,
+      config: bundledProvider ? bundledNormalized : normalized,
+      rootConfig: bundledProvider ? bundledConfig : autoEnabled.config,
+      enabledByDefault: isPluginEnabledByDefaultForPlatform(plugin),
+      activationSource,
+      autoEnabledReason: autoEnabled.autoEnabledReasons[plugin.id]?.join("; "),
+    }).activated;
   });
 }
 
@@ -148,7 +193,6 @@ async function promptPluginFields(params: {
   plugin: ConfigurablePlugin;
   config: OpenClawConfig;
   prompter: WizardPrompter;
-  /** When true, show all fields including already-configured ones (for configure flow). */
   showConfigured?: boolean;
 }): Promise<OpenClawConfig> {
   const { plugin, config, prompter } = params;
@@ -168,7 +212,6 @@ async function promptPluginFields(params: {
     const label = terminalText`${hint.label ?? key}`;
     const helpSuffix = hint.help ? terminalText` — ${hint.help}` : "";
 
-    // Plugin secrets stay with config set and the Web UI's secret-storage flow.
     if (hint.sensitive) {
       await prompter.note(
         t("wizard.plugins.sensitiveField", {

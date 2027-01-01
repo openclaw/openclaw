@@ -1,9 +1,7 @@
-// Advisory SKILL.md feedback for skill_workshop writes; never blocks a write.
 import { splitSkillFrontmatter } from "openclaw/plugin-sdk/skill-authoring-runtime";
 
 const MAX_DESCRIPTION_BYTES = 160;
 const MAX_BODY_LINES = 250;
-/** Body size past which a skill gets the sprawl advisory and becomes eligible for a diet. */
 export const MAX_BODY_BYTES = 12_000;
 const MIN_NEGATION_LINES = 3;
 const MAX_ADVISORIES = 3;
@@ -14,11 +12,9 @@ const SHOUTING = /\bIMPORTANT\b/g;
 const NEGATION_LINE = /^(?:[-*+]|\d+[.)])?\s*(?:\*\*)?(?:never|don['’]t|do not)\b/i;
 const NARRATIVE_LINE = /^(?:[-*+]\s*)?(?:\*\*)?(?:UPDATE|NOTE|EDIT)\b|\b20\d\d-\d\d-\d\d\b/;
 
-/** Authoring-convention findings for one SKILL.md, most useful first. */
 function lintSkillMarkdown(content: string): { rule: string; message: string }[] {
   const { frontmatter, body } = splitSkillFrontmatter(content);
   const description = (frontmatter.description ?? "").trim();
-  // Code is quoted material; only prose carries authoring style.
   const prose = body
     .replace(/```[\s\S]*?```/g, "")
     .replace(/`[^`\n]*`/g, "")
@@ -67,7 +63,6 @@ function lintSkillMarkdown(content: string): { rule: string; message: string }[]
   return checks.flatMap(([rule, message]) => (message ? [{ rule, message }] : []));
 }
 
-/** Advisory lines for a successful SKILL.md write: lint rules this write introduced. */
 export function skillWriteAdvisories(before: string, after: string): string[] {
   const standing = new Set(lintSkillMarkdown(before).map((finding) => finding.rule));
   return lintSkillMarkdown(after)

@@ -55,7 +55,6 @@ it("preserves installed Template and plugin extension facts through the read-onl
   const install = seedLegacyTemplateInstall(plan, { env });
   runOpenClawStateWriteTransaction(
     ({ db }) => {
-      // Bootstrap persisted input independently of the reader's row conversion.
       db.prepare(`INSERT INTO template_package_refs (
       schema_version, agent_id, template_name, package_kind, package_source, package_ref,
       package_version, package_integrity, package_status, relationship, origin,

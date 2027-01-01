@@ -12,9 +12,11 @@ export type ConversationBindingWindow = Pick<
   "session_id" | "session_key" | "primary_conversation_id"
 >;
 
+export type ConversationBindingCatalogue = { conversation_id: string; bindable: boolean };
+
 export type ConversationBindingSnapshot = {
   source?: SqliteCommitSource;
-  catalogues: { conversation_id: string; kind: string }[];
+  catalogues: ConversationBindingCatalogue[];
   associations: {
     session_id: string;
     conversation_id: string;

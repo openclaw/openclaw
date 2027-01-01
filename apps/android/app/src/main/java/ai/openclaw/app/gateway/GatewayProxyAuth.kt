@@ -111,10 +111,6 @@ internal class GatewayBasicProxyAuthorization(
         GatewayExternalAuthorizationException("Proxy login was not accepted. Edit your proxy login, then retry.", "PROXY_AUTH_REQUIRED")
       }
 
-      response.code == 401 || response.code == 403 -> {
-        GatewayExternalAuthorizationException("Access was rejected before the Gateway connected (HTTP ${response.code}).", "HTTP_UPGRADE_REJECTED")
-      }
-
       response.code == 407 -> {
         GatewayExternalAuthorizationException("This proxy authentication method is not supported.", "PROXY_AUTH_UNSUPPORTED")
       }

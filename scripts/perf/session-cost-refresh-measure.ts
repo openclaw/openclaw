@@ -1,8 +1,3 @@
-// Offline, fresh team-shape fixture only; the cache must be cold. Example:
-// node --import ./scripts/tsx.mjs scripts/perf/session-cost-refresh-measure.ts \
-//   --state-dir .local/cold-fixture --output .local/refresh-result.json
-// Reuse identical built worker artifacts for both source-owner revisions. This
-// profiles the actual queued refresh, not Gateway traffic or worker allocations.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -101,7 +96,6 @@ try {
   let sampledBytes = 0;
   let onRemainingBytes = 0;
   function visit(node: HeapProfiler.SamplingHeapProfileNode, remaining = false, parentName = "") {
-    // tsx leaves this callback anonymous; its sole aggregation caller identifies it.
     const inRemaining =
       remaining ||
       node.callFrame.functionName === "onRemaining" ||

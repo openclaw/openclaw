@@ -2,10 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { attachModelProviderRequestTransport } from "../agents/provider-request-config.js";
-import type { ProviderStreamOptions } from "../llm/types.js";
-import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
+import type { ProviderStreamOptions, StreamFn } from "../llm/types.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   API_KEY_FIELD,
   imageRuntimeMocks,
@@ -16,6 +16,7 @@ import {
   installImageRuntimeTestHooks,
   preparedAuthStorage,
 } from "./image.test-support.js";
+import { resolveImageRequestEndpoint } from "./resolve.js";
 
 const {
   completeMock,
@@ -33,7 +34,6 @@ const {
   registerProviderStreamForModelMock,
 } = imageRuntimeMocks;
 
-// OpenAI route selection reads the agent auth store; these tests do not exercise it.
 vi.mock("../agents/auth-profiles/store-runtime.js", async () => ({
   ...(await vi.importActual<typeof import("../agents/auth-profiles/store-runtime.js")>(
     "../agents/auth-profiles/store-runtime.js",
@@ -47,7 +47,6 @@ const {
 } = await import("./image.js");
 const imageModelRuntime = await import("./image-model-runtime.js");
 type ImageRequest = Parameters<typeof describeImageWithModelCore>[0];
-// A provider with one route, so these generic cases skip OpenAI credential-route selection.
 const acme = { provider: "acme", model: "gpt-5.4-mini" };
 const minimax = { provider: "minimax-portal", model: "MiniMax-VL-01" };
 function request(ref = acme, overrides: Partial<ImageRequest> = {}): ImageRequest {
@@ -148,6 +147,120 @@ describe("describeImageWithModelCore", () => {
       model: ref.model,
     });
   });
+
+  it.each([false, true])(
+    "sends named image auth only to inference (managed=%s)",
+    async (managed) => {
+      const baseUrl = "http://127.0.0.1:11434";
+      const visionUrl = managed ? baseUrl : "http://127.0.0.1:11435";
+      const ref = { provider: "ollama", model: "vision-fixture" };
+      const acquire = vi.fn(async () => ({ release: vi.fn() }));
+      const streamConfig = {
+        model: { baseUrl, headers: { "X-Chat-Only": "chat-header" } },
+        providerBaseUrl: baseUrl,
+        localService: { providerId: "ollama", acquire },
+      };
+      const { createConfiguredOllamaStreamFn } = await loadBundledPluginFacade<{
+        createConfiguredOllamaStreamFn: (params: typeof streamConfig) => StreamFn;
+      }>({ pluginId: "ollama", artifactBasename: "runtime-api.js" });
+      registerProviderStreamForModelMock.mockReturnValue(
+        createConfiguredOllamaStreamFn(streamConfig),
+      );
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("../infra/net/fetch-guard.js")
+      >("../infra/net/fetch-guard.js");
+      imageTestFetchWithSsrFGuardMock.mockImplementation(fetchWithSsrFGuard);
+      mockImageModel({ provider: ref.provider, id: ref.model, api: "ollama", baseUrl });
+      const requestEndpoint = await resolveImageRequestEndpoint(
+        {
+          baseUrl: visionUrl,
+          headers: { Accept: "health-key", "X-Plain": "plain" },
+          request: { auth: { mode: "authorization-bearer", token: "vision-bearer" } },
+        },
+        undefined,
+        undefined,
+        {
+          provider: "ollama",
+          model: ref.model,
+          request: {
+            auth: { mode: "header", headerName: "Accept", value: "vision-key", prefix: "Vision::" },
+          },
+        },
+      );
+      const requests: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        requests.push({
+          url,
+          method: init.method,
+          headers: Object.fromEntries(new Headers(init.headers)),
+        });
+        if (!managed && requests.length === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "http://127.0.0.1:11436/api/chat" },
+          });
+        }
+        return Response.json({
+          model: ref.model,
+          message: { role: "assistant", content: "image received" },
+          done: true,
+        });
+      });
+      await expect(describeImageWithModelCore(request(ref, { requestEndpoint }))).resolves.toEqual({
+        text: "image received",
+        model: ref.model,
+      });
+      expect(requests).toHaveLength(managed ? 1 : 2);
+      expect(requests[0]).toEqual({
+        url: `${visionUrl}/api/chat`,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer vision-bearer",
+          accept: "Vision::vision-key",
+          "x-plain": "plain",
+          ...(managed ? { "x-chat-only": "chat-header" } : {}),
+        },
+      });
+      if (managed) {
+        expect(acquire).toHaveBeenCalledExactlyOnceWith(
+          {
+            providerId: "ollama",
+            baseUrl,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Chat-Only": "chat-header",
+              Accept: "health-key",
+              "X-Plain": "plain",
+              Authorization: "Bearer vision-bearer",
+            },
+          },
+          expect.any(AbortSignal),
+        );
+      } else {
+        expect(acquire).not.toHaveBeenCalled();
+        expect(requests[1]).toEqual({
+          url: "http://127.0.0.1:11436/api/chat",
+          method: "GET",
+          headers: {},
+        });
+      }
+      fetchMock.mockImplementation(async () =>
+        Response.json(
+          {
+            error: "safe-context bare=[vision-key] wire=[Vision::vision-key] safe-end",
+            status: 400,
+          },
+          { status: managed ? 200 : 400 },
+        ),
+      );
+      const failed = describeImageWithModelCore(request(ref, { requestEndpoint }));
+      await expect(failed).rejects.toThrow("400");
+      await expect(failed).rejects.toThrow("safe-context");
+      await expect(failed).rejects.toThrow("safe-end");
+      await expect(failed).rejects.not.toThrow("vision-key");
+    },
+  );
 
   it.each([
     ["reasoning_content", "reasoning_content", true, 0],
@@ -324,7 +437,6 @@ describe("describeImageWithModelCore", () => {
       source: "profile:amazon-bedrock:default",
       mode: "aws-sdk",
     });
-    // An empty key must bypass the normal key-required boundary.
     requireApiKeyMock.mockImplementation((auth: { apiKey?: string; mode?: string }) => {
       const key = auth.apiKey?.trim();
       if (!key) {
@@ -398,7 +510,6 @@ describe("image runtime cancellation and retries", () => {
   ])(
     "applies caller transforms after retry stripping ($asyncTransform, $replace)",
     async ({ asyncTransform, replace }) => {
-      // The retry stripping is OpenAI-specific, and OpenAI needs a Platform key to pick its route.
       vi.stubEnv("OPENAI_API_KEY", "test-token");
       getApiKeyForModelMock.mockResolvedValue({
         apiKey: "test-token",
@@ -566,17 +677,12 @@ describe("image runtime cancellation and retries", () => {
       };
       resolveModelAsyncMock.mockResolvedValue(resolved);
       if (stage === "admission") {
-        acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(() =>
-          delay({
-            snapshot: {
-              agentDir: "/tmp/openclaw-agent",
-              config: {},
-              metadataSnapshot: createEmptyPluginMetadataSnapshot(),
-              createStores: () => ({ authStorage: preparedAuthStorage, modelRegistry: {} }),
-            },
-            run: <T>(run: () => T): T => run(),
-            [Symbol.asyncDispose]: releasePreparedModelRuntimeMock,
-          }),
+        const acquire = expectDefined(
+          acquireAgentRunPreparedModelRuntimeMock.getMockImplementation(),
+          "prepared image runtime",
+        );
+        acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (...args) =>
+          delay(await acquire(...args)),
         );
       } else if (stage === "model") {
         resolveModelAsyncMock.mockImplementationOnce(() => delay(resolved));
@@ -642,7 +748,6 @@ describe("image runtime cancellation and retries", () => {
         await drain;
         await work.drain();
       }
-      // The image runtime resolves the model once, then the shared owner resolves it for auth.
       expect(resolveModelAsyncMock).toHaveBeenCalledTimes(
         { admission: 0, model: 1, credential: 2, "prepared-model": 2, "runtime-auth": 2 }[stage],
       );

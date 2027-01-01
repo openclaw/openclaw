@@ -26,7 +26,6 @@ import {
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
-/** Doctor needs the durable owner even if a previous runtime open admitted another ID. */
 export async function inspectFreshAgentDatabaseOwner(
   pathname: string,
 ): Promise<OpenClawAgentDatabaseOwnerInspection> {
@@ -47,7 +46,6 @@ export async function inspectFreshAgentDatabaseOwner(
       !inspection ||
       inspection.failure ||
       inspection.reason !== undefined ||
-      // Auth rows use the runtime schema; a read-only repair must not migrate it.
       inspection.version < OPENCLAW_AGENT_SCHEMA_VERSION ||
       (inspection.minReader ?? inspection.version) > OPENCLAW_AGENT_SCHEMA_VERSION ||
       meta?.role !== "agent" ||
@@ -63,7 +61,6 @@ export async function inspectFreshAgentDatabaseOwner(
   }
 }
 
-/** Read a database's durable role and agent owner without mutating it. */
 export function inspectOpenClawAgentDatabaseOwner(
   pathname: string,
   options?: { revalidateSchema: true },
@@ -84,8 +81,6 @@ export function inspectOpenClawAgentDatabaseOwner(
   let db: DatabaseSync | undefined;
   let engine: EngineConnection | undefined;
   try {
-    // Failed opens retain a disposal-only handle whose agentId is the request,
-    // not a verified owner. Only admitted handles can answer from cache.
     const resolvedPath = path.resolve(pathname);
     const opened = cache.databases.get(resolvedPath);
     if (!options?.revalidateSchema && opened?.db.isOpen && !cache.failures.has(resolvedPath)) {
@@ -106,7 +101,6 @@ export function inspectOpenClawAgentDatabaseOwner(
     } else if (options?.revalidateSchema) {
       invalidateSqliteSchemaFacts(db);
       if (tableExists(db, "openclaw_engine_anchor")) {
-        // An anchor under a SQLite selection is not an ownerless legacy database.
         return { status: "unreadable" };
       }
     }

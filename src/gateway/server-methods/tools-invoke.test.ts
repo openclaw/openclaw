@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import {
+  markPluginToolRefusedBeforeEntry,
+  PluginInstanceUnavailableError,
+} from "../../plugins/plugin-instance-error.js";
 import { invokeGatewayTool } from "../tools-invoke-shared.js";
 import { toolsInvokeHandlers } from "./tools-invoke.js";
 
@@ -12,8 +16,6 @@ beforeEach(() => {
   invoke.mockResolvedValue({ ok: true, toolName: "sessions", result: {}, source: "core" } as never);
 });
 
-// A plugin or agent tool dispatches `tools.invoke` in process with least-privilege scopes and
-// its run's admitted authority; the run's grant decides the owner, the same as the owner's socket.
 it.each([
   { name: "owner socket", scopes: ["operator.admin"], run: undefined, owner: true },
   { name: "write socket", scopes: ["operator.write"], run: undefined, owner: false },
@@ -36,4 +38,35 @@ it.each([
   });
   expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ senderIsOwner: cell.owner }));
   expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ ok: true }), undefined);
+});
+
+it.each([
+  { name: "refused before entry", marked: true },
+  { name: "refused after the tool started", marked: false },
+])("tools.invoke answers a plugin replacement refusal: $name", async (cell) => {
+  const refusal = new PluginInstanceUnavailableError("replaced");
+  invoke.mockRejectedValueOnce(
+    cell.marked ? markPluginToolRefusedBeforeEntry(refusal, "replaced_tool") : refusal,
+  );
+  const respond = vi.fn();
+  const handled = toolsInvokeHandlers["tools.invoke"]!({
+    params: { name: "replaced_tool", args: {} },
+    respond,
+    context: { getRuntimeConfig: () => ({}) } as never,
+    req: { type: "req", id: "1", method: "tools.invoke" },
+    client: { connect: { scopes: ["operator.admin"] } } as never,
+    isWebchatConnect: () => false,
+  });
+  if (!cell.marked) {
+    await expect(handled).rejects.toBe(refusal);
+    expect(respond).not.toHaveBeenCalled();
+    return;
+  }
+  await handled;
+  expect(respond).toHaveBeenCalledWith(false, undefined, {
+    code: "UNAVAILABLE",
+    message: "A plugin was reloaded during this request. Please retry.",
+    retryable: true,
+    retryAfterMs: 1_000,
+  });
 });

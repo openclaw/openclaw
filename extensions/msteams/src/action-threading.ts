@@ -8,7 +8,6 @@ import { extractMSTeamsConversationMessageId, normalizeMSTeamsConversationId } f
 import { resolveMSTeamsReplyPolicy, resolveMSTeamsRouteConfig } from "./policy.js";
 import { parseMSTeamsTeamChannelInput } from "./resolve-allowlist.js";
 
-/** Normalize Teams conversation targets for equality (strips `conversation:` and `;messageid=`). */
 function normalizeMSTeamsThreadingTarget(raw: string | undefined): string | undefined {
   const value = normalizeOptionalString(raw);
   if (!value) {
@@ -47,7 +46,6 @@ function extractMSTeamsResultConversationId(value: unknown): string | undefined 
   return undefined;
 }
 
-/** Recover the actual Teams conversation resolved by a successful tool send. */
 export function extractMSTeamsToolSendResult(result: unknown): ChannelToolSend | null {
   const details = isRecord(result) && isRecord(result.details) ? result.details : undefined;
   const deliveryResult = details && isRecord(details.result) ? details.result : undefined;

@@ -169,7 +169,6 @@ it("prepares presentation only for an explicit prewarm request", async () => {
   vi.doMock("../../gateway/session-history-snapshot.js", () => prewarm.modules[3]!());
   await import("./session-transcript.worker.js");
   expect(prewarm.loadsAtRegistration).toEqual([0, 0, 0, 0]);
-  // Missing stores are allowed; database admission still runs independently of code preparation.
   await expect(
     prewarm.read({
       kind: "prewarm",

@@ -26,7 +26,7 @@ final class ChatSessionPresence {
     /// People matching the composer's "@" query, and who has been picked for this message.
     var mentionCandidates: [OpenClawChatMentionCandidate] = []
     @ObservationIgnored var mentionTask: Task<Void, Never>?
-    @ObservationIgnored var mentionPicks: [ChatMentionPick] = []
+    var mentionPicks: [ChatMentionPick] = []
     /// Who has access to the chat, as the owner's `session.members.listEvidence` reports it.
     var members: ChatSessionMembers?
     @ObservationIgnored var membersTask: Task<Void, Never>?
@@ -40,11 +40,16 @@ final class ChatSessionPresence {
         if self.hasMultiplePeople { self.hasMultiplePeople = false }
         if self.viewerProfileID != nil { self.viewerProfileID = nil }
         self.people.disconnect()
+        self.resetChat()
+        if !keepingDeclaration { self.declared = nil }
+    }
+
+    /// Who is typing and who has access belong to one chat; the rest belongs to the connection.
+    func resetChat() {
         self.typistExpiry?.cancel()
         if !self.typists.isEmpty { self.typists = [] }
         self.membersTask?.cancel()
         if self.members != nil { self.members = nil }
-        if !keepingDeclaration { self.declared = nil }
     }
 }
 
@@ -79,20 +84,37 @@ extension OpenClawChatViewModel {
         self.sessionPresence.routeID != nil && self.sessionPresence.hasMultiplePeople
     }
 
+    public var viewedSessionID: String? {
+        guard let declared = self.sessionPresence.declared, declared == self.currentSessionTarget else { return nil }
+        return self.sessionId
+    }
+
+    private var usesGatewayPresence: Bool {
+        !self.usesWebConversation && !self.isTransportDetached &&
+            OpenClawChatSessionKey.catalogSource(self.sessionKey) == nil
+    }
+
+    var transcriptViewerProfileID: String? {
+        if let viewer = self.sessionPresence.viewerProfileID { return viewer }
+        return self.usesGatewayPresence ? self.displayProfileID() : nil
+    }
+
     /// Declares the chat while you can see it, and reads the roster once per connection.
     func syncSessionPresence() {
-        let eligible = !self.usesWebConversation && self.healthOK && !self.isTransportDetached &&
-            OpenClawChatSessionKey.catalogSource(self.sessionKey) == nil
+        // A chat that doesn't exist yet keeps only its mention route; nothing is declared for it.
+        guard !self.isAwaitingSessionOpen else { return }
+        let eligible = self.healthOK && self.usesGatewayPresence
         let shown = eligible && self.outboxRestoreEvidence.isComposerPresentationActive
             ? self.currentSessionTarget : nil
         self.declareViewedSession(shown)
         if shown == nil { self.sendTypingState(false) }
         let presence = self.sessionPresence
-        guard eligible else {
+        guard self.usesGatewayPresence else {
             presence.reset(keepingDeclaration: true)
             return
         }
-        guard presence.routeID == nil, presence.task == nil else { return }
+        // Opening a chat clears health until it loads, on the same connection. A new one resets this itself.
+        guard eligible, presence.routeID == nil, presence.task == nil else { return }
         let transport = self.transport
         presence.task = Task { [weak presence] in
             let lease = await transport.acquireCollaborationRouteLease()

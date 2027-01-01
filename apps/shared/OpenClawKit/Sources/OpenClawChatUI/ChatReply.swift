@@ -1,10 +1,82 @@
 import Foundation
+import OpenClawKit
+
+struct ChatReplyAuthor: Codable, Hashable, Sendable {
+    let id: String?
+    let senderIdentity: AnyCodable
+    let senderName: String?
+    let senderUsername: String?
+    let senderProfileAvatarUrl: String?
+
+    var profileID: String? {
+        let identity = self.senderIdentity.dictionaryValue
+        guard identity?["type"]?.stringValue == "profile" else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(identity?["id"]?.stringValue)
+    }
+
+    var profileName: String? {
+        guard self.profileID != nil else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.senderName)
+            ?? ChatPayloadDecoding.trimmedNonEmptyString(self.senderUsername)
+    }
+}
+
+extension OpenClawChatMessage {
+    var replyAuthor: ChatReplyAuthor? {
+        guard self.role.lowercased() == "user", let source = self.sourceMetadata,
+              let identity = source.senderIdentity else { return nil }
+        return .init(
+            id: source.id,
+            senderIdentity: identity,
+            senderName: source.senderName,
+            senderUsername: source.senderUsername,
+            senderProfileAvatarUrl: source.senderProfileAvatarUrl)
+    }
+}
+
+enum ChatReplyAvatarSource: Equatable, Sendable {
+    case assistant
+    case agent(String)
+    case profile(id: String, revision: String)
+
+    init?(_ message: OpenClawChatMessage) {
+        if let id = message.openingAgentID {
+            self = .agent(id)
+            return
+        }
+        if message.role.lowercased() == "assistant" {
+            guard message.senderSession == nil, !message.isForwardedTurnBoundary,
+                  message.provenance?.sourceSessionKey == nil else { return nil }
+            self = .assistant
+            return
+        }
+        guard let author = message.replyAuthor else { return nil }
+        self.init(author)
+    }
+
+    init?(_ author: ChatReplyAuthor) {
+        guard let id = author.profileID, let source = author.senderProfileAvatarUrl,
+              let url = URLComponents(string: source), url.scheme == nil, url.host == nil,
+              url.path.hasSuffix("/api/users/\(id)/avatar"),
+              let revision = url.queryItems?.first(where: { $0.name == "v" })?.value, !revision.isEmpty
+        else { return nil }
+        self = .profile(id: id, revision: revision)
+    }
+}
 
 public struct OpenClawChatReplyTarget: Equatable, Sendable {
     public let selectionID: UUID
     public let messageID: UUID
     public let text: String
     public let senderLabel: String
+    var avatar: ChatReplyAvatarSource?
+    @MainActor
+    func displaySender(in model: OpenClawChatViewModel?) -> String {
+        guard case let .agent(id) = self.avatar, let model else { return self.senderLabel }
+        return model.openingAgentName(id)
+    }
+
+    private(set) var isExcerpt = false
     /// The original's transcript ID. With it the reply is sent linked to the original
     /// (`chat.send` `replyToId`); without it the reply quotes the original's text.
     public let sourceMessageID: String?
@@ -21,6 +93,11 @@ public struct OpenClawChatReplyTarget: Equatable, Sendable {
         self.text = text
         self.senderLabel = senderLabel
         self.sourceMessageID = ChatPayloadDecoding.trimmedNonEmptyString(sourceMessageID)
+    }
+
+    init(messageID: UUID, excerpt: String, senderLabel: String) {
+        self.init(messageID: messageID, text: excerpt, senderLabel: senderLabel)
+        self.isExcerpt = true
     }
 }
 
@@ -40,7 +117,8 @@ enum ChatReplyQuote {
     static func prepend(message: String, replyTarget: OpenClawChatReplyTarget) -> String {
         let senderLabel = replyTarget.senderLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = self.escapeMarkdownInline(senderLabel.isEmpty ? "User" : senderLabel)
-        let text = replyTarget.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = replyTarget.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = replyTarget.isExcerpt ? self.escapeMarkdownInline(body) : body
         // LF-only detection matches the web encoder (chat-send.ts
         // prependReplyQuote) byte-for-byte; normalizing CR here would make
         // native quotes diverge from web transcripts for identical targets.
@@ -78,38 +156,72 @@ enum ChatReplyQuote {
 }
 
 extension OpenClawChatViewModel {
+    func isLocalChatSend(_ messageID: UUID) -> Bool {
+        self.optimisticSendMessageID == messageID || self.outboxState(for: messageID) != nil ||
+            self.pendingLocalUserEchoMessageIDsByRunID.values.contains(messageID)
+    }
+
     public func clearReplyTarget() {
         self.replyTarget = nil
     }
 
     func setReplyTarget(_ message: OpenClawChatMessage, assistantName: String?) {
-        let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fallbackLabel = role != "assistant" ? String(localized: "You")
-            : name.isEmpty ? String(localized: "Assistant") : name
         self.setReplyTarget(
             messageID: message.id,
             text: ChatMessageVisibleText.visibleText(in: message),
-            senderLabel: message.chatSender?.name ?? fallbackLabel,
-            sourceMessageID: message.transcriptMessageID)
+            senderLabel: self.replySenderLabel(for: message, assistantName: assistantName),
+            sourceMessageID: message.transcriptMessageID,
+            avatar: ChatReplyAvatarSource(message))
     }
 
-    func setReplyTarget(messageID: UUID, text: String, senderLabel: String, sourceMessageID: String? = nil) {
+    func openingAgentName(_ id: String) -> String {
+        self.agentPresentation?(id)?.name ?? self.agentChoices.first { $0.id == id }?.name ??
+            id.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    func replySenderLabel(for message: OpenClawChatMessage, assistantName: String?) -> String {
+        if let id = message.openingAgentID { return self.openingAgentName(id) }
+        let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sender = message.chatSender
+        var fallbackLabel = role != "assistant" ? String(localized: "You")
+            : name.isEmpty ? String(localized: "Assistant") : name
+        #if os(iOS)
+        if role == "user", sender == nil, !self.isLocalChatSend(message.id) {
+            fallbackLabel = ChatPeerAuthor.unattributed.name
+        }
+        #endif
+        return sender?.name ?? fallbackLabel
+    }
+
+    func setReplyTarget(
+        messageID: UUID,
+        text: String,
+        senderLabel: String,
+        sourceMessageID: String? = nil,
+        avatar: ChatReplyAvatarSource? = nil)
+    {
         let text = ChatReplyQuote.targetText(text)
         guard !text.isEmpty else { return }
-        self.replyTarget = OpenClawChatReplyTarget(
+        var target = OpenClawChatReplyTarget(
             messageID: messageID,
             text: text,
             senderLabel: senderLabel.trimmingCharacters(in: .whitespacesAndNewlines),
             sourceMessageID: sourceMessageID)
+        target.avatar = avatar
+        self.replyTarget = target
     }
 
     /// Accepted sends consume the chip even if newer text was typed meanwhile:
     /// the quote was delivered with the submitted message, and web behaves the
     /// same (chat-send.ts clears chatReplyTarget on accept by messageId alone).
     /// Selection identity is already stricter: a re-selected target survives.
-    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?) {
-        guard let target, self.replyTarget == target else { return }
-        self.replyTarget = nil
+    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?, sessionKey: String) {
+        guard let target else { return }
+        if self.replyTarget == target {
+            self.replyTarget = nil
+        } else if self.savedReplyTargetsBySession[sessionKey] == target {
+            self.savedReplyTargetsBySession.removeValue(forKey: sessionKey)
+        }
     }
 }

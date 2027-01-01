@@ -1,13 +1,3 @@
-/**
- * Compare the same sidecar under Node, once per arm of each serial A/A/B round.
- * node --import ./scripts/tsx.mjs scripts/perf/gateway-work-metrics-measure.ts \
- *   --state-dir <new-dir> --source <saved-server-work-metrics.ts>
- * Pass --source-dir to overlay any changed dependencies from the same Git ref.
- * Pass --allocation in separate rounds. The default measurement is 160 updates
- * paced at 20/s, normalized to a minute. Cold refresh is timed separately.
- * The session and run fixtures are synthetic and use the real SQLite projection,
- * run registry, session change stream, sidecar scheduler, and exporter listener.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";

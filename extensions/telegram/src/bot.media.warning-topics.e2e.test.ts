@@ -430,11 +430,8 @@ describe("telegram media groups", () => {
       const runtimeError = vi.fn((error: unknown) => deliveredTurn.reject(error));
       const { handler } = await createBotHandlerWithOptions({ runtimeError });
       const fetchSpy = mockTelegramPngDownload();
-      // The burst deadline reads performance; freeze it so the held window keeps its delay.
       vi.useFakeTimers({ toFake: ["performance"] });
       const timers = holdMediaGroup(forwardWindowMs);
-      // The debouncer discards its flush promise; the delivered turn signals completion.
-      // Telegram attachment downloads routinely outlast the forward quiet window.
       readRemoteMediaBufferSpy.mockImplementation(async () => {
         timers.elapse();
         return {
@@ -502,7 +499,7 @@ describe("Telegram media failure notices", () => {
   });
   const oversize = {
     failure: new Error("Telegram media exceeds 20 MB limit"),
-    expectedWarning: "File too large",
+    expectedWarning: "File is larger than the 8MB limit",
     expectedNotice: "[media unavailable: file exceeds 8MB limit]",
   };
   it.each([

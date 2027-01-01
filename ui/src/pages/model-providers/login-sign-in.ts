@@ -22,7 +22,7 @@ import type {
   ModelSetupWizardCompletion,
   ModelSetupWizardRunner,
 } from "../model-setup/wizard-runner.ts";
-import type { LoginChoice } from "./login-providers.ts";
+import { findFreeStart, type LoginChoice } from "./login-providers.ts";
 
 type LoginScope = {
   context: ApplicationContext;
@@ -30,25 +30,16 @@ type LoginScope = {
   authStatus?: ModelAuthStatusResult | null;
 };
 
-/**
- * The running provider sign-in: its choice, and its recovery while the user is away on
- * the provider's page. The Gateway session outlives the socket, and the existing
- * activation record lets a reloaded page reopen the same session. Owners' resets on a
- * connection or agent change keep a sign-in its owner can resume, and a reopened
- * sign-in shows in front of a provider picker the page's route opened.
- */
 export function createLoginSignIn(
   page: { getScope: () => LoginScope; canContinue: () => boolean },
   host: {
     runner: ModelSetupWizardRunner;
-    /** `settling` lets a resumed sign-in replace the request chain of a closed socket. */
     run: (
       task: () => Promise<ModelSetupWizardCompletion | null>,
       settling?: boolean,
     ) => Promise<void>;
     reset: () => void;
     synchronizePresentation: () => void;
-    /** Whether a sign-in from this page may select a model. */
     allowSetup: () => boolean;
     loginProviders: (
       providers: undefined,
@@ -60,15 +51,12 @@ export function createLoginSignIn(
   let mode: "auth" | "activate" | "access" = "auth";
   let authProviderId: string | undefined;
   let authProviderLabel: string | undefined;
-  // The last started sign-in, so a typed failure can offer to start it again.
+  let free = false;
   let lastSignIn: { selectModel: boolean; restart: () => void } | undefined;
-  // Who started the running sign-in. Only the same owner resumes it after a reconnect.
   let owner: { recoveryScope: string | null; agentId: string | null } | undefined;
-  // The record of the running sign-in, cleared once the Gateway no longer has it.
   let record: FirstRunActivationReceipt | null = null;
   let restoring = false;
   let resumeAdmission: object | undefined;
-  // Auth status when the running sign-in started, or when this page reopened it.
   let startStatus: ModelAuthStatusResult | null | undefined;
 
   const receiptContext = ({ context, agentId }: LoginScope) => ({
@@ -76,10 +64,6 @@ export function createLoginSignIn(
     agentSelection: { state: { selectedId: agentId } },
   });
 
-  /**
-   * The provider's saved accounts, whatever its health: the provider rolls up to its worst
-   * account, so one expired account must not hide the others.
-   */
   function savedProfiles(status: ModelAuthStatusResult | null | undefined) {
     return status?.providers
       ? listEffectiveModelAuthProviders(status.providers).find(
@@ -91,14 +75,9 @@ export function createLoginSignIn(
   const usable = (profile: ModelAuthStatusProfile) =>
     profile.status !== "missing" && profile.status !== "expired";
 
-  /**
-   * Projections such as remaining time change on every read, so only the account, its expiry
-   * and whether it is usable tell a new or renewed sign-in from the account it started with.
-   */
   const accountKey = (profile: ModelAuthStatusProfile) =>
     JSON.stringify([profile.profileId, profile.expiry?.at, usable(profile)]);
 
-  /** The usable account this sign-in added or renewed between two auth statuses. */
   function signedInProfile(
     before: ModelAuthStatusResult,
     after: ModelAuthStatusResult | null | undefined,
@@ -128,15 +107,18 @@ export function createLoginSignIn(
     const kind = selected.kind;
     authProviderId = canonicalModelAuthProviderId(selected.authProvider);
     authProviderLabel = kind === "secret" ? undefined : selected.groupLabel;
-    // Browser and device sign-ins can select a model; a pasted secret only saves. A
-    // credential-only sign-in still succeeds when its account offers no usable model.
-    const selectModel = allowSetup && kind !== "secret";
+    free = selected.free === true;
+    const selectModel = allowSetup && (kind !== "secret" || selected.requiresSetup === true);
     mode = selected.requiresSetup ? (selectModel ? "activate" : "access") : "auth";
     const { id, label, brandId } = selected;
+    const title =
+      free || (kind === "secret" && selected.requiresSetup)
+        ? (selected.groupLabel ?? label)
+        : label;
     lastSignIn = {
       selectModel,
       restart: () => {
-        runner.prepareSignIn(kind, label, brandId);
+        runner.prepareSignIn(kind, title, brandId);
         void host.run(() =>
           runner.start(id, "models.authLogin", selectModel ? { selectModel } : {}),
         );
@@ -161,7 +143,6 @@ export function createLoginSignIn(
     return observe(record);
   }
 
-  /** Follows the Gateway connection: suspends, resumes or reopens the running sign-in. */
   function synchronize(): void {
     host.synchronizePresentation();
     if (!owner || !runner.hasAdmittedSession) {
@@ -185,8 +166,6 @@ export function createLoginSignIn(
         (!owner.recoveryScope ||
           owner.recoveryScope !== (snapshot.hello?.auth?.recoveryScope ?? null)))
     ) {
-      // Another agent, or a reconnect as another identity, can neither continue nor
-      // cancel this sign-in.
       runner.close({ retireOwner: true });
       host.reset();
       return;
@@ -196,13 +175,10 @@ export function createLoginSignIn(
     }
   }
 
-  /** Any error after a resume means the Gateway no longer has the sign-in: forget it. */
   function resume(): void {
     if (resumeAdmission) {
       return;
     }
-    // Admission publishes before the runner clears its suspended state. Claim it
-    // first so those publications cannot enqueue another resume of the same sign-in.
     const admission = {};
     resumeAdmission = admission;
     const release = () => {
@@ -224,9 +200,7 @@ export function createLoginSignIn(
       .finally(release);
   }
 
-  /** A sign-in recorded before a reload reopens once this page can continue it. */
   function reopen(): void {
-    // Pages without a Models sign-in record never read scope: that read can load config.
     if (
       restoring ||
       runner.state.phase !== "idle" ||
@@ -245,7 +219,6 @@ export function createLoginSignIn(
     const scope = page.getScope();
     const { context, agentId } = scope;
     const client = context.gateway.snapshot.client;
-    // Reading validates the record; an invalid or expired one is removed here.
     const receipt = readFirstRunActivationReceipt(receiptContext(scope));
     const recovery = receipt?.kind === "provider-login" ? receipt.wizard : undefined;
     if (!client || !agentId || !recovery) {
@@ -253,15 +226,12 @@ export function createLoginSignIn(
     }
     let authStatus = scope.authStatus ?? null;
     try {
-      // Setup admission needs the config the page is still loading.
       const [status] = await Promise.all([
         authStatus ?? loadModelAuthStatus(client, { agentId }),
         context.runtimeConfig.ensureLoaded(),
       ]);
       authStatus = status;
-    } catch {
-      // The dialog still reopens; only its provider name may be missing.
-    }
+    } catch {}
     const current = page.getScope();
     if (
       runner.state.phase !== "idle" ||
@@ -269,20 +239,23 @@ export function createLoginSignIn(
       current.agentId !== agentId ||
       !page.canContinue()
     ) {
-      // The record stays; the next connection or config change tries again.
       return;
     }
     const allowSetup = recovery.selectModel ?? host.allowSetup();
-    const selected = host
-      .loginProviders(undefined, authStatus)
-      .flatMap((group) => group.choices)
-      .find((choice) => choice.id === recovery.authChoice);
+    const freeStart = findFreeStart(authStatus);
+    const selected =
+      freeStart?.id === recovery.authChoice
+        ? freeStart
+        : host
+            .loginProviders(undefined, authStatus)
+            .flatMap((group) => group.choices)
+            .find((choice) => choice.id === recovery.authChoice);
     if (selected) {
       adopt(selected, allowSetup);
+    } else {
+      lastSignIn = undefined;
     }
     own(scope);
-    // A sign-in finished before this read is already in it, so it shows no account; one
-    // finished after it does.
     startStatus = authStatus;
     record = receipt;
     runner.restore(recovery, observe(receipt), "models.authLogin", {
@@ -296,12 +269,14 @@ export function createLoginSignIn(
     onStart,
     synchronize,
     reopen,
-    /** Starts the chosen sign-in. */
     choose(selected: LoginChoice, allowSetup: boolean): void {
       adopt(selected, allowSetup);
       lastSignIn?.restart();
     },
-    restart: () => lastSignIn?.restart(),
+    /** Absent after a reload that no longer lists the sign-in's provider. */
+    get restart() {
+      return lastSignIn?.restart;
+    },
     get mode() {
       return mode;
     },
@@ -314,13 +289,15 @@ export function createLoginSignIn(
     get authProviderLabel() {
       return authProviderLabel;
     },
-    /** The email of the account this sign-in added or renewed, once the page's status shows it. */
+    /** The sign-in promised a free model. */
+    get free() {
+      return free;
+    },
     get signedInEmail(): string | undefined {
       return startStatus
         ? signedInProfile(startStatus, page.getScope().authStatus)?.email
         : undefined;
     },
-    /** A running sign-in its owner can still resume survives a connection or agent change. */
     get active(): boolean {
       return owner !== undefined && runner.hasAdmittedSession;
     },
@@ -329,6 +306,7 @@ export function createLoginSignIn(
       mode = "auth";
       authProviderId = undefined;
       authProviderLabel = undefined;
+      free = false;
       startStatus = undefined;
     },
   };

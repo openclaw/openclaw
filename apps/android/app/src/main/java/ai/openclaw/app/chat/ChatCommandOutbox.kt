@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES
 import androidx.room3.ColumnInfo
 import androidx.room3.Dao
 import androidx.room3.Entity
@@ -28,9 +29,14 @@ internal const val OUTBOX_EXPIRED_ERROR = "expired"
 
 /** Delivery is ambiguous after dispatch without an acknowledgement; retry needs explicit intent. */
 internal const val OUTBOX_DELIVERY_UNCONFIRMED_ERROR = "delivery unconfirmed; retry manually"
+internal const val OUTBOX_MAX_AUTOMATIC_RESENDS = 5
+internal const val OUTBOX_TOO_LARGE_ERROR = "too large to send; delete it and send a smaller file"
 
-/** Connection-gated command rows never auto-replay across a reconnect; retry needs explicit intent. */
+/** Legacy persisted reason for commands parked by earlier app versions. */
 internal const val OUTBOX_CONNECTION_CHANGED_ERROR = "connection changed before this command was sent; retry manually"
+
+internal const val OUTBOX_RENAME_CHANGED_ERROR = "Session name changed while offline."
+internal const val OUTBOX_RENAME_UNVERIFIED_ERROR = "Couldn’t verify the previous session name."
 
 /** Owner-less migrated rows stay parked because their original default agent cannot be proven. */
 internal const val OUTBOX_OWNER_CHANGED_ERROR = "chat owner changed before this message was sent; retry from the original chat"
@@ -43,7 +49,7 @@ private const val OUTBOX_BRANCH_SWITCH_LEASE_MS = 5L * 60L * 1000L
 
 /**
  * gatedEpoch sentinel for rows migrated from schemas without epochs: it matches no live
- * connection generation, so legacy command-shaped rows park instead of auto-replaying.
+ * connection generation until a dispatch claims the row.
  */
 internal const val OUTBOX_GATED_EPOCH_NEVER = -1L
 
@@ -53,9 +59,7 @@ internal const val OUTBOX_ATTACHMENT_CHUNK_BYTES = 512 * 1024
 /** Upper bound of attachment bytes on one queued command (8 images plus a voice note fit). */
 internal const val OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES = 8L * 1024L * 1024L
 
-// Mirrors DEFAULT_CHAT_ATTACHMENT_MAX_MB in src/gateway/chat-attachments.ts. Only video raises
-// the durable command ceiling; existing image, audio, and document admission stays at 8 MiB.
-internal const val OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+internal const val OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES = GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES
 
 /** Upper bound of queued attachment bytes per gateway so the outbox database stays bounded. */
 internal const val OUTBOX_MAX_GATEWAY_ATTACHMENT_BYTES = 48L * 1024L * 1024L
@@ -73,7 +77,12 @@ enum class ChatOutboxStatus(
    */
   Accepted("accepted"),
   Failed("failed"),
+  Stopped("stopped"),
   ;
+
+  internal val isPending: Boolean get() = this != Failed && this != Stopped
+
+  internal fun canRetry(lastError: String?): Boolean = this == Failed && chatOutboxDisplayError(lastError) != OUTBOX_TOO_LARGE_ERROR
 
   internal companion object {
     // Schema bumps migrate explicitly, so unknown values should not occur; park anything
@@ -112,8 +121,7 @@ data class ChatOutboxItem(
   val status: ChatOutboxStatus,
   val retryCount: Int,
   val lastError: String?,
-  // Non-null marks a connection-gated row (slash command): it may only auto-send while this
-  // connection epoch is still active, so reconnects never silently replay a command.
+  // Slash-command connection generation; the send claim rebinds it for late side answers.
   val gatedEpoch: Long? = null,
   // Captured at admission and sent explicitly on every replay. Unscoped session keys otherwise
   // follow the gateway's mutable default agent and can cross owners after process restart.
@@ -129,7 +137,25 @@ data class ChatOutboxItem(
   val parkedWasAccepted: Boolean = false,
   /** Preserves ambiguous transport evidence across later branch parking. */
   val hadUnacknowledgedSend: Boolean = false,
-)
+  val sentSessionId: String? = null,
+) {
+  internal val canRetry: Boolean get() = status.canRetry(lastError)
+  internal val canResend: Boolean get() = sentSessionId != null && retryCount < OUTBOX_MAX_AUTOMATIC_RESENDS
+}
+
+// Gateway webchat normalizes the first line of /name, accepting whitespace or a colon before
+// the argument. An empty argument is a query; /name-like plugin commands are unrelated.
+internal fun queuedRenameTitle(text: String): String? {
+  val line = text.trim().substringBefore('\n').trimEnd()
+  if (!line.startsWith("/name", ignoreCase = true)) return null
+  val rest = line.substring(5)
+  if (rest.isEmpty() || (rest.first() != ':' && !rest.first().isWhitespace())) return null
+  return rest
+    .trimStart()
+    .removePrefix(":")
+    .trim()
+    .ifEmpty { null }
+}
 
 /** Durable branch ownership uses the same session+agent scope as outbox delivery. */
 data class ChatOutboxScope(
@@ -188,14 +214,8 @@ private fun OutboxAttachmentPayload.isVideo(): Boolean = type == "video" || mime
 
 internal fun outboxCommandAttachmentsWithinByteLimits(attachments: List<OutboxAttachmentPayload>): Boolean {
   val totalBytes = attachments.sumOf { it.bytes.size.toLong() }
-  val nonVideoBytes = attachments.filterNot(OutboxAttachmentPayload::isVideo).sumOf { it.bytes.size.toLong() }
-  val totalLimit =
-    if (attachments.any(OutboxAttachmentPayload::isVideo)) {
-      OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
-    } else {
-      OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
-    }
-  return totalBytes <= totalLimit && nonVideoBytes <= OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
+  val nonVideoBytes = attachments.sumOf { if (it.isVideo()) 0L else it.bytes.size.toLong() }
+  return totalBytes <= OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES && nonVideoBytes <= OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
 }
 
 sealed interface ChatOutboxEnqueueResult {
@@ -270,6 +290,8 @@ interface ChatCommandOutbox {
     expectedAttemptVersion: Int,
     retryCount: Int,
     lastError: String?,
+    dispatchEpoch: Long? = null,
+    sentSessionId: String? = null,
   ): Int
 
   /**
@@ -508,13 +530,14 @@ internal interface ChatOutboxDao {
   ): Int
 
   @Query(
-    "UPDATE outbox_commands SET status = 'sending', retryCount = :retryCount, lastError = :lastError " +
+    "UPDATE outbox_commands SET status = 'sending', retryCount = :retryCount, lastError = :lastError, gatedEpoch = :gatedEpoch " +
       "WHERE id = :id AND status = 'queued'",
   )
   suspend fun claimQueuedForSending(
     id: String,
     retryCount: Int,
     lastError: String?,
+    gatedEpoch: Long?,
   ): Int
 
   @Query("UPDATE outbox_commands SET sessionKey = :sessionKey WHERE id = :id")
@@ -645,6 +668,7 @@ class RoomChatCommandOutbox internal constructor(
     val branchEpoch: Int,
     val parkedWasAccepted: Boolean,
     val hadUnacknowledgedSend: Boolean,
+    val sentSessionId: String? = null,
   )
 
   override suspend fun load(gatewayId: String): List<ChatOutboxItem> {
@@ -664,6 +688,7 @@ class RoomChatCommandOutbox internal constructor(
           attachments = attachmentsByCommand[row.id].orEmpty(),
           deliveryState = delivery,
           scopeBranchEpoch = checkNotNull(branch).epoch,
+          sentSessionId = delivery.sentSessionId,
         )
       }
     }
@@ -840,6 +865,8 @@ class RoomChatCommandOutbox internal constructor(
     expectedAttemptVersion: Int,
     retryCount: Int,
     lastError: String?,
+    dispatchEpoch: Long?,
+    sentSessionId: String?,
   ): Int {
     val database = openDatabase()
     return database.withOutboxTransaction {
@@ -853,11 +880,19 @@ class RoomChatCommandOutbox internal constructor(
       if (branch.switchPendingSinceMs != null || branch.needsReconciliation || delivery.branchEpoch != branch.epoch) {
         return@withOutboxTransaction 0
       }
-      dao.claimQueuedForSending(
-        id = id,
-        retryCount = retryCount,
-        lastError = lastError,
-      )
+      val isResend = retryCount == row.retryCount + 1 && sentSessionId != null && sentSessionId == delivery.sentSessionId
+      if (isResend && row.status == ChatOutboxStatus.Accepted.dbValue) {
+        dao.updateStatus(id, ChatOutboxStatus.Queued.dbValue, retryCount, null)
+      }
+      val claimed =
+        dao.claimQueuedForSending(
+          id = id,
+          retryCount = retryCount,
+          lastError = lastError,
+          gatedEpoch = row.gatedEpoch?.let { dispatchEpoch ?: it },
+        )
+      if (claimed > 0) writeSentSessionLocked(id, sentSessionId)
+      claimed
     }
   }
 
@@ -907,7 +942,7 @@ class RoomChatCommandOutbox internal constructor(
       val target = dao.command(id) ?: return@withOutboxTransaction 0
       if (
         target.gatewayId != gateway ||
-        ChatOutboxStatus.fromDb(target.status) != ChatOutboxStatus.Failed ||
+        !ChatOutboxStatus.fromDb(target.status).canRetry(target.lastError) ||
         target.retryCount != expectedRetryCount ||
         target.lastError != expectedLastError
       ) {
@@ -1203,6 +1238,15 @@ class RoomChatCommandOutbox internal constructor(
         statement.bindText(1, ChatOutboxStatus.Sending.dbValue)
         statement.step()
       }
+      usePrepared(
+        "UPDATE outbox_commands SET status = ?, lastError = NULL WHERE status = ? AND retryCount < ? AND id IN " +
+          "(SELECT commandId FROM outbox_sent_sessions)",
+      ) { statement ->
+        statement.bindText(1, ChatOutboxStatus.Accepted.dbValue)
+        statement.bindText(2, ChatOutboxStatus.Sending.dbValue)
+        statement.bindInt(3, OUTBOX_MAX_AUTOMATIC_RESENDS)
+        statement.step()
+      }
       database.outboxDao().failAllSending(OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
     }
   }
@@ -1259,6 +1303,9 @@ class RoomChatCommandOutbox internal constructor(
         "commandId TEXT NOT NULL PRIMARY KEY, attemptVersion INTEGER NOT NULL DEFAULT 1, " +
         "branchEpoch INTEGER NOT NULL DEFAULT 0, parkedWasAccepted INTEGER NOT NULL DEFAULT 0, " +
         "hadUnacknowledgedSend INTEGER NOT NULL DEFAULT 0)",
+    )
+    executeSQL(
+      "CREATE TABLE IF NOT EXISTS outbox_sent_sessions (commandId TEXT NOT NULL PRIMARY KEY, sessionId TEXT NOT NULL)",
     )
   }
 
@@ -1345,8 +1392,9 @@ class RoomChatCommandOutbox internal constructor(
 
   private suspend fun PooledConnection.readDeliveryStateLocked(commandId: String): DeliveryState? =
     usePrepared(
-      "SELECT attemptVersion, branchEpoch, parkedWasAccepted, hadUnacknowledgedSend " +
-        "FROM outbox_delivery_state WHERE commandId = ?",
+      "SELECT attemptVersion, branchEpoch, parkedWasAccepted, hadUnacknowledgedSend, sent.sessionId " +
+        "FROM outbox_delivery_state state LEFT JOIN outbox_sent_sessions sent ON sent.commandId = state.commandId " +
+        "WHERE state.commandId = ?",
     ) { statement ->
       statement.bindText(1, commandId)
       if (!statement.step()) return@usePrepared null
@@ -1355,10 +1403,28 @@ class RoomChatCommandOutbox internal constructor(
         branchEpoch = statement.getInt(1),
         parkedWasAccepted = statement.getBoolean(2),
         hadUnacknowledgedSend = statement.getBoolean(3),
+        sentSessionId = if (statement.isNull(4)) null else statement.getText(4),
       )
     }
 
+  private suspend fun PooledConnection.writeSentSessionLocked(
+    commandId: String,
+    sessionId: String?,
+  ) {
+    usePrepared("DELETE FROM outbox_sent_sessions WHERE commandId = ?") { statement ->
+      statement.bindText(1, commandId)
+      statement.step()
+    }
+    if (sessionId == null) return
+    usePrepared("INSERT INTO outbox_sent_sessions(commandId, sessionId) VALUES (?, ?)") { statement ->
+      statement.bindText(1, commandId)
+      statement.bindText(2, sessionId)
+      statement.step()
+    }
+  }
+
   private suspend fun PooledConnection.deleteDeliveryStateLocked(commandId: String) {
+    writeSentSessionLocked(commandId, null)
     usePrepared("DELETE FROM outbox_delivery_state WHERE commandId = ?") { statement ->
       statement.bindText(1, commandId)
       statement.step()
@@ -1533,12 +1599,13 @@ class RoomChatCommandOutbox internal constructor(
     usePrepared(
       "UPDATE outbox_commands SET status = ?, lastError = ? WHERE gatewayId = ? AND sessionKey = ? " +
         "AND COALESCE(ownerAgentId, '') = ? AND status IN ('queued', 'sending', 'accepted', 'failed') " +
-        "AND id IN (SELECT commandId FROM outbox_delivery_state WHERE 1 = 1$epochFilter)",
+        "AND lastError IS NOT ? AND id IN (SELECT commandId FROM outbox_delivery_state WHERE 1 = 1$epochFilter)",
     ) { statement ->
       statement.bindText(1, ChatOutboxStatus.Failed.dbValue)
       statement.bindText(2, lastError + OUTBOX_BRANCH_PARK_MARKER + UUID.randomUUID())
       statement.bindScope(gatewayId, scope, startIndex = 3)
-      if (retainedEpoch != null) statement.bindInt(6, retainedEpoch)
+      statement.bindText(6, OUTBOX_TOO_LARGE_ERROR)
+      if (retainedEpoch != null) statement.bindInt(7, retainedEpoch)
       statement.step()
     }
   }
@@ -1568,6 +1635,7 @@ private fun OutboxCommandEntity.toItem(
   attachments: List<OutboxAttachmentEntity>,
   deliveryState: RoomChatCommandOutbox.DeliveryState,
   scopeBranchEpoch: Int,
+  sentSessionId: String? = null,
 ): ChatOutboxItem =
   ChatOutboxItem(
     id = id,
@@ -1586,6 +1654,7 @@ private fun OutboxCommandEntity.toItem(
     scopeBranchEpoch = scopeBranchEpoch,
     parkedWasAccepted = deliveryState.parkedWasAccepted,
     hadUnacknowledgedSend = deliveryState.hadUnacknowledgedSend,
+    sentSessionId = sentSessionId,
   )
 
 private fun OutboxAttachmentEntity.toAttachment(): ChatOutboxAttachment =

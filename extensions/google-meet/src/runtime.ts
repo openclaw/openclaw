@@ -506,8 +506,6 @@ export class GoogleMeetRuntime extends MeetingSessionRuntime<
       return undefined;
     }
     const config = withSessionAgentConfig(this.params.config, session.agentId);
-    // This session already owns its browser tab. Bridge recovery must not
-    // launch or navigate another tab, even when tab reuse is disabled.
     const recoveryConfig = {
       ...config,
       chrome: { ...config.chrome, launch: false },

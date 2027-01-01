@@ -1,9 +1,7 @@
-/** Real iterator installers for agent-stream-update-measure.ts --layer. */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import {
@@ -14,7 +12,7 @@ import {
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import type { AssistantMessageEvent } from "../../packages/llm-core/src/types.js";
 import type { MutableAssistantMessageEventStream } from "../../src/agents/stream-compat.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 type LayerStream = AsyncIterable<unknown> & { result?: () => Promise<unknown> };
 type Layer = (events: number) => LayerStream | Promise<LayerStream>;
@@ -111,7 +109,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
   const [
     { observeResponsesStream },
     { createResponseModelTracker },
-    { createResponsesV2CompactionCollector },
     { withProviderResponseHook, iterateModelStream },
     { withResponsesRequestAcceptance },
     { withFirstStreamEventTimeout },
@@ -127,7 +124,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
   ] = await Promise.all([
     import("../../packages/ai/src/transports/openai-responses-stream-observer-internal.js"),
     import("../../packages/ai/src/transports/openai-transport-shared.js"),
-    import("../../packages/ai/src/transports/openai-responses-compaction-v2.js"),
     import("../../packages/ai/src/transports/transport-stream-shared.js"),
     import("../../packages/ai/src/transports/openai-responses-request-lifecycle.js"),
     import("../../packages/ai/src/utils/stream-first-event-timeout.js"),
@@ -173,8 +169,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
       )(model, context),
     "response-model": (count) =>
       createResponseModelTracker().track(undefined, replay(count, rawEvent)),
-    "compaction-v2": (count) =>
-      createResponsesV2CompactionCollector().observe(replay(count, rawEvent)),
     "provider-hook": (count) => {
       const controller = new AbortController();
       return withProviderResponseHook({
@@ -245,8 +239,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
         output: [{ from: "never-matches", to: "replacement" }],
       })(model, context),
     idle: (count) => streamWithIdleTimeout(() => assistant(count), 60_000)(model, context),
-    // These three private owners are exercised together through their public
-    // transport entry point; its slope includes SDK SSE parsing and body reads.
     "responses-sse": async (count) => {
       const data = `data: ${JSON.stringify(rawEvent)}\n\n`.repeat(count);
       const client = new OpenAI({
@@ -279,8 +271,6 @@ async function consume(layer: Layer, events: number, record?: ReturnType<typeof 
     count++;
     record?.update(JSON.stringify(event));
   }
-  // Join diagnostic result observation before the next measured request. Its
-  // setup/settlement is constant and disappears from the promise-count slope.
   if (stream.result) {
     const result = await stream.result();
     record?.update(JSON.stringify(result));
@@ -382,9 +372,7 @@ export async function measureStreamLayers(options: {
       if (options.profile) {
         writeFileSync(options.profile, JSON.stringify(profile));
       }
-      const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-        node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-      allocatedBytes = sum(profile.head);
+      allocatedBytes = sumSampledHeapBytes(profile.head);
     }
     const deliveries = options.events * options.turns;
     console.log(

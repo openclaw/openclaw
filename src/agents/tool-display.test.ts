@@ -41,7 +41,6 @@ function execDetail(command: string, detailMode?: "explain", workdir?: string, n
 }
 
 it("matches shell tools whatever case the backend spells them in", () => {
-  // The Claude CLI sends "Bash"; embedded runs send "bash"/"exec".
   for (const name of ["Bash", "bash", "BASH", "Exec", "exec", "shell"]) {
     expect(isShellToolDisplayName(name)).toBe(true);
   }
@@ -135,6 +134,23 @@ describe("tool display details", () => {
     ],
   ] as const)("formats %s arguments with intent-first detail: %j", (name, args, expected) => {
     expect(detailFor(name, args)).toBe(expected);
+  });
+
+  it.each([
+    ["git constructor", "run git constructor"],
+    ["git toString", "run git toString"],
+    ["git __proto__", "run git __proto__"],
+    ["pnpm toString", "run pnpm toString"],
+    ["npm constructor", "run npm constructor"],
+    ["yarn valueOf", "run yarn valueOf"],
+    ["bun hasOwnProperty", "run bun hasOwnProperty"],
+    ["pnpm constructor | head", "run pnpm constructor -> show head output"],
+    ["git status", "check git status"],
+    ["pnpm test", "run tests"],
+    ["git custom-alias", "run git custom-alias"],
+    ["pnpm custom-script", "run pnpm custom-script"],
+  ])("summarizes only explicitly mapped subcommands for %s", (command, expected) => {
+    expect(execDetail(command, "explain")).toBe(expected);
   });
 
   it("summarizes exec commands with context", () => {
@@ -254,7 +270,6 @@ describe("tool display details", () => {
       "pushd /tmp && popd && npm install",
       "install dependencies, `pushd /tmp && popd && npm install`",
     ],
-    // both cd's are preamble; last path wins
     [
       "handles chained cd commands using last path",
       "cd /tmp && cd /app",
@@ -400,7 +415,6 @@ describe("tool display details", () => {
 });
 
 it("does not split a surrogate pair when the head boundary lands on an emoji", () => {
-  // Default head ends at index 59, inside the emoji at UTF-16 indices 58–59.
   const emoji = String.fromCodePoint(0x1f600);
   const longCommand = `/opt/custom/bin/run ${"a".repeat(38)}${emoji}${"b".repeat(80)}`;
   const result = resolveExecDetail({ command: longCommand });

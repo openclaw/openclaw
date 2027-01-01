@@ -99,6 +99,7 @@ suite.define(() => {
     { reason: "error", selection: "other" },
     { reason: "queued", selection: "activity" },
     { reason: "error", selection: "activity" },
+    { reason: "validation", selection: "same" },
   ])("attributes $reason feedback with $selection selection", async ({ reason, selection }) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const alpha = job("feedback-alpha", "Alpha synthetic automation");
@@ -109,10 +110,10 @@ suite.define(() => {
         methodResponses: cronResponses([alpha, beta]),
       });
       const message =
-        reason === "error"
-          ? "Synthetic run request unavailable"
-          : "Run queued. Run ID: synthetic-run-alpha";
-      const role = reason === "error" ? "alert" : "status";
+        reason === "queued"
+          ? "Run queued. Run ID: synthetic-run-alpha"
+          : "Synthetic run request unavailable";
+      const role = reason === "queued" ? "status" : "alert";
       await page.goto(suite.server.baseUrl + "cron");
       await openAutomation(page, alpha.id);
       await gateway.deferNext("cron.run", { id: alpha.id, mode: "force" });
@@ -131,8 +132,11 @@ suite.define(() => {
         await expect.poll(() => selectedRun.isEnabled()).toBe(false);
         expect(await page.locator(".callout.danger").count()).toBe(0);
       }
-      if (reason === "error") {
-        await gateway.rejectDeferred("cron.run", { code: "UNAVAILABLE", message });
+      if (reason !== "queued") {
+        await gateway.rejectDeferred("cron.run", {
+          code: reason === "validation" ? "INVALID_REQUEST" : "UNAVAILABLE",
+          message,
+        });
       } else {
         await gateway.resolveDeferred("cron.run", {
           ok: true,
@@ -149,7 +153,13 @@ suite.define(() => {
       await expect
         .poll(() => page.getByRole(role).filter({ hasText: message }).allTextContents())
         .toEqual([selection === "same" ? message : alpha.name + ": " + message]);
-      expect(await page.locator(".callout.danger").count()).toBe(reason === "error" ? 1 : 0);
+      expect(await page.locator(".callout.danger").count()).toBe(reason === "validation" ? 1 : 0);
+      const toast = page.locator(".app-toast--error").filter({ hasText: message });
+      expect(await toast.count()).toBe(reason === "error" ? 1 : 0);
+      expect(await toast.getByRole("button", { name: "Details" }).count()).toBe(0);
+      if (reason === "error") {
+        await captureUiProof(suite, page, `run-error-${selection}.png`);
+      }
       expect(await gateway.getRequests("cron.run")).toHaveLength(1);
     });
   });
@@ -173,7 +183,6 @@ suite.define(() => {
         history.pushState(null, "", url);
         window.dispatchEvent(new PopStateEvent("popstate"));
       }, `${suite.server.baseUrl}cron?from=synthetic-link`);
-      // A search without a job target keeps the open editor but retires its action feedback.
       await expect.poll(() => notice.count()).toBe(0);
       expect(await page.locator(".cron-detail-title").textContent()).toContain(alpha.name);
     });
@@ -183,7 +192,6 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const alpha = { ...job("feedback-alpha", "Alpha synthetic automation"), agentId: "main" };
       const gateway = await installMockGateway(page, {
-        // The agent panel gates its automation reads and Run now on the advertised methods.
         featureMethods: [...defaultControlUiFeatureMethods, "cron.list", "cron.status", "cron.run"],
         methodResponses: {
           "agents.list": createAgentRoster({ main: "Main agent" }, "main", "agent"),

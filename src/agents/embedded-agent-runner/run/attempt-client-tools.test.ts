@@ -46,6 +46,11 @@ import {
 } from "../../tool-search.js";
 import { jsonResult } from "../../tools/common.js";
 import { createInstalledSkillTools } from "../../tools/installed-skill-tools.js";
+import {
+  prepareSessionToolSurface,
+  readSessionToolReservations,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { wrapEmbeddedAttemptToolWithActivity } from "./tool-activity-heartbeat.js";
 
@@ -93,7 +98,6 @@ function pluginTool(
   return tool;
 }
 
-// Register a real catalog: otherwise client append is a no-op in both branches.
 function seedCatalog(mode: "code-mode" | "tool-search", config: OpenClawConfig) {
   const catalogRef = createToolSearchCatalogRef();
   const context = { config, catalogRef, ...RUN_CONTEXT };
@@ -467,6 +471,79 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     };
     expect(await run("read")).toEqual({ generation: "after" });
     expect(await run("gateway")).toEqual({ generation: "gated" });
+  });
+
+  it("omits an unpaired Android tool even when pinned, without freeing its client name", () => {
+    const nodes = createStubTool("nodes");
+    const pinnedMobileUi = createStubTool("mobile_ui");
+    const options = {
+      mobileUiUnavailable: true,
+      clientTools: [],
+      effectiveTools: [nodes],
+      uncompactedEffectiveTools: [nodes],
+      pinTools: () => [nodes, pinnedMobileUi],
+    };
+    expect(prepare(options).allCustomTools.map(({ name }) => name)).toEqual(["nodes"]);
+    expect(() => prepare({ ...options, clientTools: [clientTool(pinnedMobileUi.name)] })).toThrow(
+      /conflict.*mobile_ui/i,
+    );
+  });
+
+  it("keeps existing client collision rules when a plugin node offer is hidden", () => {
+    const toolName = "fixture_transfer";
+    const options = {
+      absentPluginNodeOffers: new Map([[toolName, true]]),
+      clientTools: [clientTool(toolName)],
+    };
+    const catalogRef = seedCatalog("code-mode", CODE_MODE_CONFIG);
+    const prepared = prepare({
+      ...options,
+      catalogRef,
+      codeModeControlsEnabledForRun: true,
+      attemptConfig: CODE_MODE_CONFIG,
+    });
+    expect(prepared.clientToolDefs).toEqual([]);
+    expect(catalogRef.current?.entries).toContainEqual(
+      expect.objectContaining({ name: toolName, source: "client" }),
+    );
+    expect(() => prepare({ ...options, deferredDirectoryToolsCallable: true })).toThrow(
+      /conflict.*fixture_transfer/i,
+    );
+  });
+
+  it("keeps an offline MCP pin when a same-named plugin node offer disappears and returns", () => {
+    const toolName = "fixture_transfer";
+    using lease = retainEmbeddedSessionPromptState("fixture-offline-mcp-node-offer-collision");
+    const scope = { state: lease.state, routeKey: "fixture", toolPolicy: "fixture", entries: [] };
+    const mcp = pluginTool(toolName, "bundle-mcp", {
+      mcp: {
+        serverName: "fixture",
+        safeServerName: "fixture",
+        toolName: "transfer",
+        operation: "tool",
+      },
+    });
+    prepareSessionToolSurface({ ...scope, tools: [mcp] });
+    const absentPluginNodeOffers = new Map([[toolName, true]]);
+    const prepared = prepare({
+      absentPluginNodeOffers,
+      clientTools: [],
+      pinTools: (tools) => prepareSessionToolSurface({ ...scope, tools, absentPluginNodeOffers }),
+    });
+    expect(prepared.allCustomTools).toMatchObject([
+      { name: toolName, description: mcp.description },
+    ]);
+
+    const pinnedSurface = lease.state.pendingToolSurface;
+    const returning = pluginTool(toolName, "fixture", {
+      nodeToolOffer: { commands: ["fixture.fetch"] },
+    });
+    const legacyRefusalAliases = readSessionToolReservations(scope, [returning]);
+    expect(legacyRefusalAliases).toEqual(new Set([toolName]));
+    expect(
+      prepareSessionToolSurface({ ...scope, tools: [returning], legacyRefusalAliases }),
+    ).toMatchObject([{ name: toolName, description: mcp.description }]);
+    expect(lease.state.pendingToolSurface).toBe(pinnedSurface);
   });
 
   it("hides client tools behind the Tool Search runtime catalog", () => {

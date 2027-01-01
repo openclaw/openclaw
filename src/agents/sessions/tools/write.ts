@@ -5,6 +5,7 @@ import {
 } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isMissingPathError } from "../../../infra/errors.js";
+import { normalizeNewFileLineEndings } from "../../line-endings.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { textResult } from "../../tools/tool-results.js";
 import {
@@ -14,6 +15,7 @@ import {
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { planFileWriteDiff } from "./file-tool-planning.js";
 import {
+  fileWriteObserver,
   type PersistedFileStat,
   readPersistedFileStat,
   verifyPersistedUtf8File,
@@ -24,19 +26,11 @@ import type { WriteToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { writeSchema, WriteToolOutputSchema } from "./tool-schemas.js";
 
-/**
- * Pluggable operations for the write tool.
- * Override these to delegate file writing to remote systems (for example SSH).
- */
 interface WriteOperations {
-  /** Resolve the physical identity used to order this backend's file operations. */
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
   writeFile: (absolutePath: string, content: string, signal?: AbortSignal) => Promise<void>;
-  /** Omit when writeFile owns parent-directory creation. */
   mkdir?: (dir: string) => Promise<void>;
-  /** Read persisted content before reporting success */
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer | string>;
-  /** Stat the target for prechecks and persisted-file verification */
   statFile: (absolutePath: string, signal?: AbortSignal) => Promise<PersistedFileStat | null>;
 }
 
@@ -48,7 +42,6 @@ const defaultWriteOperations: WriteOperations = {
 };
 
 export interface WriteToolOptions {
-  /** Custom operations for file writing. Default: local filesystem */
   operations?: WriteOperations;
 }
 
@@ -63,7 +56,6 @@ function isMissingFileError(error: unknown): boolean {
   if (isMissingPathError(error)) {
     return true;
   }
-  // Injected write operations may preserve only their legacy human-readable error.
   return error instanceof Error && error.message.includes("No such file or directory");
 }
 
@@ -104,7 +96,6 @@ async function readOriginalWriteState(
       return { state: "unknown", beforeStat: stat, readAttempted: true };
     }
     return {
-      // No-op receipts need the same encoded bytes as post-write verification.
       state: originalBytes.equals(Buffer.from(content, "utf8")) ? "same" : "different",
       beforeStat: stat,
       beforeText: originalText,
@@ -147,10 +138,35 @@ function isWriteRecoveryCandidate(error: unknown, signal: AbortSignal | undefine
   );
 }
 
-function successfulWriteResult(path: string, content: string, details: WriteToolDetails) {
+function countWhitespaceWords(path: string, content: string): number | undefined {
+  if (!/\.(?:md|markdown)$/i.test(path) && !(content.length >= 1024 && /\.txt$/i.test(path))) {
+    return undefined;
+  }
+  const word = /\S+/gu;
+  let count = 0;
+  while (word.test(content)) {
+    count++;
+  }
+  return count;
+}
+
+function writeResult(
+  path: string,
+  absolutePath: string,
+  content: string,
+  details: WriteToolDetails,
+) {
+  const whitespaceWordCount = countWhitespaceWords(absolutePath, content);
+  const target =
+    whitespaceWordCount === undefined
+      ? path
+      : `${path} (${whitespaceWordCount} ${whitespaceWordCount === 1 ? "word" : "words"}) by whitespace`;
+  const receipt = details.changed
+    ? `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${target}`
+    : `No changes made to ${target}. The file already has identical content.`;
   return textResult(
-    `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${path}`,
-    details,
+    receipt,
+    whitespaceWordCount === undefined ? details : { ...details, whitespaceWordCount },
   );
 }
 
@@ -166,28 +182,32 @@ export function createWriteTool(
     description: "Write/overwrite file; creates parent directories.",
     parameters: writeSchema,
     outputSchema: WriteToolOutputSchema,
-    async execute(_toolCallId, { path, content }, signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, { path, content: requestedContent }, signal, _onUpdate, _ctx) {
       const absolutePath = resolvePath(path, cwd);
       const dir = dirname(absolutePath);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
       return withFileMutationQueueKeyResolution(
         queueKey,
         async () => {
-          const precheck = await readOriginalWriteState(absolutePath, content, ops, signal);
+          const precheck = await readOriginalWriteState(
+            absolutePath,
+            requestedContent,
+            ops,
+            signal,
+          );
           assertFileToolNotAborted(signal);
-          // No-op: file already has identical content. Not terminal — the model
-          // may still be mid-task and needs a continuation, not an ended turn.
+          const observer = fileWriteObserver.getStore()?.(absolutePath);
           if (precheck.state === "same") {
-            return textResult(
-              `No changes made to ${path}. The file already has identical content.`,
-              {
-                changed: false,
-              } satisfies WriteToolDetails,
-            );
+            observer?.record(requestedContent, requestedContent);
+            return writeResult(path, absolutePath, requestedContent, { changed: false });
           }
+          const content =
+            precheck.beforeStat === null
+              ? normalizeNewFileLineEndings(absolutePath, requestedContent)
+              : requestedContent;
+          let beforeText = precheck.beforeStat === null ? "" : precheck.beforeText;
           let details: WriteToolDetails;
           if (Buffer.byteLength(content, "utf8") > WRITE_DIFF_MAX_BYTES) {
-            // Keep diff work bounded; a partial patch would misrepresent the write.
             details =
               precheck.beforeStat === null
                 ? { changed: true, created: true }
@@ -196,7 +216,6 @@ export function createWriteTool(
                   : { changed: true };
           } else {
             const beforeStat = precheck.beforeStat;
-            let beforeText = precheck.beforeText;
             if (
               beforeText === undefined &&
               !precheck.readAttempted &&
@@ -217,8 +236,13 @@ export function createWriteTool(
               }
             }
             const created = beforeStat === null ? true : beforeStat ? false : undefined;
-            const receipt = await planFileWriteDiff({ path, content, beforeText, created }, signal);
+            const receipt = created
+              ? undefined
+              : await planFileWriteDiff({ path, content, beforeText }, signal);
             details = { changed: true, ...(created === undefined ? {} : { created }), ...receipt };
+          }
+          if (observer && beforeText === undefined) {
+            beforeText = await observer.readBefore();
           }
           assertFileToolNotAborted(signal);
           try {
@@ -231,7 +255,8 @@ export function createWriteTool(
                 `Write verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
               );
             }
-            return successfulWriteResult(path, content, details);
+            observer?.record(beforeText, content);
+            return writeResult(path, absolutePath, content, details);
           } catch (error: unknown) {
             if (isWriteRecoveryCandidate(error, signal)) {
               const verified = await verifyPersistedUtf8File(absolutePath, content, ops, signal);
@@ -240,7 +265,8 @@ export function createWriteTool(
                 (precheck.state === "unknown" &&
                   (await didWriteMetadataChange(absolutePath, precheck.beforeStat, ops, signal)));
               if (verified && changed) {
-                return successfulWriteResult(path, content, details);
+                observer?.record(beforeText, content);
+                return writeResult(path, absolutePath, content, details);
               }
             }
             throw error;

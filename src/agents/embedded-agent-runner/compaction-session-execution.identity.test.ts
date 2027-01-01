@@ -12,7 +12,7 @@ it("persists recovery compaction under the identity its progress announced", asy
     sessionId: prepared.sessionId,
     sessionKey,
     sessionFile: sessionKey,
-    provider: "openai", // direct compaction callers pass the session model
+    provider: "openai",
     model: "gpt-6-astra",
     sessionTarget: { agentId: "main", sessionId: prepared.sessionId, sessionKey, storePath },
     workspaceDir: prepared.workspaceDir,
@@ -22,7 +22,7 @@ it("persists recovery compaction under the identity its progress announced", asy
 
   const { session } = await createAgentSessionMock.mock.results[0]!.value;
   expect(session[agentSessionAutomaticCompaction]).toHaveBeenCalledOnce();
-  expect(session[agentSessionAutomaticCompaction].mock.calls[0]?.[3]).toMatchObject({
+  expect(session[agentSessionAutomaticCompaction].mock.calls[0]?.[2]).toMatchObject({
     itemId: "ovf-host-progress",
   });
 });

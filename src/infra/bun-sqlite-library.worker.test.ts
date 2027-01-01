@@ -61,8 +61,6 @@ vi.mock("node:module", async (importOriginal) => {
   });
 });
 
-// Bun is simulated through process metadata, but these SQLite workers are real
-// Node workers: keep Node's TypeScript loader for their source carriers.
 vi.mock("./runtime-worker-url.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./runtime-worker-url.js")>();
   return {
@@ -153,7 +151,6 @@ beforeEach(async () => {
   previousPlatform = Object.getOwnPropertyDescriptor(process, "platform");
   Reflect.deleteProperty(globalThis, selectionKey);
   vi.resetModules();
-  // File identity must keep the physical host policy while library selection simulates macOS.
   await import("./sqlite-worker-identity.js");
   runtime.mainThread = true;
   runtime.environment.clear();

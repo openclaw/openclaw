@@ -129,6 +129,26 @@ it("only batches the canonical Docker lane argument shape", () => {
   ).toBeUndefined();
 });
 
+it("does not release mixed scripts when the private runtime cannot be restored after packing", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-mixed-");
+  await expect(
+    prepare(repoRoot, {
+      scenarios: [
+        makeDockerE2eScenario("docker", "gateway-network"),
+        scriptScenario("gateway", "gateway.ts"),
+      ],
+      runCommand: async (command) => {
+        if (command.args[0] === "scripts/test-docker-all.mjs") {
+          return writeDockerCandidateManifest(command, candidateManifest(repoRoot));
+        }
+        expect(command.args[0]).toBe("scripts/prepare-vitest-runtime.mjs");
+        expect(command.env.OPENCLAW_BUILD_PRIVATE_QA).toBe("1");
+        return commandResult(1, "", "private build failed");
+      },
+    }),
+  ).rejects.toThrow("private build failed");
+});
+
 it("prepares the exact Docker lane union in a sanitized bound environment", async () => {
   const repoRoot = await makeTempRepo("qa-docker-candidate-");
   const runCommand = vi.fn(async (command: QaScenarioCommandExecution) => {

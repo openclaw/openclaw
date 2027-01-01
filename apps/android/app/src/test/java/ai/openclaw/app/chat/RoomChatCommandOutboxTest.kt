@@ -290,6 +290,34 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun onlyAResendCanClaimAnAcceptedRow() =
+    runTest {
+      val row = store.enqueueQueued("accepted", nowMs = 10)
+      store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 0, lastError = null, sentSessionId = "session-1")
+      store.updateStatusIfAttempt(row.id, row.attemptVersion, ChatOutboxStatus.Accepted, retryCount = 0, lastError = null)
+
+      assertEquals(0, store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 0, lastError = null, sentSessionId = "session-1"))
+      assertEquals(0, store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 1, lastError = null, sentSessionId = "session-2"))
+      assertEquals(1, store.claimForSendingIfAttempt(row.id, row.attemptVersion, retryCount = 1, lastError = null, sentSessionId = "session-1"))
+    }
+
+  @Test
+  fun restartKeepsAnInterruptedRowForItsReceiptOnlyWhenItsSessionIsKnown() =
+    runTest {
+      val known = store.enqueueQueued("known", nowMs = 10)
+      store.claimForSendingIfAttempt(known.id, known.attemptVersion, retryCount = 0, lastError = null, sentSessionId = "session-1")
+      val unknown = store.enqueueQueued("unknown", nowMs = 20)
+      store.claimForSendingIfAttempt(unknown.id, unknown.attemptVersion, retryCount = 0, lastError = null)
+
+      store.failSendingAfterRestart()
+
+      val byId = store.load("gateway-a").associateBy { it.id }
+      assertEquals(ChatOutboxStatus.Accepted, byId.getValue(known.id).status)
+      assertEquals("session-1", byId.getValue(known.id).sentSessionId)
+      assertEquals(ChatOutboxStatus.Failed, byId.getValue(unknown.id).status)
+    }
+
+  @Test
   fun failSendingAfterRestartKeepsInterruptedRowsVisibleForExplicitRetry() =
     runTest {
       val interrupted = store.enqueueQueued("interrupted", nowMs = 10)
@@ -433,6 +461,19 @@ class RoomChatCommandOutboxTest {
       assertEquals(OUTBOX_BRANCH_CHANGED_ERROR, chatOutboxDisplayError(parked.lastError))
       assertEquals(0, parked.branchEpoch)
       assertEquals(1, parked.scopeBranchEpoch)
+    }
+
+  @Test
+  fun branchChangePreservesPermanentSizeFailure() =
+    runTest {
+      val row = store.enqueueQueued("too large", nowMs = 10)
+      store.updateStatusIfAttempt(row.id, row.attemptVersion, ChatOutboxStatus.Failed, 0, OUTBOX_TOO_LARGE_ERROR)
+      store.confirmBranchChange("gateway-a", ChatOutboxScope("main", "main"), "leaf-new", OUTBOX_BRANCH_CHANGED_ERROR)
+
+      val reloaded = store.load("gateway-a").single()
+      assertEquals(OUTBOX_TOO_LARGE_ERROR, reloaded.lastError)
+      assertFalse(reloaded.canRetry)
+      assertEquals(0, store.requeueCurrent(reloaded, nowMs = 20))
     }
 
   @Test
@@ -966,7 +1007,7 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun videoCommandsUseServerAttachmentCapWithoutRaisingOtherMediaCaps() =
+  fun videoCommandsUseFrameAttachmentCapWithoutRaisingOtherMediaCaps() =
     runTest {
       val aboveDefaultCap = ByteArray((OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES + 1L).toInt())
       val video =
@@ -981,10 +1022,33 @@ class RoomChatCommandOutboxTest {
           nowMs = 11,
           attachments = listOf(payload(aboveDefaultCap, type = "file", mimeType = "application/pdf")),
         )
+      val oversizedVideo =
+        store.enqueueResult(
+          text = "too large for one WebSocket message",
+          nowMs = 12,
+          attachments = listOf(payload(ByteArray(13 * 1024 * 1024), type = "video", mimeType = "video/mp4")),
+        )
 
       assertTrue(video is ChatOutboxEnqueueResult.Queued)
       assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, document)
-      assertEquals(20L * 1024L * 1024L, OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES)
+      assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, oversizedVideo)
+    }
+
+  @Test
+  fun mixedAttachmentsShareTheVideoBudget() =
+    runTest {
+      val video = payload(ByteArray(8 * 1024 * 1024), type = "video", mimeType = "video/mp4")
+      val remaining = 12_386_304 - video.bytes.size
+
+      suspend fun enqueue(bytes: Int) =
+        store.enqueueResult(
+          text = "mixed budget",
+          nowMs = 10,
+          attachments = listOf(video, payload(ByteArray(bytes), type = "file", mimeType = "application/pdf")),
+        )
+
+      assertTrue(enqueue(remaining) is ChatOutboxEnqueueResult.Queued)
+      assertEquals(ChatOutboxEnqueueResult.AttachmentsTooLarge, enqueue(remaining + 1))
     }
 
   @Test

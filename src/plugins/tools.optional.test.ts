@@ -1,4 +1,3 @@
-// Verifies optional plugin tool registration and absence handling.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getEventListeners } from "node:events";
 import path from "node:path";
@@ -6,6 +5,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
+import {
+  bindToolOperationResolver,
+  bindToolPolicyNames,
+  readToolOperationResolver,
+} from "../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -52,9 +57,6 @@ const activeRegistryMocks = vi.hoisted(() => ({
   getLoadedRegistry: vi.fn(),
 }));
 
-// Only the load entry points are intercepted. The registry-resolution bindings
-// stay wired to their real owners so a consumer that crosses them observes
-// production behavior instead of a double that no production path reaches.
 vi.mock("./loader.js", async () => {
   const [activeRuntimeRegistry, loaderCache] = await Promise.all([
     import("./active-runtime-registry.js"),
@@ -73,9 +75,6 @@ vi.mock("./loader.js", async () => {
   };
 });
 
-// Tool resolution reads the active registry through this module, so
-// this is the seam that decides reuse-vs-rebuild. It delegates to the real
-// implementation; tests drive it by installing an active registry.
 vi.mock("./active-runtime-registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./active-runtime-registry.js")>();
   activeRegistryMocks.actualGetLoadedRegistry = actual.getLoadedRuntimePluginRegistry;
@@ -100,7 +99,6 @@ vi.mock("./runtime/load-context.resolve.js", async (importOriginal) => {
 });
 
 let resolvePluginTools: typeof import("./tools.js").resolvePluginTools;
-let ensureStandalonePluginToolRegistryLoaded: typeof import("./tools.js").ensureStandalonePluginToolRegistryLoaded;
 let getPluginToolMeta: typeof import("./tool-metadata.js").getPluginToolMeta;
 let getActivePluginRegistry: typeof import("./runtime.js").getActivePluginRegistry;
 let resetPluginRuntimeStateForTest: typeof import("./runtime.js").resetPluginRuntimeStateForTest;
@@ -307,7 +305,7 @@ function expectSingleDiagnosticMessage(
 
 describe("resolvePluginTools optional tools", () => {
   beforeAll(async () => {
-    ({ ensureStandalonePluginToolRegistryLoaded, resolvePluginTools } = await import("./tools.js"));
+    ({ resolvePluginTools } = await import("./tools.js"));
     ({ getPluginToolMeta } = await import("./tool-metadata.js"));
     ({ getActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
       await import("./runtime.js"));
@@ -833,11 +831,11 @@ describe("resolvePluginTools optional tools", () => {
     }
   });
 
-  it.each(["standalone", "active"] as const)(
+  it.each(["supplied", "active"] as const)(
     "retains the %s registry when its selected plugin registered no tools",
     async (mode) => {
       const entry = createNamedToolEntry("empty-owner", "owner_tool");
-      const empty = createToolRegistry([entry], mode === "standalone" ? "tool-discovery" : "full");
+      const empty = createToolRegistry([entry], mode === "supplied" ? "tool-discovery" : "full");
       empty.tools.length = 0;
       const other = createToolRegistry([entry]);
       installToolManifestSnapshot({
@@ -850,17 +848,16 @@ describe("resolvePluginTools optional tools", () => {
         "gateway-bindable",
         "/tmp",
       );
-      loadOpenClawPluginsMock.mockReturnValue(mode === "standalone" ? empty : other);
+      loadOpenClawPluginsMock.mockReturnValue(other);
       try {
-        if (mode === "standalone") {
-          expect(ensureStandalonePluginToolRegistryLoaded(createResolveToolsParams())).toBe(empty);
+        if (mode === "supplied") {
           expect(
             resolvePluginTools({
               ...createResolveToolsParams(),
               runtimeRegistry: empty as never,
             }),
           ).toEqual([]);
-          expect(loadOpenClawPluginsMock).toHaveBeenCalledOnce();
+          expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
         } else {
           expect(resolvePluginTools(createResolveToolsParams())).toEqual([]);
           expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
@@ -1041,9 +1038,6 @@ describe("resolvePluginTools optional tools", () => {
       }),
     });
 
-    // No ensureStandalonePluginToolRegistryLoaded pre-call and no pinned channel registry —
-    // resolvePluginTools must trigger standalone load itself when the registry is cold.
-    // Without a standalone load, path-based plugin tools disappear.
     const tools = resolvePluginTools(
       createResolveToolsParams({
         context,
@@ -1168,6 +1162,65 @@ describe("resolvePluginTools optional tools", () => {
     expect(factory).toHaveBeenCalledTimes(1);
     expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
   });
+
+  it("discovers the grouped factory through a retired policy ID without granting its listed operation", async () => {
+    const name = "example_list";
+    const detail = "example_detail";
+    const factory = () =>
+      bindToolPolicyNames(
+        {
+          ...makeTool(name),
+          execute: async () => ({
+            content: [],
+            details: {
+              list: isToolOperationAdmitted(name),
+              detail: isToolOperationAdmitted(detail),
+            },
+          }),
+        },
+        [name, detail],
+      );
+    setRegistry([createNamedToolEntry("example", name, { factory })]);
+    installToolManifestSnapshot({
+      config: createContext().config,
+      plugin: createToolManifest("example", [name], {
+        toolMetadata: { [name]: { policyOperations: ["detail"] } },
+      }),
+    });
+    const [admitted] = resolvePluginTools(
+      createResolveToolsParams({ toolAllowlist: [detail], toolDenylist: [name] }),
+    );
+    expect(admitted?.name).toBe(name);
+    await expect(admitted!.execute("detail", {})).resolves.toMatchObject({
+      details: { list: false, detail: true },
+    });
+  });
+
+  it.each([
+    ["bundled", true],
+    ["global", false],
+  ] as const)(
+    "keeps a grouped tool's pre-approval operation resolver only for a %s plugin",
+    (origin, kept) => {
+      const name = "example_list";
+      const factory = () =>
+        bindToolOperationResolver(
+          bindToolPolicyNames(makeTool(name), [name, "example_detail"]),
+          () => name,
+        );
+      setRegistry([createNamedToolEntry("example", name, { factory })]);
+      installToolManifestSnapshot({
+        config: createContext().config,
+        plugin: createToolManifest("example", [name], {
+          origin,
+          toolMetadata: { [name]: { policyOperations: ["detail"] } },
+        }),
+      });
+      const [tool] = resolvePluginTools(createResolveToolsParams());
+      expect(tool?.name).toBe(name);
+      expect(readToolOperationResolver(tool!) !== undefined).toBe(kept);
+    },
+  );
 
   it("does not invoke named optional tool factories without a matching allowlist", () => {
     const factory = vi.fn(() => makeTool("optional_tool"));
@@ -1953,12 +2006,6 @@ describe("resolvePluginTools optional tools", () => {
   );
 
   it("blocks a host-restricted tool returned by a non-bundled factory in delegated runs", () => {
-    // A non-bundled Feishu registration produces feishu_doc (names), but its
-    // factory returns feishu_chat — a host-restricted conversation-read tool
-    // declared in the manifest contract. The pre-factory gate allows the
-    // registration through (names has no feishu_chat), but the post-factory
-    // check must block the returned feishu_chat in delegated runs so the
-    // restriction cannot be bypassed by factory output.
     const context = createConfiguredFeishuToolContext("delegated");
     const factory = vi.fn(() => [makeTool("feishu_doc"), makeTool("feishu_chat")]);
     setRegistry(

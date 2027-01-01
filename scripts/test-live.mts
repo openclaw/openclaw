@@ -116,8 +116,6 @@ export async function main(argv = process.argv.slice(2), baseEnv = process.env) 
   const env = {
     ...buildTestLiveEnv(args, baseEnv),
     OPENCLAW_VITEST_RUNTIME: runtime,
-    // The child's noninteractive CI default must not replace a local cached fork
-    // with PATH Bun. Bind it first; the launch still verifies its pinned revision.
     ...(runtime === "bun" && !isCiEnvironment(baseEnv)
       ? { OPENCLAW_BUN_PATH: requirePinnedBun(baseEnv) }
       : {}),
@@ -134,8 +132,6 @@ export async function main(argv = process.argv.slice(2), baseEnv = process.env) 
     [resolveVitestCliEntry({ env }), ...vitestArgs],
     env,
   );
-  // Live suites need the same compiled native owners as ordinary tests; source
-  // loaders cannot acquire Linux subreaper custody. Join every borrower before cleanup.
   const workers = createVitestWorkerRun(env);
   const cliIndex = testCommand.args.findIndex((arg) => path.basename(arg) === "vitest.mjs");
   testCommand.args.splice(

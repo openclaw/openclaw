@@ -1,9 +1,5 @@
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 
-// Native /oc_model and /oc_models callbacks carry a stable trigger_id. Claim it
-// before catalog work so a provider retry of the same authenticated callback
-// cannot publish a second picker; commit after visible delivery and release
-// pre-delivery failures so a genuine retry can still run.
 const MATTERMOST_SLASH_PICKER_REPLAY_TTL_MS = 24 * 60 * 60 * 1000;
 const MATTERMOST_SLASH_PICKER_REPLAY_MEMORY_MAX_ENTRIES = 5_000;
 const MATTERMOST_SLASH_PICKER_REPLAY_STATE_MAX_ENTRIES = 10_000;

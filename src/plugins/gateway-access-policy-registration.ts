@@ -17,7 +17,6 @@ import { pluginInvocationContext, type PluginInstanceHandle } from "./plugin-ins
 
 const accessInstances = new WeakMap<PluginGatewayAccessAuthority, PluginInstanceHandle>();
 
-/** Sharing a policy result never bypasses the invocation's own plugin admission. */
 export function assertBoundGatewayAccessDecision(
   authority: PluginGatewayAccessAuthority,
   decision: OperatorAccessDecision | undefined,
@@ -31,8 +30,6 @@ export function assertBoundGatewayAccessDecision(
   assertOperatorAccessDecision(decision, assertCurrent, scope, pluginInstanceInvocation.getStore());
 }
 
-// Native AbortSignal composition stores internal WeakRefs. Recursively proxying
-// those values makes Node's eventual GC cleanup call a retired plugin instance.
 const signalRelays = new WeakMap<AbortSignal, () => void>();
 const signalRelayCleanup = new FinalizationRegistry<() => void>((release) => release());
 
@@ -70,8 +67,6 @@ function bindAccessSignal(
     );
     let reason: unknown;
     try {
-      // Reading/projecting a plugin-owned reason can execute accessors or Proxy
-      // traps. It retains ordinary admission even though native cleanup does not.
       instance.run(() => {
         reason = instance.wrap(source.reason);
       });
@@ -132,7 +127,6 @@ function bindAccessAuthority(
   return bound;
 }
 
-/** Preserve native signals while every plugin callback retains its original owner. */
 export function bindPluginGatewayAccessPolicy(
   policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
   instance: PluginInstanceHandle | undefined,

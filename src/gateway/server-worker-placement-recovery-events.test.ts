@@ -361,7 +361,6 @@ describe("worker placement recovery session events", () => {
             vi.mocked(harness.environments.startTunnel).mockRejectedValueOnce(
               new Error("Session writer changed before workspace acceptance"),
             );
-            // Only this ordering releases startup: its handoff follows the edge's empty snapshot.
             const list = placements.listPendingWorkspaceResultsAsync.bind(placements);
             vi.spyOn(placements, "listPendingWorkspaceResultsAsync").mockImplementationOnce(
               async (...args) => {

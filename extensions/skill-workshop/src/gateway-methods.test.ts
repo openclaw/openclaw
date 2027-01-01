@@ -44,8 +44,11 @@ registerSkillWorkshopGatewayMethods(
   }),
 );
 
-/** Invokes a registered method inside the plugin's call scope and captures its response. */
-async function callGatewayHandler(method: string, params: Record<string, unknown>) {
+async function callGatewayHandler(
+  method: string,
+  params: Record<string, unknown>,
+  runtimeConfig: OpenClawConfig = config,
+) {
   let ok: boolean | null = null;
   let response: unknown;
   let error: unknown;
@@ -55,7 +58,7 @@ async function callGatewayHandler(method: string, params: Record<string, unknown
       params,
       client: null,
       isWebchatConnect: () => false,
-      context: { getRuntimeConfig: () => config } as GatewayRequestHandlerOptions["context"],
+      context: { getRuntimeConfig: () => runtimeConfig } as GatewayRequestHandlerOptions["context"],
       respond: (nextOk, nextResponse, nextError) => {
         ok = nextOk;
         response = nextResponse;
@@ -159,4 +162,31 @@ describe("skills.workshop gateway methods", () => {
       missingReview,
     );
   });
+
+  it.each([
+    [" OPS ", "ops"],
+    ["ops 中文", undefined],
+    ["   ", undefined],
+    ["\u212Aops", undefined],
+    ["Kops", "kops"],
+  ])(
+    "archives only for a configured agent matched up to ASCII case: %j",
+    async (agentId, expected) => {
+      const twoAgents: OpenClawConfig = { ...config, agents: { entries: { ops: {}, kops: {} } } };
+      library.archiveWorkshopSkill.mockResolvedValue(change);
+
+      const result = await callGatewayHandler(
+        "skills.workshop.archive",
+        { agentId, name: "release-notes" },
+        twoAgents,
+      );
+
+      expect(result.ok).toBe(expected !== undefined);
+      expect(library.archiveWorkshopSkill.mock.calls).toEqual(
+        expected === undefined
+          ? []
+          : [[expect.objectContaining({ agentId: expected }), expect.anything()]],
+      );
+    },
+  );
 });

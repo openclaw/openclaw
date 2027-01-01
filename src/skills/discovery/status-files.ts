@@ -11,7 +11,6 @@ import type { SkillEntry } from "../types.js";
 import { findMissingSkillFiles } from "./missing-files.js";
 import type { SkillStatusEntry, WorkspaceSkillStatusFacts } from "./status.types.js";
 
-/** Read beside the skill files; Gateway configuration still determines eligibility. */
 export function readWorkspaceSkillStatusFacts(params: {
   entries: readonly SkillEntry[];
   workspaceDir: string;

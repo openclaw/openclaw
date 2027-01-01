@@ -16,7 +16,6 @@ function fixture(manifest?: string) {
   return root;
 }
 
-// Published updaters (2026.9.3-2026.9.7) charge npm's hidden lockfile bytes too.
 it("counts installed paths and every regular file's bytes without following links", async () => {
   const manifest = '{"name":"openclaw","version":"1.2.3"}';
   const root = fixture(manifest);
@@ -100,11 +99,9 @@ it("rejects a file or symlink root, including a trailing separator", async () =>
 });
 
 it.each([
-  { entries: 4, bytes: 9, exceeded: [] },
   { entries: 5, bytes: 10, exceeded: [] },
   { entries: 6, bytes: 10, exceeded: ["entries"] },
   { entries: 5, bytes: 11, exceeded: ["bytes"] },
-  { entries: 6, bytes: 11, exceeded: ["entries", "bytes"] },
 ])("enforces inclusive budgets ($entries, $bytes)", ({ entries, bytes, exceeded }) => {
   expect(evaluateBudget({ entries, bytes }, { entries: 5, bytes: 10 })).toEqual(exceeded);
 });

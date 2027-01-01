@@ -114,7 +114,6 @@ function attachBoltMemberIngress(params: {
     groupPolicy: "open",
     useAccessGroups: false,
   });
-  // This Bolt retry fixture starts after policy resolution, with the explicit policy above.
   ctx.readRuntimeContext = async () => ctx;
   registerSlackMemberEvents({ ctx });
   return { ingress, receive };
@@ -189,7 +188,6 @@ describe("Slack durable ingress", () => {
         : expect(receiving).resolves.toBeUndefined();
       try {
         await ackStarted.promise;
-        // Slack must be able to retry until its event is safely stored.
         expect((await queue.listPending()).map((row) => row.id)).toContain("Ev-ack-order");
         expect(processEvent).not.toHaveBeenCalled();
 
@@ -248,8 +246,6 @@ describe("Slack durable ingress", () => {
             },
           }),
         );
-        // The original claim can outlive the pre-adoption watchdog without
-        // restarting the duplicate or letting a channel migration overtake it.
         await delay(160);
         expect(starts).toEqual(["Ev-independent"]);
         expect(processEvent).toHaveBeenCalledTimes(2);
@@ -294,7 +290,6 @@ describe("Slack durable ingress", () => {
           throw new Error("Durable ingress always supplies its cancellation signal.");
         }
         retrySignal = signal;
-        // A newly admitted owner must still be covered while routing stalls.
         await new Promise<void>((resolve) => {
           signal.addEventListener("abort", () => resolve(), { once: true });
         });
@@ -322,6 +317,86 @@ describe("Slack durable ingress", () => {
           );
         });
       } finally {
+        await ingress.stop();
+      }
+    });
+  });
+
+  it("withdraws only the matching unadopted Slack message", async () => {
+    await withQueue(async (queue) => {
+      const lifecycles = new Map<
+        string,
+        NonNullable<ReturnType<typeof resolveSlackIngressTurnLifecycle>>
+      >();
+      const completed: string[] = [];
+      const processEvent = vi.fn(async (received: ReceiverEvent) => {
+        const id = (received.body as { event_id: string }).event_id;
+        const lifecycle = resolveSlackIngressTurnLifecycle(received.customProperties)!;
+        if (["Ev-active", "Ev-target", "Ev-sibling"].includes(id)) {
+          lifecycles.set(id, lifecycle);
+          if (id !== "Ev-active") {
+            lifecycle.onDeferred();
+            return;
+          }
+        }
+        await lifecycle.onAdopted();
+        completed.push(id);
+      });
+      const { ingress, receive } = attachIngress(queue, processEvent);
+      const timestamps = ["1700000000.000101", "1700000000.000102", "1700000000.000103"] as const;
+      const messages = ["Ev-active", "Ev-target", "Ev-sibling"].map((id, index) =>
+        createReceiverEvent(id, undefined, { ts: timestamps[index] }),
+      );
+      ingress.start();
+      try {
+        for (const message of messages) {
+          await receive(message);
+        }
+        await vi.waitFor(() => expect(lifecycles.size).toBe(3));
+        for (const [name, bodyFields, eventFields] of [
+          ["workspace", { team_id: "T_OTHER" }, {}],
+          ["app", { api_app_id: "A_OTHER" }, {}],
+          ["conversation", {}, { channel: "C_OTHER" }],
+          ["edit", {}, { subtype: "message_changed" }],
+          ["active", {}, { deleted_ts: timestamps[0] }],
+          ["target", {}, {}],
+        ] as const) {
+          const id = "Ev-delete-" + name;
+          const deletion = createReceiverEvent(id, undefined, {
+            event: {
+              type: "message",
+              subtype: "message_deleted",
+              channel: "C_TEST",
+              deleted_ts: timestamps[1]!,
+              ...eventFields,
+            },
+          });
+          deletion.body = { ...deletion.body, ...bodyFields };
+          await receive(deletion);
+          await vi.waitFor(() => expect(completed).toContain(id));
+          expect(lifecycles.get("Ev-target")?.abortSignal?.aborted).toBe(name === "target");
+          expect(lifecycles.get("Ev-active")?.abortSignal?.aborted).toBe(false);
+          expect(lifecycles.get("Ev-sibling")?.abortSignal?.aborted).toBe(false);
+        }
+        await lifecycles.get("Ev-target")?.onAbandoned();
+        await lifecycles.get("Ev-sibling")?.onAdopted();
+        await ingress.waitForIdle();
+        await receive(messages[1]!);
+        await ingress.waitForIdle();
+        expect(
+          processEvent.mock.calls.filter(
+            ([event]) => (event.body as { event_id: string }).event_id === "Ev-target",
+          ),
+        ).toHaveLength(1);
+        expect([await queue.listPending(), await queue.listClaims()]).toEqual([[], []]);
+      } finally {
+        for (const lifecycle of lifecycles.values()) {
+          if (lifecycle.abortSignal?.aborted) {
+            await lifecycle.onAbandoned();
+          } else {
+            await lifecycle.onAdopted();
+          }
+        }
         await ingress.stop();
       }
     });

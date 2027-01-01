@@ -115,10 +115,10 @@ internal fun WearUiState.toConversationSnapshot(): WearConversationSnapshot? {
 
   return WearConversationSnapshot(
     phoneNodeId = phoneNodeId,
-    activeAgentId = selectedSession?.agentId ?: activeAgentId,
+    activeAgentId = conversationAgentId,
     replyTextSupported = WearProxyCapability.ReplyText in proxyCapabilities,
     gatewayState = if (connected) WearGatewayState.CONNECTED else WearGatewayState.DISCONNECTED,
-    agents = agents.map { agent -> agent.copy(selected = agent.id == activeAgentId) },
+    agents = agents,
     agentControlsSupported = WearProxyCapability.AgentControls in proxyCapabilities,
     gatewayControlsSupported = WearProxyCapability.GatewayControls in proxyCapabilities,
     activeSessionId = selectedSession?.key,

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 struct ChatTypingIndicatorBubble: View {
@@ -6,15 +9,17 @@ struct ChatTypingIndicatorBubble: View {
     private(set) var column = ChatTranscriptIconColumn()
     let showsAssistantAvatar: Bool
     #if os(iOS)
-    /// The run's phase, or “Thinking” after output that is not answer text; nil shows the claw alone.
     let status: String?
-    // Move the existing space below the live list cell inside its control, keeping the ink in place.
-    static let inspectionPadding: CGFloat = 10
+    var isAnswering = false
+    static let inspectionPadding: CGFloat = 8
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hold = ChatWorkingLabelHold()
+    @State private var ownLine = ChatWorkingLabelLine()
     @State private var opacity = 1.0
     var toolLabel: String?
     var openTools: (() -> Void)?
+    var reachesPastRow = false
+    var line: ChatWorkingLabelLine?
+    var turn = ""
 
     private struct Change: Equatable {
         let label: String?
@@ -33,16 +38,21 @@ struct ChatTypingIndicatorBubble: View {
             if let openTools {
                 Button(action: openTools) {
                     self.row
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .chatActionRow()
                         .padding(.bottom, Self.inspectionPadding)
+                        .padding(.trailing, ChatWorkingTouchArea.sideReach)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .background {
+                    if self.reachesPastRow { ChatWorkingTouchArea(open: openTools) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(Text(verbatim: self.accessibleStatus))
                 .accessibilityIdentifier("chat-working-status")
             } else {
                 self.row
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .chatActionRow()
                     .padding(.bottom, Self.inspectionPadding)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: self.accessibleStatus))
@@ -61,7 +71,7 @@ struct ChatTypingIndicatorBubble: View {
 
     private var accessibleStatus: String {
         #if os(iOS)
-        self.hold.shown ?? String(localized: "Working")
+        self.visibleStatus ?? String(localized: "Working")
         #else
         self.status ?? String(localized: "Writing")
         #endif
@@ -72,21 +82,21 @@ struct ChatTypingIndicatorBubble: View {
             if self.showsAssistantAvatar, !self.isRunContent { ChatAssistantAvatar(size: 28) }
             HStack(spacing: self.column.spacing) {
                 #if os(iOS)
-                ChatWorkingClawView(artworkSize: 20)
+                ChatWorkingClawView(artworkSize: 18)
                     .frame(width: self.column.width)
                 ZStack(alignment: .leading) {
                     // Keep the line's height while it shows the claw alone.
                     Text(verbatim: " ").hidden()
-                    Text(verbatim: self.visibleStatus)
+                    Text(verbatim: self.visibleStatus ?? "")
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                // One style in every state, the transcript's reading size, as the tool rows beside it.
-                .font(OpenClawChatTypography.transcriptBody)
+                .font(OpenClawChatTypography.transcriptWork)
                 .modifier(ChatTextShimmer(
-                    active: !self.reduceMotion,
+                    active: !self.reduceMotion && self.hold.shown != nil,
                     base: Color(uiColor: .secondaryLabel),
-                    highlight: self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
+                    highlight: self.hold.shown == nil ? OpenClawChatTheme.muted
+                        : self.reduceMotion ? Color(uiColor: .secondaryLabel) : OpenClawChatTheme.assistantText))
                 .opacity(self.opacity)
                 #else
                 ChatWorkingClawView().frame(width: self.column.width)
@@ -103,8 +113,13 @@ struct ChatTypingIndicatorBubble: View {
         self.toolLabel ?? self.status
     }
 
-    var visibleStatus: String {
-        self.hold.shown ?? ""
+    private var hold: ChatWorkingLabelHold {
+        get { (self.line ?? self.ownLine).hold(for: self.turn) }
+        nonmutating set { (self.line ?? self.ownLine).keep(newValue, for: self.turn) }
+    }
+
+    private var visibleStatus: String? {
+        self.hold.shown ?? (self.isAnswering ? String(localized: "Working") : nil)
     }
     #else
     private var ordinaryStatus: some View {
@@ -138,7 +153,10 @@ struct ChatTypingIndicatorBubble: View {
             try Task.checkCancellation()
             withAnimation(.easeIn(duration: 0.075)) { self.opacity = 0 }
             try await Task.sleep(for: .milliseconds(75))
-            self.hold.show(self.label, isTool: self.toolLabel != nil, at: .now)
+            try Task.checkCancellation()
+            var hold = self.hold
+            hold.show(self.label, isTool: self.toolLabel != nil, at: .now)
+            self.hold = hold
             withAnimation(.easeOut(duration: 0.105)) { self.opacity = 1 }
         } catch {}
     }
@@ -165,6 +183,85 @@ struct ChatWorkingLabelHold: Equatable {
         }
         self.shown = label
         return true
+    }
+}
+
+@MainActor
+@Observable
+final class ChatWorkingLabelLine {
+    private var kept = (turn: "", hold: ChatWorkingLabelHold())
+
+    func hold(for turn: String) -> ChatWorkingLabelHold {
+        self.kept.turn == turn ? self.kept.hold : ChatWorkingLabelHold()
+    }
+
+    func keep(_ hold: ChatWorkingLabelHold, for turn: String) {
+        self.kept = (turn, hold)
+    }
+}
+#endif
+
+#if os(iOS)
+private struct ChatWorkingTouchArea: UIViewRepresentable {
+    static let sideReach: CGFloat = 12
+    let open: () -> Void
+
+    func makeUIView(context: Context) -> Area {
+        Area()
+    }
+
+    func updateUIView(_ area: Area, context: Context) {
+        area.open = self.open
+        area.tap.isEnabled = context.environment.isEnabled
+    }
+
+    static func dismantleUIView(_ area: Area, coordinator: ()) {
+        area.tap.view?.removeGestureRecognizer(area.tap)
+    }
+
+    final class Area: UIView, UIGestureRecognizerDelegate {
+        var open: () -> Void = {}
+        private weak var cell: UIView?
+        lazy var tap: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(self.didTap))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            return tap
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            self.isUserInteractionEnabled = false
+            self.tap.view?.removeGestureRecognizer(self.tap)
+            guard self.window != nil else { return }
+            var view = self.superview
+            while let current = view, !(current is UICollectionView) {
+                if current is UICollectionViewCell { self.cell = current }
+                view = current.superview
+            }
+            view?.addGestureRecognizer(self.tap)
+        }
+
+        @objc private func didTap() {
+            self.open()
+        }
+
+        func gestureRecognizer(_: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let cell else { return false }
+            let height = max(44, cell.bounds.height)
+            let line = self.convert(self.bounds, to: cell)
+            let area = CGRect(
+                x: line.minX - ChatWorkingTouchArea.sideReach,
+                y: cell.bounds.maxY - height,
+                width: line.width + ChatWorkingTouchArea.sideReach,
+                height: height)
+            return area.contains(touch.location(in: cell))
+        }
+
+        func gestureRecognizer(_: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+            guard let list = self.tap.view, let view = other.view else { return false }
+            return view !== list && view.isDescendant(of: list)
+        }
     }
 }
 #endif

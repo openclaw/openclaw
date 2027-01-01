@@ -345,7 +345,6 @@ it.for(["launcher-alive", "launcher-exited", "finite", "identity-unavailable"])(
       identityProbe?.mockRestore();
       await fixture.verifyCleanup(async () => {
         try {
-          // The private control path can stop this fixture even if PID identity discovery failed.
           fs.writeFileSync(`${receipt}.stop`, "stop");
           await Promise.allSettled([identityReady]);
           if (descendantPid === undefined) {

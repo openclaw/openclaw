@@ -1,4 +1,3 @@
-// Ollama tests cover wsl2 crash loop check plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { isWSL2SyncMock, runExecMock } = vi.hoisted(() => ({

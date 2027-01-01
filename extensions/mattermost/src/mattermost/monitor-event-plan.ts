@@ -1,5 +1,6 @@
 import type { BuildChannelInboundEventContextParams } from "openclaw/plugin-sdk/channel-inbound";
 import type { ResolvedChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMattermostReplyToMode } from "./accounts.js";
 import type { MattermostChannel } from "./client.js";
 import { resolveMattermostTrustedChatKind, type MattermostCommandTurn } from "./monitor-auth.js";
@@ -19,7 +20,30 @@ type MattermostEventRouteParams = {
   channelDisplay?: string | null;
 };
 
-/** One route, thread and turn context for every Mattermost event that starts a turn. */
+export function createMattermostRoutingConfigReader(
+  cfg: MattermostMonitorContext["cfg"],
+  readConfig = createRuntimeConfigReader(cfg),
+) {
+  return () => {
+    const current = readConfig();
+    if (current === cfg) {
+      return cfg;
+    }
+    return {
+      ...cfg,
+      agents: current.agents,
+      bindings: current.bindings,
+      session: {
+        ...cfg.session,
+        dmScope: current.session?.dmScope,
+        groupScope: current.session?.groupScope,
+        identityLinks: current.session?.identityLinks,
+        mainKey: current.session?.mainKey,
+      },
+    };
+  };
+}
+
 export function planMattermostEventRoute(
   monitor: Pick<MattermostMonitorContext, "core" | "cfg" | "account">,
   params: MattermostEventRouteParams & { channelType: string },
@@ -27,7 +51,7 @@ export function planMattermostEventRoute(
   const kind = resolveMattermostTrustedChatKind({ channelType: params.channelType });
   const teamId = (params.teamId ?? params.channelInfo?.team_id) || undefined;
   const channelName = params.channelName ?? params.channelInfo?.name ?? "";
-  const channelDisplay = params.channelDisplay ?? params.channelInfo?.display_name ?? channelName;
+  const channelDisplay = params.channelDisplay || params.channelInfo?.display_name || channelName;
   const roomLabel = channelName ? `#${channelName}` : channelDisplay || `#${params.channelId}`;
   const route = monitor.core.channel.routing.resolveAgentRoute({
     cfg: monitor.cfg,
@@ -55,6 +79,7 @@ export function planMattermostEventRoute(
         : `mattermost:channel:${params.channelId}`;
 
   return {
+    cfg: monitor.cfg,
     channelId: params.channelId,
     senderId: params.senderId,
     kind,
@@ -72,7 +97,6 @@ export function planMattermostEventRoute(
       messageId,
       threadId: thread.effectiveReplyToId,
     }),
-    /** Builds the turn through host ingress from the decision bound by `turn(messageId)`. */
     buildContext: (
       turn: Pick<BuildChannelInboundEventContextParams, "message" | "media" | "timestamp"> & {
         channelIngress: ResolvedChannelMessageIngress;
@@ -120,7 +144,6 @@ export function planMattermostEventRoute(
         media: turn.media,
         extra: {
           GroupSubject: kind !== "direct" ? channelDisplay || roomLabel : undefined,
-          GroupChannel: channelName ? `#${channelName}` : undefined,
           WasMentioned: true,
           ...turn.extra,
         },
@@ -131,9 +154,8 @@ export function planMattermostEventRoute(
 export async function buildMattermostEventPlan(
   monitor: MattermostMonitorContext,
   params: MattermostEventRouteParams & { dropLabel: string },
+  cfg = monitor.readConfig?.() ?? monitor.cfg,
 ) {
-  // Gather transport metadata once, then decide the route/thread identity every
-  // event consumer must share.
   const channelInfo =
     params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
   const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();
@@ -143,9 +165,13 @@ export async function buildMattermostEventPlan(
     );
     return null;
   }
-  const plan = planMattermostEventRoute(monitor, { ...params, channelInfo, channelType });
+  const plan = planMattermostEventRoute(
+    { ...monitor, cfg },
+    { ...params, channelInfo, channelType },
+  );
   return {
     ...plan,
+    channelInfo,
     createReplyPlan: () => ({
       textLimit: monitor.core.channel.text.resolveTextChunkLimit(
         monitor.cfg,

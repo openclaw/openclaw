@@ -1,5 +1,6 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
+  projectChannelCommandText,
   classifyChannelInboundEvent,
   recordChannelBotPairLoopAndCheckSuppression,
   resolveUnmentionedGroupInboundPolicy,
@@ -9,6 +10,7 @@ import {
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
+import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
@@ -45,7 +47,10 @@ import type {
 } from "./message-handler.preflight.types.js";
 import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 import { resolveDiscordMessageBatchMedia, resolveMediaList } from "./message-media.js";
-import { resolveDiscordMessageBatchText } from "./message-text.js";
+import {
+  resolveDiscordMessageBatchText,
+  resolveDiscordMessageBatchCommandSource,
+} from "./message-text.js";
 import { resolveDiscordSenderIdentity, resolveDiscordWebhookId } from "./sender-identity.js";
 import {
   DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
@@ -127,12 +132,10 @@ export async function preflightDiscordMessage(
   const allowBotsMode =
     allowBotsSetting === "mentions" ? "mentions" : allowBotsSetting ? "all" : "off";
   if (params.botUserId && author.id === params.botUserId) {
-    // Always ignore own messages to prevent self-reply loops
     return null;
   }
 
   const hydratedSources: Awaited<ReturnType<typeof hydrateDiscordMessageIfNeeded>>[] = [];
-  // The admitted event stays last so batch IDs and reply references do not change.
   for (const source of params.batch ?? [{ message, kind: undefined }]) {
     hydratedSources.push(
       source.kind
@@ -152,8 +155,6 @@ export async function preflightDiscordMessage(
 
   const pluralkitConfig = params.discordConfig?.pluralkit;
   const webhookId = resolveDiscordWebhookId(message);
-  // Shared turn admission cannot undo pending history recorded by channel preflight.
-  // Consult the same generic registry before mention/history drops can admit an echo.
   if (
     isRecentOutboundMessageIdentity({
       channel: "discord",
@@ -182,8 +183,6 @@ export async function preflightDiscordMessage(
     threadParentType,
   } = location;
   const messageText = resolveDiscordMessageBatchText(messages, { includeForwarded: true });
-  // Only bot/webhook traffic can be rejected before canonical routing; ordinary
-  // messages should reach the single authoritative binding lookup below.
   const injectedBoundThreadBinding =
     !isDirectMessage && !isGroupDm && (webhookId || author.bot)
       ? params.threadBindings.getByThreadId?.(messageChannelId)
@@ -267,7 +266,11 @@ export async function preflightDiscordMessage(
   }
 
   const botId = params.botUserId;
-  const baseText = resolveDiscordMessageBatchText(messages, { includeForwarded: false });
+  const commandSource = resolveDiscordMessageBatchCommandSource(messages);
+  const baseText = commandSource.text;
+  const commandBody = normalizeCommandBody(projectChannelCommandText(commandSource), {
+    preserveArguments: true,
+  });
 
   recordChannelActivity({
     channel: "discord",
@@ -275,8 +278,6 @@ export async function preflightDiscordMessage(
     direction: "inbound",
   });
 
-  // Routing inputs are payload-derived, but config must come from the boundary
-  // snapshot already threaded into the monitor path.
   const memberRoleIds = Array.isArray(params.data.rawMember?.roles)
     ? params.data.rawMember.roles
     : [];
@@ -320,7 +321,7 @@ export async function preflightDiscordMessage(
     return null;
   }
 
-  const hasControlCommandInMessage = hasControlCommand(baseText, params.cfg);
+  const hasControlCommandInMessage = hasControlCommand(commandBody, params.cfg);
   messageAccess ??= await prepareDiscordMessageAccess(params, {
     sender,
     authorIsBot: author.bot === true,
@@ -385,14 +386,14 @@ export async function preflightDiscordMessage(
   const shouldRequireMentionByConfig = mentionPolicy.requireMention;
   const shouldRequireMention = shouldRequireMentionByConfig && !isBoundThreadSession;
 
-  // Only authorized guild senders should reach the expensive transcription path.
   const { resolveDiscordPreflightAudioMentionContext } = await loadPreflightAudioRuntime();
   if (params.isPolicyCurrent?.() === false) {
     return null;
   }
   const { transcript: preflightTranscript } = await resolveDiscordPreflightAudioMentionContext({
     message: messages.length === 1 ? message : { content: baseText },
-    isDirectMessage,
+    chatType: isGroupDm ? "group" : isDirectMessage ? "direct" : "channel",
+    sessionKey: boundSessionKey || effectiveRoute.sessionKey,
     shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
     mentionRegexes,
     cfg: params.cfg,
@@ -402,7 +403,7 @@ export async function preflightDiscordMessage(
     return null;
   }
 
-  const hasAbortRequest = isAbortRequestText(baseText);
+  const hasAbortRequest = isAbortRequestText(commandBody);
 
   const {
     groupThread,
@@ -542,8 +543,6 @@ export async function preflightDiscordMessage(
         })
       : undefined;
 
-  // Discord CDN attachment URLs expire; download now (receipt time) instead
-  // of after the run queue, which may delay processing past the URL TTL.
   const mediaResolveOptions = {
     fetchImpl: params.discordRestFetch,
     ssrfPolicy: params.cfg.browser?.ssrfPolicy,
@@ -598,6 +597,8 @@ export async function preflightDiscordMessage(
     commandAuthorized,
     resolveChannelIngress: messageAccess.resolveChannelIngress,
     baseText,
+    commandSource,
+    commandBody,
     messageText,
     ...(preflightTranscript !== undefined ? { preflightAudioTranscript: preflightTranscript } : {}),
     preparedMedia,

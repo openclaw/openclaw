@@ -21,7 +21,6 @@ export function resolveChannelAuthorization(
   const settingsRule = settingsRules[channelNest];
   const rule = settingsRule ?? fileRule;
   const defaultShips = settings?.defaultAuthorizedShips ?? tlonConfig?.defaultAuthorizedShips ?? [];
-  // Existing settings access rules must not erase a file's newer thread policy.
   const requireMentionInBotThreads =
     typeof settingsRule?.requireMentionInBotThreads === "boolean"
       ? settingsRule.requireMentionInBotThreads

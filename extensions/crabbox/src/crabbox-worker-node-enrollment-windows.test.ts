@@ -213,7 +213,6 @@ describe("native Windows node enrollment replay", () => {
     ]);
     for (const result of results) {
       expect(result, result.output).toMatchObject({ code: 0 });
-      // Node-host adds the generated Gateway namespace, environment/session hashes and generation.
       const workspaceDir = path.win32.join(
         result.stateDir,
         "node-host",

@@ -210,7 +210,6 @@ describe("resolveGatewayProbeSnapshot", () => {
     mocks.waitForGatewayDiagnosticReadiness.mockResolvedValue({
       healthy: true,
       waitOutcome: "healthy",
-      // Plugin load errors are notices; the Gateway still serves.
       ...(observation === "plugin-errors"
         ? { activatedPluginErrors: ["fixture plugin failed"] }
         : {}),

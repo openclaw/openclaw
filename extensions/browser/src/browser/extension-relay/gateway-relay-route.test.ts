@@ -69,7 +69,7 @@ vi.mock("./relay-auth.js", async (importOriginal) => ({
   readExtensionRelayToken: () => readExtensionRelayTokenMock(),
 }));
 
-import { invalidateBrowserRelayAuthV2Authority } from "./auth-v2.js";
+import { BrowserRelayAuthAuthority, invalidateBrowserRelayAuthAuthority } from "./auth-v2.js";
 import {
   disposeGatewayExtensionRelay,
   handleGatewayExtensionUpgrade,
@@ -102,7 +102,11 @@ async function upgrade(request: IncomingMessage, head: Buffer = Buffer.alloc(0))
 }
 
 function req(url = RELAY_PATH, headers: Record<string, string> = {}): IncomingMessage {
-  return { url, headers: { origin: "chrome-extension://abc", ...headers } } as IncomingMessage;
+  return {
+    url,
+    socket: { localPort: 18789 },
+    headers: { origin: "chrome-extension://abc", ...headers },
+  } as IncomingMessage;
 }
 
 function relayReq(token = TOKEN, headers: Record<string, string> = {}): IncomingMessage {
@@ -137,7 +141,7 @@ beforeEach(() => {
 
 afterEach(() => {
   disposeGatewayExtensionRelay();
-  invalidateBrowserRelayAuthV2Authority();
+  invalidateBrowserRelayAuthAuthority();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -220,7 +224,11 @@ describe("handleGatewayExtensionUpgrade", () => {
     attach();
     await expect
       .poll(() => attachExtensionWebSocketMock.mock.calls)
-      .toContainEqual([bridge, expect.objectContaining({ readyState: 1 })]);
+      .toContainEqual([
+        bridge,
+        expect.objectContaining({ readyState: 1 }),
+        expect.any(BrowserRelayAuthAuthority),
+      ]);
   });
 
   it("rejects oversized direct-Gateway upgrade-head data before ws auth or lazy startup", async () => {
@@ -240,6 +248,17 @@ describe("handleGatewayExtensionUpgrade", () => {
     await mockSuccessfulUpgrade();
     await upgrade(v2Req("/browser/extension?profile=chrome"));
     expect(authenticateExtensionWebSocketMock.mock.calls[0]?.[0]).toMatchObject({
+      resource: "/browser/extension?profile=chrome",
+    });
+
+    await upgrade(
+      req("/browser/extension?profile=chrome", {
+        "sec-websocket-protocol": "openclaw-extension-relay.v3",
+      }),
+    );
+    expect(authenticateExtensionWebSocketMock.mock.calls.at(-1)?.[0]).toMatchObject({
+      authVersion: 3,
+      audience: "gateway:18789",
       resource: "/browser/extension?profile=chrome",
     });
 
@@ -293,6 +312,10 @@ describe("handleGatewayExtensionUpgrade", () => {
     expect(ensureExtensionRelayForProfileMock).toHaveBeenCalledOnce();
     await expect
       .poll(() => attachExtensionWebSocketMock.mock.calls)
-      .toContainEqual([bridge, expect.objectContaining({ readyState: 1 })]);
+      .toContainEqual([
+        bridge,
+        expect.objectContaining({ readyState: 1 }),
+        expect.any(BrowserRelayAuthAuthority),
+      ]);
   });
 });

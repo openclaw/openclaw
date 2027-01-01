@@ -48,7 +48,7 @@ function createHarness({
   context?: HarnessContext | ((state: TuiStateAccess) => HarnessContext);
   chatLog?: ChatLog;
   mockChatMethods?: readonly ChatMockMethod[];
-} = {}) {
+}) {
   const state = createBaseState(stateOverrides);
   const client = makeTuiBackend(backend);
   const tui = makeTui();
@@ -89,8 +89,9 @@ function createHarness({
     spies,
     events: (overrides: Partial<Parameters<typeof createEventHandlers>[0]> = {}) =>
       createEventHandlers({ ...shared, loadHistory: actions.loadHistory, ...overrides }),
-    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]> = {}) =>
+    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]>) =>
       createCommandHandlers({
+        returnTextToEditor: vi.fn(),
         ...shared,
         ...actions,
         loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
@@ -114,19 +115,16 @@ const session = (sessionId: string, fields: Record<string, unknown> = {}) => ({
   sessionId,
   ...fields,
 });
-const historyResult = (messages: unknown[] = [], fields: Record<string, unknown> = {}) => ({
+const historyResult = (messages: unknown[], fields: Record<string, unknown>) => ({
   messages,
   ...fields,
 });
 const mockHistory = (messages: unknown[] = [], fields: Record<string, unknown> = {}) =>
   vi.fn().mockResolvedValue(historyResult(messages, fields));
-const selectedHistory = (
-  messages: unknown[] = [],
-  sessionId = "session-main",
-  info: Record<string, unknown> = {},
-) => historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
+const selectedHistory = (messages: unknown[], sessionId: string, info: Record<string, unknown>) =>
+  historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
 const selectHistoryHarness = (
-  messages: unknown[] = [],
+  messages: unknown[],
   info: Record<string, unknown> = {},
   state: Partial<TuiStateAccess> = {},
 ) =>
@@ -253,6 +251,27 @@ describe("tui session actions", () => {
       scope: readTuiSessionProjectionScope(state),
     });
 
+  it("keeps an explicit session choice when the Gateway first supplies its agents", async () => {
+    const { state, setSession, refreshAgents } = createHarness({
+      state: { initialSessionApplied: false },
+      context: { initialSessionInput: "agent:main:main" },
+      backend: {
+        loadHistory: async () => {
+          throw new Error("gateway unavailable");
+        },
+        listAgents: async () => ({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main" }],
+        }),
+      },
+    });
+    await setSession("agent:main:early-choice");
+    await refreshAgents();
+    expect(state.currentSessionKey).toBe("agent:main:early-choice");
+  });
+
   it("keeps the cached agent roster when a refresh fails", async () => {
     const cachedAgents = [{ id: "cached", name: "Cached Agent" }];
     const agentNames = new Map([["cached", "Cached Agent"]]);
@@ -356,9 +375,9 @@ describe("tui session actions", () => {
     ]).toEqual([undefined, undefined, undefined]);
   });
 
-  it("returns success after applying a normalized fresh agent roster", async () => {
+  it("keeps the fresh agent roster when an older picker response arrives last", async () => {
     const agentNames = new Map([["cached", "Cached Agent"]]);
-    const { state, refreshAgents, spies } = createHarness({
+    const { client, state, refreshAgents, spies } = createHarness({
       state: { agents: [{ id: "cached", name: "Cached Agent" }], currentAgentId: "cached" },
       backend: {
         listAgents: vi.fn().mockResolvedValue({
@@ -380,7 +399,17 @@ describe("tui session actions", () => {
       }),
     });
 
+    const picker = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    vi.mocked(client.listAgents).mockReturnValueOnce(picker.promise);
+    const pending = refreshAgents();
     await expect(refreshAgents()).resolves.toBe(true);
+    picker.resolve({
+      defaultId: "cached",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "cached", name: "Cached Agent" }],
+    });
+    await pending;
     expect(state).toMatchObject({
       agentDefaultId: "team-lead",
       sessionMainKey: "primary",
@@ -397,6 +426,33 @@ describe("tui session actions", () => {
       ["system-agent", "System Agent"],
     ]);
     expectCalls(1, spies.updateHeader, spies.updateFooter);
+  });
+
+  it("loads the replacement chat when the picker sees removal first", async () => {
+    const { client, refreshAgents } = createHarness({
+      state: { currentAgentId: "removed", currentSessionKey: "agent:removed:main" },
+      context: {
+        resolveSessionSelection: (_raw, agentId = "removed") => ({
+          key: `agent:${agentId}:main`,
+          agentId,
+        }),
+      },
+    });
+    const removal = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    const roster = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender" as const,
+      agents: [{ id: "main" }],
+    };
+    vi.mocked(client.listAgents).mockReturnValueOnce(removal.promise).mockResolvedValue(roster);
+    const change = refreshAgents(undefined, { event: "config.changed" });
+    await refreshAgents();
+    removal.resolve(roster);
+    await change;
+    expect(client.loadHistory).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionKey: "agent:main:main" }),
+    );
   });
 
   it.each(["success", "failure"])(
@@ -601,6 +657,95 @@ describe("tui session actions", () => {
       currentSessionId: "session-current",
     });
     expectCalls(2, updateAutocompleteProvider, updateFooter, requestRender);
+  });
+
+  it.each([
+    ["an ACP child", "agent:main:acp:child", {}, [undefined, undefined, undefined]],
+    [
+      "an ACP child with a runtime model",
+      "agent:main:acp:child",
+      { model: "acp-antigravity/gemini-4-neon" },
+      [undefined, "acp-antigravity/gemini-4-neon", undefined],
+    ],
+    [
+      "a session on an ordinary key",
+      "agent:main:bound",
+      { model: "acp-bound-model" },
+      ["openai", "acp-bound-model", 128_000],
+    ],
+  ] as const)("fills %s's missing model fields only from its own facts", async (...args) => {
+    const [, key, fields, expected] = args;
+    const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    const describeSession = vi
+      .fn()
+      .mockResolvedValue(description({ key, sessionId: "described", ...fields }, defaults));
+    const { state, refreshSessionInfo } = createHarness({
+      backend: { describeSession },
+      state: { currentSessionKey: key, sessionInfo: { ...defaults } },
+    });
+
+    await refreshSessionInfo();
+
+    expect(describeSession).toHaveBeenCalledWith({ sessionKey: key });
+    expect([
+      state.sessionInfo.modelProvider,
+      state.sessionInfo.model,
+      state.sessionInfo.contextTokens,
+    ]).toEqual(expected);
+  });
+
+  it("keeps an ACP child's shown model on a settings reply until the refresh", async () => {
+    const key = "agent:main:acp:child";
+    const harnessModel = "acp-antigravity/gemini-4-neon";
+    const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    const describeSession = vi
+      .fn()
+      .mockResolvedValue(description({ key, sessionId: "acp", model: harnessModel }, defaults));
+    const { state, refreshSessionInfo, applySessionInfoFromPatch } = createHarness({
+      backend: { describeSession },
+      state: { currentSessionKey: key },
+    });
+    await refreshSessionInfo();
+    const modelFields = () => [
+      state.sessionInfo.modelProvider,
+      state.sessionInfo.model,
+      state.sessionInfo.contextTokens,
+    ];
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    const lastRun = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    applySessionInfoFromPatch({
+      ok: true,
+      key,
+      entry: { sessionId: "acp", ...lastRun, thinkingLevel: "high", updatedAt: 1 },
+      resolved: { modelProvider: "openai", model: "gpt-5.5", thinkingLevel: "high" },
+    });
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+    expect(state.sessionInfo.thinkingLevel).toBe("high");
+
+    applySessionInfoFromPatch({
+      ok: true,
+      key,
+      entry: { sessionId: "acp", ...lastRun, traceLevel: "raw", updatedAt: 2 },
+    });
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    await refreshSessionInfo();
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    applySessionInfoFromPatch({
+      ok: true,
+      path: "",
+      key,
+      entry: {
+        sessionId: "acp",
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4",
+        updatedAt: 3,
+      },
+      resolved: { modelProvider: "anthropic", model: "claude-sonnet-4" },
+    });
+    expect(modelFields()).toEqual(["anthropic", "claude-sonnet-4", undefined]);
   });
 
   it("keeps patched model selection when a refresh returns an older snapshot", async () => {
@@ -943,7 +1088,6 @@ describe("tui session actions", () => {
     const describeSession = vi.fn().mockResolvedValue({ session: null });
     const loadHistory = mockHistory([], {
       sessionId: "session-fresh",
-      // The Gateway strips fresh 0 but keeps this flag.
       sessionInfo: session("session-fresh", {
         key: "agent:main:fresh",
         model: "session-model",
@@ -1779,6 +1923,12 @@ describe("tui session actions", () => {
       copies: 1,
     },
     {
+      input: { runId: "local-run", state: "consumed", consumedByEventId: "outside-window" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
       input: { runId: "other-run", state: "pending", cancelled: true },
       pendingRunId: "local-run",
       pendingUsers: 1,
@@ -1832,4 +1982,187 @@ describe("tui session actions", () => {
       expect(Array.from(renderChat(chatLog).matchAll(/continue/g))).toHaveLength(copies);
     },
   );
+});
+
+it.each([
+  { role: "user", attachment: { kind: "document", url: "/invoice.pdf", label: "invoice.pdf" } },
+  { role: "user", attachment: { kind: "audio", url: "/recording.ogg", label: "recording.ogg" } },
+  {
+    role: "user",
+    attachment: { kind: "video", url: "/walkthrough.mp4", label: "walkthrough.mp4" },
+  },
+  {
+    role: "user",
+    media: [{ kind: "document", url: "/report.pdf", contentType: "application/pdf" }],
+  },
+])(
+  "keeps attachment cues alongside $role text for $attachment $media",
+  async ({ role, attachment, media }) => {
+    const render = async (withText: boolean) => {
+      const message = {
+        role,
+        timestamp: 1,
+        content: [
+          ...(withText ? [{ type: "text", text: "attachment-probe" }] : []),
+          ...(attachment ? [{ type: "attachment", attachment }] : []),
+        ],
+        ...(media ? { __openclaw: { media } } : {}),
+      };
+      const h = selectHistoryHarness([message]);
+      await h.loadHistory();
+      return renderChat(h.chatLog);
+    };
+    expect(await render(false)).toContain("Attached file");
+    const mixed = await render(true);
+    expect(mixed).toContain("attachment-probe");
+    expect(mixed).toContain("Attached file");
+  },
+);
+
+it("keeps one sent file cue when history refreshes", async () => {
+  const message = {
+    role: "user",
+    content: [
+      { type: "text", text: "sent-caption" },
+      { type: "attachment", attachment: { kind: "document", url: "/report.pdf" } },
+    ],
+    __openclaw: { id: "sent-file-message", seq: 1 },
+  };
+  const h = selectHistoryHarness([message], {}, { currentSessionId: "session-main" });
+  h.events().handleSessionMessageEvent({
+    sessionKey: mainSession.key,
+    sessionId: "session-main",
+    message,
+  });
+  for (const refresh of [false, true]) {
+    if (refresh) {
+      await h.loadHistory();
+    }
+    const text = renderChat(h.chatLog);
+    expect(text.match(/sent-caption/g)).toHaveLength(1);
+    expect(text.match(/Attached file/g)).toHaveLength(1);
+  }
+});
+
+it("shows a saved failure in place once, even when the same run reconnects", async () => {
+  const notice = {
+    role: "custom",
+    customType: "run-failed-before-reply",
+    display: true,
+    content: "Try again later.",
+    __openclaw: { runId: "failed-run" },
+  };
+  const h = selectHistoryHarness(
+    [
+      { role: "user", content: "First" },
+      notice,
+      { ...notice, display: false, content: "Not for display", __openclaw: { runId: "hidden" } },
+      { role: "user", content: "Second" },
+    ],
+    { status: "failed", lastRunError: "Another failure" },
+  );
+  const handlers = h.events();
+  try {
+    const loaded = await h.loadHistory();
+    expect(loaded.loaded).toBe(true);
+    const text = renderChat(h.chatLog);
+    expect(text).toContain("run error: Try again later.");
+    expect(text.indexOf("Try again later.")).toBeLessThan(text.indexOf("Second"));
+    h.chatLog.clearTools();
+    h.state.activeChatRunId = "failed-run";
+    if (loaded.loaded) {
+      handlers.reconnectStreamingWatchdog(loaded.runOutcome);
+    }
+    h.state.activeChatRunId = "failed-run";
+    handlers.reconnectStreamingWatchdog({ state: "interrupted" });
+    const reconnected = renderChat(h.chatLog);
+    expect(reconnected.match(/run error:/g)).toHaveLength(1);
+    expect(reconnected).not.toContain("Not for display");
+    expect(reconnected).not.toContain("Another failure");
+    expect(reconnected).not.toContain("run aborted");
+  } finally {
+    handlers.dispose();
+  }
+});
+
+it.each([
+  { first: true, auth: true },
+  { first: false, auth: true },
+  { first: true, auth: false },
+  { first: false, auth: false },
+])(
+  "keeps distinct live advice with the public summary (history first: $first, auth: $auth)",
+  async ({ first, auth }) => {
+    const runId = "job:user";
+    const detail = auth ? "/auth openai" : "Try in five minutes.";
+    const h = selectHistoryHarness(
+      [
+        {
+          role: "custom",
+          customType: "run-failed-before-reply",
+          display: true,
+          openclawRunError: { runId, summary: "Check the provider." },
+          content: "Generic failure",
+          __openclaw: { runId },
+        },
+        { role: "user", content: "Next turn" },
+      ],
+      { modelProvider: "openai" },
+      { sessionInfo: { modelProvider: "openai" } },
+    );
+    const handlers = h.events({ localMode: true });
+    try {
+      if (first) {
+        await h.loadHistory();
+      }
+      handlers.handleChatEvent({
+        runId,
+        sessionKey: h.state.currentSessionKey,
+        seq: 1,
+        state: "error",
+        errorMessage: auth
+          ? "Authentication failed with an HTML 403 response from the provider. Re-authenticate and verify your provider account access."
+          : detail,
+      });
+      if (!first) {
+        await h.loadHistory();
+      }
+      const text = renderChat(h.chatLog);
+      expect(text).toContain("Check the provider.");
+      expect(text).not.toContain("Generic failure");
+      expect(text.split(detail)).toHaveLength(2);
+      expect(text.indexOf(detail)).toBeLessThan(text.indexOf("Next turn"));
+    } finally {
+      handlers.dispose();
+    }
+  },
+);
+
+it("keeps a late diagnostic visible when the saved row has left scrollback", async () => {
+  const runId = "old-run";
+  const h = selectHistoryHarness([
+    {
+      role: "custom",
+      customType: "run-failed-before-reply",
+      display: true,
+      content: "Old failure",
+      __openclaw: { runId },
+    },
+    ...Array.from({ length: 180 }, (_, i) => ({ role: "user", content: `Followup ${i}` })),
+  ]);
+  const handlers = h.events();
+  try {
+    await h.loadHistory();
+    expect(renderChat(h.chatLog)).not.toContain("Old failure");
+    handlers.handleChatEvent({
+      runId,
+      sessionKey: h.state.currentSessionKey,
+      seq: 1,
+      state: "error",
+      errorMessage: "Late diagnostic",
+    });
+    expect(renderChat(h.chatLog)).toContain("Late diagnostic");
+  } finally {
+    handlers.dispose();
+  }
 });

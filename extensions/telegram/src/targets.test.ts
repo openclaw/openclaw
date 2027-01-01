@@ -1,4 +1,3 @@
-// Telegram tests cover targets plugin behavior.
 import { describe, expect, it } from "vitest";
 import { normalizeTelegramMessagingTarget } from "./normalize.js";
 import { installMaybePersistResolvedTelegramTargetTests } from "./target-writeback.test-shared.js";

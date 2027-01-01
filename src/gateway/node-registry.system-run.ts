@@ -8,6 +8,7 @@ import {
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
@@ -32,7 +33,6 @@ export function resolvePendingSystemRunEvent(params: {
   const source = params.turnSource;
   const channel = normalizeMessageChannel(source?.channel);
   const to = normalizeOptionalString(source?.to);
-  // Never recover this from node-selected hints or mutable last-delivery history.
   const invocationDeliveryContext =
     channel === "telegram" && to && sessionKey
       ? {
@@ -44,6 +44,7 @@ export function resolvePendingSystemRunEvent(params: {
       : undefined;
   return {
     runId,
+    diagnosticTrace: getActiveDiagnosticTraceContext(),
     ...(invocationDeliveryContext ? { invocationDeliveryContext } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
@@ -71,7 +72,6 @@ export function normalizeSystemRunInvokeParams(params: {
   return normalized;
 }
 
-/** Normalize system.run timeout values, preserving null for no expiry. */
 function normalizeSystemRunTimeoutMs(value: unknown): number | null | undefined {
   if (value === undefined) {
     return undefined;
@@ -110,7 +110,6 @@ type AuthorizedSystemRunEvent = PendingSystemRunEvent & {
   resultDelivered?: boolean;
 };
 
-/** Owns delayed notices independently of the inline invocation's request lifetime. */
 export class NodeSystemRunEvents {
   private authorizedSystemRunEvents = new Map<string, AuthorizedSystemRunEvent>();
 
@@ -125,7 +124,7 @@ export class NodeSystemRunEvents {
     sessionKey: string;
     terminal: boolean;
   }):
-    | (Pick<PendingSystemRunEvent, "invocationDeliveryContext"> & {
+    | (Pick<PendingSystemRunEvent, "invocationDeliveryContext" | "diagnosticTrace"> & {
         expectedTarget?: SessionEventTarget;
         release?: () => void;
         holdNotice?: (notify: () => void) => void;
@@ -166,7 +165,6 @@ export class NodeSystemRunEvents {
       return { resultDelivered: true };
     }
     if (params.terminal) {
-      // The node reports completion before its result; a still-waiting caller receives that output.
       waiting = [...this.pendingInvokes.values()].find(
         (pending) =>
           pending.nodeId === params.nodeId &&
@@ -175,6 +173,7 @@ export class NodeSystemRunEvents {
       );
     }
     return {
+      diagnosticTrace: event?.diagnosticTrace,
       ...(source ? { invocationDeliveryContext: { ...source } } : {}),
       ...(event?.source
         ? {
@@ -217,7 +216,6 @@ export class NodeSystemRunEvents {
     this.authorizedSystemRunEvents.set(authorizedSystemRunEventKey(authorized), authorized);
   }
 
-  /** Bridged nodes may report completion after the result; that caller already has the output. */
   settle(delivered: boolean, event: Omit<AuthorizedSystemRunEvent, "expiresAtMs">): void {
     if (!delivered) {
       this.forget(event);
@@ -225,10 +223,10 @@ export class NodeSystemRunEvents {
     }
     const authorized = this.authorizedSystemRunEvents.get(authorizedSystemRunEventKey(event));
     if (authorized) {
-      // Keep the record until the late terminal event or expiry so it is consumed, not queued.
       authorized.resultDelivered = true;
       const source = authorized.source;
       delete authorized.source;
+      delete authorized.diagnosticTrace;
       source?.release();
     }
   }
@@ -268,7 +266,6 @@ export class NodeSystemRunEvents {
       if (params.runId !== undefined) {
         return key;
       }
-      // Legacy macOS events may omit the run ID, but only one pending run may match.
       if (match !== null) {
         return null;
       }

@@ -1,10 +1,3 @@
-/**
- * Matched source-runtime probe, not ShellBench or packaged startup proof.
- * node --import ./scripts/tsx.mjs scripts/perf/code-mode-engine-measure.ts [pairs=5] [rounds=40]
- * Each arm gets a fresh process; order alternates, workers then stay warm within
- * that arm. Each cell checks its value; bridge counts are checked per scenario.
- * No forced GC.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -101,8 +94,6 @@ if (!child) {
     }
     return result;
   };
-  // Take custody where each result arrives, before a sibling failure or a
-  // consumer assertion can prevent registration of a parked execution.
   const execute = async (source: string, checkpoint = false) =>
     retain(
       await host.run(() =>
@@ -240,7 +231,6 @@ if (!child) {
       });
     }
     const beforeParkBytes = process.memoryUsage().rss;
-    // A failed execution still owns its launched siblings until they settle.
     const parkedResults = await Promise.allSettled(
       Array.from({ length: 8 }, () =>
         execute(
@@ -301,8 +291,6 @@ if (!child) {
         parkedRssBytes,
         parkedCount: parked.length,
         retainedBytes,
-        // Node retainedBytes is its configured heap estimate; QuickJS reports
-        // serialized bytes. Neither is an observed process-memory measurement.
         bridgeCalls,
         checkpoints,
         loadStart: initialLoad,
@@ -334,8 +322,6 @@ if (!child) {
         }
       }
     } finally {
-      // Keep the process alive until every cleanup attempt settles, including
-      // when another cleanup rejects. Rejection must not leave either timer alive.
       clearInterval(sampler);
       clearInterval(keepAlive);
     }

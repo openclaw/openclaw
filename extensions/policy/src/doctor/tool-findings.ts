@@ -34,7 +34,6 @@ export function toolPostureFindings(
         : entries.filter((entry) =>
             scopedAgentEvidenceMatches(entry, agentId, entries, entry.scope === "global"),
           );
-    // Keep rule order stable: findings participate in the policy attestation.
     const rules: readonly (Omit<PolicyEvidenceRule<PolicyToolPostureEvidence>, "violates"> & {
       required?: boolean;
     })[] = [

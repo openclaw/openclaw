@@ -3,7 +3,6 @@ import path from "node:path";
 import type { GatewayRestartResult } from "./daemon-cli/restart-health.types.js";
 import { finalizationFixtureClockUrl } from "./update-finalization-clock.test-support.js";
 
-/** Executable CLI fixture: native service state is shared with the Doctor child. */
 export async function prepareRepairDeadlineFixture(
   stubs: Map<string, string>,
   sourceUrl: (relative: string) => string,

@@ -19,7 +19,6 @@ export function isReplyProfilerEnabled(params?: { config?: OpenClawConfig }): bo
   return isDiagnosticFlagEnabled("profiler", cfg) || isDiagnosticFlagEnabled("reply.profiler", cfg);
 }
 
-/** Keeps slow replies diagnosable; profiling lowers the warning thresholds. */
 export function createReplyTimingTracker<TLogParams extends object = ReplyTimingLogParams>(params: {
   log: { warn: (message: string, details?: Record<string, unknown>) => void };
   enabled: boolean;

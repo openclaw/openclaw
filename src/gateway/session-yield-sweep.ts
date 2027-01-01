@@ -1,7 +1,12 @@
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
-import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  resolveSessionYieldedRequesterRunId,
+  resolveSessionYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
+import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { hasSessionControllerQueuedWork } from "../sessions/session-controller.context.js";
@@ -10,29 +15,53 @@ import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasRetainedSessionContinuation } from "./session-continuation-lifetime.js";
 import { recordUnreachableYieldFailure } from "./session-restart-resume-failure.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 
-// A projection revision fences every row publication, including delivery-only changes.
-// Keep just the parked keys. Their in-memory wake sources can change between ticks.
-const parkedKeysByRevision = new WeakMap<object, ReadonlySet<string>>();
+type ParkedSelection = { keys?: ReadonlySet<string> };
+const parkedByProjection = new WeakMap<SessionRowProjection, ParkedSelection>();
 
-/** Reconcile session lifecycle facts, including turns that never belonged to subagent_runs. */
+function parkedSelection(projection: SessionRowProjection): ParkedSelection {
+  const existing = parkedByProjection.get(projection);
+  if (existing) {
+    return existing;
+  }
+  const selection: ParkedSelection = {};
+  projection.onSelectionChange((change) => {
+    if (!selection.keys) {
+      return;
+    }
+    if (
+      change.kind === "reset" ||
+      selection.keys.has(change.key) !==
+        Boolean(change.row && isParkedSessionYield(change.row.entry))
+    ) {
+      selection.keys = undefined;
+    }
+  });
+  parkedByProjection.set(projection, selection);
+  return selection;
+}
+
 export async function sweepUnreachableSessionYields(
   resolveGatewayContext: GatewayContextResolver,
   signal: AbortSignal,
 ): Promise<void> {
-  const projection = getSessionRowProjection(resolveGatewayContext());
-  if (!projection) {
+  const context = resolveGatewayContext();
+  const projection = getSessionRowProjection(context);
+  if (!projection || context?.unavailableGatewayMethods?.size) {
     return;
   }
   await projection.prepareSelection({ metadataOnly: true, includeCatalog: false });
   signal.throwIfAborted();
   const revision = projection.sharingRevision;
-  const knownKeys = revision && parkedKeysByRevision.get(revision);
+  const selection = parkedSelection(projection);
+  const knownKeys = revision && selection.keys;
   const candidates = projection.selectEntries(
     { sortBy: null, candidateSessionIdsOrKeys: knownKeys },
     true,
   );
   const discoveredKeys = revision && !knownKeys ? new Set<string>() : undefined;
+  const conflicts: SessionTranscriptWriterClaimReboundError[] = [];
   for (const { key: sessionKey, agentId, entry, storeTarget } of candidates) {
     signal.throwIfAborted();
     if (!isParkedSessionYield(entry)) {
@@ -40,6 +69,7 @@ export async function sweepUnreachableSessionYields(
     }
     discoveredKeys?.add(sessionKey);
     if (
+      context?.agentDatabaseStartup?.isAgentInputRecoveryPending(storeTarget.agentId, sessionKey) ||
       hasAgentRunContextExecutionOwner(entry.lifecycleRunId!) ||
       isSessionControllerWorkActive(
         storeTarget.storePath,
@@ -58,20 +88,25 @@ export async function sweepUnreachableSessionYields(
     ) {
       continue;
     }
-    await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
+    try {
+      await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
+    } catch (error) {
+      if (!(error instanceof SessionTranscriptWriterClaimReboundError)) {
+        throw error;
+      }
+      conflicts.push(error);
+    }
   }
   if (revision && discoveredKeys && projection.sharingRevision === revision) {
-    parkedKeysByRevision.set(revision, discoveredKeys);
+    selection.keys = discoveredKeys;
   }
+  throwCollectedErrors(conflicts, "Writers changed while settling parked sessions");
 }
 
 function isParkedSessionYield(entry: InternalSessionEntry): boolean {
-  return Boolean(
-    entry.lifecycleRunId &&
-    entry.status === undefined &&
-    Number.isFinite(entry.endedAt) &&
-    !entry.pendingFinalDelivery &&
+  return (
     entry.archivedAt === undefined &&
-    !entry.incognito,
+    !entry.incognito &&
+    resolveSessionYieldedRequesterRunId(entry) !== undefined
   );
 }

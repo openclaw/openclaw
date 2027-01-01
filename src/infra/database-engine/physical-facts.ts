@@ -32,7 +32,6 @@ const recovery =
 export function getPostgresPhysicalFacts(db: EngineConnection, options?: { refresh?: boolean }) {
   if (isPostgresSqlConnection(db) && db.isTransaction && !options?.refresh) {
     const snapshot = postgresReadSnapshots.get(db);
-    // Shared-state readers retain their live admission, deadline, and cancellation checks.
     if (snapshot?.schema.store === "agent") {
       return db.isOpen && db.anchor.isOpen ? snapshot.schema : undefined;
     }
@@ -40,12 +39,10 @@ export function getPostgresPhysicalFacts(db: EngineConnection, options?: { refre
   return getSqliteDatabaseAdmission(db, admissionKey, options);
 }
 
-/** Operator projections consume admission evidence without opening or probing a store. */
 export function getPostgresPhysicalFactsForPath(path: string) {
   return getOrLoadSqliteDatabaseAdmissionForPath(path, admissionKey, () => undefined);
 }
 
-/** Retain PostgreSQL admission facts on its admitted connection. */
 export function admitPostgresPhysicalFacts(params: {
   db: PostgresSqlConnection;
   namespace: string;
@@ -82,7 +79,6 @@ export function admitPostgresPhysicalFacts(params: {
     if (params.requireSealedSchema) {
       const schema = params.schema;
       const admitted = getAdmittedPostgresSchema(params.db);
-      // Dynamic extensions belong to the installed schema, not the caller's base definition.
       if (
         !schema ||
         !retained.schemaHash ||
@@ -111,10 +107,12 @@ export function admitPostgresPhysicalFacts(params: {
   if (row.version < params.version || row.store_id !== params.storeId) {
     throw new Error(`PostgreSQL metadata identity or version mismatch. ${recovery}`);
   }
-  if (snapshot.minReader > readerVersion) {
+  const withdrawal = params.schema?.postgresWithdrawal;
+  const minReader = row.version === withdrawal?.version ? withdrawal.minReader : snapshot.minReader;
+  if (minReader > readerVersion) {
     throw new StartupMaintenanceRequiredError(
       "newer-schema",
-      `PostgreSQL ${params.store} schema ${row.version} requires minimum reader ${snapshot.minReader}; this build supports ${readerVersion}. Use a compatible binary or reverse-port before downgrading.`,
+      `PostgreSQL ${params.store} schema ${row.version} requires minimum reader ${minReader}; this build supports ${readerVersion}. Use a compatible binary or reverse-port before downgrading.`,
     );
   }
   let schemaHash: string | undefined;
@@ -141,7 +139,7 @@ export function admitPostgresPhysicalFacts(params: {
     namespace: params.namespace,
     storeId: row.store_id,
     version: row.version,
-    minReader: snapshot.minReader,
+    minReader,
     schemaHash,
     capabilities,
     catalog,
@@ -150,7 +148,7 @@ export function admitPostgresPhysicalFacts(params: {
   return facts;
 }
 
-export function publishPostgresSearchExtensionFacts(
+export function publishPostgresSchemaFacts(
   db: PostgresSqlConnection,
   facts: PostgresPhysicalFacts,
   catalog: readonly PostgresCatalogFact[],

@@ -39,6 +39,17 @@ beforeEach(() => {
   postMultipartRequestMock.mockImplementation(pngResponse);
 });
 
+it("names an untyped JPEG from its bytes", async () => {
+  postJsonRequestMock.mockResolvedValueOnce({
+    response: Response.json({ data: [{ b64_json: "/9j/2w==" }] }),
+    release: vi.fn(),
+  });
+  expect((await generate()).images[0]).toMatchObject({
+    mimeType: "image/jpeg",
+    fileName: "image-1.jpg",
+  });
+});
+
 it.each([1, 2])("forwards generation count %i and size overrides", async (n) => {
   const body = { model: "dall-e-3", prompt: "two landscape variants", n, size: "3840x2160" };
   const { n: count, ...request } = body;
@@ -66,7 +77,6 @@ it.each([
     inputImages,
     count,
   });
-  // LiteLLM rejects JSON edits; single and multiple uploads use different part names.
   expect(postJsonRequestMock).not.toHaveBeenCalled();
   const request = mockObjectArg(postMultipartRequestMock);
   expect(request.url).toBe("http://localhost:4000/images/edits");
