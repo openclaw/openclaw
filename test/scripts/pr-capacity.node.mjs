@@ -634,7 +634,7 @@ describe("protected contributor capacity", () => {
   }
 
   for (const affected of [1, 21, 22]) {
-    it(`reconciles unattributed activity that can affect readiness or admission: #${affected}`, async () => {
+    it(`requires attributable activity only when it affects readiness or admission: #${affected}`, async () => {
       const h = harness(inventory(22, affected === 1 ? 1 : 0), 21);
       const snapshot = h.state.get(affected);
       const review = {
@@ -647,9 +647,12 @@ describe("protected contributor capacity", () => {
         lastEditedAt: null,
       };
       snapshot.reviews.push(review);
-      assert.equal((await h.read()).status, "reconcile");
+      assert.equal((await h.read()).status, affected === 22 ? "restrict" : "reconcile");
       await h.run();
-      assert.deepEqual(closed(h), []);
+      assert.deepEqual(closed(h), affected === 22 ? [21] : []);
+      if (affected === 22) {
+        return;
+      }
       review.author = { __typename: "User", ...author };
       assert.equal((await h.read()).status, affected === 1 ? "admit" : "restrict");
       await h.run();
@@ -1015,11 +1018,21 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [22]);
     });
   }
-  for (const incomplete of ["inventory", "history"]) {
-    it(`does not receipt a within-limit PR with incomplete ${incomplete}`, async () => {
-      const h = harness(inventory(20, 1));
+  for (const [action, incomplete] of ["opened", "reopened"].flatMap((event) =>
+    ["inventory", "history"].map((source) => [event, source]),
+  )) {
+    it(`preserves ${action} admission ordering after incomplete ${incomplete}`, async () => {
+      const h = harness(inventory(20, 1), 20, action);
+      const target = h.state.get(20);
+      if (action === "reopened") {
+        target.pr.created_at = at(0);
+        target.timeline.push({ id: 900, event: "reopened", created_at: at(20), actor: author });
+        h.context.payload.pull_request = structuredClone(target.pr);
+      }
+      const opening = structuredClone(h.context.payload);
+      const read = h.github.graphql;
+      const comments = h.github.rest.issues.listComments;
       if (incomplete === "inventory") {
-        const read = h.github.graphql;
         h.github.graphql = async (query, vars) => {
           const result = await read(query, vars);
           if (vars.login) {
@@ -1036,6 +1049,28 @@ describe("protected contributor capacity", () => {
       await h.run();
       assert.deepEqual(closed(h), []);
       assert.equal(h.writes.length, 0);
+      h.github.graphql = read;
+      h.github.rest.issues.listComments = comments;
+      const next = entry(21);
+      h.state.set(21, next);
+      h.context.payload = { action: "opened", pull_request: structuredClone(next.pr) };
+      await h.run();
+      assert.match(next.comments[0].body, /episode=initial admitted/);
+      h.state.get(1).pr.labels = [];
+      h.context.payload = opening;
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(h.state.get(20).pr.state, "open");
+      assert.ok(
+        target.comments[0].body.includes(
+          `episode=${action === "opened" ? "initial" : "reopen-900"} admitted`,
+        ),
+      );
+      const later = entry(22);
+      h.state.set(22, later);
+      h.context.payload = { action: "opened", pull_request: structuredClone(later.pr) };
+      await h.run();
+      assert.deepEqual(closed(h), [22]);
     });
   }
   it("does not close a previously admitted PR when protection changes and its event replays", async () => {

@@ -120,7 +120,7 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
         snapshot.pr.state !== "open" ||
         snapshot.unstable ||
         snapshot.historyProtection ||
-        (snapshot.activityProtection && !precedesCandidate(snapshot)) ||
+        (snapshot.activityProtection && snapshot.pr.number === candidateNumber) ||
         !capacityEpisode(snapshot),
     )
   ) {
@@ -165,7 +165,7 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
     if (snapshot.pr.number === candidateNumber || protectedNumbers.includes(snapshot.pr.number)) {
       return false;
     }
-    return precedesCandidate(snapshot) || admittedCapacity(snapshot);
+    return precedesCandidate(snapshot);
   }).length;
   return {
     status:
