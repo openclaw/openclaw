@@ -288,52 +288,47 @@ export function assertSqliteIndexRowsPresent(database: DatabaseSync, findings: r
         : undefined,
     ),
   );
-  const indexes = database
-    .prepare(`
-    SELECT s.name, s.tbl_name,
-      (SELECT name FROM pragma_index_list(s.tbl_name) WHERE origin = 'pk' AND t.wr) AS pk
-    FROM main.sqlite_schema s
-    JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.tbl_name
-    JOIN pragma_index_list(s.tbl_name) i ON i.name = s.name
-    WHERE s.type = 'index' AND NOT i.partial
-  `)
-    .all();
-  for (const { name, tbl_name, pk } of indexes) {
-    const table = quoteSqliteIdentifier(String(tbl_name));
-    const index = quoteSqliteIdentifier(String(name));
-    const source = pk ? `INDEXED BY ${quoteSqliteIdentifier(String(pk))}` : "NOT INDEXED";
-    const indexed = `main.${table} i INDEXED BY ${index}`;
-    let suspect;
-    try {
-      const count = database.prepare(`
-        SELECT count(1) FROM ${indexed}
-        HAVING count(1) > (SELECT count(1) FROM main.${table} ${source})
-      `);
-      suspect = count.get();
-      if (!suspect && missingEntries.has(String(name))) {
-        const keys = pk
-          ? database
-              .prepare("SELECT name FROM pragma_table_info(?) WHERE pk ORDER BY pk")
-              .all(String(tbl_name))
-              .map((row) => quoteSqliteIdentifier(String(row.name)))
-          : ["_rowid_"];
-        const join = keys.map((key) => `i.${key} = t.${key}`).join(" AND ");
-        const missing = database.prepare(`
-          SELECT 1 FROM ${indexed} LEFT JOIN main.${table} t ${source} ON ${join}
-          WHERE t.${keys[0]} IS NULL LIMIT 1
-        `);
-        suspect = missing.get();
-      }
-    } catch (error) {
-      if (sqlitePrimaryResultCode(error) === 11) {
+  const { tables } = createSqliteTableContractReader(database).readCatalog([], []);
+  for (const { name, indexes, columns, withoutRowid } of tables) {
+    const table = quoteSqliteIdentifier(name);
+    const primary = withoutRowid ? indexes.find((index) => index.origin === "pk") : undefined;
+    const source = primary ? `INDEXED BY ${quoteSqliteIdentifier(primary.name)}` : "NOT INDEXED";
+    for (const index of indexes) {
+      if (index.partial || index === primary) {
         continue;
       }
-      throw error;
-    }
-    if (suspect) {
-      throw new SqliteIntegrityError(
-        `A table row may be missing from ${table} (index ${index}). ${findings[0]}`,
-      );
+      const indexed = `main.${table} i INDEXED BY ${quoteSqliteIdentifier(index.name)}`;
+      let suspect;
+      try {
+        const count = database.prepare(`
+          SELECT count(1) FROM ${indexed}
+          HAVING count(1) > (SELECT count(1) FROM main.${table} ${source})
+        `);
+        suspect = count.get();
+        if (!suspect && missingEntries.has(index.name)) {
+          const keys = primary
+            ? columns
+                .filter((column) => column.pk)
+                .map((column) => quoteSqliteIdentifier(column.name))
+            : ["_rowid_"];
+          const join = keys.map((key) => `i.${key} = t.${key}`).join(" AND ");
+          const missing = database.prepare(`
+            SELECT 1 FROM ${indexed} LEFT JOIN main.${table} t ${source} ON ${join}
+            WHERE t.${keys[0]} IS NULL LIMIT 1
+          `);
+          suspect = missing.get();
+        }
+      } catch (error) {
+        if (sqlitePrimaryResultCode(error) === 11) {
+          continue;
+        }
+        throw error;
+      }
+      if (suspect) {
+        throw new SqliteIntegrityError(
+          `A table row may be missing from ${table} (index ${index.name}). ${findings[0]}`,
+        );
+      }
     }
   }
 }
