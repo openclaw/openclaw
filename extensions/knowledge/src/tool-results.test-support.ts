@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  OpenClawPluginApi,
+  OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { expect } from "vitest";
 import { HASH_PREFIX_CHARS } from "./hash-fence.js";
 import plugin from "./index.js";
@@ -17,7 +20,10 @@ export const prefix = (hash: string) => hash.slice(0, HASH_PREFIX_CHARS);
 
 export function captureToolFactories() {
   const factories = new Map<string, OpenClawPluginToolFactory>();
-  const registerTool = (factory: OpenClawPluginToolFactory<1 | 2>, options: { name: string }) => {
+  const registerTool: OpenClawPluginApi["registerTool"] = (factory, options) => {
+    if (!options?.name || (typeof factory !== "function" && !("create" in factory))) {
+      return;
+    }
     factories.set(
       options.name,
       typeof factory === "function"

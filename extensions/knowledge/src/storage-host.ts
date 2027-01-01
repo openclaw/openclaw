@@ -10,6 +10,7 @@ import type { Receipt } from "./mutation-contract.js";
 import type { StoreConfig } from "./real-vault.js";
 import { withinBudget } from "./response-budget.js";
 import { eligible } from "./retrieval.js";
+import { uncheckedSnapshotNote } from "./source-check-contract.js";
 import { AUTHORITY_REVOKED, type HostMessage, type WorkerMessage } from "./storage-protocol.js";
 import { PageBudgetError } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -30,7 +31,7 @@ const budgeted = async (work: Promise<Receipt>) => {
   }
 };
 const attribution = (origin?: string, who?: string) =>
-  `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.`;
+  `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.${uncheckedSnapshotNote(who)}`;
 
 export const operations = {
   sessionActivity: (s: Storage, a: Access, input: import("./session-activity.js").ActivityInput) =>
@@ -118,6 +119,7 @@ export const operations = {
       legacyFlushRequestId?: string;
       authoredExcerpt?: string | null;
       workspace?: string;
+      flush?: boolean;
     },
   ) =>
     s.remember(
@@ -127,6 +129,7 @@ export const operations = {
       input.legacyFlushRequestId,
       input.authoredExcerpt,
       input.workspace,
+      input.flush,
     ),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
@@ -175,6 +178,13 @@ export const operations = {
     },
   ) => s.search(input, a, minScore, includeMatchOffset),
   lookup: (s: Storage, a: Access, input: In<Storage["lookup"]>) => s.lookup(input, a),
+  workspaceQuotes: (s: Storage, a: Access, input: { ids: string[]; workspace: string }) =>
+    s.workspaceQuotes(input, a),
+  recordWorkspaceFile: (
+    s: Storage,
+    a: Access,
+    input: { artifact: string; workspace: string; path: string },
+  ) => s.recordWorkspaceFile(input, a),
   evidenceRead: (
     s: Storage,
     a: Access,

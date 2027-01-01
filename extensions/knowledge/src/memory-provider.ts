@@ -13,6 +13,7 @@ import type {
 import type { LoadedRecord } from "./model.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
+import { uncheckedSnapshotNote } from "./source-check-contract.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import type { Stores } from "./stores.js";
 import { digest } from "./vault.js";
@@ -67,7 +68,7 @@ const integer = (n: number | undefined, fallback: number, max: number) => {
   return n;
 };
 const attribution = (origin?: string, who?: string) =>
-  `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.`;
+  `Origin: ${origin || "not recorded"}; attribution: ${who || "not recorded"}.${uncheckedSnapshotNote(who)}`;
 
 export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRuntime {
   let retiring = false;

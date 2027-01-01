@@ -7,6 +7,18 @@ import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-l
 import type { ReadToolContinuation, ReadToolDetails } from "./tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead } from "./truncate.js";
 
+const wholeFileText = new WeakSet<object>();
+
+export function markWholeFileTextDetails(details: unknown): void {
+  if (typeof details === "object" && details !== null) {
+    wholeFileText.add(details);
+  }
+}
+
+export function isWholeFileTextDetails(details: unknown): boolean {
+  return typeof details === "object" && details !== null && wholeFileText.has(details);
+}
+
 type BoundedReadTextPage = {
   details: Extract<ReadToolDetails, { kind: "text" | "truncated" }>;
   text: string;
@@ -75,6 +87,17 @@ export function createBoundedReadTextPage(params: {
           totalBytes: params.totalBytes ?? contentBytes,
         };
   const resultPrefix = params.prefix ?? "";
+  const markWholeFile = (details: { kind: "text"; content: string }) => {
+    if (
+      params.startLine === 1 &&
+      !params.cursor &&
+      params.totalLines !== undefined &&
+      params.endLine >= params.totalLines
+    ) {
+      wholeFileText.add(details);
+    }
+    return details;
+  };
   const completeSelectedPage = (content: string): BoundedReadTextPage => ({
     text: `${content}${limitNotice}`,
     details: limitNotice
@@ -97,7 +120,7 @@ export function createBoundedReadTextPage(params: {
             maxBytes,
           },
         }
-      : { kind: "text", content },
+      : markWholeFile({ kind: "text", content }),
   });
   if (
     params.endLine - params.startLine < DEFAULT_MAX_LINES &&

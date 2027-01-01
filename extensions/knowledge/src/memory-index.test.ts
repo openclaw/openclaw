@@ -212,3 +212,20 @@ it("keeps later claims eligible when an earlier title cannot fit", () => {
   expect(buildMemoryIndex(records, AS_OF, expected.length)).toBe(expected);
   expect(expected).toContain(second);
 });
+
+it("lists a claim saved from a document without its value", () => {
+  const quoted = rec("claim", {
+    title: "Meet in Room 12",
+    meta: { claim_kind: "fact", attribution: "Document: rooms.md", occurred_at: "2026-10-01" },
+  });
+  const spoken = rec("claim", {
+    title: "Budget is fixed",
+    meta: { claim_kind: "fact", attribution: "Ada" },
+  });
+  const index = buildMemoryIndex([quoted, spoken], AS_OF);
+  expect(index).toContain(
+    `- fact saved from rooms.md: value not shown until checked; knowledge_record({ id: "${quoted.id}" }) checks it against the file`,
+  );
+  expect(index).not.toContain("Room 12");
+  expect(index).toContain("- fact: Budget is fixed");
+});

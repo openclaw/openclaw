@@ -66,6 +66,7 @@ import {
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
 import { bindSessionExec } from "./plugin-session-exec.js";
+import { bindSessionFileRead } from "./plugin-session-file-read.js";
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -532,6 +533,15 @@ function preparePluginTools(params: PluginToolOptions) {
           owner: assertCurrent,
           authority,
           resolve,
+          assertCurrent,
+          signals: [signal, params.options?.abortSignal],
+        });
+      }
+      const resolveFileRead = params.options?.resolveSessionFileRead;
+      if (resolveFileRead && !sandbox?.enabled && entry.workspaceAccess !== false) {
+        capabilities.sessionFileRead = bindSessionFileRead({
+          owner: assertCurrent,
+          resolve: resolveFileRead,
           assertCurrent,
           signals: [signal, params.options?.abortSignal],
         });

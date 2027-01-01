@@ -363,6 +363,7 @@ export function* assembleOpenClawCodingTools(
   });
   let messageToolAvailable = true;
   let sessionExec: AnyAgentTool | undefined;
+  let sessionFileRead: AnyAgentTool | undefined;
   const pluginToolOptions = {
     ...options,
     resolveSessionExec:
@@ -370,6 +371,10 @@ export function* assembleOpenClawCodingTools(
       options?.pluginExecutionAuthority &&
       options.wrapBeforeToolCallHook !== false
         ? () => sessionExec
+        : undefined,
+    resolveSessionFileRead:
+      !sandbox?.enabled && options?.wrapBeforeToolCallHook !== false
+        ? () => sessionFileRead
         : undefined,
     spillOwner,
     toolBindings: bindMemoryImportWorkspace(options?.toolBindings, sandbox),
@@ -789,6 +794,14 @@ export function* assembleOpenClawCodingTools(
   ) {
     sessionExec = boundTools.find(
       (tool) => tool.name === "exec" && !getPluginToolMeta(tool) && turnAuthorized(tool),
+    );
+  }
+  if (
+    pluginToolOptions.resolveSessionFileRead &&
+    (!runGrant || createExactToolMatcher(runGrant)("read"))
+  ) {
+    sessionFileRead = boundTools.find(
+      (tool) => tool.name === "read" && !getPluginToolMeta(tool) && turnAuthorized(tool),
     );
   }
   return boundTools;

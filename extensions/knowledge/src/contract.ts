@@ -404,7 +404,7 @@ export const contract = defineFeatureContract({
     remember: {
       kind: "action",
       description:
-        "Save 1–20 new claims from one verbatim passage. If the user updates an earlier assignment or other saved fact, correct the current claim; saving it here leaves both active. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
+        "Save 1–20 new claims from one verbatim passage. To update a saved fact, correct its claim; saving here leaves both active. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. A file save keeps the file; quoteOnly keeps only the quote. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },

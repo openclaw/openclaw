@@ -95,6 +95,7 @@ type OpenClawPluginToolContextBase = {
   sandboxed?: boolean;
   sandboxWorkspaceWritable?: boolean;
   assertCompleteResult?: (text: string) => void;
+  sessionFileRead?: (input: { path: string; signal?: AbortSignal }) => Promise<string | undefined>;
   sandbox?: OpenClawPluginToolSandbox;
   modelExecution?: OpenClawPluginToolModelExecution;
   oneShotCliRun?: boolean;

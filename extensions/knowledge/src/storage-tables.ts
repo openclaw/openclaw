@@ -59,6 +59,14 @@ export type StorageTables = {
     record_id: string;
     revision: number;
   };
+  workspace_quote_sources_v1: {
+    scope: string;
+    artifact: string;
+    workspace: string;
+    path: string;
+    start_line: number;
+    end_line: number;
+  };
   scribe_checkpoints_v1: {
     scope: string;
     agent_id: string;

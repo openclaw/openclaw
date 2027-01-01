@@ -22,6 +22,7 @@ import {
   toolContext,
   useTestTempDirs,
 } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -40,8 +41,8 @@ async function fixture() {
 }
 
 async function register(f: any) {
-  const actions = new Map(),
-    factories = new Map();
+  const actions = new Map();
+  const { factories, registerTool } = captureToolFactories();
   const { default: plugin } = await import("./index.js");
   const controls = sessionActions((action) => {
     actions.set(action.id, action);
@@ -50,9 +51,7 @@ async function register(f: any) {
     ...f.api,
     id: "knowledge",
     session: { ...f.api.session, controls: { ...f.api.session?.controls, ...controls } },
-    registerTool(factory: any, options: any) {
-      factories.set(options!.name, factory);
-    },
+    registerTool,
   });
   return { actions, factories };
 }
@@ -427,7 +426,7 @@ it("native feature adapter accepts full-size upload and download chunks", async 
 it("agent download JSON survives the dynamic-tool response budget with continuation intact", async () => {
   const f = await fixture(),
     { factories } = await register(f);
-  const tool = factories.get("knowledge_attachment")({
+  const tool: any = factories.get("knowledge_attachment")?.({
     agentId: "main",
     sessionId: randomUUID(),
     sessionKey: "agent:main:download-budget",

@@ -1,0 +1,125 @@
+import path from "node:path";
+import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { attachmentWorkspace } from "./access.js";
+import type { SourceCheck } from "./source-check-contract.js";
+
+export type SavedQuote = {
+  id: string;
+  day?: string;
+  quote?: string;
+  files?: { path: string; startLine: number; endLine: number }[];
+};
+
+const DOCUMENT = "Document: ";
+const flat = (value: string) => value.replace(/\s+/gu, " ").trim();
+const WORD = /[\p{L}\p{N}]/u;
+const displayPath = (file: string) => truncateUtf16Safe(file, 200);
+const NUMBER_JOIN = /^[.,:/-]\p{N}/u;
+
+function wholePhraseAt(text: string, needle: string, at: number): boolean {
+  const before = text.slice(Math.max(0, at - 2), at);
+  const after = text.slice(at + needle.length, at + needle.length + 2);
+  return !(
+    WORD.test(before.at(-1) ?? "") ||
+    WORD.test(after[0] ?? "") ||
+    NUMBER_JOIN.test(after) ||
+    /\p{N}[.,:/-]$/u.test(before)
+  );
+}
+
+function containsQuote(text: string, quote: string): boolean {
+  const haystack = flat(text),
+    needle = flat(quote);
+  if (!needle) {
+    return false;
+  }
+  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+    if (wholePhraseAt(haystack, needle, at)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function fileReader(tool: OpenClawPluginToolContext) {
+  return tool.toolBindings?.knowledge_scribe === undefined ? tool.sessionFileRead : undefined;
+}
+
+export async function checkSavedSources(
+  claims: readonly { id: string; attribution: string }[],
+  tool: OpenClawPluginToolContext,
+  signal: AbortSignal | undefined,
+  lookup: (ids: string[], workspace: string) => Promise<SavedQuote[]>,
+): Promise<Map<string, SourceCheck>> {
+  const checks = new Map<string, SourceCheck>();
+  const read = fileReader(tool);
+  const workspace = read ? attachmentWorkspace(tool) : undefined;
+  const saved = new Map(
+    read && workspace && claims.length
+      ? (
+          await lookup(
+            claims.map((c) => c.id),
+            workspace,
+          )
+        ).map((s) => [s.id, s])
+      : [],
+  );
+  const texts = new Map<string, Promise<string | undefined>>();
+  for (const claim of claims) {
+    const name = truncateUtf16Safe(claim.attribution.slice(DOCUMENT.length), 200);
+    const entry = saved.get(claim.id);
+    const day = entry?.day ? ` on ${entry.day}` : "";
+    const unavailable = (reason: string): SourceCheck => ({
+      status: "unavailable",
+      note: `Not checked against a live file: ${reason}. If the current value matters, read the source file yourself; this quote is only what ${name} said${day}.`,
+    });
+    if (!read || !workspace) {
+      checks.set(claim.id, unavailable("this chat cannot read workspace files"));
+      continue;
+    }
+    if (!entry?.quote || !entry.files?.length) {
+      checks.set(claim.id, unavailable("Knowledge has no workspace file on record for it"));
+      continue;
+    }
+    let missing: string | undefined;
+    let unreadable = false;
+    let shown: { path: string; startLine: number; endLine: number } | undefined;
+    for (const file of entry.files) {
+      let pending = texts.get(file.path);
+      if (!pending) {
+        pending = read({ path: path.join(workspace, file.path), signal });
+        texts.set(file.path, pending);
+      }
+      const text = await pending;
+      if (text === undefined) {
+        unreadable = true;
+        continue;
+      }
+      const lines = text
+        .split(/\r?\n/u)
+        .slice(file.startLine - 1, file.endLine)
+        .join("\n");
+      if (!containsQuote(lines, entry.quote)) {
+        missing = `${displayPath(file.path)} no longer has this quote where it was saved${containsQuote(text, entry.quote) ? " (the same words appear elsewhere in the file)" : ""}`;
+        break;
+      }
+      shown ??= file;
+    }
+    checks.set(
+      claim.id,
+      missing
+        ? {
+            status: "changed",
+            note: `Checked now: ${missing}. Read it for the current value; this quote is only what it said${day}.`,
+          }
+        : unreadable || !shown
+          ? unavailable("its workspace file could not be read in this chat")
+          : {
+              status: "verified",
+              note: `Checked now: ${displayPath(shown.path)} still has this quote on line ${shown.startLine === shown.endLine ? shown.startLine : `${shown.startLine}-${shown.endLine}`}.`,
+            },
+    );
+  }
+  return checks;
+}

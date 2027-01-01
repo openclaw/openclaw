@@ -79,8 +79,13 @@ function pageLine(page: Pick<Page, "record" | "recentClaims">): string {
 
 function claimLine(record: LoadedRecord, indent = "", limit = CLAIM_PREVIEW): string {
   const kind = record.metadata.claim_kind ?? "claim";
-  const text = promptLabel(record.title, limit) ?? `(id ${record.id})`;
   const when = recordOccurrence(record.metadata);
+  const attribution = record.metadata.attribution;
+  if (attribution?.startsWith("Document: ")) {
+    const file = promptLabel(attribution.slice("Document: ".length), HANDLE_MAX) ?? "a document";
+    return `${indent}- ${kind} saved from ${file}: value not shown until checked; knowledge_record({ id: "${record.id}" }) checks it against the file`;
+  }
+  const text = promptLabel(record.title, limit) ?? `(id ${record.id})`;
   return `${indent}- ${kind}${when ? " (" + when + ")" : ""}: ${text}`;
 }
 

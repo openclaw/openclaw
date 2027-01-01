@@ -1,3 +1,4 @@
+import path from "node:path";
 import { runSqliteReadSnapshotSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
@@ -41,6 +42,7 @@ import {
 import { StorageConversations } from "./storage-conversations.js";
 import { scopeKey } from "./storage-types.js";
 import { verifyRecords } from "./verification.js";
+import { recordWorkspaceSource, workspaceSourceRows } from "./workspace-sources.worker.js";
 
 const GATE_INDEX_MAX_ENTRIES = 2_000;
 
@@ -110,6 +112,107 @@ export class KnowledgeStorage extends StorageConversations {
         scribeCheckpoint(db, { scope: scopeKey(access.scope), agentId: access.agentId }, input),
       );
     });
+  }
+  async workspaceQuotes(input: { ids: string[]; workspace: string }, access: VaultAccess) {
+    if (
+      !Array.isArray(input.ids) ||
+      input.ids.some((id) => typeof id !== "string") ||
+      typeof input.workspace !== "string"
+    ) {
+      throw new Error("Invalid saved-source lookup.");
+    }
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const scope = scopeKey(access.scope);
+      const found: {
+        id: string;
+        day?: string;
+        quote?: string;
+        files?: { path: string; startLine: number; endLine: number }[];
+      }[] = [];
+      for (const id of input.ids) {
+        const records = data.records.filter((r) => r.id === id);
+        const record = records.length === 1 ? records[0] : undefined;
+        if (record?.kind !== "claim" || !record.metadata.attribution?.startsWith("Document: ")) {
+          continue;
+        }
+        const day = record.metadata.recorded_at?.slice(0, 10);
+        const evidence = record.metadata.evidence ?? [];
+        const rows = input.workspace
+          ? this.store.withDatabase((db) =>
+              workspaceSourceRows(
+                db,
+                scope,
+                input.workspace,
+                evidence.map((e) => e.path),
+              ),
+            )
+          : [];
+        const cited = evidence.find((e) => rows.some((row) => row.artifact === e.path));
+        let quote = cited?.quote;
+        if (cited && quote === undefined) {
+          const first = {
+            id,
+            path: cited.path,
+            sha256: cited.sha256,
+            ...(cited.start_line ? { startLine: cited.start_line } : {}),
+            ...(cited.end_line ? { endLine: cited.end_line } : {}),
+          };
+          let page = await vault.evidenceRead(first).catch(() => undefined);
+          let text = page?.text ?? "";
+          while (page?.nextCursor) {
+            page = await vault
+              .evidenceRead({ id, path: cited.path, sha256: cited.sha256, cursor: page.nextCursor })
+              .catch(() => undefined);
+            text += page?.text ?? "";
+          }
+          quote = page ? text : undefined;
+        }
+        found.push({
+          id,
+          ...(day ? { day } : {}),
+          ...(cited && quote !== undefined
+            ? {
+                quote,
+                files: rows
+                  .filter((row) => row.artifact === cited.path)
+                  .map((row) => ({
+                    path: row.path,
+                    startLine: row.start_line || (cited.start_line ?? 1),
+                    endLine: row.end_line || (cited.end_line ?? Number.MAX_SAFE_INTEGER),
+                  })),
+              }
+            : {}),
+        });
+      }
+      access.assertCurrent();
+      return found;
+    });
+  }
+  async recordWorkspaceFile(
+    input: { artifact: string; workspace: string; path: string },
+    access: VaultAccess,
+  ) {
+    if (
+      !input.artifact.startsWith("artifacts/") ||
+      !path.isAbsolute(input.workspace) ||
+      !input.path ||
+      path.isAbsolute(input.path) ||
+      input.path.split("/").includes("..")
+    ) {
+      throw new Error("Invalid workspace file record.");
+    }
+    access.assertCurrent();
+    this.store.withDatabase((db) =>
+      recordWorkspaceSource(db, {
+        scope: scopeKey(access.scope),
+        artifact: input.artifact,
+        workspace: input.workspace,
+        path: input.path,
+        start_line: 0,
+        end_line: 0,
+      }),
+    );
   }
   async evidenceRead(input: EvidenceReadInput, access: VaultAccess) {
     if (!Check(EvidenceReadInput, input)) {

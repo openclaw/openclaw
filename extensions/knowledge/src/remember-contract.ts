@@ -3,6 +3,7 @@ import { text, id, Envelope, Evidence } from "./model.js";
 import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
+export const REMEMBER_QUOTE_FILENAME = "knowledge-quote.txt";
 export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
 export const REMEMBER_ITEMS_MAX = 20;
 
@@ -97,6 +98,7 @@ export const RememberInput = Type.Object(
       maxItems: REMEMBER_ITEMS_MAX,
       description: claimGrouping,
     }),
+    quoteOnly: Type.Optional(Type.Literal(true)),
   },
   { additionalProperties: false },
 );

@@ -265,19 +265,17 @@ it("flush save follows delegated owner-private and conversation audiences", asyn
 
 it("grep and lookup expose empty and usable evidence for Active Memory", async () => {
   const f = await memoryFixture(tempDirs);
-  const factories = new Map();
+  const { factories, registerTool } = captureToolFactories();
   plugin.register({
     ...f.api,
     session: {
       ...f.api.session,
       controls: { ...f.api.session?.controls, ...sessionActions().session.controls },
     },
-    registerTool(factory: any, options: any) {
-      factories.set(options!.name, factory);
-    },
+    registerTool,
   });
   const assertCount = async (name: any, input: any, count: any, total: any) => {
-    const tool = factories.get(name)(f.tool.tool),
+    const tool: any = factories.get(name)?.(f.tool.tool),
       result = await tool.execute(randomUUID(), input);
     for (const output of [result.details, JSON.parse(result.content[0].text)]) {
       expect(output.resultCount).toBe(count);

@@ -14,7 +14,11 @@ import {
 import { evidencePassageReader, inspectEvidence } from "./evidence-files.js";
 import { Evidence } from "./model.js";
 import { publicationRequestId } from "./publication-request-id.js";
-import { REMEMBER_EXCERPT_MAX_BYTES, type RememberInput } from "./remember-contract.js";
+import {
+  REMEMBER_QUOTE_FILENAME,
+  REMEMBER_EXCERPT_MAX_BYTES,
+  type RememberInput,
+} from "./remember-contract.js";
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
@@ -136,6 +140,7 @@ export async function retainRememberDocument(
   workspace: string | undefined,
   current: () => void,
   attach: (chunk: AttachInput) => Promise<AttachOutput>,
+  quoteOnly: boolean,
 ) {
   const range = { start_line: document.start_line, end_line: document.end_line };
   const quote = excerpt.replace(/\r\n/g, "\n");
@@ -143,7 +148,11 @@ export async function retainRememberDocument(
     evidence: {
       ...original,
       ...range,
-      attribution: `Document: ${original.filename ?? path.basename(original.path)}`,
+      attribution:
+        original.filename === REMEMBER_QUOTE_FILENAME &&
+        original.attribution?.startsWith("Document: ")
+          ? original.attribution
+          : `Document: ${original.filename ?? path.basename(original.path)}`,
       ...(Check(Evidence.properties.quote, quote) ? { quote } : {}),
     },
     passage: passage.excerptTruncated ? undefined : passage.excerpt,
@@ -169,6 +178,12 @@ export async function retainRememberDocument(
   );
   return withWorkspaceFile(workspace, document.filePath, async (fd, stat, filePath) => {
     const passage = readPassage(fd, stat.size);
+    if (quoteOnly) {
+      return {
+        attribution: `Document: ${filename}`,
+        lines: passage.excerptTruncated ? undefined : passage.excerpt,
+      };
+    }
     const upload = await attachOpenedFile(
       {
         filePath: document.filePath,

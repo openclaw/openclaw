@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
@@ -12,6 +11,7 @@ import {
   toolContext,
   useTestTempDirs,
 } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -172,16 +172,12 @@ it("appends evidence without annotations while rejecting empty and nested update
 it("the registered annotation tool explains nested fields and accepts the corrected call", async () => {
   const f = await setup(),
     claim = await f.claim();
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const { factories, registerTool } = captureToolFactories();
   plugin.register({
     ...f.api,
     id: "knowledge",
     ...sessionActions(),
-    registerTool(factory, options) {
-      if (typeof factory === "function" && options?.name === "knowledge_annotate") {
-        factories.set("knowledge_annotate", factory);
-      }
-    },
+    registerTool,
   });
   const tool = factories.get("knowledge_annotate")?.(f.owner.tool);
   if (!tool || Array.isArray(tool)) {

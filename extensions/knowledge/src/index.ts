@@ -131,12 +131,7 @@ const entry = definePluginEntry({
           }
           return registered;
         };
-        api.registerTool(
-          options?.name === "knowledge_memory_import_progress"
-            ? { contextVersion: 2, create }
-            : create,
-          options,
-        );
+        api.registerTool({ contextVersion: 2, create }, options);
       },
     });
   },

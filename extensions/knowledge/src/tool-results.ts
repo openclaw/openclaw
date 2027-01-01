@@ -121,6 +121,7 @@ function leanRecord(
       ...(about.length ? { about } : {}),
       ...(r.source ? { source: ref(r.source) } : {}),
       ...(r.attribution ? { attribution: r.attribution } : {}),
+      ...(r.sourceCheck ? { sourceCheck: r.sourceCheck } : {}),
       ...(confidence && confidence.level !== "high"
         ? { attributionConfidence: { level: confidence.level, basis: confidence.basis } }
         : {}),
@@ -280,6 +281,7 @@ function leanHit(
       : {}),
     ...inactive(r.lifecycle),
     ...(withSnippet ? { snippet: snippet(hit) } : {}),
+    ...(hit.sourceCheck ? { sourceCheck: hit.sourceCheck } : {}),
     ...(hit.via ? { via: { id: hit.via.id, revision: hit.via.revision } } : {}),
   };
 }

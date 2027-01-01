@@ -49,7 +49,10 @@ Knowledge adds guidance to the agent's system prompt. It asks the agent to:
 
 - search for each entity a task names before planning;
 - save decisions, preferences, corrections, commitments, and final outcomes with
-  `knowledge_remember` before the final reply, without being asked;
+  `knowledge_remember` before the final reply, without being asked, and save the
+  answer to a search that found nothing once a file or the user supplies it, so
+  the same question finds it next time. Such a save from a file keeps only the
+  quote, not a copy of the file;
 - keep a page for ongoing work and for significant people, organizations, and
   projects, and put its own conclusions there (`knowledge_remember` never stores
   agent inference);
@@ -246,7 +249,8 @@ Each reranker scores on its own scale. With any other model, run the gate in
 
 When `writesEnabled` is `true`, Knowledge asks the agent to save durable facts
 before a session is compacted. It saves decisions, preferences, corrections,
-commitments, outcomes, and facts about people or projects, with the supporting
+commitments, outcomes, facts about people or projects, and answers a file or
+the user gave after a Knowledge search found nothing, with the supporting
 excerpt. Secrets are excluded. With writes disabled, no memory flush runs,
 including the `memory-core` file flush.
 

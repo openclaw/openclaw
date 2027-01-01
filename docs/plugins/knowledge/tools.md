@@ -147,7 +147,30 @@ pump is running” against “The pump is not running.” The refusal names the 
 resubmit the supported claims.
 
 For a workspace file, pass `attribution: { filePath, start_line, end_line }`, and
-optionally `sha256` to pin a version. For a file already saved in Knowledge, use
+optionally `sha256` to pin a version. Knowledge checks the quote against those
+lines and keeps the file as evidence. Pass `quoteOnly: true` to keep only the
+quote, not the rest of the line or a copy of the file; the agent does this for
+saves nobody asked for, and the pre-compaction flush always does.
+
+A claim saved from a document carries a `sourceCheck` in `knowledge_grep`,
+`knowledge_lookup` and `knowledge_record` results. When the chat may use `read`,
+Knowledge reads the file the quote came from through that tool and reports
+`verified` (the quote is still on the lines it was saved from) or `changed` (it
+isn't).
+It reports `unavailable` when the chat cannot read workspace files, when the file
+is missing or unreadable, or when Knowledge has no workspace file on record.
+Knowledge records the file for quotes saved with a `filePath` citation and for
+files attached with `knowledge_attach_file`; bytes uploaded with
+`knowledge_attach` carry no file path, so claims citing them report
+`unavailable`. The saved quote stays available as what the source said when it
+was saved.
+
+The Knowledge Index shows a claim saved from a document only as a pointer to
+`knowledge_record`, so its value is read with the check. `memory_search` and
+`memory_get` return the saved text marked as not checked against the file, and
+`knowledge_records`, `knowledge_timeline` and `knowledge_evidence_read` show saved
+text without a check.
+For a file already saved in Knowledge, use
 `{ source: evidence.source, start_line, end_line }`.
 
 To retry a save, pass the original `requestId` and identical input. To check

@@ -337,15 +337,16 @@ before use.
 Register a version 2 factory with `{ contextVersion: 2, create: (ctx) => tool }` to also
 receive:
 
-| Field            | Purpose                                                                                                                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sandbox`        | `run({ argv })` executes a literal argument vector in the turn's sandbox. `workspaceDir` is a sandbox path, not a host path. `installedSkillRoots` lists the exposed skill directories.                             |
-| `modelExecution` | `run(selection, action)` checks the selection against the caller's model policy, then passes the effective model, agent, and abort signal to `action`. `cliEntryPath` is the running host installation's CLI entry. |
+| Field             | Purpose                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox`         | `run({ argv })` executes a literal argument vector in the turn's sandbox. `workspaceDir` is a sandbox path, not a host path. `installedSkillRoots` lists the exposed skill directories.                                                                                                                                                           |
+| `modelExecution`  | `run(selection, action)` checks the selection against the caller's model policy, then passes the effective model, agent, and abort signal to `action`. `cliEntryPath` is the running host installation's CLI entry.                                                                                                                               |
+| `sessionFileRead` | `({ path })` reads one file through the turn's own `read` tool, with its permission and scope, during this tool call. Returns the whole text, or `undefined` when `read` isn't allowed, or the file is missing, outside scope, not text, or under another name. Absent in sandboxed turns and for tools registered with `workspaceAccess: false`. |
 
 A sensitive local tool should still require explicit plugin or operator opt-in, and refuse to
 run when `activeModel` is missing or unsuitable.
 
-`sandbox` and `modelExecution` grant no new permissions and stop working after the run or
+`sandbox`, `modelExecution` and `sessionFileRead` grant no new permissions and stop working after the run or
 plugin closes. See the bundled [Auto Review tool](/tools/autoreview) for an example.
 
 ### Workspace access

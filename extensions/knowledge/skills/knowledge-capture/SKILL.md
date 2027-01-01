@@ -32,7 +32,10 @@ the UUID outside the cell and pass it on each execution.
 Save what the user will still want known after the task ends. Prefer what the
 user said (decisions, preferences, corrections, commitments, beliefs) over what
 you observed or did; save your own observations only when they are a final
-outcome: something done, chosen, finished, cancelled or abandoned. Steps taken,
+outcome: something done, chosen, finished, cancelled or abandoned, or when they
+answer something a Knowledge search in this task found nothing for. Once a file
+or the user's words give that answer, save it quoting them, so the next search
+finds it; for a file, pass `quoteOnly: true` so only the quote is kept. Steps taken,
 intermediate results, routine waiting and "as of" snapshots of something still
 changing stay in the conversation. Constraints and blockers the user states, and
 anything they ask you to remember, still count.
