@@ -64,7 +64,8 @@ function* projectDockerSource(
     return;
   }
   views: for (const view of namespace) {
-    if (view.type !== "bind" || !isPathInside(view.source, source)) {
+    const prefix = view.source.endsWith(path.sep) ? view.source : view.source + path.sep;
+    if (view.type !== "bind" || (source !== view.source && !source.startsWith(prefix))) {
       continue;
     }
     const covers = namespace.filter(
@@ -72,14 +73,24 @@ function* projectDockerSource(
         other.destination !== view.destination && isPathInside(view.destination, other.destination),
     );
     let current = view.destination;
-    const remaining = path
-      .relative(view.source, source)
-      .split(path.sep)
-      .filter(Boolean)
-      .toReversed();
+    const remaining = source.slice(view.source.length).split(path.sep).filter(Boolean).toReversed();
     let followed = links;
     while (remaining.length) {
-      const next = path.join(current, remaining.pop() ?? "");
+      const part = remaining.pop()!;
+      if (part === ".." && current === view.destination) {
+        if (view.source === path.sep) {
+          continue;
+        }
+        yield* projectDockerSource(
+          [path.dirname(view.source), ...remaining.toReversed()]
+            .join(path.sep)
+            .replace(/^\/+/u, "/"),
+          namespace,
+          followed,
+        );
+        continue views;
+      }
+      const next = path.join(current, part);
       if (covers.some((cover) => isPathInside(cover.destination, next))) {
         yield undefined;
         continue views;
@@ -94,7 +105,7 @@ function* projectDockerSource(
       const target = fs.readlinkSync(next);
       if (path.isAbsolute(target)) {
         yield* projectDockerSource(
-          path.join(target, ...remaining.toReversed()),
+          [target, ...remaining.toReversed()].join(path.sep),
           namespace,
           followed,
         );
@@ -143,9 +154,7 @@ export function resolvePinnedDockerBinds(
     }
     if (visible.length) {
       for (const view of visible) {
-        if (!view.directory || hidden || customTargets?.has(destination)) {
-          pinned.push(view.directory && !hidden ? { ...view, ordinaryDirectory: true } : view);
-        }
+        pinned.push(view.directory && !hidden ? { ...view, ordinaryDirectory: true } : view);
       }
     } else if (hidden) {
       throw unverifiedDockerBind(mapping);
@@ -167,7 +176,7 @@ export function assertDockerBindsCurrent(
     }
     if (
       (mounts &&
-        !bind.ordinaryDirectory &&
+        (!bind.ordinaryDirectory || actual) &&
         (actual?.type !== "bind" || !actual.writable || actual.source !== bind.source)) ||
       (bind.namespace &&
         !new Set(projectDockerSource(bind.source, bind.namespace)).has(bind.file)) ||

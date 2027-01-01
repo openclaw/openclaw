@@ -360,6 +360,16 @@ async function ensureSandboxBrowserContainer(
     }
   }
 
+  const files = mountPlan.pinnedBinds;
+  const verifyRunning = async (observed: typeof state) => {
+    if (observed.exists && observed.running && (files || browserDockerCfg.binds?.length)) {
+      await checkDockerBindReceipts(containerName, observed, files);
+      params.assertCurrent?.();
+    }
+  };
+  if (hasContainer) {
+    await verifyRunning(state);
+  }
   const registryEntry = {
     containerName,
     sessionKey: params.scopeKey,
@@ -443,18 +453,12 @@ async function ensureSandboxBrowserContainer(
   };
   const admitBrowser = async (observed: Awaited<ReturnType<typeof dockerContainerState>>) => {
     params.assertCurrent?.();
-    const files = mountPlan.pinnedBinds;
+    if (observed.exists && observed.running) {
+      await verifyRunning(observed);
+      return;
+    }
     if (observed.exists) {
-      if (!observed.running) {
-        validateSandboxBindsBeforeRestart(containerName, bindCheck);
-      }
-      if (files || browserDockerCfg.binds?.length) {
-        await checkDockerBindReceipts(containerName, observed, files);
-        params.assertCurrent?.();
-      }
-      if (observed.running) {
-        return;
-      }
+      validateSandboxBindsBeforeRestart(containerName, bindCheck);
     }
     if (files?.length) {
       await startSandboxWithBinds({
@@ -473,7 +477,9 @@ async function ensureSandboxBrowserContainer(
       await execDocker(["start", containerName], { ...commandGuard, assertCurrent });
     }
   };
-  await admitBrowser(hasContainer ? state : { exists: false, running: false });
+  if (!hasContainer || !running) {
+    await admitBrowser(hasContainer ? state : { exists: false, running: false });
+  }
 
   const mappedCdp = await readDockerPort(containerName, params.cfg.browser.cdpPort);
   params.assertCurrent?.();

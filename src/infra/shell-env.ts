@@ -376,7 +376,15 @@ export async function prepareLoginShellCheck(
 
 const pathCheck = new AsyncLocalStorage<(file: string) => void>();
 
-export async function withLoginShellPathCheck<T>(run: () => Promise<T>) {
+export async function withLoginShellPathCheck<T>(
+  run: () => Promise<T>,
+  denied?: GatewayShellError,
+) {
+  if (denied) {
+    return pathCheck.run(() => {
+      throw denied;
+    }, run);
+  }
   const check = await prepareLoginShellCheck(process.env, "path");
   return check ? pathCheck.run(check, run) : run();
 }

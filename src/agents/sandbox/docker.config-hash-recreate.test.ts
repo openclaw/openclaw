@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { createSandboxContainerTestHarness } from "./docker.create.test-helpers.js";
@@ -134,16 +133,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     cfg.docker.network = "pasta:--map-gw";
     cfg.dangerous_network_mode = true;
     prepareCreation(true);
-    const created = await createPodman();
-    spawnState.mounts = JSON.stringify(
-      collectDockerFlagValues(created.args, "-v").map((bind) => {
-        const parsed = splitSandboxBindSpec(bind);
-        if (!parsed) {
-          throw new Error(`Invalid created bind: ${bind}`);
-        }
-        return mount(parsed.host, parsed.container, !parsed.options.split(",").includes("ro"));
-      }),
-    );
+    await createPodman();
     const published = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
     registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
     const originalHash = spawnState.labelHash;
@@ -210,7 +200,19 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(calls("create")).toHaveLength(1);
   });
 
-  it("serializes provisioning and inspects each admitted container once", async () => {
+  function expectVerifiedDockerStart() {
+    const id = allocatedContainer().containerId;
+    const ops = spawnState.calls.filter(({ args }) => args[0] === "inspect" || args[0] === "start");
+    const start = ops.findLastIndex(({ args }) => args[0] === "start");
+    const inspect = ["inspect", "-f", expect.stringContaining("{{json .State}}"), id];
+    expect(ops.slice(start - 1, start + 2)).toMatchObject([
+      { args: inspect, inspectedRunning: false },
+      { args: ["start", id] },
+      { args: inspect, inspectedRunning: true },
+    ]);
+  }
+
+  it("serializes provisioning and verifies the workspace around the single start", async () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
     prepareCreation(true);
 
@@ -221,7 +223,8 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(second).toMatchObject(allocatedContainer());
     expect(calls("create")).toHaveLength(1);
     expect(calls("start")).toHaveLength(1);
-    expect(calls("inspect")).toHaveLength(2);
+    expect(calls("inspect")).toHaveLength(4);
+    expectVerifiedDockerStart();
     expect(calls("image")).toHaveLength(0);
     expect(calls("create")[0]?.args).toContain("--pull=never");
   });
@@ -250,8 +253,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         image: cfg.docker.image,
       });
       registryMocks.readRegistryEntry.mockResolvedValue(published);
+      const identityInspections = backendId === "docker" ? 2 : 0;
+      if (backendId === "docker") {
+        expectVerifiedDockerStart();
+      }
+      const coldInspections = calls("inspect").length;
       const second = await createSandboxBackend(params);
-      expect(calls("inspect")).toHaveLength(3);
+      expect(calls("inspect")).toHaveLength(3 + identityInspections);
+      expect(calls("inspect").length - coldInspections).toBe(1);
       expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
       expect(second.runtimeId).toBe(first.runtimeId);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(2);
@@ -265,6 +274,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       spawnState.inspectRunning = false;
       const resumed = await createSandboxBackend(params);
       expect(resumed.runtimeId).toBe(first.runtimeId);
+      if (backendId === "docker") {
+        expectVerifiedDockerStart();
+      }
       expect(calls("create")).toHaveLength(1);
       expect(calls("start")).toHaveLength(2);
       const resumedEntry = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
@@ -277,7 +289,10 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const replaced = await createSandboxBackend(params);
       expect(replaced.configLabel).toBe("fixture:replacement");
       expect(calls("create")).toHaveLength(2);
-      expect(calls("inspect")).toHaveLength(inspections + 2);
+      expect(calls("inspect")).toHaveLength(inspections + 2 + identityInspections);
+      if (backendId === "docker") {
+        expectVerifiedDockerStart();
+      }
 
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));

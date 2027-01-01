@@ -205,12 +205,22 @@ function envValue(key: string, entries = requireDockerCreateEnvEntries()) {
   ).slice(key.length + 1);
 }
 
+function browserState(running = true) {
+  return {
+    exists: true,
+    running,
+    id: "b".repeat(64),
+    startedAt: "2026-01-01T00:00:00Z",
+    mounts: [{ type: "bind", source: testWorkspaceDir, destination: "/workspace", writable: true }],
+  };
+}
+
 function reuseCreatedBrowser() {
   const entry = expectDefined(
     registryMocks.updateBrowserRegistry.mock.calls.at(-1)?.[0],
     "browser registry entry",
   );
-  dockerMocks.dockerContainerState.mockResolvedValue({ exists: true, running: true });
+  dockerMocks.dockerContainerState.mockResolvedValue(browserState());
   const token = envValue("OPENCLAW_BROWSER_CDP_AUTH_TOKEN");
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(entry.configHash);
@@ -223,7 +233,7 @@ function seedExistingBrowser(
   token: string | null = null,
   cached = true,
 ) {
-  dockerMocks.dockerContainerState.mockResolvedValue({ exists: true, running: true });
+  dockerMocks.dockerContainerState.mockResolvedValue(browserState());
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(hash);
   const bridge = { scopeKey, containerName: browserName, bridge: { server: { listening: true } } };
@@ -234,13 +244,24 @@ function seedExistingBrowser(
 }
 
 function inspectWorkspace(tmpfs: Record<string, string> | null = null) {
-  namespaceMocks.execContainer.mockResolvedValue({
-    stdout: JSON.stringify({
-      Mounts: [{ Type: "bind", Source: testWorkspaceDir, Destination: "/workspace", RW: true }],
-      Tmpfs: tmpfs,
-    }),
-    stderr: "",
-    code: 0,
+  let started = false;
+  namespaceMocks.execContainer.mockImplementation(async (_engine, args, opts) => {
+    if (args[0] === "start") {
+      started = true;
+      return await dockerMocks.execDocker(args, opts);
+    }
+    const state = browserState(started);
+    started = false;
+    return {
+      stdout: JSON.stringify({
+        Id: state.id,
+        State: { Running: state.running, Paused: false, StartedAt: state.startedAt },
+        Mounts: [{ Type: "bind", Source: testWorkspaceDir, Destination: "/workspace", RW: true }],
+        Tmpfs: tmpfs,
+      }),
+      stderr: "",
+      code: 0,
+    };
   });
 }
 
@@ -404,8 +425,8 @@ describe("sandbox browser lifecycle", () => {
     let cdpAuthToken: string | undefined;
     let configHash: string | undefined;
     dockerMocks.dockerContainerState.mockImplementation(async () => ({
+      ...browserState(created),
       exists: created,
-      running: created,
     }));
     dockerMocks.readDockerContainerEnvVar.mockImplementation(async (_containerName, key) =>
       key === "OPENCLAW_BROWSER_CDP_AUTH_TOKEN" ? (cdpAuthToken ?? null) : null,
@@ -441,6 +462,10 @@ describe("sandbox browser lifecycle", () => {
   it.each([false, true])("handles a pre-init browser epoch (hot=%s)", async (hot) => {
     const cfg = buildConfig(false);
     const oldHash = await computeTestBrowserHash({ cfg, createArgsEpoch: "pre-init" });
+    if (hot) {
+      await ensureTestSandboxBrowser({ cfg });
+      dockerMocks.execDocker.mockClear();
+    }
     seedExistingBrowser(oldHash, "existing-cdp-token", !hot);
     registryMocks.readBrowserRegistry.mockResolvedValue({
       entries: [
@@ -723,13 +748,15 @@ describe("sandbox browser lifecycle", () => {
     renameSync(source, source + ".held");
     mkdirSync(source);
     await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/cache.*recreate/i);
-    renameSync(source, source + ".fresh");
-    renameSync(source + ".held", source);
+
     running = false;
     dockerContainerState.mockResolvedValue({ ...observed, running });
     await ensureTestSandboxBrowser({ cfg });
     expect(starts).toEqual([id, id]);
-
+    dockerContainerState.mockResolvedValue({ ...observed, running: true });
+    await ensureTestSandboxBrowser({ cfg });
+    dockerContainerState.mockResolvedValue({ ...observed, running: false });
+    running = false;
     renameSync(source, source + ".orig");
     symlinkSync(outside, source);
     await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
@@ -739,7 +766,7 @@ describe("sandbox browser lifecycle", () => {
   });
 
   it("skips browser user binds that conflict with protected skill overlay container paths", async () => {
-    const workspaceDir = tempDirs.make("openclaw-browser-mounts-");
+    const workspaceDir = testWorkspaceDir;
     const customRoot = tempDirs.make("openclaw-browser-mounts-");
     mkdirSync(path.join(workspaceDir, "skills", "demo"), { recursive: true });
     const cfg = buildConfig(false);
@@ -806,10 +833,7 @@ describe("sandbox browser lifecycle", () => {
           if (phase === "CDP readiness") {
             await ensureTestSandboxBrowser({ assertCurrent });
           }
-          dockerContainerState.mockResolvedValue({
-            exists: true,
-            running: phase === "CDP readiness",
-          });
+          dockerContainerState.mockResolvedValue(browserState(phase === "CDP readiness"));
           vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
             await waitForRelease();
             return new Response("{}");
@@ -884,7 +908,7 @@ describe("sandbox browser lifecycle", () => {
       expect(owned).toBe(true);
       await Promise.resolve();
       current = !revoked;
-      return { exists: true, running: false };
+      return browserState(false);
     });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     if (revoked) {
@@ -920,6 +944,7 @@ describe("sandbox browser lifecycle", () => {
       firstCurrent = false;
       const nextConfig = buildConfig(false);
       nextConfig.browser.containerPrefix = "renamed-";
+      dockerContainerState.mockResolvedValueOnce({ exists: false, running: false });
       const nextBrowser = await ensureTestSandboxBrowser({
         ...custody(managed, () => {}),
         lifetime: third,

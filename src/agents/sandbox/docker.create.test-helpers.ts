@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
+import { collectDockerFlagValues } from "./test-args.js";
 import type { SandboxConfig } from "./types.js";
 
 type SpawnCall = {
@@ -11,6 +13,7 @@ type SpawnCall = {
   args: string[];
   globalArgs: string[];
   envFileContents?: string;
+  inspectedRunning?: boolean;
 };
 
 const resolveDockerSourceNamespace =
@@ -110,6 +113,9 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     return result(1, "", `unexpected command: ${command}`);
   }
   if (args[0] === "inspect") {
+    if (spawnState.containerExists) {
+      call.inspectedRunning = spawnState.inspectRunning;
+    }
     const format = args[2];
     if (args[1] === "-f" && format === "{{.State.Running}}") {
       if (spawnState.inspectError) {
@@ -126,7 +132,11 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
             0,
             JSON.stringify({
               Id: "c".repeat(64),
-              State: { Running: spawnState.inspectRunning, Paused: false },
+              State: {
+                Running: spawnState.inspectRunning,
+                Paused: false,
+                StartedAt: "2026-01-01T00:00:00Z",
+              },
               ReadonlyRootfs: spawnState.readOnlyRoot,
               Labels: { "openclaw.configHash": spawnState.labelHash },
               Mounts: JSON.parse(spawnState.mounts),
@@ -170,6 +180,20 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     if (spawnState.containerExists) {
       return result(1, "", "container name is already in use");
     }
+    spawnState.mounts = JSON.stringify(
+      collectDockerFlagValues(args, "-v").map((spec) => {
+        const bind = splitSandboxBindSpec(spec);
+        if (!bind) {
+          throw new Error(`Invalid created bind: ${spec}`);
+        }
+        return {
+          Type: "bind",
+          Source: bind.host,
+          Destination: bind.container,
+          RW: !bind.options.split(",").includes("ro"),
+        };
+      }),
+    );
     spawnState.containerExists = true;
     spawnState.inspectRunning = false;
     const label = args.find((arg) => arg.startsWith("openclaw.configHash="));

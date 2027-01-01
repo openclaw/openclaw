@@ -208,15 +208,12 @@ const shellDrift =
 
 export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defaultCwd = cwd) {
   const selected = await getShellConfig();
-  const initial = await resolveShellReceiver(selected.shell, defaultCwd, env);
-  if (!path.isAbsolute(selected.shell) && cwd !== defaultCwd) {
-    const requested = await resolveShellReceiver(selected.shell, cwd, env);
-    if (requested.realPath !== initial.realPath) {
-      throw new GatewayShellError(
-        "The relative Gateway shell depends on the command directory. Use an absolute shell path or the default working directory and retry.",
-      );
-    }
-  }
+  const initial = await resolveShellReceiver(
+    selected.shell,
+    defaultCwd,
+    env,
+    cwd === defaultCwd ? undefined : { cwd, env },
+  );
   const config = { ...selected, shell: initial.file };
   Object.freeze(config.args);
   Object.freeze(config);
@@ -250,7 +247,19 @@ export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defa
     }
     verified = current.stat;
   };
-  const assertPinned = () => assertGatewayShellPin(initial.file, verified);
+  const assertPinned = () => {
+    if (
+      !selected.shell.includes("/") &&
+      resolveExecutableFromPathEnv(selected.shell, env.PATH ?? "/usr/bin:/bin", env, {
+        cwd: defaultCwd,
+        useCache: false,
+      }) !== initial.file
+    ) {
+      throw new GatewayShellError(shellDrift);
+    }
+    assertGatewayShellPin(initial.file, verified);
+    return verified;
+  };
   assertPinned();
   return { config, assertCurrent, assertPinned };
 }

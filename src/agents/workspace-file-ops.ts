@@ -4,6 +4,7 @@ import { resolveRootPath } from "../infra/boundary-path.js";
 import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import {
+  type ShellWriteGuard,
   withRestrictedShellRemoval,
   withRestrictedShellWrite,
 } from "../state/restricted-shell-write.js";
@@ -44,10 +45,17 @@ export async function mutateWorkspaceToolFile(
           path.resolve(root.canonical, input.relativePath),
         )
       : input.relativePath;
-  const run = () =>
+  const run = (guard?: ShellWriteGuard) =>
     runWorkspaceFilesystemOperation(
       { kind: "tool-file", dir: root.workspaceDir, ...input, relativePath },
-      { filesystem: [root], assertHost: effect.assertCurrent },
+      {
+        filesystem: [root],
+        assertHost: () => {
+          effect.assertCurrent();
+          guard?.assertCurrent();
+        },
+        onPublished: guard?.onPublished,
+      },
       undefined,
       signal,
     );

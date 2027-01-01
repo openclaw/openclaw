@@ -20,6 +20,8 @@ import {
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
 import type { WorkspaceStateGuard } from "./workspace-state-store.worker-contract.js";
 
+type WorkspaceMutationGuard = WorkspaceStateGuard & { onPublished?: (object: string) => void };
+
 export function runWorkspaceFilesystemOperation(
   operation: WorkspaceLegacyResetOperation,
   guard?: WorkspaceStateGuard,
@@ -27,13 +29,13 @@ export function runWorkspaceFilesystemOperation(
 ): Promise<LegacyWorkspaceResetResult>;
 export function runWorkspaceFilesystemOperation(
   operation: WorkspaceFilesystemMutation,
-  guard?: WorkspaceStateGuard,
+  guard?: WorkspaceMutationGuard,
   nativeMode?: FsSafeNativeMode,
   signal?: AbortSignal,
 ): Promise<boolean>;
 export async function runWorkspaceFilesystemOperation(
   operation: WorkspaceFilesystemOperation,
-  guard?: WorkspaceStateGuard,
+  guard?: WorkspaceMutationGuard,
   nativeMode = getFsSafeNativeConfig().mode,
   signal?: AbortSignal,
 ): Promise<boolean | LegacyWorkspaceResetResult> {
@@ -72,6 +74,9 @@ export async function runWorkspaceFilesystemOperation(
         signal: operation.kind === "stage-input" ? signal : undefined,
       },
     );
+    if (reply.type !== "workspace-legacy-reset" && reply.published) {
+      guard?.onPublished?.(reply.published);
+    }
     if (!legacyReset) {
       authority.throwIfRefused();
       if (!toolFile) {

@@ -14,7 +14,7 @@ type PendingWrite = {
   id: string;
   location: string;
   object: string;
-  pending: { pid: number; start: number | null; digest?: string; depth?: number };
+  pending: { pid: number; start: number | null; digest?: string; depth?: number; finished?: true };
 };
 
 type ShellWrite = PendingWrite | { object: string; pending?: never };
@@ -42,6 +42,7 @@ function isShellWrite(value: unknown): value is ShellWrite {
         (typeof pending.depth === "number" &&
           Number.isSafeInteger(pending.depth) &&
           pending.depth > 0)) &&
+      (pending.finished === undefined || pending.finished === true) &&
       (pending.digest === undefined || hash(pending.digest)))
   );
 }
@@ -115,7 +116,26 @@ async function statIfPresent(file: string) {
   }
 }
 
+export type ShellWriteGuard = {
+  assertCurrent: () => void;
+  onPublished?: (object: string) => void;
+};
+
+export function publishedShellObject(file: string) {
+  const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat?.isFile() && (stat.mode & 0o111n) !== 0n ? restrictedShellObjectKey(stat) : undefined;
+}
+
 async function settleWrite(write: PendingWrite, file: string, unlinked?: string) {
+  const retain = () =>
+    changeShellWrites({
+      remove: write.id,
+      unlinked,
+      add: { ...write, pending: { ...write.pending, finished: true } },
+    });
+  if (entryKey(file, write.pending.depth) !== write.location) {
+    return await retain();
+  }
   const stat = await statIfPresent(file);
   const installed =
     stat?.isFile() &&
@@ -123,6 +143,9 @@ async function settleWrite(write: PendingWrite, file: string, unlinked?: string)
     revisionKey(stat) !== write.object &&
     (write.pending.digest === undefined ||
       sha256Hex(await fs.readFile(file)) === write.pending.digest);
+  if (entryKey(file, write.pending.depth) !== write.location) {
+    return await retain();
+  }
   await changeShellWrites({
     remove: write.id,
     unlinked,
@@ -130,7 +153,12 @@ async function settleWrite(write: PendingWrite, file: string, unlinked?: string)
   });
 }
 
-async function withPreviousFile<T>(file: string, run: () => Promise<T>, record?: PendingWrite) {
+async function withPreviousFile<T>(
+  file: string,
+  run: (guard?: ShellWriteGuard) => Promise<T>,
+  record?: PendingWrite,
+) {
+  let published: string | undefined;
   const previous = await fs
     .open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
     .catch(() => undefined);
@@ -139,11 +167,26 @@ async function withPreviousFile<T>(file: string, run: () => Promise<T>, record?:
       await changeShellWrites({ add: record });
     }
     try {
-      return await run();
+      return await run(
+        record
+          ? {
+              assertCurrent: () => {
+                if (entryKey(file, record.pending.depth) !== record.location) {
+                  throw new Error("Destination directory changed. Check the path and retry.");
+                }
+              },
+              onPublished: (object) => {
+                published = object;
+              },
+            }
+          : undefined,
+      );
     } finally {
       const old = await previous?.stat({ bigint: true });
       const unlinked = old?.nlink === 0n ? restrictedShellObjectKey(old) : undefined;
-      if (record) {
+      if (record && published) {
+        await changeShellWrites({ remove: record.id, unlinked, add: { object: published } });
+      } else if (record) {
         await settleWrite(record, file, unlinked);
       } else if (unlinked) {
         await changeShellWrites({ unlinked });
@@ -173,7 +216,7 @@ export async function withRestrictedShellRemoval<T>(file: string, remove: () => 
 export async function withRestrictedShellWrite<T>(
   file: string,
   contents: string | Buffer | undefined,
-  write: () => Promise<T>,
+  write: (guard?: ShellWriteGuard) => Promise<T>,
 ): Promise<T> {
   if (process.platform === "win32") {
     return await write();
@@ -183,7 +226,13 @@ export async function withRestrictedShellWrite<T>(
     (before && !before.isFile()) ||
     (contents !== undefined && (!before || !(before.mode & 0o111n)))
   ) {
-    return await write();
+    return await write({
+      assertCurrent: () => {
+        if (publishedShellObject(file)) {
+          throw new Error("Destination changed to an executable. Check the path and retry.");
+        }
+      },
+    });
   }
   const selected = before ? await fs.realpath(file) : file;
   const depth = before
@@ -214,7 +263,11 @@ export async function reconcileRestrictedShellWrites(writes: ShellWrite[], file:
     }
     const { pid, start } = write.pending;
     const active = getProcessInstanceStartTime(pid);
-    if (isPidDefinitelyDead(pid) || (start !== null && active !== null && start !== active)) {
+    if (
+      write.pending.finished ||
+      isPidDefinitelyDead(pid) ||
+      (start !== null && active !== null && start !== active)
+    ) {
       await settleWrite(write, file);
       changed = true;
     }

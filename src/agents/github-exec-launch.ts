@@ -43,6 +43,7 @@ export function buildGitHubExecLaunchArgv(
     externalCommandShell?: { shell: string; args: readonly string[] };
     bashEnv?: string;
     tokenFromStdin?: boolean;
+    shellIdentity?: Pick<import("node:fs").BigIntStats, "dev" | "ino" | "ctimeNs">;
   },
 ): string[] {
   const workerUrl = resolveRuntimeProcessEntrypointUrl("githubExec");
@@ -109,6 +110,12 @@ export function buildGitHubExecLaunchArgv(
   const readToken = options?.tokenFromStdin
     ? `unset GH_TOKEN; IFS= read -r GH_TOKEN && [ -n "$GH_TOKEN" ] || { printf '%s\\n' ${quoteCliArg(GITHUB_EXEC_CREDENTIAL_UNAVAILABLE)} 'GitHub Identity stage: credential-read' >&2; exit 1; }`
     : `GH_TOKEN="$(${enterResolverDir}; exec ${launcher.map(quoteCliArg).join(" ")})" || exit $?`;
-  const bootstrap = `set +x; ${readToken}; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}exec "$@"`;
+  const pin = options?.shellIdentity;
+  const verify = pin
+    ? `command -p env -i BUN_BE_BUN=1 ${quoteCliArg(process.execPath)} -e ${quoteCliArg(
+        'const s=require("node:fs").statSync(process.argv[1],{bigint:true,throwIfNoEntry:false});if(!s||[s.dev,s.ino,s.ctimeNs].join(":")!==process.argv[2])process.exit(1)',
+      )} "$1" ${pin.dev}:${pin.ino}:${pin.ctimeNs} 2>/dev/null || { printf '%s\\n' 'The Gateway shell changed or could not be verified. Check the installation and retry.' >&2; exit 1; }; `
+    : "";
+  const bootstrap = `set +x; ${readToken}; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}${verify}exec "$@"`;
   return ["/bin/sh", "-c", bootstrap, "openclaw-github-exec", ...argv];
 }

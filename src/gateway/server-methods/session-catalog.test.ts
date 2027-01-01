@@ -13,6 +13,8 @@ import {
   GATEWAY_STARTUP_RETRY_AFTER_MS,
   gatewayStartupUnavailableDetails,
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { GatewayShellError } from "../../agents/workspace-write-scope.js";
+import { getShellPathFromLoginShell } from "../../infra/shell-env.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
@@ -154,6 +156,37 @@ describe("session catalog Gateway methods", () => {
         vi.doUnmock("node:child_process");
       }
     }));
+
+  it.skipIf(process.platform === "win32")(
+    "isolates a denied login probe to providers needing it",
+    async () => {
+      hoisted.prepareShellPathFromLoginShell.mockRejectedValueOnce(
+        new GatewayShellError("shell unavailable"),
+      );
+      const independent = vi.fn(async () => []);
+      useCatalogs(
+        provider("direct", { list: independent }),
+        provider("lookup", {
+          list: async () => {
+            getShellPathFromLoginShell({ env: process.env });
+            return [];
+          },
+        }),
+      );
+      const result = await listCatalogs();
+      expect(independent).toHaveBeenCalledOnce();
+      expectCatalogs(result, [
+        { id: "direct", label: "DIRECT", capabilities: noActions, hosts: [] },
+        {
+          id: "lookup",
+          label: "LOOKUP",
+          capabilities: noActions,
+          hosts: [],
+          error: { code: "catalog_error", message: "shell unavailable" },
+        },
+      ]);
+    },
+  );
 
   it.each(["history unavailable", undefined])(
     "isolates provider error %s and returns metadata without listing or projection",

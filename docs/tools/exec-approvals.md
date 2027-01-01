@@ -42,6 +42,9 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 - Keep the Gateway shell, its hard links and startup files outside agent-writable directories.
   Unrestricted host writes can affect later commands. After exposure, restrict the writer and verify or
   restore a trusted installation before reuse. Removing a link or container or restarting won't undo edits.
+- After an upgrade, a running sandbox may lack a record of its writable directory. Let active work finish.
+  Wait for idle stop or stop that sandbox normally, then retry so OpenClaw can start it and verify the mount.
+  Affected scheduled runs may be missed in the meantime.
 - If OpenClaw can't verify a writable Docker bind, expose its source directory to the Gateway without
   a covering mount. Verify the source and recreate the sandbox, or choose read-only access if you don't need writes.
 

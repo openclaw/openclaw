@@ -123,6 +123,15 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
   });
 
+  it("retains the managed workspace identity without custom binds", async () => {
+    const agent = path.join(root, "agent");
+    const plan = await prepare("rw");
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.renameSync(agent, agent + ".retained");
+    fs.mkdirSync(agent);
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/workspace.*recreate/i);
+  });
+
   it("retains the parent view when a second mount pins the same file", async () => {
     const agent = path.join(root, "agent");
     const file = path.join(agent, "runner");
@@ -142,15 +151,19 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
   });
 
-  it.each(["missing", "redirected", "absolute"])(
+  it.each(["missing", "redirected", "absolute", "parent", "outside"] as const)(
     "recognizes a cover while resolving a bind (%s)",
     async (leaf) => {
       const agent = path.join(root, "agent");
-      fs.symlinkSync(
-        leaf === "absolute" ? "/host/agent/data" : "data",
-        path.join(agent, "link"),
-        "dir",
-      );
+      const targets = {
+        missing: "data",
+        redirected: "data",
+        absolute: "/host/agent/data",
+        parent: "/host/agent/hop/../bin",
+        outside: "../other/data",
+      };
+      fs.symlinkSync("data/nested", path.join(agent, "hop"), "dir");
+      fs.symlinkSync(targets[leaf], path.join(agent, "link"), "dir");
       if (leaf === "redirected") {
         fs.writeFileSync(path.join(agent, "neighbor"), "unrelated");
         fs.symlinkSync("../neighbor", path.join(agent, "data/runner"));
@@ -158,6 +171,7 @@ describe("managed mount plan", () => {
       vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
         namespaceBind("/host/state", root),
         namespaceBind("/host/agent", agent),
+        namespaceBind("/host/other", agent),
         namespaceBind("/host/cover", path.join(agent, "data")),
         namespaceBind("/host/materialized skills", path.join(root, "materialized")),
       ]);

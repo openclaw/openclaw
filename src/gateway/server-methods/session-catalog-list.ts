@@ -5,7 +5,12 @@ import {
   type SessionCatalog,
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareLoginShellCheck, prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
+import { GatewayShellError } from "../../agents/workspace-write-scope.js";
+import {
+  prepareLoginShellCheck,
+  prepareShellPathFromLoginShell,
+  withLoginShellPathCheck,
+} from "../../infra/shell-env.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { resolveSessionCatalogProfileRelation } from "../session-catalog-identity.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
@@ -314,10 +319,18 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        await prepareShellPathFromLoginShell({
-          env: process.env,
-          prepareShell: prepareLoginShellCheck,
-        });
+        let denied: GatewayShellError | undefined;
+        try {
+          await prepareShellPathFromLoginShell({
+            env: process.env,
+            prepareShell: prepareLoginShellCheck,
+          });
+        } catch (error) {
+          if (!(error instanceof GatewayShellError)) {
+            throw error;
+          }
+          denied = error;
+        }
         progress.assertCurrent();
         catalogList = await Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {
@@ -373,11 +386,9 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                       listNodes,
                       ...lifetime,
                     };
-                    return listSessionCatalogProvider(
-                      provider,
-                      providerParams,
-                      progress.assertCurrent,
-                    );
+                    const list = () =>
+                      listSessionCatalogProvider(provider, providerParams, progress.assertCurrent);
+                    return denied ? withLoginShellPathCheck(list, denied) : list();
                   });
                   for (const host of hosts) {
                     requestEntries?.captureHostInstances(host, providerInstances);

@@ -9,6 +9,7 @@ import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { STAGED_INPUT_GITIGNORE, ensureStagedInputDirectory } from "../media/staged-inputs.js";
+import { publishedShellObject, restrictedShellObjectKey } from "../state/restricted-shell-write.js";
 import { resolveUserPath } from "../utils.js";
 import { toRelativeSandboxPath, toRelativeWorkspacePath } from "./path-policy.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
@@ -113,6 +114,7 @@ export async function executeWorkspaceFilesystemOperation(
   grant: () => void,
   signal?: AbortSignal,
 ): Promise<WorkspaceFilesystemReply> {
+  let published: string | undefined;
   try {
     const { operation, filesystem } = command;
     if (operation.kind === "legacy-reset") {
@@ -198,13 +200,29 @@ export async function executeWorkspaceFilesystemOperation(
           assertScope();
         }
         switch (effect.type) {
-          case "write":
+          case "write": {
+            const parent = path.dirname(absolutePath);
+            const before =
+              process.platform === "win32"
+                ? undefined
+                : lstatSync(parent, { bigint: true, throwIfNoEntry: false });
             await root.write(absolutePath, effect.content, {
               mkdir: operation.boundary === "workspace" ? true : undefined,
               mutationSymlinks: "reject",
               assertBeforeMutation,
             });
+            if (before) {
+              const object = publishedShellObject(absolutePath);
+              if (
+                object &&
+                restrictedShellObjectKey(before) ===
+                  restrictedShellObjectKey(lstatSync(parent, { bigint: true }))
+              ) {
+                published = object;
+              }
+            }
             break;
+          }
           case "create":
             await root.create(absolutePath, effect.content, {
               mode: effect.executableBits === undefined ? undefined : 0o600 | effect.executableBits,
@@ -385,10 +403,11 @@ export async function executeWorkspaceFilesystemOperation(
     for (const evidence of filesystem) {
       assertWorkspaceFilesystemEvidence(evidence);
     }
-    return { type: "workspace", created, filesystem };
+    return { type: "workspace", created, filesystem, published };
   } catch (error) {
     return {
       type: "workspace-failed",
+      published,
       error: encodeNativeWorkerFailure(error),
       ...(error instanceof FsSafeError ? { fsCode: error.code, details: error.details } : {}),
       ...(error instanceof WorkspaceAliasRepointedError

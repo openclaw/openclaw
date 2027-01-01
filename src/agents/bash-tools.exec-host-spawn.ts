@@ -113,6 +113,7 @@ export async function prepareHostExecSpawn(
           githubHost: env.GH_HOST,
           bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
           tokenFromStdin: tokenProfileDir !== undefined,
+          shellIdentity: params.shellBinding?.assertPinned(),
         })
       : shellArgv;
     const expectedArgv = argv.slice();

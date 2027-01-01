@@ -36,6 +36,32 @@ function buildUpdatePatch(target: string, hunk: string, moveTo?: string): string
   return `*** Begin Patch\n*** Update File: ${target}\n${move}@@\n${hunk}\n*** End Patch`;
 }
 
+it.skipIf(process.platform === "win32")(
+  "preserves an executable installed in place of a text file before patch publication",
+  async () => {
+    const dir = makeDir();
+    const { file } = await makeFile("before\n", "target", dir);
+    const other = path.join(dir, "next");
+    await fs.writeFile(other, "keep\n", { mode: 0o700 });
+    let changed = false;
+    await expect(
+      applyPatch(buildUpdatePatch("target", "-before\n+after"), {
+        cwd: dir,
+        workspaceOnly: true,
+        prepareHostFileMutation: async () => ({
+          assertCurrent() {
+            if (!changed) {
+              syncFs.renameSync(other, file);
+              changed = true;
+            }
+          },
+        }),
+      }),
+    ).rejects.toThrow(/destination changed to an executable/i);
+    expect(await fs.readFile(file, "utf8")).toBe("keep\n");
+  },
+);
+
 it("fences apply_patch after a file read when permissions change", async () => {
   const { dir, file: target } = await makeFile("original\n", "permission.txt");
   const generation = new AbortController();

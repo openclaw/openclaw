@@ -68,7 +68,12 @@ export type WorkspaceFilesystemCommand = {
 };
 
 export type WorkspaceFilesystemReply =
-  | { type: "workspace"; created: boolean; filesystem: WorkspaceFilesystemEvidence[] }
+  | {
+      type: "workspace";
+      published?: string;
+      created: boolean;
+      filesystem: WorkspaceFilesystemEvidence[];
+    }
   | {
       type: "workspace-legacy-reset";
       removedPaths: string[];
@@ -81,6 +86,7 @@ export type WorkspaceFilesystemReply =
     }
   | {
       type: "workspace-failed";
+      published?: string;
       error: NativeWorkerFailure;
       fsCode?: FsSafeErrorCode;
       details?: Readonly<Record<string, unknown>>;

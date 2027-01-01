@@ -42,6 +42,8 @@ it.skipIf(process.platform === "win32")(
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
     vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
     vi.stubEnv("PATH", bin + path.delimiter + process.env.PATH);
+    const earlier = path.join(home, "earlier");
+    fs.mkdirSync(earlier);
     const login = path.join(home, "login");
     fs.mkdirSync(login);
     fs.symlinkSync("/bin/bash", path.join(login, "bash"));
@@ -51,7 +53,7 @@ it.skipIf(process.platform === "win32")(
       workdir: home,
       env: {
         ...sanitizeHostExecEnv({ baseEnv: process.env }),
-        PATH: login + path.delimiter + process.env.PATH,
+        PATH: [earlier, login, process.env.PATH].join(path.delimiter),
         OPENCLAW_SHELL: "exec",
       },
       shellPathBaseline: process.env.PATH,
@@ -73,6 +75,54 @@ it.skipIf(process.platform === "win32")(
       status: 0,
       output: "ready",
     });
+    shellBinding.assertPinned();
+    fs.symlinkSync("/bin/sh", path.join(earlier, "bash"));
+    expect(() => shellBinding.assertPinned()).toThrow(/shell changed/i);
+  },
+);
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "checks the final GitHub shell after credential retrieval (input %s)",
+  async (acceptsInput) => {
+    const home = tempDirs.make("openclaw-github-shell-");
+    const shell = path.join(home, "sh");
+    const profile = path.join(home, "profile");
+    fs.mkdirSync(profile, { mode: 0o700 });
+    fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: synthetic\n", {
+      mode: 0o600,
+    });
+    fs.symlinkSync("/bin/sh", shell);
+    vi.stubEnv("SHELL", shell);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+    const params = {
+      command: 'test -n "$GH_TOKEN" && printf ok',
+      workdir: home,
+      env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", OPENCLAW_SHELL: "exec" },
+      githubProfileDir: profile,
+      acceptsInput,
+      usePty: false,
+    };
+    const shellBinding = await bindHostExecShell(params);
+    const launch = await prepareHostExecSpawn({
+      ...params,
+      shellBinding,
+      execCommand: params.command,
+    });
+    const input = await launch.input?.();
+    const run = () =>
+      spawnSync(launch.argv[0]!, launch.argv.slice(1), {
+        env: launch.env,
+        cwd: home,
+        input,
+        encoding: "utf8",
+      });
+    expect(run().stdout).toBe("ok");
+    fs.unlinkSync(shell);
+    fs.writeFileSync(shell, "#!/bin/sh\nprintf changed\n", { mode: 0o700 });
+    const blocked = run();
+    expect(blocked.stdout).toBe("");
+    expect(blocked.stderr).toMatch(/shell changed/);
+    expect(blocked.status).toBe(1);
   },
 );
 

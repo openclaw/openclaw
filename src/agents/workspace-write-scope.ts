@@ -587,7 +587,12 @@ export function checkSynchronousLoginShell(
   checkWorkspaceWriters(realPath, stat, true).next();
 }
 
-export async function resolveShellReceiver(shell: string, cwd: string, env: NodeJS.ProcessEnv) {
+export async function resolveShellReceiver(
+  shell: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  requested?: { cwd: string; env: NodeJS.ProcessEnv },
+) {
   const file = shell.includes("/")
     ? path.isAbsolute(shell)
       ? shell
@@ -599,7 +604,16 @@ export async function resolveShellReceiver(shell: string, cwd: string, env: Node
   if (!file) {
     throw new GatewayShellError("Cannot find the Gateway shell. Check the shell path and retry.");
   }
-  return { file, ...(await verifyGatewayShellFile(file)) };
+  const receiver = { file, ...(await verifyGatewayShellFile(file)) };
+  if (requested && !path.isAbsolute(shell)) {
+    const actual = await resolveShellReceiver(shell, requested.cwd, requested.env);
+    if (actual.realPath !== receiver.realPath) {
+      throw new GatewayShellError(
+        "The relative Gateway shell depends on the command directory or PATH. Use an absolute shell path or the default working directory and retry.",
+      );
+    }
+  }
+  return receiver;
 }
 
 export async function verifyGatewayShellFile(file: string) {
