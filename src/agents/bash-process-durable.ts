@@ -369,14 +369,6 @@ async function restoreDurableProcesses(
         });
       continue;
     }
-    if (
-      record.notificationSettled &&
-      record.endedAt !== undefined &&
-      record.endedAt + record.cleanupMs <= Date.now()
-    ) {
-      void removeDurableRecord(record, current).catch(warn);
-      continue;
-    }
     if (canWakeRestoredChat(record)) {
       pendingRestartWakes.add(record);
     }

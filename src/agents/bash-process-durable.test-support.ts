@@ -951,9 +951,17 @@ void it("keeps child output readable after clearing the finished root", async (t
   });
 });
 
-for (const cleanup of ["kill", "reset", "task"] as const) {
+for (const [cleanup, cleared] of [
+  ["kill", false],
+  ["reset", false],
+  ["task", false],
+  ["reset", true],
+] as const) {
   void it(
-    "keeps a restored durable child under " + cleanup + " cleanup",
+    "keeps a restored durable child under " +
+      cleanup +
+      " cleanup" +
+      (cleared ? " after clearing its launcher" : ""),
     { skip: process.platform !== "linux" },
     async (t) => {
       await scenario(async (state) => {
@@ -1017,13 +1025,20 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
             assert.equal(record?.startedByTaskRunId, task.runId);
           }
           assert.equal(survivors().length, 1);
+          if (cleared) {
+            const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
+            await tool.execute("clear", { action: "clear", sessionId: id });
+            await session.durable!.drain();
+            assert.equal(getFinishedSession(id), undefined);
+            assert.equal((await store.list())[0]?.cleanupMs, 0);
+          }
           await disposeDurableProcesses();
           await forgetReleasedProcesses(key);
           resetProcessRegistryForTests();
-          holdRead = cleanup === "reset";
+          holdRead = cleanup === "reset" && !cleared;
           await initializeDurableProcesses();
           const restored = getSession(id);
-          if (cleanup === "reset") {
+          if (holdRead) {
             assert.ok(restored);
             const observing = restored.durable!.observe();
             const resetStarted = createDeferredCore();
@@ -1051,6 +1066,8 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
                 (process) => process.startedByTaskRunId === task.runId,
                 () => {},
               );
+            } else if (cleanup === "reset") {
+              await stopSessionExecProcesses([key], () => {});
             } else {
               const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
               await tool.execute("kill", { action: "kill", sessionId: survivor.processId });
@@ -1059,9 +1076,13 @@ for (const cleanup of ["kill", "reset", "task"] as const) {
           }
           assert.ok(isPidDefinitelyDead(pid), "Recovered child survived " + cleanup + " cleanup");
           await closed;
-          const [saved] = await store.list();
-          assert.deepEqual(saved?.result, record?.result);
-          assert.equal(saved?.endedAt, record?.endedAt);
+          if (cleared) {
+            assert.equal(getFinishedSession(id), undefined);
+          } else {
+            const [saved] = await store.list();
+            assert.deepEqual(saved?.result, record?.result);
+            assert.equal(saved?.endedAt, record?.endedAt);
+          }
         } finally {
           releaseRead.resolve();
           await Promise.all(
