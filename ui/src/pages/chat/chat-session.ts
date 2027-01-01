@@ -426,7 +426,9 @@ export async function switchChatModel(
       ? value
       : splitTrailingAuthProfile(value).model || defaultModel;
   const nextValue = selectionValue(nextModel);
-  const currentValue = selectionValue(currentOverride);
+  const currentValue = activeRow?.model?.includes("@")
+    ? buildQualifiedChatModelValue(activeRow.model, activeRow.modelProvider)
+    : selectionValue(currentOverride);
   const nextEntry = catalogEntry(nextValue);
   const nextRuntime = resolveModelRuntimeEntry(
     nextEntry,

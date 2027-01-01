@@ -91,6 +91,7 @@ import {
   prepareSessionPatchModelSelection,
   resolveSessionPatchModelSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
+import type { SessionPatchCatalog } from "./server-model-catalog-auth.js";
 import { applySessionExecutionSettings } from "./session-execution-settings.js";
 import {
   isAgentSessionModelPatchOrigin,
@@ -133,7 +134,12 @@ type SessionPatchProjectionParams = {
 };
 
 type SessionPatchProjectionResult =
-  | { ok: true; entry: SessionEntry; validateModelSelection?: () => ErrorShape | undefined }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      stickyTarget?: "agent" | "global";
+      validateModelSelection?: () => ErrorShape | undefined;
+    }
   | { ok: false; error: ErrorShape };
 
 type PatchModelPreparation = {
@@ -145,7 +151,7 @@ type SessionPatchPreparation =
   | { kind: "complete"; result: SessionPatchProjectionResult }
   | {
       kind: "model-catalog";
-      finish: (catalog: ModelCatalogSnapshot | undefined) => Promise<SessionPatchProjectionResult>;
+      finish: (catalog: SessionPatchCatalog | undefined) => SessionPatchProjectionResult;
     };
 
 function isExplicitPatchProfile(cfg: OpenClawConfig, provider: string, profile: string) {
@@ -186,14 +192,12 @@ export async function prepareSessionsPatchEntry(
     "model" in params.patch && params.existingEntry?.authProfileOverride?.trim();
   const raw = params.patch.model?.trim() ?? "";
   const { profile } = splitTrailingAuthProfile(raw);
-  const prepareProvider = (profileId: string) =>
-    prepareAuthProfileProvider({
-      agentDir: resolveAgentDir(params.cfg, sessionAgentId),
-      profileId,
-    });
   const modelPreparation: PatchModelPreparation = {};
   if (pinnedProfile && !profile) {
-    modelPreparation.recordedProvider = await prepareProvider(pinnedProfile);
+    modelPreparation.recordedProvider = await prepareAuthProfileProvider({
+      agentDir: resolveAgentDir(params.cfg, sessionAgentId),
+      profileId: pinnedProfile,
+    });
   }
   const projection = projectSessionPatchSteps(params, acpMeta, modelPreparation);
   const first = projection.next();
@@ -202,7 +206,7 @@ export async function prepareSessionsPatchEntry(
   }
   return {
     kind: "model-catalog",
-    finish: async (catalog) => {
+    finish: (catalog) => {
       const literal =
         params.patchModelTarget &&
         profile &&
@@ -211,11 +215,18 @@ export async function prepareSessionsPatchEntry(
         literal &&
         profile &&
         !isExplicitPatchProfile(params.cfg, literal.provider, profile) &&
-        !(await prepareProvider(profile)).provider
+        !catalog?.profileProviders?.has(profile)
       ) {
         modelPreparation.literalModel = { provider: literal.provider, model: literal.id };
+        if (pinnedProfile === profile) {
+          return invalid(
+            "The saved auth profile is unavailable and matches this model suffix. Restore the profile to keep using that account, or start a new session and select the listed model there. This session was not changed.",
+          );
+        }
         if (pinnedProfile) {
-          modelPreparation.recordedProvider = await prepareProvider(pinnedProfile);
+          modelPreparation.recordedProvider = {
+            provider: catalog?.profileProviders?.get(pinnedProfile),
+          };
         }
       }
       const completed = projection.next(catalog);
@@ -229,7 +240,7 @@ export async function prepareSessionsPatchEntry(
 
 export async function projectSessionsPatchEntry(
   params: SessionPatchProjectionParams & {
-    loadGatewayModelCatalogSnapshot?: () => Promise<ModelCatalogSnapshot>;
+    loadGatewayModelCatalogSnapshot?: () => Promise<SessionPatchCatalog>;
   },
 ): Promise<SessionPatchProjectionResult> {
   const preparation = await prepareSessionsPatchEntry(params);
@@ -615,15 +626,6 @@ function* projectSessionPatchSteps(
       if (!resolved.ok) {
         return invalid(resolved.error);
       }
-      if (
-        modelPreparation.literalModel &&
-        params.patchModelTarget !== "session" &&
-        !isSessionOnlyModelPatch(patch, next)
-      ) {
-        return invalid(
-          "This model ID contains @ and cannot be saved as a default. Use modelSelectionScope: session to select it for this session only.",
-        );
-      }
       selection = resolved;
       selection.isDefault = shouldClearSessionModelPin(selection, next, {
         cfg,
@@ -826,5 +828,21 @@ function* projectSessionPatchSteps(
       return { ok: false, error };
     }
   }
-  return { ok: true, entry: next, ...(validateModelSelection ? { validateModelSelection } : {}) };
+  const stickyTarget =
+    params.patchModelTarget &&
+    params.patchModelTarget !== "session" &&
+    !isSessionOnlyModelPatch(patch, next)
+      ? params.patchModelTarget
+      : undefined;
+  if (stickyTarget && modelPreparation.literalModel) {
+    return invalid(
+      "This model ID contains @ and cannot be saved as a default. Use modelSelectionScope: session to select it for this session only.",
+    );
+  }
+  return {
+    ok: true,
+    entry: next,
+    stickyTarget,
+    ...(validateModelSelection ? { validateModelSelection } : {}),
+  };
 }

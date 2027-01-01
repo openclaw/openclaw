@@ -72,6 +72,7 @@ vi.mock("../../config/config.js", async () => {
 
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { registerGatewayModelCatalogPrivateAccess } from "../server-model-catalog-auth.js";
 import { createGatewaySession } from "../session-create-service.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
@@ -377,6 +378,69 @@ it("changes the session model without authorizing an agent to redirect a queued 
 });
 
 describe("sessions.patch sticky model persistence", () => {
+  it("uses prepared provider facts for a colliding profile and retains it on a literal switch", async () => {
+    const ctx = context();
+    const key = "agent:main:prepared-pin";
+    const id = selectedModel.modelOverride;
+    const loadDeferred = vi.fn(async () => ({
+      ...catalogSnapshot([
+        ...modelCatalog,
+        ...["work", "test"].map((suffix) => ({
+          provider: "openai",
+          id: `${id}@${suffix}`,
+          name: suffix,
+        })),
+      ]),
+      observationConfig: cfg,
+      isCurrent: () => true,
+      authModes: {},
+      authMaterializations: [],
+      metadataSnapshot: pluginMetadata.snapshot!,
+      authStore: {
+        version: 1,
+        profiles: { work: { type: "api_key" as const, provider: "openai", key: "fixture" } },
+      },
+    }));
+    registerGatewayModelCatalogPrivateAccess(ctx.loadGatewayModelCatalogSnapshot, {
+      loadDeferred,
+      readPrepared: async () => undefined,
+    });
+    const entered = createDeferredCore();
+    const resume = createDeferredCore();
+    const load = loadDeferred.getMockImplementation()!;
+    loadDeferred.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return load();
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const pending = patchSession({ key, model: `openai/${id}@test` }, ["operator.admin"], ctx);
+      await Promise.race([entered.promise, pending]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      resume.resolve();
+      expect((await pending)[2]).toMatchObject({ code: "UNAVAILABLE", retryable: true });
+      expect(readSession(key)).toBeUndefined();
+    } finally {
+      resume.resolve();
+      vi.useRealTimers();
+    }
+    for (const suffix of ["work", "test"]) {
+      const response = await patchSession(
+        { key, model: `openai/${id}@${suffix}` },
+        ["operator.admin"],
+        ctx,
+      );
+      expect(response[0], response[2]?.message).toBe(true);
+      expect(readSession(key)).toMatchObject({
+        ...selectedModel,
+        modelOverride: suffix === "work" ? id : `${id}@test`,
+        authProfileOverride: "work",
+      });
+    }
+    expect(loadDeferred).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["agent", "global", "session"] as const)(
     "refuses a literal blocked by %s policy before writing or draining",
     async (scope) => {
@@ -386,10 +450,22 @@ describe("sessions.patch sticky model persistence", () => {
       cfg.agents!.entries = { main: {} };
       await seedSession(key, {
         sessionId,
+        ...(scope !== "session"
+          ? {
+              ...selectedModel,
+              agentRuntimeOverride: "codex",
+              nativeRuntimeConsent: "codex" as const,
+              permissionMode: "full" as const,
+              sandboxMode: "off" as const,
+            }
+          : {}),
         createdActor: { type: "human", id: accountOwnerId, source: "profile" },
       });
       const before = readSession(key);
       const restricted = scope === "session";
+      if (!restricted) {
+        expect(before?.nativeRuntimeConsent).toBe("codex");
+      }
       const caller = restricted ? personClient(accountOwnerId) : client(["operator.admin"]);
       if (restricted) {
         cfg.gateway = {
@@ -419,6 +495,7 @@ describe("sessions.patch sticky model persistence", () => {
         {
           key,
           model: `openai/${id}`,
+          agentRuntime: "openclaw",
           ...(scope !== "global" ? { archived: true, expectedSessionId: sessionId } : {}),
         },
         caller.connect.scopes,

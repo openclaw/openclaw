@@ -53,7 +53,6 @@ import {
   resolvePatchedSessionModelRef,
 } from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
-import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
 
 export function createSessionAccessProgramValidation(params: {
@@ -91,21 +90,13 @@ export function isSessionOnlyModelPatch(patch: SessionsPatchParams, entry: Sessi
 }
 
 export function persistSessionPatchModelSelection(params: {
-  callerScopes: readonly string[];
+  stickyTarget?: "agent" | "global";
   cfg: OpenClawConfig;
   entry: SessionEntry;
-  patch: SessionsPatchParams;
   sessionKey: string;
   targetAgentId: string;
 }): void {
-  if (isSessionOnlyModelPatch(params.patch, params.entry)) {
-    return;
-  }
-  const policy = resolveGatewayModelSelectionPolicy({
-    callerScopes: params.callerScopes,
-    cfg: params.cfg,
-  });
-  if (policy.target === "session") {
+  if (!params.stickyTarget) {
     return;
   }
   const agentId = resolveSessionAgentId({
@@ -120,7 +111,7 @@ export function persistSessionPatchModelSelection(params: {
   persistStickyModelSelectionBestEffort({
     agentId,
     model: `${resolved.provider}/${resolved.model}`,
-    target: policy.target === "agent" ? "agent" : "defaults",
+    target: params.stickyTarget === "agent" ? "agent" : "defaults",
   });
 }
 

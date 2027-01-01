@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import * as authStore from "../../agents/auth-profiles/store-runtime.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "../test-helpers.e2e.js";
 import { MODELS_AUTH_INTEGRATION_ENV } from "../test-helpers.env.js";
@@ -145,6 +146,13 @@ it("round-trips a listed @ model without inventing an auth profile", async () =>
       await expect(
         client.request("chat.history", { sessionKey: createdKey }),
       ).resolves.toMatchObject({ sessionInfo: { model: "x" } });
+      using lookup = vi.spyOn(authStore, "prepareAuthProfileProvider");
+      await expect
+        .soft(client.request("sessions.patch", { key: createdKey, model }))
+        .rejects.toThrow("new session");
+      await expect
+        .soft(client.request("chat.history", { sessionKey: createdKey }))
+        .resolves.toMatchObject({ sessionInfo: { model: "x" } });
       for (const thinkingLevel of [undefined, "max"]) {
         const key = `agent:main:literal-${thinkingLevel ?? "auto"}`;
         const patch = await client.request<{ entry: Record<string, unknown> }>("sessions.patch", {
@@ -169,6 +177,7 @@ it("round-trips a listed @ model without inventing an auth profile", async () =>
             sessionInfo: { model: "x@test" },
           });
       }
+      expect(lookup).not.toHaveBeenCalled();
     } finally {
       await disconnectGatewayClient(client);
       await server.close({ reason: "Literal model test complete" });

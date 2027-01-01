@@ -43,6 +43,7 @@ export type MutationOutcome =
   | {
       ok: true;
       applied: boolean;
+      stickyTarget?: "agent" | "global";
       accessChanged: boolean;
       entry: SessionEntry;
       archiveUndoToken?: string;

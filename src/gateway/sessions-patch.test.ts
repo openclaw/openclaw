@@ -1501,25 +1501,17 @@ describe("gateway sessions patch", () => {
     }
   });
 
-  test.each(["configured", "stored"])(
-    "keeps a %s bare profile when a catalog ID collides",
-    async (source) => {
-      const cfg = modelConfig("demo/default");
-      if (source === "configured") {
-        cfg.auth = { profiles: { work: { provider: "demo", mode: "api_key" } } };
-      }
-      using _ = vi
-        .spyOn(authStore, "prepareAuthProfileProvider")
-        .mockResolvedValue({ provider: source === "stored" ? "demo" : undefined });
-      const entry = await applyMainModelPatch({
-        cfg,
-        model: "demo/x@work",
-        catalogRefs: ["demo/x", "demo/x@work"],
-      });
-      expectModelSelection(entry, "demo", "x");
-      expectAuthOverride(entry, { profile: "work" });
-    },
-  );
+  test("keeps a configured bare profile when a catalog ID collides", async () => {
+    const cfg = modelConfig("demo/default");
+    cfg.auth = { profiles: { work: { provider: "demo", mode: "api_key" } } };
+    const entry = await applyMainModelPatch({
+      cfg,
+      model: "demo/x@work",
+      catalogRefs: ["demo/x", "demo/x@work"],
+    });
+    expectModelSelection(entry, "demo", "x");
+    expectAuthOverride(entry, { profile: "work" });
+  });
 
   test("does not reinterpret a disallowed literal model as an allowed model plus profile", async () => {
     const result = await runPatch({
