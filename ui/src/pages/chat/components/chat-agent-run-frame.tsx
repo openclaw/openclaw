@@ -338,7 +338,10 @@ function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
       <Show when={!props.frame.peerReplyOnly && work().parts.length > 0}>
         <RunFrame frame={work()} options={props.options} continues />
       </Show>
-      <MessageGroup group={props.reply} options={{ ...replyOptions(), frameOutcome }} />
+      <MessageGroup
+        group={props.reply}
+        options={{ ...replyOptions(), frameOutcome, frameFooter: !props.frame.sendContinues }}
+      />
     </>
   );
 }
@@ -514,7 +517,7 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
         frameReplyLine: state().frameReplyLine,
         frameActionOwner: state().actionOwner,
         frameHeader: props.frame.continuesAfterSend ? false : props.frame.fragment?.first,
-        frameFooter: props.frame.fragment?.last,
+        frameFooter: props.continues ? false : props.frame.fragment?.last,
         frameGap: props.frame.fragment?.gap,
       }}
     />
