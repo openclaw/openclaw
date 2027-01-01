@@ -521,6 +521,10 @@ describe("models list published transport", () => {
   it.each([
     [{ json: true, plain: true }, expect.stringContaining("Choose either --json or --plain")],
     [{ provider: "Example Provider", json: true }, expect.stringContaining("Invalid provider")],
+    [{ provider: "", json: true }, expect.stringContaining("--provider must not be blank")],
+    [{ provider: "   ", json: true }, expect.stringContaining("--provider must not be blank")],
+    [{ agent: "", json: true }, expect.stringContaining("--agent must not be blank")],
+    [{ agent: "   ", json: true }, expect.stringContaining("--agent must not be blank")],
   ] as const)("rejects invalid options %j before reading a catalog", async (options, error) => {
     await expect(list(options)).rejects.toMatchObject({ name: "ExpectedCliError", message: error });
     expect(gateway.callGateway).not.toHaveBeenCalled();
@@ -614,5 +618,35 @@ describe("model list terminal table", () => {
       `openai/gpt-5.5                             text+image 272k/400k   no    yes   ${tagCases.map(([, clean]) => clean).join(",")}`,
     );
     expect(tags).toEqual(originalTags);
+  });
+
+  it("keeps Ctx aligned for million-token windows and preserves raw JSON numbers", async () => {
+    const models = [
+      { ...makeModel("synthetic", "one-million"), contextWindow: 1_000_000 },
+      { ...makeModel("synthetic", "mib-window"), contextWindow: 1_048_576, contextTokens: 272_000 },
+      { ...makeModel("synthetic", "standard"), contextWindow: 200_000 },
+    ];
+    gatewayModels(...models);
+    await list({});
+    const [header, ...rows] = runtime.log.mock.calls.map(([line]) => stripAnsi(line as string));
+    assert(header !== undefined);
+    const localIndex = header.indexOf("Local");
+    expect(localIndex).toBeGreaterThan(0);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain("1.0m       ");
+    expect(rows[1]).toContain("272k/1.0m  ");
+    expect(rows[2]).toContain("200k       ");
+    for (const row of rows) {
+      expect(row.slice(localIndex, localIndex + 5)).toBe("no   ");
+    }
+    await list({ json: true });
+    expectModelRows(
+      [
+        { key: "synthetic/one-million", contextWindow: 1_000_000 },
+        { key: "synthetic/mib-window", contextWindow: 1_048_576, contextTokens: 272_000 },
+        { key: "synthetic/standard", contextWindow: 200_000 },
+      ],
+      { count: 3 },
+    );
   });
 });

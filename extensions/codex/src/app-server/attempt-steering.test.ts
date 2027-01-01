@@ -57,6 +57,7 @@ const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => (
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
     timestamp: 1,
+    ...(await options.userTurnTranscriptRecorder?.resolveMessage?.()),
   },
 });
 
@@ -114,19 +115,41 @@ describe("Codex app-server steering queue", () => {
       };
       const rejectedAcceptance = vi.fn();
       const survivorAcceptance = vi.fn();
+      const recorder = (idempotencyKey: string) =>
+        ({ message: {}, resolveMessage: async () => ({ idempotencyKey }) }) as NonNullable<
+          Parameters<Queue["queue"]>[1]
+        >["userTurnTranscriptRecorder"];
       const revoked = queue
-        .queue("revoked", { debounceMs: 5, onQueueAccepted: rejectedAcceptance }, noop, {
-          assertCurrent: kind === "owner" ? assertCurrent : noop,
-          prepareCurrent: gate.wait,
-          compatAssertCurrent: kind === "compat" ? assertCurrent : noop,
-        })
+        .queue(
+          "revoked",
+          {
+            debounceMs: 5,
+            onQueueAccepted: rejectedAcceptance,
+            userTurnTranscriptRecorder: recorder("revoked-key"),
+          },
+          noop,
+          {
+            assertCurrent: kind === "owner" ? assertCurrent : noop,
+            prepareCurrent: gate.wait,
+            compatAssertCurrent: kind === "compat" ? assertCurrent : noop,
+          },
+        )
         .catch(captureError);
       const survivor = queue
-        .queue("survivor", { debounceMs: 5, onQueueAccepted: survivorAcceptance }, noop, {
-          assertCurrent: noop,
-          prepareCurrent: resolved,
-          compatAssertCurrent: noop,
-        })
+        .queue(
+          "survivor",
+          {
+            debounceMs: 5,
+            onQueueAccepted: survivorAcceptance,
+            userTurnTranscriptRecorder: recorder("survivor-key"),
+          },
+          noop,
+          {
+            assertCurrent: noop,
+            prepareCurrent: resolved,
+            compatAssertCurrent: noop,
+          },
+        )
         .catch(captureError);
       try {
         await vi.advanceTimersByTimeAsync(5);
@@ -146,7 +169,10 @@ describe("Codex app-server steering queue", () => {
         }
         expect(harness.writes).toHaveLength(1);
         const request = JSON.parse(harness.writes[0]!);
-        expect(request.params).toMatchObject({ expectedTurnId: "turn-1" });
+        expect(request.params).toMatchObject({
+          expectedTurnId: "turn-1",
+          clientUserMessageId: 'openclaw:turn-1:steer:1\n"survivor-key"',
+        });
         confirm(queue, harness.writes[0]!, "survivor");
         await survivor;
         expect(survivorAcceptance).toHaveBeenCalledExactlyOnceWith(true);

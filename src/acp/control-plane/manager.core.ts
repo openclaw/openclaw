@@ -166,7 +166,7 @@ export class AcpSessionManager {
     });
   }
 
-  /** @deprecated Use resolveSessionAsync; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
+  /** @deprecated Use resolveSessionAsync; removal is pending until published plugins have migrated. */
   resolveSession(params: {
     cfg: OpenClawConfig;
     sessionKey: string;

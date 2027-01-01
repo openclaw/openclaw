@@ -8,6 +8,9 @@ import {
   pcmToMulaw,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 
+const MULAW_POSITIVE_ZERO = 0xff;
+const MULAW_NEGATIVE_ZERO = 0x7f;
+
 function parsePcmSampleRate(mimeType: string | undefined): number {
   const match = mimeType?.match(/(?:^|[;,\s])rate=(\d+)/i);
   const parsed = match ? Number.parseInt(match[1] ?? "", 10) : Number.NaN;
@@ -25,20 +28,19 @@ export class GoogleLiveOutputAudio {
     private readonly callbacks: Pick<RealtimeVoiceBridgeCreateRequest, "onAudio" | "onMark">,
   ) {}
 
-  play(pcm: Buffer, mimeType: string | undefined): void {
+  play(pcm: Buffer, mimeType: string | undefined): boolean {
     const sampleRate = parsePcmSampleRate(mimeType);
     if (this.stream && this.stream.sampleRate !== sampleRate) {
       this.flush();
     }
     if (sampleRate === this.format.sampleRateHz) {
-      this.emit(pcm);
-      return;
+      return this.emit(pcm);
     }
     this.stream ??= {
       sampleRate,
       resampler: createStreamingPcmResampler(sampleRate, this.format.sampleRateHz),
     };
-    this.emit(this.stream.resampler.process(pcm));
+    return this.emit(this.stream.resampler.process(pcm));
   }
 
   flush(): void {
@@ -53,11 +55,16 @@ export class GoogleLiveOutputAudio {
     this.stream = undefined;
   }
 
-  private emit(pcm: Buffer): void {
+  private emit(pcm: Buffer): boolean {
     const audio = this.format.encoding === "pcm16" ? pcm : pcmToMulaw(pcm);
-    if (audio.length > 0) {
-      this.callbacks.onAudio(audio);
-      this.callbacks.onMark?.(`audio-${randomUUID()}`);
+    if (audio.length === 0) {
+      return false;
     }
+    this.callbacks.onAudio(audio);
+    this.callbacks.onMark?.(`audio-${randomUUID()}`);
+    if (this.format.encoding === "pcm16") {
+      return audio.some((byte) => byte !== 0);
+    }
+    return audio.some((byte) => byte !== MULAW_POSITIVE_ZERO && byte !== MULAW_NEGATIVE_ZERO);
   }
 }

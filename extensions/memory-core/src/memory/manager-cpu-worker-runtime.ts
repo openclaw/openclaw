@@ -8,7 +8,6 @@ import type {
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { readTranscriptStatsBatchReadOnlySync } from "openclaw/plugin-sdk/memory-core-host-transcript-stats";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type {
   MemoryOriginReadFilters,
   MemoryOriginReadInput,
@@ -77,45 +76,13 @@ function hasResultKind<Kind extends MemorySearchWorkerOutput["kind"]>(
   return result.kind === kind;
 }
 
-// Set only while a stopped reader loads. Reads that arrive then run one by one, so the pool
-// does not start a second reader. Reads that arrive after the load do not wait.
-let coldStart: { line: Promise<unknown> } | undefined;
-
-function runRetrievalTask(
-  request: MemorySearchWorkerInput,
-  options: Parameters<typeof retrieval.run>[1],
-): Promise<MemorySearchWorkerOutput> {
-  if (coldStart) {
-    const queued = racePromiseWithAbortSignal(
-      coldStart.line,
-      options.signal,
-      (signal) => signal.reason,
-    ).then(() => retrieval.run(request, options));
-    coldStart.line = Promise.allSettled([coldStart.line, queued]);
-    return queued;
-  }
-  const before = retrieval.getSnapshot();
-  const result = retrieval.run(request, options);
-  const servedWarm =
-    before.workers > 0 &&
-    (before.activeTasks > 0 || retrieval.getSnapshot().workersCreated === before.workersCreated);
-  if (!servedWarm) {
-    const load = Promise.allSettled([result]);
-    coldStart = { line: load };
-    void load.then(() => {
-      coldStart = undefined;
-    });
-  }
-  return result;
-}
-
 async function runRetrieval<Kind extends MemorySearchWorkerInput["kind"]>(
   request: MemorySearchWorkerInput & { kind: Kind },
   options: Parameters<typeof retrieval.run>[1],
   description: string,
 ) {
   ensureSqliteLibrarySelected();
-  const result = await runRetrievalTask(request, options);
+  const result = await retrieval.run(request, options);
   if (!hasResultKind(result, request.kind)) {
     throw new Error(`Invalid memory ${description} worker result`);
   }
@@ -177,7 +144,7 @@ export async function runMemoryOriginRead<Kind extends MemoryOriginReadInput["ki
 
 export async function prewarmMemorySearchWorker(): Promise<void> {
   ensureSqliteLibrarySelected();
-  await runRetrievalTask({ kind: "prewarm" }, {});
+  await retrieval.run({ kind: "prewarm" }, {});
 }
 
 export async function runMemoryIndexState(

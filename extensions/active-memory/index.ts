@@ -43,7 +43,6 @@ import {
 import { createActiveMemoryHookDeadline } from "./transcript.js";
 import {
   forgetTriggerRecallRun,
-  prepareTriggerRecall,
   resolveTriggerRecall,
   type TriggerRecallSource,
 } from "./trigger-recall.js";
@@ -214,39 +213,6 @@ export default definePluginEntry({
     const logRecallSkipped = (reason: string) => {
       api.logger.info?.(`active-memory: recall skipped reason=${reason}`);
     };
-    const prepareTriggerRecallForTurn = async (ctx: {
-      sessionKey?: string;
-      channelId?: string;
-      conversationId?: string;
-    }) => {
-      refreshLiveConfigFromRuntime();
-      const cfg = readCurrentConfig();
-      const agentId = resolveStatusUpdateAgentId(ctx);
-      const chatType = resolveChatType({
-        sessionKey: ctx.sessionKey,
-        messageProvider: ctx.channelId,
-        channelId: ctx.conversationId ?? ctx.channelId,
-        mainKey: cfg.session?.mainKey,
-      });
-      if (
-        !agentId ||
-        normalizePluginsConfig(cfg.plugins).slots.memory !== "memory-core" ||
-        !isEnabledForAgent(config, agentId) ||
-        (chatType !== "direct" && chatType !== "explicit") ||
-        (await isSessionActiveMemoryDisabled({ api, sessionKey: ctx.sessionKey }))
-      ) {
-        return;
-      }
-      await prepareTriggerRecall({ cfg, agentId });
-    };
-    // Every channel's turn passes here before the run is prepared. The turn does not wait.
-    api.on("before_dispatch", (_event, ctx) => {
-      void prepareTriggerRecallForTurn(ctx).catch((error: unknown) => {
-        api.logger.debug?.(
-          `active-memory: trigger recall preparation failed: ${toSingleLineErrorMessage(error)}`,
-        );
-      });
-    });
     api.on(
       "before_prompt_build",
       async (event, ctx) => {

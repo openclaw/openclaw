@@ -1,20 +1,14 @@
 import { escapeRegExp } from "../../shared/regexp.js";
+import { tokenizeTranscriptSearchText as tokenize } from "../../shared/session-search-text.js";
 import {
   isTranscriptSearchSubstringTerm,
   sessionTranscriptSearchFtsQuery,
 } from "./session-transcript-search-policy.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
 
-export type Token = { term: string; start: number; end: number };
+export { tokenize };
+export type Token = ReturnType<typeof tokenize>[number];
 export type Phrase = { text: string; terms: RegExp[] };
-
-export function tokenize(text: string): Token[] {
-  return [...text.matchAll(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu)].map((match) => ({
-    term: match[0].normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1"),
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
-}
 
 export function* phraseOffsets(tokens: Token[], phrase: Phrase): Generator<number> {
   if (!phrase.terms.length) {

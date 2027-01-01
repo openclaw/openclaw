@@ -46,6 +46,19 @@ describe("formatAssistantErrorText", () => {
     );
   });
 
+  it("keeps managed llama-server stderr in the displayed rejection", () => {
+    const message =
+      'reasoning_effort "medium" is not supported by the chat template, supported levels: low, high; stderr: model loaded';
+    const projection = projectProviderError(
+      Object.assign(new Error(`400 ${message}`), {
+        status: 400,
+        error: { code: 400, message, type: "invalid_request_error" },
+      }),
+    );
+    const failed = makeAssistantMessageFixture({ ...projection, content: [] });
+    expect(formatAssistantErrorText(failed)).toContain("model loaded");
+  });
+
   const BILLING_ERROR_USER_MESSAGE =
     "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
   const makeAssistantError = (errorMessage: string): AssistantMessage =>
@@ -942,6 +955,25 @@ describe("formatAssistantErrorText", () => {
     const reportedPayload = makeAssistantError('HTTP 401: "Invalid token"');
     const friendly = formatAssistantErrorText(reportedPayload);
     expect(friendly).toBe(authInvalidTokenCopy);
+  });
+
+  it("sends a privacy-settings refusal to the settings page instead of another model", () => {
+    const msg = makeAssistantError(
+      "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",
+    );
+    expectBothCopies(
+      msg,
+      "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
+    );
+  });
+
+  it("keeps the free daily limit in the detail line that the chat card shows", () => {
+    const msg = makeAssistantError(
+      "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?account=private",
+    );
+    expect(formatUserFacingAssistantErrorText(msg).split("\n\nError details: ")[1]).toBe(
+      "You have used today's free requests. Try again after the daily limit resets, add credits at https://openrouter.ai/settings/credits, or connect another provider.",
+    );
   });
 
   it("uses structured error body detail for model-not-found copy", () => {

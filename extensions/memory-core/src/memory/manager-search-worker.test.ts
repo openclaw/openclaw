@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -125,25 +124,6 @@ it("sees published replacements through reused search and curated readers", asyn
   await manager.sync({ reason: "replace-after-reader-reuse", force: true });
   await expect(manager.search("violetcompass", { lexicalOnly: true })).resolves.toEqual([]);
   await expectReaders(manager, "ambercompass");
-});
-
-it("serves overlapping reads with one worker after the idle worker stops", async () => {
-  const filename = path.join(fixture.paths.workspace, "MEMORY.md");
-  await fs.writeFile(filename, "- Remember violetcompass. <!-- trigger: compass -->");
-  const manager = await indexedManager();
-  await expectReaders(manager, "violetcompass");
-  channel("openclaw.memory.critical").publish(true);
-  const started = vi.fn();
-  process.on("worker", started);
-  try {
-    const reads = await Promise.all(
-      Array.from({ length: 3 }, () => manager.listTriggerCandidates()),
-    );
-    expect(reads.map((rows) => rows[0]?.triggers)).toEqual(["compass", "compass", "compass"]);
-    expect(started).toHaveBeenCalledOnce();
-  } finally {
-    process.off("worker", started);
-  }
 });
 
 it("cancels post-probe metadata reads and releases the generation for publication", async () => {

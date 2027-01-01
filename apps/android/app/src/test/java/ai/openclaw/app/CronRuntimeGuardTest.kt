@@ -1,6 +1,8 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.nativeText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -240,6 +242,44 @@ class CronRuntimeGuardTest {
       assertEquals(null, runtime.cronErrorText.value)
       assertEquals(201, runtime.cronJobs.value.size)
       assertEquals(listOf(0, 200), requestedOffsets(gateway))
+      assertEquals(listOf("false", "false"), requestedDeliveryPreviews(gateway))
+    }
+
+  @Test
+  fun refreshCronJobsLoadsFromGatewayWithoutDeliveryPreviewOption() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { wire ->
+        when (wire.method) {
+          "cron.status" -> {
+            """{"enabled":true,"jobs":1}"""
+          }
+
+          "cron.list" -> {
+            if ("includeDeliveryPreviews" in wire.params) {
+              throw GatewayRequestRejected(
+                ErrorShape(
+                  "INVALID_REQUEST",
+                  "invalid cron.list params: at root: unexpected property 'includeDeliveryPreviews'",
+                ),
+              )
+            }
+            """{"jobs":[${cronJobSummaryJson(1)}],"total":1,"offset":0,"limit":200,"hasMore":false,"nextOffset":null}"""
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+
+      runtime.refreshCronJobs()
+      gateway.await { runtime.cronJobs.value.size == 1 || runtime.cronErrorText.value != null }
+
+      assertEquals(null, runtime.cronErrorText.value)
+      assertEquals(1, runtime.cronJobs.value.size)
+      assertEquals(listOf("false", null), requestedDeliveryPreviews(gateway))
     }
 
   @Test
@@ -318,6 +358,11 @@ class CronRuntimeGuardTest {
         .getValue("offset")
         .jsonPrimitive.content
         .toInt()
+    }
+
+  private fun requestedDeliveryPreviews(gateway: NodeRuntimeGatewayTestFixture): List<String?> =
+    gateway.requests.filter { it.method == "cron.list" }.map {
+      it.params["includeDeliveryPreviews"]?.jsonPrimitive?.content
     }
 
   private fun createTestRuntime(): NodeRuntime {

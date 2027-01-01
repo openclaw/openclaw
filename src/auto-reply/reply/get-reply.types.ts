@@ -36,6 +36,7 @@ import type { ReplySourceBinding } from "./reply-source-binding.types.js";
 import type {
   ScheduledSessionAutomation,
   SessionEventExecution,
+  SessionEventOptions,
 } from "./session-event-contract.js";
 
 export type ReplySessionBinding = {
@@ -55,6 +56,7 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  questionPromptsHidden?: boolean;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
     readQueuedEdit?: () => Promise<string | undefined>;
     queuedThreadStarter?: QueuedThreadStarter;
@@ -77,7 +79,7 @@ type InternalReplySessionOptions = {
   awaitSessionDiffBaseline?: () => Promise<void>;
   modelOverride?: string;
   scheduledAutomation?: ScheduledSessionAutomation;
-  replyExpectation?: "optional";
+  replyExpectation?: SessionEventOptions["replyExpectation"];
   internalEventExecution?: SessionEventExecution;
   sessionPrincipalTurn?: boolean;
   queuedFollowupAbortSignal?: AbortSignal;
@@ -110,6 +112,7 @@ type InternalReplySessionOptions = {
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   onSessionCreated?: (created: SessionEntryCreationCommit) => void;
+  adoptConcurrentSessionCreation?: () => Promise<void>;
 
   onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;

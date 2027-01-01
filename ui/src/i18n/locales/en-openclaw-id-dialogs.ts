@@ -137,6 +137,9 @@ const enOpenClawIdDialogs = {
 
     enrollmentEmpty:
       "No device is waiting for approval. Once the new device shows a code, refresh to check again.",
+    enrollmentChanged: "That request has changed. Close this to see what’s waiting now.",
+    enrollmentClock:
+      "This request looks expired on this device. Check that its date and time are right, then refresh.",
     enrollmentScope: "Owner access",
     enrollmentMemberScope: "Member access · {account}",
     enrollmentMemberCompare:
@@ -206,8 +209,7 @@ const enOpenClawIdDialogs = {
       "approval-required": "Needs separate approval.",
     },
     automationsLoadError: "Couldn’t check which automations the reset paused.",
-    automationsRestoreError:
-      "Couldn’t confirm the result. Review the remaining automations before trying again.",
+    automationsRestoreError: "The automations below are still paused. Turn them on again to retry.",
     resetExpired: "The reset request expired.",
     resetCancelled: "The reset was cancelled.",
     resetFailed: "The reset failed.",

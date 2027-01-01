@@ -128,8 +128,11 @@ it("models.list selects a native user-home API-key catalog through the prepared 
             entries: { codex: { enabled: true, config: pluginConfig } },
           },
         };
-        const codexRoot = fileURLToPath(new URL("../../extensions/codex/", import.meta.url));
-        const bundledModulePath = path.join(codexRoot, "index.ts");
+        const codexEntryPaths = new Set(
+          ["../../extensions/codex/index.ts", "../../dist/extensions/codex/index.js"].map((entry) =>
+            fileURLToPath(new URL(entry, import.meta.url)),
+          ),
+        );
         const actualModuleLoader = pluginModuleLoader.getCachedPluginModuleLoader;
         vi.spyOn(pluginModuleLoader, "getCachedPluginModuleLoader").mockImplementation((params) => {
           const load = actualModuleLoader(params);
@@ -137,7 +140,7 @@ it("models.list selects a native user-home API-key catalog through the prepared 
             const modulePath = target.startsWith("file:")
               ? fileURLToPath(target)
               : path.resolve(target);
-            return modulePath === bundledModulePath ? codexPluginModule : load(target);
+            return codexEntryPaths.has(modulePath) ? codexPluginModule : load(target);
           };
         });
         await state.writeConfig(config);

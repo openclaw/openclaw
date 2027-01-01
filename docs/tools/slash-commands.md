@@ -12,7 +12,8 @@ OpenClaw recognizes a command only when your message starts with `/`. Text such 
 `Send /model to choose another model.` is not a command.
 
 `! <cmd>` (or `/bash <cmd>`) runs a shell command on the Gateway host, or in the session's sandbox when the
-session requires one. It needs command authorization and elevated access.
+session requires one. It needs command authorization and elevated access. A single `!` requests help.
+Punctuation such as `!?? Really?` or `!!!` and Markdown images such as `![diagram](image.png)` stay in chat.
 
 In a conversation bound to an ACP session, normal text goes to the ACP harness, but `/acp ...`, `/status`, and
 `/session` still go to OpenClaw.
@@ -350,16 +351,16 @@ To change profiles and overrides, use the Control UI Tools panel or config.
 | `-a`, `--agent`   | This session and the agent's default. Owner/admin only                 |
 | `-g`, `--global`  | This session and the shared global default. Owner/admin only           |
 
-To make `/model` without a flag also change a default, set `agents.defaults.modelSelectionScope` to `"agent"` or
-`"global"`. See [Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
+[Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope) can default to
+`"agent"` or `"global"`. Compact `/model model@profile` picks in the Control UI and TUI stay in this chat.
+Add `-a` or `-g` to change a default.
 
-Changing the model during a session can change context limits, tool behavior, and prompt caching, so choose it when you
-create the session if you can. See
-[Choose a model for a session](/concepts/models#choose-a-model-for-a-session).
+[Choose the model when starting a session](/concepts/models#choose-a-model-for-a-session)
+to avoid mid-chat changes to context limits, tool behavior, and prompt caching.
 
-Select a model by `provider/model` or a configured alias, not by number. `/<alias>` works for aliases in
-`agents.defaults.models` and the agent's `agents.entries.<id>.models`. It accepts the same options. `/default` is short for
-`/model default`.
+Use `provider/model` or a configured alias. `/<alias>` accepts the same options for aliases in
+`agents.defaults.models` and `agents.entries.<id>.models`. `/default` means `/model default`.
+During automatic fallback, name the model when switching accounts.
 
 To also switch the session's agent runtime, add `--runtime <runtime>`. `--runtime default` follows your config.
 
@@ -372,7 +373,8 @@ To also switch the session's agent runtime, add `--runtime <runtime>`. `--runtim
 /model openai/gpt-5.4 -a # session + agent default update request
 /model openai/gpt-5.4 -g # session + global default update request
 /model default -s        # clear this session's model selection; use configured default
-/model opus@anthropic:default -s # pin this profile for the current session
+/model @google:work # switch saved accounts on this model for this session
+/model opus@anthropic:default -s # select model and account
 /model "openai/gpt-5.4"@"openai:owner+work@example.com" -s # quote account names with special characters
 /model default     # use configured default, following the selected scope
 /model status      # detailed view with endpoint and API mode
