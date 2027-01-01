@@ -188,13 +188,21 @@ export async function areSystemdServicePathsAbsent(
       if (candidate === "/run/systemd" && stat.isDirectory()) {
         const entries = await fs.readdir(candidate, { withFileTypes: true });
         if (entries.length === 1 && entries[0]?.name === "container" && entries[0].isFile()) {
-          const busPaths = [
+          const managerPaths = [
             ...runtimeRoots.map((dir) => path.posix.join(dir, "bus")),
             "/run/dbus/system_bus_socket",
           ];
-          for (const busPath of busPaths) {
+          // The user transport trims XDG_RUNTIME_DIR before checking bus and systemd/private.
+          const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
+          if (runtimeDir && !runtimeRoots.includes(runtimeDir)) {
+            managerPaths.push(
+              path.posix.join(runtimeDir, "bus"),
+              path.posix.join(runtimeDir, "systemd"),
+            );
+          }
+          for (const managerPath of managerPaths) {
             checkDeadline?.();
-            if (await pathEntryExists(busPath)) {
+            if (await pathEntryExists(managerPath)) {
               return false;
             }
           }

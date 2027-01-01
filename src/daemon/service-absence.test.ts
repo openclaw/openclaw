@@ -80,6 +80,9 @@ it.skipIf(!process.geteuid)(
     });
 
     expect(await absent()).toBe(true);
+    for (const XDG_RUNTIME_DIR of [" /mnt/user-runtime", " "]) {
+      expect(await areSystemdServicePathsAbsent({ ...env, XDG_RUNTIME_DIR })).toBe(false);
+    }
     installed = true;
     expect(await absent()).toBe(false);
     installed = false;
@@ -90,8 +93,15 @@ it.skipIf(!process.geteuid)(
 
 it
   .skipIf(!process.geteuid)
-  .each(["default runtime", "XDG runtime", "lookup error", "system"] as const)(
-  "does not infer manager absence from a container marker with a %s bus",
+  .each([
+    "default runtime",
+    "XDG runtime",
+    "lookup error",
+    "system",
+    "trimmed runtime",
+    "trimmed private",
+  ] as const)(
+  "does not infer manager absence from a container marker with a %s transport",
   async (kind) => {
     const root = tempDirs.make("systemd-bus-");
     await fs.writeFile(`${root}/container`, "docker\n");
@@ -109,9 +119,17 @@ it
       "XDG runtime": runtimeBus,
       "lookup error": runtimeBus,
       system: "/run/dbus/system_bus_socket",
+      "trimmed runtime": runtimeBus,
+      "trimmed private": `${env.XDG_RUNTIME_DIR}/systemd/private`,
     }[kind];
+    if (kind.startsWith("trimmed")) {
+      env.XDG_RUNTIME_DIR += " ";
+    }
     vi.spyOn(fs, "lstat").mockImplementation(async (file) => {
       if (file === "/run/systemd") {
+        return directory;
+      }
+      if (kind === "trimmed private" && file === `${env.XDG_RUNTIME_DIR.trim()}/systemd`) {
         return directory;
       }
       if (file !== busPath) {
