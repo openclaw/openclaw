@@ -30,8 +30,24 @@ use different paths.
 
 Use the dashboard or the service shell to [configure a channel](/channels).
 
+## Update an existing deployment
+
+Back up the state and workspace off the host and note the current image or build
+ref before updating. The original template builds OpenClaw into its image, so an
+in-container update alone can be lost at the next redeploy. For a source-built
+service whose Dockerfile declares `OPENCLAW_GIT_REF`, set that
+[build argument](https://northflank.com/docs/v1/application/build/inject-build-arguments)
+to the intended release, then rebuild and deploy. For an image-based service,
+use a compatible updated template image instead.
+
+Keep the existing volume, mount paths, and service configuration. Stop the old
+Gateway before starting its replacement; do not run two Gateways on the same
+state volume. After deployment, run `openclaw --version` in the service shell
+and check Gateway health. If you roll back, restore the matching pre-update
+backup as well as the previous image; newer versions can migrate state.
+
 ## Next steps
 
 - [Back up and restore OpenClaw](/install/backups#full-archives).
-- [Check Gateway health](/vps#start-the-gateway) or [update OpenClaw](/install/updating).
+- [Check Gateway health](/vps#start-the-gateway).
 - [Move OpenClaw to another host](/install/migrating#move-openclaw-to-a-new-machine).

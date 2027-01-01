@@ -49,8 +49,8 @@ keep your current dashboard connection open until these steps confirm that the
 tunnel reaches the right Gateway.
 
 1. From your computer, start an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools).
-   Replace the second `18789` with the port mapped on the VPS and use your SSH
-   username and hostname:
+   Replace both occurrences of `18789` with the port mapped on the VPS and use
+   your SSH username and hostname:
 
    ```bash
    ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18789:127.0.0.1:18789 user@vps.example.test
@@ -66,8 +66,8 @@ tunnel reaches the right Gateway.
    If the Gateway uses trusted-proxy authentication, use its configured HTTPS
    proxy instead of bypassing it with a tunnel.
 
-2. Leave SSH running. Open `http://127.0.0.1:18789/` (or the URL for your chosen
-   local port), [sign in and pair the browser](/web/control-ui#open-it), and
+2. Leave SSH running. Open `http://127.0.0.1:18789/`, replacing `18789` with
+   your chosen local port, [sign in and pair the browser](/web/control-ui#open-it), and
    confirm you see the VPS Gateway's agents and sessions. For a Docker Catalog
    deployment, find `OPENCLAW_GATEWAY_TOKEN` under **Docker Manager → Projects → Manage → Environment**.
    Never enter it on a plain HTTP page at the server's public address.
