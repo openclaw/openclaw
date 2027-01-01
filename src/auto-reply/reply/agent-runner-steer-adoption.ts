@@ -5,10 +5,13 @@ import {
   readReplyInputChannel,
 } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
+import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { createUnconfirmedInputNoticeClaim } from "../../sessions/reply-operation-steered-input.js";
 import type {
   ReplyMessageInjectionOutcome,
   ReplyMessageInjectionRejectionReason,
@@ -37,8 +40,15 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
-import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
-import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
+import {
+  isExplicitCommandTurn,
+  isNativeCommandTurn,
+  resolveCommandTurnContext,
+} from "../command-turn-context.js";
+import {
+  markReplyPayloadForSourceSuppressionDelivery,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import {
   scheduleFollowupDrainAfterReplyOperationClear,
@@ -513,10 +523,34 @@ export async function runActiveReplySteer(
       diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
-      return markReplyPayloadForSourceSuppressionDelivery({
+      const notice = markReplyPayloadForSourceSuppressionDelivery({
         text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
+      const answersOneRequest =
+        isNativeCommandTurn(resolveCommandTurnContext(params.sessionCtx)) ||
+        params.opts?.onQueuedFollowupReplyBatch?.ownsCompletion !== undefined;
+      if (answersOneRequest) {
+        return notice;
+      }
+      const deliveryClaim = createUnconfirmedInputNoticeClaim(
+        activeReplyOperation,
+        channelRouteDedupeKey({
+          channel: followupRun.originatingChannel,
+          to: followupRun.originatingTo,
+          accountId: followupRun.originatingAccountId,
+          threadId: followupRun.originatingThreadId,
+        }),
+        () => {
+          if (replyOperationRunState) {
+            replyOperationRunState.replyCompletion = resolveReplyCompletion(
+              replyOperationRunState.replyCompletion?.expectation ?? "required",
+              "pending",
+            );
+          }
+        },
+      );
+      return setReplyPayloadMetadata(notice, { deliveryClaim });
     }
     if (finalization.aborted) {
       if (replyOperationRunState) {

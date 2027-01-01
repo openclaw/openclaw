@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import type { HumanDelayConfig } from "../../config/types.js";
 import {
@@ -333,6 +334,7 @@ export function createReplyDispatcher(
     let needsFailureNotice = false;
     let deliveredInFull = false;
     const metadata = getReplyPayloadMetadata(payload);
+    const deliveryClaim = metadata?.deliveryClaim;
     const custody = metadata?.pendingFinalDeliveryCompletion;
     const settleCustody =
       custody &&
@@ -349,6 +351,7 @@ export function createReplyDispatcher(
           !retryableNoSend &&
           resolveDeliveryNotSentRetryability(error) !== false);
       hasPendingDelivery ||= pendingDelivery;
+      deliveryClaim?.settle(pendingDelivery);
       const rejectedBlock =
         info.kind === "block" && resolveDeliveryNotSentRetryability(error) === false;
       const outcome =
@@ -379,6 +382,7 @@ export function createReplyDispatcher(
       return outcome;
     };
     try {
+      deliveryClaim?.queue();
       if (beforeDeliver) {
         const originalText = payload.text;
         let deliverPayload: ReplyPayload | null;
@@ -399,6 +403,9 @@ export function createReplyDispatcher(
           await settleCustody("suppressed", ["prepared"]);
         }
       }
+      if (deliveryInput && deliveryClaim && !(await deliveryClaim.acquire())) {
+        deliveryInput = null;
+      }
       if (deliveryInput && settleCustody && options.pendingFinalDeliveryAdmission !== "deliver") {
         const claim = await settleCustody("queued", ["prepared"]);
         if (claim?.state !== "queued") {
@@ -406,6 +413,7 @@ export function createReplyDispatcher(
         }
       }
       if (!deliveryInput) {
+        deliveryClaim?.settle(false);
         await notifyBeforeDeliverCancelled(payload, info);
         return { settlement: Promise.resolve<ReplyDispatchDeliveryOutcome>("cancelled") };
       }
@@ -446,6 +454,12 @@ export function createReplyDispatcher(
             pendingDelivery = isReplyDispatchDeliveryPending(settledResult);
             deliveredInFull = outcome === "delivered" && !pendingDelivery;
             hasPendingDelivery ||= pendingDelivery;
+            deliveryClaim?.settle(
+              pendingDelivery ||
+                outcome === "failed-deliver" ||
+                (outcome === "delivered" &&
+                  hasOutboundReplyContent(deliveredPayload, { trimText: true })),
+            );
             await settleCustody?.(
               pendingDelivery || outcome === "failed-deliver"
                 ? "unknown"

@@ -90,6 +90,44 @@ describe("prepared reply routing", () => {
     },
   );
 
+  it.each(["raw", "prepared"] as const)(
+    "announces a %s send after its preparation and before the channel sends it",
+    async (operation) => {
+      const beforeDeliver = vi.fn(async () => {
+        expect(visible).toEqual([]);
+      });
+      const params = { ...destination, beforeDeliver };
+      const payload = { text: "answer" };
+      const result =
+        operation === "prepared"
+          ? await routePreparedReply({ ...params, plan: prepare(payload) })
+          : await routeReply({ ...params, payload });
+      expect(result).toMatchObject({ ok: true, delivered: true });
+      expect(beforeDeliver).toHaveBeenCalledOnce();
+      expect(visible).toEqual([{ text: "answer transformed" }]);
+    },
+  );
+
+  it("announces no send when the channel cannot prepare the reply", async () => {
+    const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>();
+    fixtures.register(
+      { deliveryMode: "direct", sendText },
+      {
+        messaging: {
+          transformReplyPayload: () => {
+            throw new Error("cannot prepare");
+          },
+        },
+      },
+    );
+    const beforeDeliver = vi.fn(async () => {});
+    await expect(
+      routeReply({ ...destination, payload: { text: "answer" }, beforeDeliver }),
+    ).rejects.toThrow("cannot prepare");
+    expect(beforeDeliver).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

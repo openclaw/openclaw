@@ -1,6 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  hasDeliverySendEvidence,
   isDeliveryRecoveryOwnedRetry,
+  isProvenDeliveryNotSentError,
   isRetryableDeliveryNotSentError,
 } from "../../infra/delivery-recovery.shared.js";
 import type { ReplyDispatchDeliveryOutcome } from "./reply-dispatch-outcome.types.js";
@@ -87,14 +89,32 @@ export function resolveReplyDispatchErrorOutcome(error: unknown): ReplyDispatchD
     : "failed-deliver";
 }
 
-export function resolveRoutedReplyDeliveryOutcome(result: {
+type RoutedReplyResult = {
   ok: boolean;
   delivered: boolean;
   ambiguous?: boolean;
   queueCustody?: "held" | "released";
   reason?: string;
   cause?: unknown;
-}): ReplyDispatchDeliveryOutcome {
+};
+
+export function mayRoutedReplyHaveArrived(
+  result: RoutedReplyResult,
+  sendStarted: boolean,
+): boolean {
+  if (result.delivered || result.ambiguous || result.queueCustody === "held") {
+    return true;
+  }
+  return (
+    sendStarted &&
+    !result.ok &&
+    (!isProvenDeliveryNotSentError(result.cause) || hasDeliverySendEvidence(result.cause))
+  );
+}
+
+export function resolveRoutedReplyDeliveryOutcome(
+  result: RoutedReplyResult,
+): ReplyDispatchDeliveryOutcome {
   if (result.ambiguous) {
     return "failed-deliver";
   }

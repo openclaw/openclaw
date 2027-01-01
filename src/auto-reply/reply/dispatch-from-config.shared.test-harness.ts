@@ -98,6 +98,9 @@ const hookMocks = vi.hoisted(() => ({
       async () => undefined,
     ),
     runReplyPayloadSending: vi.fn(async () => undefined),
+    runMessageSending: vi.fn<ReturnType<typeof createHookRunner>["runMessageSending"]>(
+      async () => undefined,
+    ),
   },
 }));
 const internalHookMocks = vi.hoisted(() => ({

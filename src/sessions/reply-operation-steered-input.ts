@@ -1,8 +1,12 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { matchTranscriptRun } from "../config/sessions/transcript-message-identity.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { readUnsentRecording } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
+
+type UnconfirmedNotice = { attempt?: Promise<boolean>; waiting: Set<object> };
 
 type SteeredInputState = {
   recordings?: Set<UserTurnTranscriptRecorder>;
@@ -11,6 +15,7 @@ type SteeredInputState = {
   steers: number;
   steeredAtSourceReplies?: number;
   gatedSteers?: number;
+  unconfirmedNotices?: Map<string, UnconfirmedNotice>;
 };
 
 const steeredInputByOperation = resolveGlobalSingleton(
@@ -130,4 +135,56 @@ export function claimSteeredUserInputAcknowledgmentGate(
   }
   state.gatedSteers = state.steers;
   return "required";
+}
+
+export function createUnconfirmedInputNoticeClaim(
+  operation: object,
+  chat: string,
+  onLeftToAnother: () => void,
+) {
+  const notices = (readState(operation).unconfirmedNotices ??= new Map());
+  const notice = notices.get(chat) ?? { waiting: new Set() };
+  notices.set(chat, notice);
+  let settleAttempt: ((mayHaveArrived: boolean) => void) | undefined;
+  const claim = {
+    queue(): void {
+      notice.waiting.add(claim);
+    },
+    async acquire(signal?: AbortSignal): Promise<boolean> {
+      claim.queue();
+      try {
+        while (notice.attempt) {
+          if (await racePromiseWithAbortSignal(notice.attempt, signal)) {
+            onLeftToAnother();
+            return false;
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) {
+          return false;
+        }
+        throw error;
+      } finally {
+        notice.waiting.delete(claim);
+      }
+      const { promise, resolve } = createDeferredCore<boolean>();
+      notice.attempt = promise;
+      settleAttempt = resolve;
+      return true;
+    },
+    settle(mayHaveArrived: boolean): void {
+      notice.waiting.delete(claim);
+      if (!mayHaveArrived) {
+        if (settleAttempt) {
+          notice.attempt = undefined;
+        }
+        if (notice.attempt || notice.waiting.size > 0) {
+          onLeftToAnother();
+        }
+      }
+      settleAttempt?.(mayHaveArrived);
+      settleAttempt = undefined;
+    },
+  };
+  return claim;
 }
