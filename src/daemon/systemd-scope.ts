@@ -192,7 +192,6 @@ export async function areSystemdServicePathsAbsent(
             ...runtimeRoots.map((dir) => path.posix.join(dir, "bus")),
             "/run/dbus/system_bus_socket",
           ];
-          // The user transport trims XDG_RUNTIME_DIR before checking bus and systemd/private.
           const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
           if (runtimeDir && !runtimeRoots.includes(runtimeDir)) {
             managerPaths.push(
