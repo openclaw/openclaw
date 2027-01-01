@@ -549,10 +549,31 @@ type SlackNativeTaskRow = Pick<TaskUpdateChunk, "title" | "status"> & {
 
 export type SlackNativeStreamSnapshot = {
   planTitle?: string;
+  summaryIsCommentary?: boolean;
   tasks: ReadonlyMap<string, SlackNativeTaskRow>;
 };
 
 export const EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT: SlackNativeStreamSnapshot = { tasks: new Map() };
+
+export function buildSlackStoppedProgressChunks(
+  previous: SlackNativeStreamSnapshot,
+  explicitTitle?: string,
+) {
+  const { title, status } = finalStates.stopped;
+  const planTitle = compactTitle(explicitTitle ?? title, SLACK_PROGRESS_CHUNK_TEXT_MAX);
+  const chunks: AnyChunk[] = [];
+  if (planTitle !== previous.planTitle) {
+    chunks.push({ type: "plan_update", title: planTitle });
+  }
+  for (const [id, row] of previous.tasks) {
+    if (row.status !== "in_progress") {
+      continue;
+    }
+    const placeholder = id === SLACK_SUMMARY_TASK_ID && !previous.summaryIsCommentary;
+    chunks.push({ type: "task_update", id, title: placeholder ? title : row.title, status });
+  }
+  return chunks;
+}
 
 const SLACK_TASK_FIELD_SEPARATOR = " · ";
 

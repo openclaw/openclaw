@@ -48,6 +48,7 @@ type TestSession = {
   channel: string;
   threadTs: string;
   stopped: boolean;
+  stoppedBySlack?: boolean;
   delivered: boolean;
   pendingText: string;
 };
@@ -97,7 +98,7 @@ function summaryRowTitles(messages: NativeStreamCall[][]): string[] {
     .map((chunk) => String(chunk.title));
 }
 
-it("releases the progress timer when a queued turn settles during stream startup", async () => {
+it.each([false, true])("settles during startup (Slack Stop: %s)", async (stoppedBySlack) => {
   vi.useFakeTimers();
   await dispatchNativeProgressScenario({ progress: QUIET_PROGRESS, events: [] });
   const reply = harness.capturedReplyOptions;
@@ -114,12 +115,18 @@ it("releases the progress timer when a queued turn settles during stream startup
     channel: "C123",
     threadTs: THREAD_TS,
     stopped: false,
+    stoppedBySlack,
     delivered: true,
     pendingText: "",
   });
   await Promise.all([update, closing]);
 
   expect(stopSlackStreamMock).toHaveBeenCalledOnce();
+  if (stoppedBySlack) {
+    expect(stopSlackStreamMock.mock.calls[0]?.[0]).toMatchObject({
+      chunks: expect.arrayContaining([{ type: "plan_update", title: "Stopped" }]),
+    });
+  }
   expect(vi.getTimerCount()).toBe(0);
 });
 

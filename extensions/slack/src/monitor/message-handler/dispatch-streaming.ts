@@ -202,7 +202,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   const stopStream = (session: SlackStreamSession, chunks?: AnyChunk[]) =>
     stopSlackStream({
       session,
-      ...(chunks?.length ? { chunks } : {}),
+      ...(chunks ? { chunks } : {}),
       ...(slackMessageMetadata ? { metadata: slackMessageMetadata } : {}),
     });
   const deliverRejectedText = async (
@@ -328,7 +328,8 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     state.streamBoundary = null;
     const session = state.streamSession;
     let landed = false;
-    if (session && !session.stopped) {
+    const stoppingCard = session?.stoppedBySlack && !continuing && chunks !== undefined;
+    if (session && !session.stopped && (!session.stoppedBySlack || stoppingCard)) {
       const finalChunks = continuing ? undefined : chunks;
       const unanswered = unansweredTitle(finalChunks);
       let rejection: SlackStreamNotDeliveredError | null = null;
@@ -381,7 +382,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
         runtime.error?.(danger(`slack-stream: failed to stop stream: ${formatSlackError(error)}`));
       }
     }
-    landed &&= !session?.stoppedBySlack;
+    landed &&= !session?.stoppedBySlack || Boolean(stoppingCard);
     return { landed, chunksRejected: Boolean(chunks?.length) && !landed };
   };
 

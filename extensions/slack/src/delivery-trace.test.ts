@@ -232,6 +232,33 @@ function nextSlackTs(): string {
   return `1767225601.${String(traceState.tsCounter).padStart(6, "0")}`;
 }
 
+function nativeCardConfig(toolProgress: boolean, label?: string) {
+  return (prepared: PreparedSlackMessage) => {
+    prepared.account.config.streaming = {
+      mode: "progress",
+      progress: { style: "card", nativeTaskCards: true, toolProgress, label },
+    };
+  };
+}
+
+function stopNativeCard(ts: string | undefined) {
+  if (!ts) {
+    throw new Error("Missing Slack stream timestamp");
+  }
+  markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [ts]);
+}
+
+function noteHumanThreadReply() {
+  noteSlackDraftConversationMessage({
+    accountId: "default",
+    channelId: CHANNEL_ID,
+    threadTs: INBOUND_TS,
+    messageTs: nextSlackTs(),
+    userId: "U_SECOND",
+    botUserId: "UBOT",
+  });
+}
+
 function asWireString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -1172,35 +1199,229 @@ describe("slack delivery trace goldens", () => {
     },
   );
 
-  it("discards a Slack-stopped native stream without a duplicate final or stop request", async () => {
+  it.each([false, true])(
+    "does not publish a rejected update on Stop (tool rows: %s)",
+    async (toolProgress) => {
+      const events = await runSlackTrace("progress-native-unified", {
+        configure: nativeCardConfig(toolProgress),
+        steps: turnSteps(
+          { kind: "tool-progress", name: "write", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          toolProgress
+            ? { kind: "tool-progress", name: "read", phase: "start" }
+            : { kind: "partial", text: "Checking the build." },
+          { kind: "advance", ms: 2000 },
+          { kind: "cancel" },
+        ),
+        beforeStep: (step) => {
+          if (step.kind === "partial" || (step.kind === "tool-progress" && step.name === "read")) {
+            traceState.rejectStreamCode = "internal_error";
+          }
+        },
+        record: (call) => {
+          if (call.method === "chat.appendStream" && traceState.rejectStreamCode) {
+            traceState.rejectStreamCode = undefined;
+            stopNativeCard(call.target);
+          }
+        },
+      });
+      expect(wirePayloads(events, "chat.appendStream")).toMatchObject([
+        {
+          chunks: expect.arrayContaining([
+            expect.objectContaining({ title: toolProgress ? "Read" : "Checking the build." }),
+          ]),
+        },
+      ]);
+      expect(wirePayloads(events, "chat.stopStream")).toMatchObject([
+        {
+          chunks: [
+            { type: "plan_update", title: "Stopped" },
+            { type: "task_update", title: toolProgress ? "Write" : "Stopped", status: "complete" },
+          ],
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    { title: "Completed", status: "complete", when: "during", rejected: false },
+    { title: "Failed", status: "error", when: "during", rejected: false },
+    { title: "Completed", status: "complete", when: "after", rejected: false },
+    { title: "Failed", status: "error", when: "after", rejected: false },
+    { title: "Completed", status: "complete", when: "during", rejected: true },
+  ])(
+    "uses the last accepted summary on Slack Stop $when a $title append (rejected: $rejected)",
+    async ({ title, status, when, rejected }) => {
+      let completion: RecordedWireCall | undefined;
+      const events = await runSlackTrace("progress-native-unified", {
+        configure: nativeCardConfig(false),
+        steps: turnSteps(
+          { kind: "tool-progress", name: "write", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          { kind: "final", text: "Final result.", isError: status === "error" },
+        ),
+        beforeStep: (step) => {
+          if (rejected && step.kind === "final") {
+            traceState.rejectStreamCode = "internal_error";
+          }
+          if (when === "after" && step.kind === "idle") {
+            stopNativeCard(completion?.target);
+          }
+        },
+        record: (call) => {
+          if (call.method === "chat.appendStream" && !completion) {
+            traceState.rejectStreamCode = undefined;
+            completion = call;
+            if (when === "during") {
+              stopNativeCard(call.target);
+            }
+          }
+        },
+      });
+      expect(completion).toMatchObject({
+        result: { ok: !rejected },
+        payload: {
+          chunks: [
+            { type: "plan_update", title },
+            { id: "openclaw_summary", title, status },
+          ],
+        },
+      });
+      const stopped = { type: "plan_update", title: "Stopped" };
+      expect(wirePayloads(events, "chat.stopStream")).toEqual([
+        {
+          channel: CHANNEL_ID,
+          ts: completion?.target,
+          chunks: rejected
+            ? [
+                stopped,
+                {
+                  type: "task_update",
+                  id: "openclaw_summary",
+                  title: "Stopped",
+                  status: "complete",
+                },
+              ]
+            : [stopped],
+        },
+      ]);
+      if (status === "complete" && when === "during") {
+        expect(collectSlackWireTexts(events).join("\n")).not.toContain("Final result.");
+      }
+    },
+  );
+
+  it.each([
+    { row: "summary", label: undefined },
+    { row: "running", label: undefined },
+    { row: "commentary", label: undefined },
+    { row: "commentary", label: "Build checks" },
+    { row: "replacement", label: undefined },
+    { row: "settled", label: "Build checks" },
+    { row: "settled", label: "Stopped" },
+  ])("ends the card on Slack Stop (row: $row, label: $label)", async ({ row, label }) => {
     let streamTs: string | undefined;
+    let firstStreamTs: string | undefined;
+    const replacement = row === "replacement";
+    const commentary = row === "commentary" || replacement;
+    const settled = row === "settled";
+    const toolProgress = settled || row === "running";
+    const extra: DeliveryTraceStep[] = [];
+    if (commentary) {
+      extra.push({ kind: "partial", text: "Checking the build." }, { kind: "advance", ms: 2000 });
+      if (replacement) {
+        extra.push(
+          { kind: "tool-progress", name: "read", phase: "start" },
+          { kind: "advance", ms: 2000 },
+        );
+      }
+    } else if (settled) {
+      extra.push(
+        { kind: "tool-progress", name: "write", phase: "result" },
+        { kind: "advance", ms: 2000 },
+      );
+    }
     const events = await runSlackTrace("progress-native-unified", {
       name: "slack-stopped-native-stream",
+      configure: nativeCardConfig(toolProgress, label),
       steps: turnSteps(
-        { kind: "partial", text: NATIVE_PROGRESS_NARRATION },
         { kind: "tool-progress", name: "write", phase: "start" },
         { kind: "advance", ms: 2000 },
+        ...extra,
         { kind: "cancel" },
         { kind: "final", text: "Late answer that must not be posted" },
       ),
       record: (call) => {
         if (call.method === "chat.startStream") {
           streamTs = (call.result as { ts?: string })?.ts;
+          firstStreamTs ??= streamTs;
         }
       },
       beforeStep: (step) => {
+        if (replacement && step.kind === "tool-progress" && step.name === "read") {
+          noteHumanThreadReply();
+        }
         if (step.kind === "cancel") {
-          expect(streamTs).toBeDefined();
-          markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [
-            streamTs!,
-          ]);
+          stopNativeCard(streamTs);
         }
       },
-      normalize: true,
     });
     const outMethods = events.filter((event) => event.dir === "out").map((event) => event.kind);
-    expect(outMethods).toContain("chat.startStream");
-    expect(outMethods).not.toContain("chat.stopStream");
+    const starts = wirePayloads(events, "chat.startStream");
+    expect(starts).toHaveLength(replacement ? 2 : 1);
+    if (replacement) {
+      expect(streamTs).not.toBe(firstStreamTs);
+      expect(wirePayloads(events, "chat.appendStream")).not.toContainEqual(
+        expect.objectContaining({ ts: streamTs }),
+      );
+      expect(starts[1]).toMatchObject({
+        thread_ts: INBOUND_TS,
+        chunks: expect.arrayContaining([
+          expect.objectContaining({
+            id: "openclaw_summary",
+            title: "Checking the build.",
+            status: "in_progress",
+          }),
+        ]),
+      });
+    }
+    if (label) {
+      expect(starts[0]).toMatchObject({
+        chunks: expect.arrayContaining([{ type: "plan_update", title: label }]),
+      });
+    }
+    if (commentary || settled) {
+      expect(wirePayloads(events, "chat.appendStream").at(-1)).toMatchObject({
+        chunks: expect.arrayContaining([
+          expect.objectContaining(
+            commentary
+              ? { id: "openclaw_summary", title: "Checking the build." }
+              : { title: "Write", status: "complete" },
+          ),
+        ]),
+      });
+    }
+    expect(wirePayloads(events, "chat.stopStream")).toEqual([
+      ...(replacement ? [expect.objectContaining({ ts: firstStreamTs })] : []),
+      {
+        channel: CHANNEL_ID,
+        ts: streamTs,
+        chunks: settled
+          ? []
+          : [
+              ...(label ? [] : [{ type: "plan_update", title: "Stopped" }]),
+              {
+                type: "task_update",
+                id: toolProgress ? expect.stringMatching(/^tool_write_/) : "openclaw_summary",
+                title: commentary ? "Checking the build." : toolProgress ? "Write" : "Stopped",
+                status: "complete",
+              },
+            ],
+      },
+    ]);
+    if (!commentary && !settled) {
+      expect(outMethods).not.toContain("chat.appendStream");
+    }
     expect(outMethods).not.toContain("chat.postMessage");
     expect(collectSlackWireTexts(events).join("\n")).not.toContain("Late answer");
     expect(traceRuntimeError).not.toHaveBeenCalled();
@@ -1244,15 +1465,7 @@ describe("slack delivery trace goldens", () => {
         if (step.kind === "tool-progress") {
           progressEvents += 1;
           if (progressEvents === 2) {
-            traceState.tsCounter += 1;
-            noteSlackDraftConversationMessage({
-              accountId: "default",
-              channelId: CHANNEL_ID,
-              threadTs: INBOUND_TS,
-              messageTs: `1767225601.${String(traceState.tsCounter).padStart(6, "0")}`,
-              userId: "U_SECOND",
-              botUserId: "UBOT",
-            });
+            noteHumanThreadReply();
           }
         }
       },

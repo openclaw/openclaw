@@ -99,6 +99,34 @@ describe("stopSlackStream finalize error handling", () => {
     },
   );
 
+  it.each([
+    { rejected: false, settled: false },
+    { rejected: true, settled: false },
+    { rejected: false, settled: true },
+  ])(
+    "never replays a stopped card's buffer (rejected: $rejected, settled: $settled)",
+    async ({ rejected, settled }) => {
+      const { client, stop } = createNativeStreamClient();
+      const session = await startSlackStream({
+        client,
+        ...target,
+        chunks: [{ type: "plan_update", title: "Working" }],
+      });
+      await appendSlackStream({ session, text: "buffered tail" });
+      markSlackStreamsStopped(client, target.channel, [streamTs]);
+      const chunks = settled ? [] : [{ type: "plan_update" as const, title: "Stopped" }];
+      if (rejected) {
+        const error = slackApiError("internal_error");
+        stop.mockRejectedValueOnce(error);
+        await expect(stopSlackStream({ session, chunks })).rejects.toBe(error);
+      } else {
+        await stopSlackStream({ session, chunks });
+      }
+      await stopSlackStream({ session, chunks });
+      expect(stop).toHaveBeenCalledExactlyOnceWith({ ...stoppedPayload, chunks });
+    },
+  );
+
   it("honors Stop received before the initial start response reveals the stream timestamp", async () => {
     const { client, start, stop } = createNativeStreamClient();
     const response = createDeferred<{ ok: boolean; ts: string }>();

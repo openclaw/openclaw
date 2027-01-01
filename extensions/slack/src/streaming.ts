@@ -93,7 +93,6 @@ function applySlackStreamStop(session: SlackStreamSession): boolean {
   if (!ts || !state?.stopped.delete(`${session.channel}:${ts}`)) {
     return false;
   }
-  session.stopped = true;
   session.stoppedBySlack = true;
   releaseSlackStream(session);
   return true;
@@ -154,15 +153,17 @@ export async function startSlackStream(
   return session;
 }
 
-export async function appendSlackStream(params: AppendSlackStreamParams): Promise<void> {
+export async function appendSlackStream(
+  params: AppendSlackStreamParams,
+): Promise<"stopped" | undefined> {
   const { session, text, chunks } = params;
 
   if (applySlackStreamStop(session) || session.stopped) {
-    return;
+    return "stopped";
   }
 
   if (!text && !chunks?.length) {
-    return;
+    return undefined;
   }
 
   if (text) {
@@ -178,12 +179,13 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
       session.pendingText = "";
     }
     applySlackStreamStop(session);
+    return undefined;
   } catch (err) {
     if (applySlackStreamStop(session)) {
-      return;
+      return "stopped";
     }
     releaseSlackStream(session);
-    throwSlackStreamFailure(session, err);
+    return throwSlackStreamFailure(session, err);
   }
 }
 
@@ -192,11 +194,18 @@ export async function stopSlackStream(
 ): Promise<{ messageId?: string; rejected?: string }> {
   const { session, chunks, metadata } = params;
 
-  if (applySlackStreamStop(session) || session.stopped) {
+  if (session.stopped) {
     return {};
   }
 
   session.stopped = true;
+  if (applySlackStreamStop(session)) {
+    if (chunks) {
+      discardSlackStreamPendingText(session);
+      await session.streamer.stop({ chunks });
+    }
+    return {};
+  }
 
   try {
     const stopResponse = await session.streamer.stop(
