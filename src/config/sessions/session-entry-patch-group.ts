@@ -165,26 +165,6 @@ function sameExpectedCreationIdentity(
   );
 }
 
-function matchesAdmittedFileIdentity(
-  member: GroupMember,
-  identity: AgentDatabaseExecutionFileIdentity,
-): boolean {
-  if (
-    member.databaseIdentity !== undefined &&
-    member.databaseIdentity !== identity.physicalIdentity
-  ) {
-    return false;
-  }
-  const expected = member.expectedCreationIdentity;
-  if (!expected?.key.startsWith("file:")) {
-    return true;
-  }
-  return (
-    expected.key === `file:${identity.physicalIdentity}` &&
-    (expected.birthtime === undefined || expected.birthtime === identity.birthtime)
-  );
-}
-
 function takeIndependentPatches(
   leader: GroupMember,
   following: Iterable<GroupMember>,
@@ -232,12 +212,6 @@ function isCurrent(member: GroupMember, identity: AgentDatabaseExecutionFileIden
   }
 }
 
-function refuse(member: GroupMember, error: unknown): void {
-  member.settle = () => {
-    throw error;
-  };
-}
-
 async function commitGroup(members: GroupMember[]): Promise<void> {
   const leader = members[0]!;
   let admitted: GroupMember[] = [];
@@ -245,6 +219,13 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
   let retainedEntries = new Map<number, SessionEntry>();
   let stagedOutcomes: Array<() => SessionEntryPatchGroupOutcome> = [];
   let acknowledged = false;
+  const assertMemberCurrent = (member: GroupMember) => {
+    member.assertAdmitted();
+    member.assertCurrent();
+  };
+  const assertAdmittedCurrent = () => {
+    admitted.forEach(assertMemberCurrent);
+  };
   try {
     await runSessionEntryWorkerOperation<SessionEntryPatchGroupCommitted, true>({
       database: leader.database,
@@ -261,12 +242,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
           );
         }
       },
-      assertCurrent() {
-        for (const member of admitted) {
-          member.assertAdmitted();
-          member.assertCurrent();
-        }
-      },
+      assertCurrent: assertAdmittedCurrent,
       assertPrepared() {
         for (const member of admitted) {
           member.assertAdmitted();
@@ -277,27 +253,22 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
           return true;
         }
         if (isRecord(value) && value.kind === "session-entry-patch-group-validated") {
-          for (const member of admitted) {
-            member.assertAdmitted();
-            member.assertCurrent();
-          }
+          assertAdmittedCurrent();
           return true;
         }
         return false;
       },
       assertCandidate(candidate) {
         for (const [index, member] of admitted.entries()) {
-          const patch = candidate.patches[index]!;
-          if (patch.entry !== null) {
-            member.assertAdmitted();
-            member.assertCurrent();
+          if (candidate.patches[index]!.entry !== null) {
+            assertMemberCurrent(member);
           }
         }
       },
       async run(worker, commit, identity) {
         const prefix: GroupMember[] = [];
         for (const member of members) {
-          if (!matchesAdmittedFileIdentity(member, identity) || !isCurrent(member, identity)) {
+          if (!isCurrent(member, identity)) {
             break;
           }
           prefix.push(member);
@@ -312,10 +283,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
             const fastPath = tryResolveResidentNoopSessionEntryPatch({
               identity,
               reduction: member.reduction,
-              assertCurrent: () => {
-                member.assertAdmitted();
-                member.assertCurrent();
-              },
+              assertCurrent: () => assertMemberCurrent(member),
               hasObservers: false,
             });
             if (fastPath.resolved) {
@@ -399,7 +367,11 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
       member.settleCensus("error");
     }
     if (acknowledged || hasSqliteWorkerOutcomeUnknown(error)) {
-      admitted.forEach((member) => refuse(member, error));
+      for (const member of admitted) {
+        member.settle = () => {
+          throw error;
+        };
+      }
     }
   }
   for (const member of attempted) {

@@ -369,17 +369,9 @@ export function commitSessionEntryPatch(
       if (publication && mutation.postimages) {
         actorPatch?.publish(mutation.postimages, publication);
       }
-      result = {
-        kind: "session-entry-patch",
-        ...(input.returnEntry === false ? {} : { entry: mutation.entry }),
-        applied: mutation.applied,
-        lifecycleEffects,
+      result = buildSessionEntryPatchCommitted(input, mutation, lifecycleEffects, predicate, {
         publication,
-        transcriptPredicate:
-          mutation.entry.sessionId === predicate.transcriptPredicate?.sessionId
-            ? predicate.transcriptPredicate
-            : undefined,
-      };
+      });
       encodeSessionEntryPatchDelta(
         result,
         publication,
@@ -390,6 +382,27 @@ export function commitSessionEntryPatch(
     }
     return transferSessionEntryWorkerCandidate(database, admit, result);
   });
+}
+
+function buildSessionEntryPatchCommitted(
+  input: Pick<SessionEntryPatchReduction, "returnEntry">,
+  mutation: { entry: SessionEntry; applied: boolean; identity?: unknown },
+  lifecycleEffects: SessionEntryPatchCommitted["lifecycleEffects"],
+  predicate: ReturnType<typeof readSessionEntryPatchPredicate>,
+  extra?: { publication?: SessionEntryReplacementPublication; published?: true },
+): SessionEntryPatchCommitted {
+  return {
+    kind: "session-entry-patch",
+    ...(input.returnEntry === false ? {} : { entry: mutation.entry }),
+    applied: mutation.applied,
+    lifecycleEffects,
+    ...(extra?.publication !== undefined ? { publication: extra.publication } : {}),
+    ...(extra?.published ? { published: true as const } : {}),
+    transcriptPredicate:
+      mutation.entry.sessionId === predicate.transcriptPredicate?.sessionId
+        ? predicate.transcriptPredicate
+        : undefined,
+  };
 }
 
 function collectMutationSessionIds(
@@ -407,14 +420,11 @@ function collectMutationSessionIds(
   if (previousEntry?.sessionId) {
     ids.add(previousEntry.sessionId);
   }
-  for (const entry of mutation.identity?.previous?.values() ?? []) {
-    if (entry?.sessionId) {
-      ids.add(entry.sessionId);
-    }
-  }
-  for (const entry of mutation.identity?.current?.values() ?? []) {
-    if (entry?.sessionId) {
-      ids.add(entry.sessionId);
+  for (const map of [mutation.identity?.previous, mutation.identity?.current]) {
+    for (const entry of map?.values() ?? []) {
+      if (entry?.sessionId) {
+        ids.add(entry.sessionId);
+      }
     }
   }
   for (const postimage of mutation.postimages?.values() ?? []) {
@@ -508,17 +518,13 @@ export function commitSessionEntryPatchGroup(
               if (actorPatch && mutation.postimages) {
                 actorPublications.push({ actorPatch, postimages: mutation.postimages });
               }
-              return {
-                kind: "session-entry-patch",
-                ...(input.returnEntry === false ? {} : { entry: mutation.entry }),
-                applied: mutation.applied,
-                ...(mutation.identity ? { published: true as const } : {}),
+              return buildSessionEntryPatchCommitted(
+                input,
+                mutation,
                 lifecycleEffects,
-                transcriptPredicate:
-                  mutation.entry.sessionId === predicate.transcriptPredicate?.sessionId
-                    ? predicate.transcriptPredicate
-                    : undefined,
-              };
+                predicate,
+                mutation.identity ? { published: true } : undefined,
+              );
             },
           ),
       );

@@ -505,167 +505,165 @@ async function patchSqliteSessionEntrySnapshot(
     !ensureIdentitySource
       ? reduction
       : undefined;
-  const pendingCommit = groupReduction
-    ? commitSessionEntryPatchInGroup({
-        scope: resolved,
-        database: { ...databaseOptions, path: databasePath },
-        expectedCreationIdentity: targetIdentity,
-        databaseIdentity:
-          typeof captured?.databaseIdentity === "string" ? captured.databaseIdentity : undefined,
-        agentId: resolved.agentId,
-        operationLabel: params.operationLabel,
-        caller: params.caller,
-        reentrant: reentrantWrite,
-        reduction: groupReduction,
-        assertCurrent: () => assertCurrent?.(),
-        runAlone: () =>
-          workerPatch({ assertCurrent: () => {}, checks: [] }).then((entry) => ({
-            entry,
-            writtenSource,
-          })),
-      }).then((result) => {
-        writtenSource = result.writtenSource;
-        return result.entry;
-      })
-    : runExclusiveSqliteSessionWrite(
-        resolved,
-        async () => {
-          if (useWorker) {
-            if (shutdownCapture) {
-              const result = await shutdownCapture;
-              if ("error" in result) {
-                throw result.error;
-              }
-              queuedExecution = result.execution;
-            }
-            const source = await prepareSessionSourceAuthority(sourceAssertion);
-            const locality: "same-store" | "cross-store" =
-              !source.nativeSource &&
-              source.checks.every(
-                ({ predicate }) =>
-                  targetIdentity.key === `file:${predicate.source.databaseIdentity}`,
-              )
-                ? "same-store"
-                : "cross-store";
-            if (ensureIdentitySource && locality !== "same-store") {
-              await source.release?.();
-              throw new Error("Transaction-local entry authority differs from its writer");
-            }
-            if (locality === "same-store") {
-              return workerPatch(source);
-            }
-            await source.release?.();
-            return runWithSessionSourceScope(
-              sourceAssertion,
-              () =>
-                workerPatch(
-                  { assertCurrent: () => sourceAssertion?.(), checks: [] },
-                  sourceAssertion,
-                ),
-              { checkAfter: false },
-            );
+  let pendingCommit: Promise<SessionEntry | null> | undefined;
+  if (groupReduction) {
+    pendingCommit = commitSessionEntryPatchInGroup({
+      scope: resolved,
+      database: { ...databaseOptions, path: databasePath },
+      expectedCreationIdentity: targetIdentity,
+      databaseIdentity:
+        typeof captured?.databaseIdentity === "string" ? captured.databaseIdentity : undefined,
+      agentId: resolved.agentId,
+      operationLabel: params.operationLabel,
+      caller: params.caller,
+      reentrant: reentrantWrite,
+      reduction: groupReduction,
+      assertCurrent: () => assertCurrent?.(),
+      runAlone: () =>
+        workerPatch({ assertCurrent: () => {}, checks: [] }).then((entry) => ({
+          entry,
+          writtenSource,
+        })),
+    }).then((result) => {
+      writtenSource = result.writtenSource;
+      return result.entry;
+    });
+  }
+  pendingCommit ??= runExclusiveSqliteSessionWrite(
+    resolved,
+    async () => {
+      if (useWorker) {
+        if (shutdownCapture) {
+          const result = await shutdownCapture;
+          if ("error" in result) {
+            throw result.error;
           }
-          const patchNative = async () =>
-            withDatabase(async () => {
-              const database = openOpenClawAgentDatabase(databaseOptions);
-              assertCapturedSource(database);
-              const prepared = params.readSnapshot(database);
-              const input = await prepare(prepared);
-              if (!input) {
-                return null;
-              }
-              return withDatabase(async () => {
-                let result: SessionEntry | null = null;
-                let committedSource: CapturedSessionEntryReadSource | undefined;
-                let transcriptPredicate: SessionEntryPatchCommitted["transcriptPredicate"];
-                const publish = await runOpenClawAgentWriteWithYieldingAdmission(
-                  (writeDatabase) => {
-                    assertCapturedSource(writeDatabase);
-                    options.workerGuard?.assertCurrent?.();
-                    if (options.shouldCommit?.() === false) {
-                      return undefined;
-                    }
-                    const predicate = readSessionEntryPatchPredicate(
-                      writeDatabase,
-                      sessionKey,
-                      options.workerGuard?.shouldCommitIf,
-                    );
-                    if (!predicate.matches) {
-                      return undefined;
-                    }
-                    const mutation = applySessionEntryPatchInDatabase(writeDatabase, {
-                      ...input,
-                      readSnapshot: (current) => params.readSnapshot(current, true),
-                      options: {
-                        ...options,
-                        assertCommitAllowed: () => {
-                          options.assertCommitAllowed?.();
-                          options.workerGuard?.assertMutationAllowed?.();
-                          options.workerGuard?.source?.();
-                        },
-                      },
-                    });
-                    result = mutation.entry;
-                    transcriptPredicate =
-                      mutation.entry.sessionId === predicate.transcriptPredicate?.sessionId
-                        ? predicate.transcriptPredicate
-                        : undefined;
-                    if (!mutation.identity) {
-                      return undefined;
-                    }
-                    const identity = readOpenClawAgentDatabaseIdentity(writeDatabase);
-                    writtenSource = {
-                      kind: "file",
-                      physicalIdentity: identity.identity,
-                      birthtime: identity.birthtime,
-                      nativeLocation: identity.canonicalPath,
-                    };
-                    if (options.onCommittedSource) {
-                      committedSource = {
-                        agentId: writeDatabase.agentId,
-                        path: writeDatabase.path,
-                        databaseIdentity: identity.identity,
-                        databaseBirthtime: identity.birthtime,
-                      };
-                    }
-                    return prepareSessionIdentityPublication(
-                      writeDatabase,
-                      resolved.agentId,
-                      mutation.identity.previous,
-                      mutation.identity.current,
-                    );
-                  },
-                  databaseOptions,
-                  { operationLabel: params.operationLabel },
-                );
-                try {
-                  if (input.next && result) {
-                    if (lifecycleEffects) {
-                      options.onCommitted?.(result, transcriptPredicate, lifecycleEffects);
-                    } else if (transcriptPredicate) {
-                      options.onCommitted?.(result, transcriptPredicate);
-                    } else {
-                      options.onCommitted?.(result);
-                    }
-                    if (committedSource) {
-                      options.onCommittedSource?.(committedSource, result);
-                    }
-                  }
-                } finally {
-                  publish?.();
+          queuedExecution = result.execution;
+        }
+        const source = await prepareSessionSourceAuthority(sourceAssertion);
+        const locality: "same-store" | "cross-store" =
+          !source.nativeSource &&
+          source.checks.every(
+            ({ predicate }) => targetIdentity.key === `file:${predicate.source.databaseIdentity}`,
+          )
+            ? "same-store"
+            : "cross-store";
+        if (ensureIdentitySource && locality !== "same-store") {
+          await source.release?.();
+          throw new Error("Transaction-local entry authority differs from its writer");
+        }
+        if (locality === "same-store") {
+          return workerPatch(source);
+        }
+        await source.release?.();
+        return runWithSessionSourceScope(
+          sourceAssertion,
+          () =>
+            workerPatch({ assertCurrent: () => sourceAssertion?.(), checks: [] }, sourceAssertion),
+          { checkAfter: false },
+        );
+      }
+      const patchNative = async () =>
+        withDatabase(async () => {
+          const database = openOpenClawAgentDatabase(databaseOptions);
+          assertCapturedSource(database);
+          const prepared = params.readSnapshot(database);
+          const input = await prepare(prepared);
+          if (!input) {
+            return null;
+          }
+          return withDatabase(async () => {
+            let result: SessionEntry | null = null;
+            let committedSource: CapturedSessionEntryReadSource | undefined;
+            let transcriptPredicate: SessionEntryPatchCommitted["transcriptPredicate"];
+            const publish = await runOpenClawAgentWriteWithYieldingAdmission(
+              (writeDatabase) => {
+                assertCapturedSource(writeDatabase);
+                options.workerGuard?.assertCurrent?.();
+                if (options.shouldCommit?.() === false) {
+                  return undefined;
                 }
-                return result;
-              });
-            });
-          return runWithSessionSourceScope(sourceAssertion, patchNative, { checkAfter: false });
-        },
-        params.operationLabel,
-        { caller: params.caller },
-        params.sharedWriteReserved || options.retainedExecution || (useWorker && !sourceAssertion)
-          ? "foreground-reentrant"
-          : "foreground",
-        options.signal,
-      );
+                const predicate = readSessionEntryPatchPredicate(
+                  writeDatabase,
+                  sessionKey,
+                  options.workerGuard?.shouldCommitIf,
+                );
+                if (!predicate.matches) {
+                  return undefined;
+                }
+                const mutation = applySessionEntryPatchInDatabase(writeDatabase, {
+                  ...input,
+                  readSnapshot: (current) => params.readSnapshot(current, true),
+                  options: {
+                    ...options,
+                    assertCommitAllowed: () => {
+                      options.assertCommitAllowed?.();
+                      options.workerGuard?.assertMutationAllowed?.();
+                      options.workerGuard?.source?.();
+                    },
+                  },
+                });
+                result = mutation.entry;
+                transcriptPredicate =
+                  mutation.entry.sessionId === predicate.transcriptPredicate?.sessionId
+                    ? predicate.transcriptPredicate
+                    : undefined;
+                if (!mutation.identity) {
+                  return undefined;
+                }
+                const identity = readOpenClawAgentDatabaseIdentity(writeDatabase);
+                writtenSource = {
+                  kind: "file",
+                  physicalIdentity: identity.identity,
+                  birthtime: identity.birthtime,
+                  nativeLocation: identity.canonicalPath,
+                };
+                if (options.onCommittedSource) {
+                  committedSource = {
+                    agentId: writeDatabase.agentId,
+                    path: writeDatabase.path,
+                    databaseIdentity: identity.identity,
+                    databaseBirthtime: identity.birthtime,
+                  };
+                }
+                return prepareSessionIdentityPublication(
+                  writeDatabase,
+                  resolved.agentId,
+                  mutation.identity.previous,
+                  mutation.identity.current,
+                );
+              },
+              databaseOptions,
+              { operationLabel: params.operationLabel },
+            );
+            try {
+              if (input.next && result) {
+                if (lifecycleEffects) {
+                  options.onCommitted?.(result, transcriptPredicate, lifecycleEffects);
+                } else if (transcriptPredicate) {
+                  options.onCommitted?.(result, transcriptPredicate);
+                } else {
+                  options.onCommitted?.(result);
+                }
+                if (committedSource) {
+                  options.onCommittedSource?.(committedSource, result);
+                }
+              }
+            } finally {
+              publish?.();
+            }
+            return result;
+          });
+        });
+      return runWithSessionSourceScope(sourceAssertion, patchNative, { checkAfter: false });
+    },
+    params.operationLabel,
+    { caller: params.caller },
+    params.sharedWriteReserved || options.retainedExecution || (useWorker && !sourceAssertion)
+      ? "foreground-reentrant"
+      : "foreground",
+    options.signal,
+  );
   let committed: SessionEntry | null;
   try {
     committed = await pendingCommit;
