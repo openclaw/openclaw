@@ -244,10 +244,14 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     return { state: "unknown", reason: "unknown-comment-deletion-history" };
   }
   const marker = reviewMarker(snapshot);
-  if (!marker && snapshot.lastCommentDeletedAt > 0) {
-    return { state: "unknown", reason: "review-comment-deleted" };
+  if (!marker) {
+    return {
+      state: "unknown",
+      reason:
+        snapshot.lastCommentDeletedAt > 0 ? "review-comment-deleted" : "unverified-current-review",
+    };
   }
-  if (!marker || marker.state !== "ready" || marker.head !== pr.head.sha) {
+  if (marker.state !== "ready" || marker.head !== pr.head.sha) {
     return no("unverified-current-review");
   }
   if (
@@ -256,7 +260,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
     marker.publishedAt < marker.at ||
     marker.publishedAt > now
   ) {
-    return no("invalid-review-time");
+    return { state: "unknown", reason: "invalid-review-time" };
   }
   if (marker.verdict !== "pass") {
     return { state: "unknown", reason: "unverified-current-proof" };

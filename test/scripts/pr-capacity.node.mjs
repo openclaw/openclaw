@@ -446,18 +446,21 @@ describe("protected contributor capacity", () => {
       (s) => {
         s.comments[0].user.id = 456;
       },
+      "unknown",
     ],
     [
       "wrong app",
       (s) => {
         s.comments[0].performed_via_github_app.id = 1;
       },
+      "unknown",
     ],
     [
       "bare label",
       (s) => {
         s.comments = [];
       },
+      "unknown",
     ],
     [
       "new head",
@@ -473,6 +476,7 @@ describe("protected contributor capacity", () => {
           "review-state:blocked",
         );
       },
+      "unknown",
     ],
     [
       "pending CI",
@@ -517,6 +521,7 @@ describe("protected contributor capacity", () => {
       (s) => {
         s.edits.push({ commentId: s.comments[0].id, editor: author });
       },
+      "unknown",
     ],
   ];
   for (const [name, change, expected = "not-ready"] of ineligibleCases) {
@@ -829,6 +834,36 @@ describe("protected contributor capacity", () => {
     }
   });
 
+  for (const evidence of ["missing", "malformed", "pre-creation-time"]) {
+    it(`reconciles an authenticated handoff with ${evidence} review evidence`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const review = structuredClone(s.comments[0]);
+      if (evidence === "missing") {
+        s.comments = [];
+      } else if (evidence === "malformed") {
+        s.comments[0].body = s.comments[0].body.replace("v=1", "v=unknown");
+      } else {
+        s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-11-30");
+        s.comments[0].updated_at = "2026-11-30T00:00:00Z";
+      }
+      const reason =
+        evidence === "pre-creation-time" ? "invalid-review-time" : "unverified-current-review";
+      const result = await h.read();
+      assert.equal(result.status, "reconcile");
+      assert.ok(result.reason.includes(reason));
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.ok(h.messages.some((message) => message.includes(reason)));
+      s.comments = [review];
+      assert.equal((await h.read()).status, "admit");
+      s.comments[0].body = review.body
+        .replace("clawsweeper-verdict:pass", "clawsweeper-verdict:needs-changes")
+        .replace("review-state:ready", "review-state:needs-changes");
+      assert.equal((await h.read()).status, "restrict");
+    });
+  }
+
   for (const removeReview of [false, true]) {
     it(`reconciles deleted comments across pages until a refreshed review: removeReview=${removeReview}`, async () => {
       const h = harness(inventory(21, 1));
@@ -896,7 +931,7 @@ describe("protected contributor capacity", () => {
       "clawsweeper-verdict:pass",
       "clawsweeper-verdict:needs-changes",
     );
-    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
   });
 
   for (const [role, reviewHead, expected] of [
