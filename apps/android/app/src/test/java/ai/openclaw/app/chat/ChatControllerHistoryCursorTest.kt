@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -424,6 +425,247 @@ class ChatControllerHistoryCursorTest {
           .id,
       )
       assertEquals(listOf(null, "d1", "d2"), requests.map { it["cursor"]?.jsonPrimitive?.content })
+    }
+
+  private val noteText = """{"type":"text","text":"Same text"}"""
+
+  private fun savedNote(
+    item: String,
+    content: String = noteText,
+  ) = """{"role":"assistant","content":[$content],"openclawStreamFallback":{"source":"segment","itemId":"$item"},"__openclaw":{"id":"message-1"}}"""
+
+  private val galleryImages = (1..5).map { """{"type":"image","url":"/media/proof-$it.png","mimeType":"image/png"}""" }
+
+  private fun TestScope.resetLiveNote(
+    live: String,
+    history: String,
+    nextDelta: CompletableDeferred<String>? = null,
+  ): Pair<ChatMessage, ChatController> {
+    val reset = CompletableDeferred<String>()
+    val controller =
+      backgroundScope.createChatController { method, params ->
+        if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+        val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+        when (request["cursor"]?.jsonPrimitive?.content) {
+          null -> if (reset.isCompleted) page(history, """, "deltaCursor":"d2"""") else page("", """, "deltaCursor":"d1"""")
+          "d1" -> reset.await()
+          "d2" -> requireNotNull(nextDelta).await()
+          else -> error("unexpected cursor")
+        }
+      }
+    controller.load(key)
+    runCurrent()
+    controller.handleGatewayEvent("session.message", event(live))
+    runCurrent()
+    val pending = controller.messages.value.single()
+    assertFalse(pending.isSyntheticDisplay)
+    reset.complete("""{"kind":"reset"}""")
+    runCurrent()
+    return pending to controller
+  }
+
+  @Test
+  fun onlyASingleSignedProgressNoteKeepsItsLiveIdAfterCursorReset() =
+    runTest {
+      fun displayedNote(
+        blocks: String,
+        extra: String,
+      ) = """{"role":"assistant","phase":"commentary","display":true,"content":[$blocks],"__openclaw":{"id":"message-1"}$extra}"""
+
+      fun checkHandoff(
+        blocks: String,
+        history: String,
+        vararg items: String?,
+        extra: String = "",
+      ) {
+        val (pending, controller) = resetLiveNote(displayedNote(blocks, extra), history)
+        val saved = controller.messages.value
+        assertEquals(items.toList(), saved.map { it.streamFallbackItemId })
+        assertEquals(items.map { it != null }, saved.map { it.isSyntheticDisplay })
+        assertEquals(items.size, saved.map { it.id }.distinct().size)
+        val visible = saved.filter { it.content.isNotEmpty() }
+        assertTrue(visible.isNotEmpty())
+        if (visible.size == 1) {
+          val material = pending.content.filterNot { it.type == "text" && it.text.isNullOrBlank() }
+          assertEquals(material, visible.single().content)
+          assertEquals(pending.id, visible.single().id)
+        } else {
+          assertNull(pending.streamFallbackItemId)
+          assertTrue(saved.none { it.isSyntheticDisplay && it.id == pending.id })
+        }
+      }
+
+      fun signed(
+        item: String,
+        text: String = "Same text",
+      ) = """{"type":"text","text":"$text","textSignature":"{\"v\":1,\"id\":\"$item\"}"}"""
+      val first = signed("a")
+      val second = signed("b")
+      val image = """{"type":"image","url":"/media/proof.png","mimeType":"image/png"}"""
+      val separateImage = """{"role":"assistant","content":[$image],"__openclaw":{"id":"message-1"}}"""
+      val a = savedNote("a")
+      val b = savedNote("b")
+      val withImage = savedNote("a", "$noteText,$image")
+      checkHandoff(first, a, "a")
+      checkHandoff("$first,$second", "$a,$b", "a", "b")
+      checkHandoff("$first,$image", withImage, "a")
+      checkHandoff("$first,$image,$first", savedNote("a", "$noteText,$image,$noteText"), "a")
+      checkHandoff("$image,$first", "$a,$separateImage", "a", null)
+      checkHandoff("$first,$image,$second", "$withImage,$b", "a", "b")
+      val secondImage = """{"type":"image","url":"/media/second.png","mimeType":"image/png"}"""
+      val blank = """{"type":"text","text":""}"""
+      val space = """{"type":"text","text":" \t"}"""
+      val signedBlank = signed("b", " ")
+      val completed = ",\"stopReason\":\"stop\""
+      val gallery = "$first,$image,$secondImage"
+      val savedGallery = savedNote("a", "$noteText,$image,$secondImage")
+      val thinking = """{"type":"thinking","thinking":"placeholder"}"""
+      val images = galleryImages.joinToString(",")
+      val savedImages = savedNote("a", "$noteText,$images")
+      checkHandoff("$thinking,$first,$images", "$savedImages,${displayedNote(thinking, completed)}", "a", null, extra = completed)
+      val blankAnswer = """{"type":"text","text":"","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"final_answer\"}"}"""
+      val finalGallery = "$thinking,$blankAnswer,$images"
+      checkHandoff(finalGallery, "$a,${displayedNote(finalGallery, completed)}", "a", null, extra = completed)
+      val reasoning = """{"type":"reasoning","text":""}"""
+      val redacted = """{"type":"redacted_thinking","data":"placeholder"}"""
+      checkHandoff("$first,$reasoning,$image,$redacted,$secondImage", savedGallery, "a", extra = completed)
+      val file = """{"type":"file","fileName":"sample.pdf","url":"/media/sample.pdf"}"""
+      checkHandoff("$first,$file,$image", "$withImage,${displayedNote(file, completed)}", "a", null, extra = completed)
+      checkHandoff("$gallery,$blank", savedGallery, "a", extra = completed)
+      checkHandoff("$space,$gallery,$signedBlank", savedGallery, "a", extra = completed)
+      checkHandoff("$first,$image,$blank,$secondImage", "$withImage,${savedNote("message-1", secondImage)}", "a", "message-1", extra = completed)
+      checkHandoff("$first,$image,$signedBlank,$first,$image", "$withImage,$withImage", "a", "a", extra = completed)
+      checkHandoff("$gallery,$noteText", "$savedGallery,${displayedNote(noteText, completed)}", "a", null, extra = completed)
+      val media = "$noteText,$image"
+      val projected = savedNote("message-1", media)
+      checkHandoff(media, projected, "message-1")
+      val aborted = ",\"stopReason\":\"aborted\""
+      val emptyAbort = displayedNote("", aborted)
+      checkHandoff(media, "$projected,$emptyAbort", "message-1", null, extra = aborted)
+      for (extra in listOf(",\"stopReason\":\"error\"", ",\"errorMessage\":\"\"")) {
+        checkHandoff(media, displayedNote(media, extra), null, extra = extra)
+      }
+    }
+
+  @Test
+  fun imageOnlyEventKeepsItsGalleryWhenHistoryRestoresTheCaption() =
+    runTest {
+      val images = galleryImages.joinToString(",")
+      val live = """{"role":"assistant","display":true,"stopReason":"stop","content":[$images],"__openclaw":{"id":"message-1"}}"""
+      val caption = """{"type":"text","text":"Reading the index."}"""
+      val note = savedNote("a", "$caption,$images")
+
+      fun checkGallery(
+        history: String,
+        match: Int?,
+        vararg items: String,
+      ) {
+        val replay = CompletableDeferred<String>()
+        val (pending, controller) = resetLiveNote(live, history, replay)
+        assertNull(pending.streamFallbackItemId)
+        assertEquals((1..5).map { "/media/proof-$it.png" }, pending.content.map { it.url })
+        val saved = controller.messages.value
+        assertEquals(items.toList(), saved.map { it.streamFallbackItemId })
+        assertEquals(items.size, saved.map { it.id }.distinct().size)
+        if (match == null) {
+          assertTrue(saved.none { it.id == pending.id })
+          return
+        }
+        assertEquals(pending.id, saved[match].id)
+        assertEquals("Reading the index.", saved[match].content.first().text)
+        assertEquals(pending.content, saved[match].content.drop(1))
+        controller.handleGatewayEvent("session.message", event(live))
+        runCurrent()
+        assertEquals(saved, controller.messages.value)
+        replay.complete(delta(""))
+        runCurrent()
+        assertEquals(saved, controller.messages.value)
+      }
+
+      checkGallery(note, 0, "a")
+      checkGallery("${savedNote("b")},$note", 1, "b", "a")
+      checkGallery("$note,${savedNote("b", "$caption,$images")}", null, "a", "b")
+      checkGallery(savedNote("a", "$caption,${galleryImages.reversed().joinToString(",")}"), null, "a")
+    }
+
+  @Test
+  fun blankFinalMarkersLeaveTheGalleryWithItsSavedOwner() =
+    runTest {
+      val images = galleryImages.joinToString(",")
+      val marker = """{"type":"text","text":"","textSignature":"{\"v\":1,\"id\":\"answer\",\"phase\":\"final_answer\"}"}"""
+      val caption = """{"type":"text","text":"Reading the index."}"""
+      val gallery = savedNote("a", "$caption,$images")
+
+      fun displayed(blocks: String) = """{"role":"assistant","display":true,"stopReason":"stop","content":[$blocks],"__openclaw":{"id":"message-1"}}"""
+
+      fun checkOwner(
+        blocks: String,
+        history: String,
+        vararg items: String?,
+      ) {
+        val (live, controller) = resetLiveNote(displayed(blocks), history)
+        assertEquals("final_answer", live.phase)
+        assertNull(live.streamFallbackItemId)
+        val saved = controller.messages.value
+        assertEquals(items.toList(), saved.map { it.streamFallbackItemId })
+        assertEquals(items.size, saved.map { it.id }.distinct().size)
+        val owner = saved.single { row -> row.content.any { it.type == "image" } }
+        assertEquals((1..5).map { "/media/proof-$it.png" }, owner.content.filter { it.type == "image" }.map { it.url })
+        assertEquals(live.id, owner.id)
+      }
+
+      checkOwner("$images,$marker", gallery, "a")
+      val leading = "$marker,$images"
+      checkOwner(leading, gallery, "a")
+      checkOwner(leading, "${savedNote("a", caption)},${displayed(leading)}", "a", null)
+    }
+
+  @Test
+  fun refreshAndOverlappingHistoryKeepEachPartOfOneReply() =
+    runTest {
+      val first = savedNote("fragment-a")
+      val second = savedNote("fragment-b")
+      val answer =
+        """{"role":"assistant","content":[{"type":"text","text":"Final answer","textSignature":"{\"v\":1,\"id\":\"final\",\"phase\":\"final_answer\"}"}],"__openclaw":{"id":"message-1"}}"""
+      val reply = "$first,$second,$answer"
+      var tail = page(reply, """, "deltaCursor":"d1"""")
+      val controller =
+        backgroundScope.createChatController { method, params ->
+          if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+          val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+          when (request["cursor"]?.jsonPrimitive?.content) {
+            null -> tail
+            "d1" -> delta("")
+            "d2", "d3" -> """{"kind":"reset"}"""
+            "older" -> page(row("message-0", role = "user") + "," + reply)
+            else -> error("unexpected cursor")
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      val initial = controller.messages.value
+      assertEquals(listOf("commentary", "commentary", "final_answer"), initial.map { it.phase })
+      assertTrue(initial.all { it.entryId == "message-1" && it.role == "assistant" })
+      assertEquals(3, initial.map { it.id }.toSet().size)
+      controller.refresh()
+      runCurrent()
+      assertEquals(initial, controller.messages.value)
+
+      tail = page("$second,$answer", """, "deltaCursor":"d3"""")
+      controller.refresh()
+      runCurrent()
+      assertEquals(initial.drop(1), controller.messages.value)
+      tail = pageWithOlder("older", reply)
+      controller.refresh()
+      runCurrent()
+      val restored = controller.messages.value
+      assertEquals(3, restored.size)
+      assertEquals(initial.drop(1), restored.drop(1))
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      val paged = controller.messages.value
+      assertEquals("message-0", paged.first().entryId)
+      assertEquals(restored, paged.drop(1))
     }
 
   @Test
