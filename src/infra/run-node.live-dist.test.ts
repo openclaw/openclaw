@@ -138,6 +138,96 @@ describe("run-node live Gateway dist fence", () => {
     expect(spawnCalls).toEqual([]);
   });
 
+  const setupStaleQaDist = async (tmp: string) => {
+    await setupStampedProject(tmp, {
+      files: {
+        "extensions/qa-lab/src/cli.runtime.ts": "export {};\n",
+        "dist/plugin-sdk/qa-lab.js": "export {};\n",
+        "dist/plugin-sdk/qa-runtime.js": "export {};\n",
+      },
+    });
+  };
+
+  it.for([
+    { args: ["qa", "discover"], env: { OPENCLAW_CONTAINER: "qa-target" } },
+    { args: ["--container", "qa-target", "qa", "discover"], env: {} },
+    { args: ["qa", "discover", "--container=qa-target"], env: {} },
+  ])("keeps container discovery on the normal CLI path: %j", async ({ args, env }, { tmp }) => {
+    await setupStaleQaDist(tmp);
+    const fence = refuseFence();
+    const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
+    const exitCode = await runNodeCommand(tmp, {
+      args: [...args, "--e2e", "--json"],
+      env,
+      spawn,
+      spawnSync,
+    });
+    expect(exitCode).toBe(1);
+    expect(fence).toHaveBeenCalledOnce();
+    expect(spawnCalls).toEqual([]);
+  });
+
+  it.for(["--dev", "--profile", "--container=qa-target", "--no-color", "--profile=ops"])(
+    "binds %s before consuming global flags",
+    async (value, { tmp }) => {
+      await setupStaleQaDist(tmp);
+      const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({
+        gitHead: "def456\n",
+      });
+      const exitCode = await runNodeCommand(tmp, {
+        args: [
+          "qa",
+          "discover",
+          "--e2e",
+          "--surface",
+          value,
+          "--repo-root",
+          "--log-level=info",
+          "--json",
+        ],
+        spawn,
+        spawnSync,
+      });
+      expect(exitCode).toBe(0);
+      expect(spawnCalls[0]?.slice(4)).toEqual([
+        "--e2e",
+        `--surface=${value}`,
+        "--repo-root=--log-level=info",
+        "--json",
+      ]);
+    },
+  );
+
+  it.for([
+    ["qa", "discover"],
+    ["--no-color", "--log-level", "info", "--profile", "ops", "qa", "discover"],
+    ["qa", "discover", "--no-color", "--log-level=info", "--profile", "ops"],
+    ["qa", "--no-color", "discover", "--dev"],
+    ["--profile", "ops", "qa", "discover"],
+    ["qa", "discover", "--profile", "ops"],
+  ])("runs %j from source when complete private QA dist is stale", async (args, { tmp }) => {
+    await setupStaleQaDist(tmp);
+    const fence = refuseFence();
+    const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
+    const exitCode = await runNodeCommand(tmp, {
+      args: [...args, "--e2e", "--json"],
+      spawn,
+      spawnSync,
+    });
+    expect(exitCode).toBe(0);
+    expect(fence).not.toHaveBeenCalled();
+    expect(spawnCalls).toEqual([
+      [
+        process.execPath,
+        "--import",
+        "tsx",
+        path.join(tmp, "scripts/qa/discover-native-e2e.mjs"),
+        "--e2e",
+        "--json",
+      ],
+    ]);
+  });
+
   it.for([
     {
       command: "parity-report",
@@ -148,6 +238,11 @@ describe("run-node live Gateway dist fence", () => {
         "--baseline-summary",
         ".artifacts/qa-e2e/anthropic-baseline/qa-suite-summary.json",
       ],
+    },
+    {
+      command: "discover",
+      reportScript: "qa/discover-native-e2e.mjs",
+      reportArgs: ["--e2e", "--surface", "gateway", "--json"],
     },
     {
       command: "coverage",

@@ -1,8 +1,8 @@
 import { defineConfig } from "vitest/config";
-import { BUNDLED_PLUGIN_E2E_TEST_GLOB } from "./vitest.bundled-plugin-paths.ts";
 import baseConfig from "./vitest.config.ts";
 import { RepoE2eSequencer } from "./vitest.e2e.sequencer.ts";
 import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
+import { nativeGatewayE2eIncludes } from "./vitest.native-e2e-paths.mjs";
 import {
   loadPatternListFromEnv,
   matchesVitestGlob,
@@ -41,13 +41,7 @@ export function createE2EVitestConfig(
 ) {
   const e2eWorkers = resolveE2EWorkerCount(env);
   const verboseE2E = env.OPENCLAW_E2E_VERBOSE === "1";
-  const include = includePatterns ?? [
-    "test/**/*.e2e.test.ts",
-    "src/**/*.e2e.test.ts",
-    "packages/**/*.e2e.test.ts",
-    "src/gateway/gateway.test.ts",
-    BUNDLED_PLUGIN_E2E_TEST_GLOB,
-  ];
+  const include = includePatterns ?? nativeGatewayE2eIncludes;
 
   return defineConfig({
     ...base,
