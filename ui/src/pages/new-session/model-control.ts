@@ -31,8 +31,10 @@ import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
   NewSessionModelSelection,
+  restoreSavedModelRef,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
+  type SavedModelMatch,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
@@ -73,6 +75,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private draftAccount:
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
+  private savedPreference: NewSessionPreference | null | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
@@ -138,6 +141,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             ) {
               this.restorePreference();
             }
+            this.settleRemovedModel(this.savedPreference);
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
               const selection = reconcileDraftModelSelection({
@@ -384,6 +388,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const previousScope = this.metadataScope;
     const boundScope = this.bindMetadataSubscription(client, scope);
     const rebound = boundScope !== previousScope;
+    this.savedPreference = options.preference;
     this.pendingPreference = this.preferenceForDraft(options.preference, {
       policy: this.modelDefaultsPolicy,
       initialModel: this.initialModel,
@@ -407,6 +412,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ) {
         this.restorePreference();
       }
+      this.settleRemovedModel(this.savedPreference);
       this.restoringPreference = false;
       return;
     }
@@ -542,16 +548,44 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      !linkedModel &&
-        !this.metadataState.refreshFailed &&
-        !this.metadataState.pendingProviders?.length &&
-        !policy?.restricted &&
-        this.modelDefaultsPolicy !== "configured" &&
-        this.modelDefaultsPolicy !== null,
+      !linkedModel && this.canRepairPreference(),
     );
     if (changed) {
       this.notify();
     }
+  }
+
+  private canRepairPreference(): boolean {
+    const { refreshFailed, pendingProviders, modelSelectionPolicy } = this.metadataState;
+    return (
+      !refreshFailed &&
+      !pendingProviders?.length &&
+      !modelSelectionPolicy?.restricted &&
+      this.modelDefaultsPolicy !== "configured" &&
+      this.modelDefaultsPolicy !== null
+    );
+  }
+
+  protected matchSavedModel(): SavedModelMatch {
+    const { selected, catalog } = this;
+    const confirmed =
+      this.metadataState.status === "ready" &&
+      !this.metadataState.displayOnly &&
+      !this.draftAccount &&
+      this.canRepairPreference();
+    return (saved) => {
+      const model = saved?.model ?? "";
+      return (
+        model === selected ||
+        (confirmed &&
+          reconcileDraftModelSelection({
+            model: restoreSavedModelRef(model, catalog),
+            agentRuntime: saved?.agentRuntime,
+            thinkingLevel: "",
+            catalog,
+          }).model === selected)
+      );
+    };
   }
 
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
@@ -649,11 +683,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
     this.onDraftSelectionChange?.();
     this.notify();
-  }
-
-  protected isModelListComplete() {
-    const { status, refreshFailed, pendingProviders } = this.metadataState;
-    return status === "ready" && !refreshFailed && !pendingProviders?.length;
   }
 
   hostedEnvironmentsLoading(): boolean {

@@ -217,3 +217,54 @@ it("keeps a private repository with person A instead of importing its browser mi
   await bob.ready(second);
   expect(bob.stored()).toEqual({ folder: "/repo" });
 });
+
+it.each([
+  ["a remembered model", { model: "openai/late", thinkingLevel: "high" }, undefined, "high"],
+  [
+    "a model other than the cached one",
+    { model: "openai/late", thinkingLevel: "high" },
+    "openai/cached",
+    "high",
+  ],
+  ["Default", { thinkingLevel: "high" }, undefined, "low"],
+])(
+  "applies an Effort edit made before the profile arrives only when it holds the same model: %s",
+  async (_name, saved, cached, expected) => {
+    const model = (id: string) => ({
+      id,
+      name: id,
+      provider: "openai",
+      reasoning: true,
+      thinkingLevels: ["low", "high"].map((level) => ({ id: level, label: level })),
+    });
+    if (cached) {
+      replaceBrowserPreference("ws://gateway.example", "main", { model: cached });
+    }
+    const prefs = identityPreferences(
+      true,
+      async () => ({
+        models: [model("gpt-5.6-luna"), model("cached")],
+        pendingProviders: ["late"],
+      }),
+      { [migrationKey]: true, [mainKey]: saved },
+    );
+    const release = createDeferred();
+    prefs.beforeRead.mockImplementationOnce(() => release.promise);
+    const draft = prefs.make();
+    const control = draft.place.modelControl;
+    await vi.waitFor(() => expect(control.selected).toBe(cached ?? ""));
+    await vi.waitFor(() => expect(control.metadataRead).toBeDefined());
+    await control.metadataRead;
+    const props = control.renderProps({
+      context: draft.context,
+      agentId: "main",
+      sending: false,
+    });
+    props.onThinkingSelect?.("low", props.sessionKey);
+    expect(control.thinkingLevel).toBe("low");
+    release.resolve();
+    await prefs.ready(draft);
+    await draft.gateway.persistModelPreference("main", { fastMode: true });
+    expect(prefs.stored()).toMatchObject({ ...saved, thinkingLevel: expected, fastMode: true });
+  },
+);

@@ -631,8 +631,8 @@ export class DraftGatewayState {
     return this.#preferences.capturePreferenceConsumption(agentId, workspace, expected);
   }
 
-  persistModelPreference(agentId: string, patch: Parameters<ModelSelectionChange>[0]) {
-    return this.#preferences.persistPreference(agentId, undefined, patch);
+  persistModelPreference(agentId: string, ...change: Parameters<ModelSelectionChange>) {
+    return this.#preferences.persistPreference(agentId, undefined, ...change);
   }
 
   persistPreference(agentId: string, workspace: string, patch: NewSessionPreference) {
