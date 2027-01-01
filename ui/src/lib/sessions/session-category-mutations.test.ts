@@ -229,6 +229,23 @@ describe("session category mutations", () => {
     });
   });
 
+  it("does not take over a hidden parent that changed after the first request", async () => {
+    const hidden = { ...initial, sidebarParentHidden: true };
+    h.sessions.dispose();
+    h = setup(async () => sessionsResult([hidden], 1));
+    await h.sessions.refresh({ agentId: "main", force: true });
+    h.describe.mockResolvedValue({ session: { ...hidden, updatedAt: 9 } });
+    h.replies[0]!.reject(new Error("answer lost"));
+    h.replies[1]!.reject(new Error("answer lost"));
+    await h.sessions
+      .patch(initial.key, { sidebarRoot: true }, { ...options, deferListRefresh: true })
+      .catch(() => undefined);
+    const patches = h.request.mock.calls.filter(([method]) => method === "sessions.patch");
+    expect(patches.map(([, params]) => params)).not.toContainEqual(
+      expect.objectContaining({ expectedSidebarParentKey: { hiddenAt: 9 } }),
+    );
+  });
+
   it.each(["session", "connection"])(
     "retires placement intent when its %s is replaced",
     async (owner) => {

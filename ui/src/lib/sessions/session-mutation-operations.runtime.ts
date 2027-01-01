@@ -87,6 +87,8 @@ async function readPlacementForRetry(
     session &&
     before &&
     session.sessionId === before.sessionId &&
+    Boolean(session.sidebarParentHidden) === Boolean(before.sidebarParentHidden) &&
+    (!before.sidebarParentHidden || session.updatedAt === before.updatedAt) &&
     holdsPlacement(session, {
       category: before.category ?? null,
       sidebarParentKey: before.sidebarParentKey ?? null,

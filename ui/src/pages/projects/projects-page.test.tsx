@@ -202,7 +202,7 @@ async function expectErrorToast(
       { severity: "error", message, description },
     ]),
   );
-  expect(page.dialog()?.querySelector('.callout[role="alert"]')).toBeNull();
+  expect(page.dialog()?.querySelector('.callout[role="alert"]') ?? null).toBeNull();
 }
 
 afterEach(() => {
@@ -675,6 +675,29 @@ describe("ProjectsPage", () => {
       "docs was removed, but its folder may still be there.",
       "Check /srv/openclaw/projects/docs on the Gateway.",
     );
+    expect(request.mock.calls.filter(([method]) => method === "projects.remove")).toHaveLength(1);
+  });
+
+  it("never removes another project that took the same ID meanwhile", async () => {
+    let projects: ProjectRecord[] = [SITE, DOCS];
+    const request = vi.fn(async (method: string) => {
+      if (method === "projects.remove") {
+        projects = [SITE, { ...DOCS, repoRoot: "/srv/other/docs" }];
+        throw new Error("The answer was lost.");
+      }
+      return { projects };
+    });
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("confirm");
+    const page = createProjectsPage(request);
+    await page.ready();
+    await openDetails(page, DOCS.displayName);
+    page.button("Remove", page.dialog()!)!.click();
+    await waitForSolid(() =>
+      expect(
+        request.mock.calls.filter(([method]) => method === "projects.list").length,
+      ).toBeGreaterThan(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(request.mock.calls.filter(([method]) => method === "projects.remove")).toHaveLength(1);
   });
 

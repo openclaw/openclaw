@@ -66,7 +66,9 @@ async function settleLostProjectWrite(
   lost: unknown,
 ) {
   const { projects } = await client.request<ProjectsListResult>("projects.list", {});
-  const record = projects.find((entry) => entry.id === write.project.id);
+  const record = projects.find(
+    (entry) => entry.id === write.project.id && entry.repoRoot === write.project.repoRoot,
+  );
   if (!isLatestProjectWrite(write)) {
     return;
   }
