@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -182,6 +183,9 @@ exec "$@"
     { mode: 0o700 },
   );
   writeFileSync(path.join(root, "SKILL.md"), "skill\n");
+  const workspace = path.join(root, "workspace");
+  symlinkSync(workspace, path.join(workspace, "current"));
+  const input = path.join(workspace, "current") + "/..";
   if (!bun) {
     throw new Error("Bun unavailable");
   }
@@ -191,7 +195,7 @@ exec "$@"
     args: [
       "--no-install",
       script,
-      root,
+      input,
       "--sessions",
       "2",
       "--samples",
@@ -199,7 +203,7 @@ exec "$@"
       "--limits",
       "2",
       "1",
-      ...args.map((value) => (value === "@root" ? root : value)),
+      ...args.map((value) => (value === "@root" ? input : value)),
     ],
     env: { PATH: root, HOME: root, ROOT: root, FAIL: fail },
   };
@@ -209,7 +213,7 @@ function expectPairRemoved(root: string) {
   const lines = readFileSync(path.join(root, "log"), "utf8").trim().split("\n");
   expect(lines.filter((row) => row.startsWith("create "))).toHaveLength(2);
   expect(lines.filter((row) => row.startsWith("rm ")).toSorted()).toEqual(
-    [1, 2].map((n) => "rm -f " + String(n).padStart(64, "0")),
+    [1, 2].map((n) => "rm -f --time 0 " + String(n).padStart(64, "0")),
   );
 }
 
@@ -465,7 +469,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
       expect(stderr).toContain("FAILED (exit 1)");
       expect(removed).toEqual(
         (failure === "inspect" || failure === "shutdown" ? [1, 2] : [2]).map(
-          (n) => "rm -f " + String(n).padStart(64, "0"),
+          (n) => "rm -f --time 0 " + String(n).padStart(64, "0"),
         ),
       );
     },
