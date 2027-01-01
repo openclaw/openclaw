@@ -452,6 +452,8 @@ export function createAgentsApiSession(options: {
         items ??= await client.items(sessionId, turn.id, readSignal);
         return items.some((item) => item.turn_id === turn.id && isNewInput(item));
       };
+      const hasCurrentWork = (turnId?: string) =>
+        (turnId !== undefined && turnId !== joinedTurnId) || observedInputItems.size > 0;
       const readSignal = AbortSignal.any([signal, progressProbe.signal]);
       const observeActivity = async (event?: AgentsApiEvent) => {
         const confirmed = await racePromiseWithAbortSignal(
@@ -565,6 +567,16 @@ export function createAgentsApiSession(options: {
         const admittedCount = admittedMessageCount;
         const snapshot = await history.readSavedState(client, signal);
         assertCurrent();
+        const latest = snapshot.turns.at(-1);
+        if (
+          onFirstEvent &&
+          needsInputEvidence &&
+          latest &&
+          !isAgentsApiTerminalTurn(latest.status) &&
+          hasCurrentWork(latest.id)
+        ) {
+          markFirstEvent();
+        }
         const session = await client.session(sessionId, signal);
         assertCurrent();
         if (session.status === "failed") {
@@ -580,7 +592,7 @@ export function createAgentsApiSession(options: {
         }
         settled = Boolean(
           rootTurn &&
-          rootTurn.id === snapshot.turns.at(-1)?.id &&
+          rootTurn.id === latest?.id &&
           session.status === "idle" &&
           submissionFence === submission &&
           admittedCount === admittedMessageCount &&
@@ -712,11 +724,7 @@ export function createAgentsApiSession(options: {
             continue;
           }
           if (onFirstEvent) {
-            if (
-              !needsInputEvidence ||
-              (admission.turnId && admission.turnId !== joinedTurnId) ||
-              observedInputItems.size > 0
-            ) {
+            if (!needsInputEvidence || hasCurrentWork(admission.turnId)) {
               markFirstEvent();
             } else if (!buffered) {
               await observeProgress(event, true);

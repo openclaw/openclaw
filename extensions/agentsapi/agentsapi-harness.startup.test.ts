@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentsApiClient } from "./agentsapi-client.js";
 import { createCompletedSessionFactory } from "./agentsapi-harness.persistence.test-helpers.js";
 import { withPersistenceFixture } from "./agentsapi-persistence-fixture.test-support.js";
-import { createTurn } from "./agentsapi.test-support.js";
+import { createHostedSession, createTurn } from "./agentsapi.test-support.js";
 
 const { createSession } = vi.hoisted(() => ({
   createSession: vi.fn<typeof import("./agentsapi-session.js").createAgentsApiSession>(),
@@ -314,6 +314,141 @@ it.each(
         successorReady.resolve();
         receipt.resolve();
         history.resolve();
+        await result;
+      }
+    });
+  },
+);
+
+it.each([false, true].flatMap((joined) => [false, true].map((progress) => ({ joined, progress }))))(
+  "uses current work discovered by recovery polling after a stale idle (joined=$joined, progress=$progress)",
+  async ({ joined, progress }) => {
+    await withPersistenceFixture("session-fixture", async (fixture) => {
+      await fixture.run();
+      await fixture.restart();
+      fixture.message.mockClear();
+      const actual =
+        await vi.importActual<typeof import("./agentsapi-session.js")>("./agentsapi-session.js");
+      createSession.mockImplementation(actual.createAgentsApiSession);
+      const client = AgentsApiClient.prototype;
+      const previous = createTurn({ id: "previous" });
+      const active = createTurn({ status: "in_progress", completed_at: null });
+      const done = createTurn({
+        usage: {
+          input_tokens: 1,
+          output_tokens: 1,
+          total_tokens: 2,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens_details: { reasoning_tokens: 0 },
+        },
+      });
+      const sent = createDeferred<void>();
+      const idle = createDeferred<void>();
+      const poll = createDeferred<void>();
+      let polling = false;
+      let visible = false;
+      let finished = false;
+      const cancel = vi.spyOn(client, "cancel").mockImplementation(async () => {
+        finished = true;
+      });
+      fixture.message.mockImplementation(async () => {
+        sent.resolve();
+      });
+      vi.spyOn(client, "turns").mockImplementation(async (_id, _signal, after, latest) => {
+        if (latest) {
+          return [joined ? active : previous];
+        }
+        if (!after) {
+          return joined ? [previous, active] : [previous];
+        }
+        if (finished) {
+          return [done];
+        }
+        if (polling) {
+          poll.resolve();
+        }
+        return joined || visible ? [active] : [];
+      });
+      vi.spyOn(client, "items").mockImplementation(async () => {
+        const items: Awaited<ReturnType<AgentsApiClient["items"]>> = [];
+        if (joined) {
+          items.push({ id: "old", type: "message", role: "user", turn_id: active.id });
+        }
+        if (visible) {
+          items.push({ id: "new", type: "message", role: "user", turn_id: active.id });
+        }
+        if (visible && finished) {
+          items.push({
+            id: "answer",
+            type: "message",
+            role: "assistant",
+            phase: "final_answer",
+            status: "completed",
+            turn_id: done.id,
+            content: [{ type: "output_text", text: "Completed" }],
+          });
+        }
+        return items;
+      });
+      fixture.session.mockImplementation(async () =>
+        createHostedSession(finished ? "idle" : "in_progress"),
+      );
+      const stream = createDeferred<AbortSignal>();
+      vi.spyOn(client, "subscribe").mockImplementation(async (_id, signal) =>
+        (async function* () {
+          await sent.promise;
+          stream.resolve(signal);
+          yield { type: "agent.session.idle" };
+          if (!signal.aborted) {
+            await new Promise<void>((resolve) => {
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+          }
+        })(),
+      );
+      const stop = new AbortController();
+      const result = fixture.harness.runAttempt({
+        ...fixture.params,
+        runId: "poll-after-idle",
+        timeoutMs: 60_000,
+        config: { timeouts: { "plugin.agentsapi.startup": 2_500 } },
+        abortSignal: stop.signal,
+        onRunProgress: ({ reason }) => {
+          if (reason === "agent.session.idle") {
+            idle.resolve();
+          }
+        },
+      });
+      try {
+        const signal = await stream.promise;
+        await idle.promise;
+        await vi.advanceTimersByTimeAsync(500);
+        polling = true;
+        visible = progress;
+        await vi.advanceTimersByTimeAsync(1_000);
+        await poll.promise;
+        await vi.advanceTimersByTimeAsync(999);
+        expect(signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal.aborted).toBe(!progress);
+        finished = true;
+        await vi.advanceTimersByTimeAsync(1_000);
+        const outcome = await result;
+        expect(outcome).toMatchObject({
+          terminal: progress
+            ? { kind: "ok" }
+            : {
+                kind: "failed",
+                error: { message: expect.stringContaining("startup stalled for 2.5 seconds") },
+              },
+        });
+        expect(outcome.assistantTexts).toEqual(progress ? ["Completed"] : []);
+        expect(cancel).toHaveBeenCalledTimes(progress ? 0 : 1);
+        expect(fixture.message).toHaveBeenCalledOnce();
+        expect(fixture.create).toHaveBeenCalledOnce();
+      } finally {
+        finished = true;
+        stop.abort();
         await result;
       }
     });
