@@ -8,6 +8,7 @@ import { readGatewayServiceState, resolveGatewayService, type GatewayService } f
 import { createMockGatewayService, mockSystemAccountHome } from "./service.test-helpers.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { readSystemdServiceRuntime } from "./systemd-runtime.js";
+import { areSystemdServicePathsAbsent } from "./systemd-scope.js";
 
 const serviceEnv = (scenario: string) => ({
   HOME: `/openclaw-service-proof/${scenario}`,
@@ -84,6 +85,41 @@ it.skipIf(!process.geteuid)(
     installed = false;
     await fs.mkdir(`${root}/system`);
     expect(await absent()).toBe(false);
+  },
+);
+
+it.skipIf(!process.geteuid)(
+  "does not infer manager absence from a container marker when a runtime bus may exist",
+  async () => {
+    const root = tempDirs.make("systemd-bus-");
+    await fs.writeFile(`${root}/container`, "docker\n");
+    const directory = await fs.stat(root);
+    const bus = await fs.stat(`${root}/container`);
+    const readdir = fs.readdir;
+    vi.spyOn(fs, "readdir").mockImplementation((...args: Parameters<typeof fs.readdir>) =>
+      readdir(root, args[1]),
+    );
+    const env = { ...serviceEnv("bus"), DBUS_SESSION_BUS_ADDRESS: undefined };
+    const runtimeBus = `${env.XDG_RUNTIME_DIR}/bus`;
+    let present = `/run/user/${process.geteuid?.()}/bus`;
+    vi.spyOn(fs, "lstat").mockImplementation(async (file) => {
+      if (file === "/run/systemd") {
+        return directory;
+      }
+      if (file === present) {
+        return bus;
+      }
+      if (!present && file === runtimeBus) {
+        throw Object.assign(new Error("unreadable bus"), { code: "EACCES" });
+      }
+      throw missing();
+    });
+
+    expect(await areSystemdServicePathsAbsent(env)).toBe(false);
+    present = runtimeBus;
+    expect(await areSystemdServicePathsAbsent(env)).toBe(false);
+    present = "";
+    expect(await areSystemdServicePathsAbsent(env)).toBe(false);
   },
 );
 

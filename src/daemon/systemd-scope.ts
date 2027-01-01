@@ -26,6 +26,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { SystemdProfileConflictError } from "../infra/gateway-supervision.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
+import { pathEntryExists } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
@@ -187,6 +188,12 @@ export async function areSystemdServicePathsAbsent(
       if (candidate === "/run/systemd" && stat.isDirectory()) {
         const entries = await fs.readdir(candidate, { withFileTypes: true });
         if (entries.length === 1 && entries[0]?.name === "container" && entries[0].isFile()) {
+          for (const dir of runtimeRoots) {
+            checkDeadline?.();
+            if (await pathEntryExists(path.posix.join(dir, "bus"))) {
+              return false;
+            }
+          }
           continue;
         }
       }
