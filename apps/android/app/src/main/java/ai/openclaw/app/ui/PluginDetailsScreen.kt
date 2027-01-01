@@ -16,7 +16,6 @@ import ai.openclaw.app.ui.chat.ChatPluginTarget
 import ai.openclaw.app.ui.chat.installed
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -33,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import java.util.Locale
 
@@ -200,7 +198,7 @@ private fun PluginPage(
     if (features.isNotEmpty()) {
       CatalogSectionLabel(if (plugin.status == GatewayPluginStatus.Failed) nativeString("Features when loaded") else nativeString("Features"))
       features.forEach { feature ->
-        ClawRow(title = feature.title.resolveNativeText(), detail = feature.names.joinToString(", ").ifEmpty { null }, emphasized = true, detailSpacing = 2.dp)
+        CatalogRow(title = feature.title.resolveNativeText(), detail = feature.names.joinToString(", ").ifEmpty { null })
       }
     }
     CatalogDivider()
@@ -213,12 +211,10 @@ private fun PluginPage(
     )
     details?.websiteUrl?.takeIf { plugin.status != GatewayPluginStatus.Failed }?.let { url ->
       val uriHandler = LocalUriHandler.current
-      ClawRow(
+      CatalogRow(
         title = nativeString("Website"),
         detail = details.publisher ?: url.toUri().host,
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_open_in_new),
-        emphasized = true,
-        detailSpacing = 2.dp,
         onClick = { uriHandler.openUri(url) },
       )
     }

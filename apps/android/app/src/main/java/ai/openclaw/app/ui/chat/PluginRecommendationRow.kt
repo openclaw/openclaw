@@ -20,6 +20,7 @@ import ai.openclaw.app.ui.settingsGatewayName
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -159,20 +160,25 @@ internal fun ChatPluginHost(
 internal fun PluginRecommendations(recommendations: List<ChatPluginRecommendation>) {
   val access = LocalChatPluginAccess.current
   LaunchedEffect(access == null) { access?.requestInventory?.invoke() }
-  Column(
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp)
-        .background(ClawTheme.colors.surface, RoundedCornerShape(20.dp))
-        .padding(6.dp),
-  ) {
-    recommendations.forEach { PluginRecommendationRow(it) }
+  BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp)) {
+    val compact = maxWidth <= 340.dp
+    Column(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .background(ClawTheme.colors.surface, RoundedCornerShape(20.dp))
+          .padding(6.dp),
+    ) {
+      recommendations.forEach { PluginRecommendationRow(it, compact) }
+    }
   }
 }
 
 @Composable
-private fun PluginRecommendationRow(recommendation: ChatPluginRecommendation) {
+private fun PluginRecommendationRow(
+  recommendation: ChatPluginRecommendation,
+  compact: Boolean,
+) {
   val access = LocalChatPluginAccess.current
   LaunchedEffect(recommendation.id, access?.connected) {
     if (access?.connected == true && access.plugins.listings[recommendation.id] == null) access.loadListing(recommendation.id)
@@ -185,7 +191,8 @@ private fun PluginRecommendationRow(recommendation: ChatPluginRecommendation) {
       detail = recommendationDetail(recommendation, plugin, access),
       icon = pluginIcon(plugin?.category ?: access?.listing(recommendation.id)?.category),
       emphasized = true,
-      spacing = 12.dp,
+      horizontalPadding = if (compact) 6.dp else 12.dp,
+      spacing = if (compact) 8.dp else 12.dp,
       detailSpacing = 2.dp,
       onClick = access?.let { { it.open(target) } },
     )
@@ -198,7 +205,7 @@ private fun PluginRecommendationRow(recommendation: ChatPluginRecommendation) {
       text = nativeString("Review"),
       onClick = { access?.open?.invoke(target.copy(confirmingInstall = true)) },
       modifier = modifier,
-      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+      contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 14.dp, vertical = 8.dp),
     )
   }
   when {

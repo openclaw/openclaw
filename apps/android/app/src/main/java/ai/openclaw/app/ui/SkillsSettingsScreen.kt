@@ -20,7 +20,6 @@ import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSpinner
@@ -341,11 +340,9 @@ private fun InstalledSkills(
   }
   visible.forEach { skill ->
     key(skill.skillKey) {
-      ClawRow(
+      CatalogRow(
         title = skill.name,
         detail = skillRowDetail(skill, gatewayName, agentName),
-        emphasized = true,
-        detailSpacing = 2.dp,
         leading = { SkillIcon(skill) },
         onClick = { onSkillClick(skill) },
       )
@@ -447,12 +444,10 @@ private fun SkillDetailScreen(
           }
 
           GatewaySkillAvailability.AgentRestricted -> {
-            ClawRow(
+            CatalogRow(
               title = nativeString("View agents"),
               detail = nativeString("Skill lists vary by agent"),
               icon = ImageVector.vectorResource(R.drawable.ic_symbol_smart_toy),
-              emphasized = true,
-              detailSpacing = 2.dp,
               onClick = { onOpenRoute(SettingsRoute.Agents) },
             )
           }
@@ -573,10 +568,11 @@ private fun ClawHubReleaseRow(
         .clawFocusRing(interactionSource, shape)
         .clickable(interactionSource, LocalIndication.current, role = Role.Button, onClick = onClick)
         .heightIn(min = ClawTheme.spacing.row)
-        .padding(12.dp),
-    horizontalArrangement = Arrangement.spacedBy(16.dp),
+        .padding(horizontal = catalogRowPadding(), vertical = 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(catalogRowSpacing()),
   ) {
-    ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_bolt), modifier = Modifier.padding(top = 1.dp))
+    val titleLine = with(LocalDensity.current) { ClawTheme.type.body.lineHeight.toDp() }
+    ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_bolt), modifier = Modifier.padding(top = ((titleLine - ClawTheme.spacing.rowIcon) / 2).coerceAtLeast(0.dp)))
     Column(modifier = Modifier.weight(1f)) {
       Text(text = result.displayName, style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
       Text(
@@ -587,11 +583,11 @@ private fun ClawHubReleaseRow(
       )
       badge?.let {
         val color = if (it.muted) ClawTheme.colors.textMuted else ClawTheme.colors.warning
-        Row(modifier = Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           if (it.icon == null) {
-            ClawSpinner(contentDescription = null, size = 14.dp, strokeWidth = 2.dp)
+            ClawSpinner(contentDescription = null, modifier = Modifier.padding(top = 2.dp), size = 14.dp, strokeWidth = 2.dp)
           } else {
-            Icon(ImageVector.vectorResource(it.icon), contentDescription = null, modifier = Modifier.size(18.dp), tint = color)
+            Icon(ImageVector.vectorResource(it.icon), contentDescription = null, modifier = Modifier.padding(top = 1.dp).size(18.dp), tint = color)
           }
           Text(text = it.text, style = ClawTheme.type.caption.copy(fontWeight = FontWeight.SemiBold), color = color)
         }
