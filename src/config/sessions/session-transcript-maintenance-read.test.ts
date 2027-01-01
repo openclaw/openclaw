@@ -61,6 +61,74 @@ function nestedActivity(id: string, scopeId = "attempt") {
   );
 }
 
+it("pages selected rewrite gaps without loading retained bodies or abandoned branches", () =>
+  withSessionState("rewrite-selected", async ({ scope }) => {
+    const message = (id: string, parentId: string | null, text = id) =>
+      messageEvent(id, parentId, makeUserMessage(text, 1));
+    const gap = Array.from({ length: 130 }, (_, index) =>
+      message(`gap-${index}`, index ? `gap-${index - 1}` : "start"),
+    );
+    const large = "unchanged ".repeat(60 * 1024);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      message("prefix", null, large),
+      message("start", "prefix", large),
+      { ...message("abandoned", "start", large), appendMode: "side" },
+      ...gap,
+      message("end", "gap-129", large),
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const read = (entryId: string) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        version,
+        entryId,
+        retainedIds: ["start", "end"],
+      });
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      const first = read("start");
+      expect(first.rewrite?.parentId).toBe("prefix");
+      expect(first.rewrite?.nextEntryId).toBe("gap-127");
+      const last = read("gap-127");
+      expect(last.rewrite).toMatchObject({
+        parentId: "gap-126",
+        order: ["gap-127", "gap-128", "gap-129", "end"],
+      });
+      expect(last.rewrite?.nextEntryId).toBeUndefined();
+      expect(last.version).toEqual(first.version);
+      expect([...(first.events ?? []), ...(last.events ?? [])]).toEqual(gap);
+      expect(reads.textBytes.transcript).toBeLessThan(128 * 1024);
+      expect(() => read("abandoned")).toThrow("selected");
+    } finally {
+      reads.restore();
+    }
+    const bytesPage = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      entryId: "prefix",
+      retainedIds: [],
+      version,
+    });
+    expect(bytesPage.rewrite).toEqual({ order: ["prefix"], parentId: null, nextEntryId: "start" });
+    expect(bytesPage.events).toHaveLength(1);
+    const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "end" });
+    assert(anchor);
+    expect(() =>
+      runWithSessionTranscriptReadFence({ ...anchor, role: "user", logicalTurnId: "current" }, () =>
+        read("gap-127"),
+      ),
+    ).toThrow("current-turn admission fence");
+    const manager = await SessionManager.openAsync(scope);
+    await manager.appendMessageAsync(makeUserMessage("concurrent", 2));
+    expect(() => read("gap-127")).toThrow("Session transcript changed");
+  }));
+
 it("reads only nested activity candidates while preserving selected corruption failures", () =>
   withSessionState("nested-maintenance-selection", async ({ scope }) => {
     const first = nestedActivity("first");

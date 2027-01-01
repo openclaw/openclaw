@@ -234,6 +234,31 @@ function rewrite(sessionManager: SessionManager, entryId: string, message: Agent
   });
 }
 
+it("keeps the stored compaction start even when the window starts later", async () => {
+  const { target, directory } = await persistedTarget("rewrite-truncated-retention");
+  const seed = await SessionManager.openAsync(target, directory);
+  const first = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("kept", 1)),
+    "stored start",
+  );
+  const second = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("edited", 2)),
+    "visible start",
+  );
+  await seed.appendCompactionAsync("summary", first, 10);
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, { maxEvents: 2, maxBytes: 4096 });
+  expect(view.getBranch().at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: second });
+  await expect(rewrite(view, second, makeUserMessage("updated", 2))).resolves.toMatchObject({
+    changed: true,
+  });
+  const visible = view.getBranch();
+  expect(visible.at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: visible[0]!.id });
+  const full = await SessionManager.openAsync(target, directory);
+  expect(full.getBranch().at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: first });
+  expect(getBranchMessages(full)).toMatchObject([{ content: "kept" }, { content: "updated" }]);
+});
+
 const boundedOptions = { maxBytes: 64_000, maxEvents: 20 };
 
 function getBranchMessages(sessionManager: SessionManager): AgentMessage[] {
@@ -320,8 +345,6 @@ it("keeps entries the bounded view omits when a thinking repair rewrites the bra
   const before = describe(await SessionManager.openAsync(target, directory));
   expect(before).toHaveLength(8);
 
-  // The embedded runner repairs from a bounded view that omits tool activity
-  // and excludeFromContext entries; the rewrite must not drop them.
   const view = await SessionManager.openAsync(
     target,
     directory,
@@ -333,8 +356,6 @@ it("keeps entries the bounded view omits when a thinking repair rewrites the bra
       sessionKey: target.sessionKey,
     }),
   ).resolves.toMatchObject({ repaired: true });
-  // The published manager view stays bounded: replay-only entries are not
-  // exposed to the model context after repair.
   expect(describe(view)).toEqual([
     "user:question",
     "assistant:toolCall",
@@ -343,8 +364,6 @@ it("keeps entries the bounded view omits when a thinking repair rewrites the bra
     "user:next question",
   ]);
 
-  // A follow-up rewrite on the same bounded manager must keep the preserved
-  // entries too, without treating replayed entries as omitted gaps.
   const last = view.getBranch().at(-1);
   if (last?.type !== "message" || last.message.role !== "user") {
     throw new Error("missing repaired tail");
@@ -393,8 +412,6 @@ it("repairs the selected branch when the append parent is on a sibling branch", 
   const tailId = await seed.appendMessageAsync(
     asAppendMessage({ role: "user", content: "follow-up", timestamp: 1 }),
   );
-  // Sibling branch off the question; then select the original branch while
-  // the append parent stays on the sibling.
   await seed.branchAsync(expectDefined(questionId, "question entry"));
   const siblingId = await seed.appendMessageAsync(
     asAppendMessage({ role: "user", content: "sibling", timestamp: 2 }),
@@ -500,6 +517,10 @@ it.each(["later turn", "omitted rewind", "omitted tail"] as const)(
 
     expect(roles(view)).toEqual(["user", "assistant"]);
     expect(roles(await SessionManager.openAsync(target, directory))).toEqual(expected);
+
+    await view.appendMessageAsync(asAppendMessage(makeUserMessage("next", 2)));
+    expect(roles(view)).toEqual(["user", "assistant", "user"]);
+    expect(roles(await SessionManager.openAsync(target, directory))).toEqual([...expected, "user"]);
   },
 );
 

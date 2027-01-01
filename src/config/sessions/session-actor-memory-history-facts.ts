@@ -58,12 +58,18 @@ import {
   selectSessionTranscriptAccountingTail,
 } from "./session-transcript-accounting-policy.js";
 import { SQLITE_USAGE_TAIL_MAX_EVENTS } from "./session-transcript-accounting.types.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type {
   SessionTranscriptMaintenanceFacts,
   SessionTranscriptMaintenanceRead,
 } from "./session-transcript-hydration.types.js";
-import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintenance-suffix.js";
 import {
+  REWRITE_PAGE_ROWS,
+  selectTranscriptMaintenanceSuffix,
+  selectTranscriptRewritePage,
+} from "./session-transcript-maintenance-suffix.js";
+import {
+  shouldProjectActiveEvent,
   transcriptEventChargesContextBytes,
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
@@ -71,6 +77,7 @@ import { projectSessionTranscriptReportFacts } from "./session-transcript-report
 import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 import {
+  scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
 } from "./transcript-tree.js";
@@ -294,6 +301,39 @@ function maintenance(
               : undefined,
           }
         : { events: events && [...events] }),
+    };
+  }
+
+  if (request.operation === "rewrite") {
+    const version = window.hot.transcript.version;
+    if (!sameSessionTranscriptContextVersion(request.version, version)) {
+      throw new Error("Session transcript changed before rewrite preparation");
+    }
+    const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
+    const selected = tree.hasInvalidLeafControl
+      ? []
+      : selectSessionTranscriptTreePathNodes(tree, tree.leafId).filter((node) =>
+          shouldProjectActiveEvent(node.entry),
+        );
+    const start = selected.findIndex((node) => node.id === request.entryId);
+    if (start < 0) {
+      throw new Error("Transcript rewrite entry is not on the selected path");
+    }
+    const rows = selected.slice(start, start + REWRITE_PAGE_ROWS + 1).map(({ id, index }) => {
+      const row = window.events[index]!;
+      return { id, bytes: row.serializedBytes, event: row.event };
+    });
+    const { rewrite, omitted } = selectTranscriptRewritePage(
+      rows,
+      request.retainedIds,
+      selected[start - 1]?.id ?? null,
+    );
+    return {
+      kind,
+      version,
+      appendParentId: tree.appendParentId,
+      rewrite,
+      events: omitted.map((row) => row.event),
     };
   }
 

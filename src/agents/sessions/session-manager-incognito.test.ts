@@ -474,6 +474,58 @@ it("drains incognito reset windows with retained tool pairs and reports later re
   });
 });
 
+it.each(["new root", "earlier leaf"])(
+  "rewrites only the bounded incognito selection on a %s",
+  async (scenario) => {
+    const { target } = await create(
+      scenario === "new root" ? "fresh-selection" : "rewound-selection",
+    );
+    const manager = await SessionManager.openAsync(target);
+    const previous = expectDefined(
+      await manager.appendMessageAsync(makeUserMessage("old turn", 1)),
+      "previous",
+    );
+    if (scenario === "new root") {
+      await manager.appendCompactionAsync("older summary", previous, 10);
+      await manager.resetLeafAsync();
+    }
+    const selected = expectDefined(
+      await manager.appendMessageAsync(makeUserMessage("selected", 2)),
+      "selected",
+    );
+    if (scenario === "earlier leaf") {
+      const later = expectDefined(
+        await manager.appendMessageAsync(makeUserMessage("later", 3)),
+        "later",
+      );
+      await manager.appendLeafControlAsync({
+        targetId: selected,
+        appendParentId: later,
+        appendMode: "side",
+      });
+    }
+    const view = await SessionManager.openAsync(target, undefined, {
+      maxEvents: 20,
+      maxBytes: 8192,
+    });
+    expect(view.getBranch().at(-1)?.id).toBe(selected);
+    await expect(
+      rewriteTranscriptEntriesInSessionManager({
+        sessionManager: view,
+        replacements: [{ entryId: selected, message: makeUserMessage("updated", 2) }],
+      }),
+    ).resolves.toMatchObject({ changed: true, rewrittenEntries: 1 });
+    const reopened = await SessionManager.openAsync(target);
+    const path = reopened.getBranch();
+    expect(path).toHaveLength(scenario === "new root" ? 1 : 2);
+    expect(path.at(-1)).toMatchObject({
+      parentId: scenario === "new root" ? null : previous,
+      message: { content: "updated" },
+    });
+    expect(view.getBranch()).toEqual(path);
+  },
+);
+
 it("records the replaced entry id on repeated incognito rewrites", async () => {
   const { target } = await create("rewrite-markers");
   const manager = await SessionManager.openAsync(target);

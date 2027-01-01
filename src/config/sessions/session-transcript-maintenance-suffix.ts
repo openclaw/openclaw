@@ -41,3 +41,31 @@ export function selectTranscriptMaintenanceSuffix(
   }
   return parent === leafEntryId ? events : undefined;
 }
+
+export const REWRITE_PAGE_ROWS = 128;
+
+export function selectTranscriptRewritePage<Row extends { id: string; bytes: number }>(
+  rows: readonly Row[],
+  retainedIds: readonly string[],
+  parentId: string | null,
+) {
+  const retained = new Set(retainedIds);
+  const order: string[] = [];
+  const omitted: Row[] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const held = retained.has(row.id);
+    if (
+      order.length === REWRITE_PAGE_ROWS ||
+      (!held && omitted.length && bytes + row.bytes > 1024 * 1024)
+    ) {
+      return { rewrite: { parentId, order, nextEntryId: row.id }, omitted };
+    }
+    order.push(row.id);
+    if (!held) {
+      bytes += row.bytes;
+      omitted.push(row);
+    }
+  }
+  return { rewrite: { parentId, order }, omitted };
+}

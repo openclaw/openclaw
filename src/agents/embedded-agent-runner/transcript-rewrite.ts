@@ -149,7 +149,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no replacements requested");
   }
 
-  // Unchanged requests stay cheap: no write admission, no preparation.
   const loadedBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
   const loadedMatches = findTranscriptRewriteMatches(loadedBranch, replacementsById);
   if (loadedBranch.length === 0 || loadedMatches.matchedIndices.length === 0) {
@@ -157,8 +156,14 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
       loadedBranch.length === 0 ? "empty session" : "no changed matching message entries",
     );
   }
+  const selected = new Map(
+    loadedMatches.matchedIndices.map((index) => {
+      const id = loadedBranch[index]!.id;
+      return [id, replacementsById.get(id)!] as const;
+    }),
+  );
   const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync({
-    firstChangedEntryId: loadedBranch[loadedMatches.matchedIndices[0]!]?.id,
+    firstChangedEntryId: loadedBranch[loadedMatches.matchedIndices[0]!]!.id,
   });
   const rewriteManager = rewrite.sessionManager;
   const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
@@ -166,7 +171,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("empty session");
   }
 
-  const { matchedIndices, bytesFreed } = findTranscriptRewriteMatches(branch, replacementsById);
+  const { matchedIndices, bytesFreed } = findTranscriptRewriteMatches(branch, selected);
 
   if (matchedIndices.length === 0) {
     return unchangedRewrite("no changed matching message entries");
@@ -201,7 +206,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
       entry,
       rewrittenEntryIds,
       appendMessage,
-      replacement: entry.type === "message" ? replacementsById.get(entry.id) : undefined,
+      replacement: entry.type === "message" ? selected.get(entry.id) : undefined,
     });
     rewrittenEntryIds.set(entry.id, newEntryId);
     if (performance.now() - turnStartedAt >= 4) {

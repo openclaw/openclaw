@@ -10,6 +10,7 @@ import {
   jsonType,
 } from "../../infra/database-engine/json-values.js";
 import {
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
@@ -19,8 +20,16 @@ import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-act
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readSessionEntryIdentity } from "./session-accessor.sqlite-entry-read.js";
+import {
+  readCurrentProjectionSnapshot,
+  selectActiveTranscriptIdentityRows,
+  selectActiveTranscriptMetadataRows,
+} from "./session-accessor.sqlite-projection-read.js";
 import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import {
+  getSessionKysely,
+  resolveSqliteTranscriptReadScope,
+} from "./session-accessor.sqlite-scope.js";
 import {
   loadTranscriptSuffixEventsBoundedFromDatabase,
   readPreviousIndexedTranscriptEventSync,
@@ -30,12 +39,21 @@ import { readTranscriptContextVersionInTransaction } from "./session-accessor.sq
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { readWithCanonicalSessionAdmission } from "./session-canonical-key.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type {
   SessionTranscriptMaintenanceRead,
   SessionTranscriptMaintenanceFacts,
 } from "./session-transcript-hydration.types.js";
-import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintenance-suffix.js";
-import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import {
+  REWRITE_PAGE_ROWS,
+  selectTranscriptMaintenanceSuffix,
+  selectTranscriptRewritePage,
+} from "./session-transcript-maintenance-suffix.js";
+import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
+import {
+  SessionTranscriptReadFenceError,
+  resolveSqliteSessionTranscriptReadFence,
+} from "./session-transcript-read-fence.js";
 import {
   readIndexedCustomBranchSequences,
   readTranscriptReportEvent,
@@ -174,6 +192,77 @@ export function readSessionTranscriptMaintenance(
         readOnly: true,
       })?.event,
     };
+  }
+  if (request.operation === "rewrite") {
+    return readWithCanonicalSessionAdmission(database, () => {
+      const resolved = resolveSqliteTranscriptReadScope(target);
+      const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+        const { version, state } = projection;
+        const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
+        if (fence && version.rawSeq !== null && version.rawSeq >= fence.beforeRawSeq) {
+          throw new SessionTranscriptReadFenceError(
+            "Transcript suffix crosses the current-turn admission fence",
+          );
+        }
+        if (!sameSessionTranscriptContextVersion(request.version, version)) {
+          throw new Error("Session transcript changed before rewrite preparation");
+        }
+        const anchor = executeSqliteQueryTakeFirstSync(
+          database.db,
+          selectActiveTranscriptIdentityRows(database)
+            .select("active.active_position")
+            .where("identity.session_id", "=", resolved.sessionId)
+            .where("identity.event_id", "=", request.entryId),
+        );
+        if (!anchor) {
+          throw new Error("Transcript rewrite entry is not on the selected path");
+        }
+        const start = anchor.active_position;
+        const offset = Math.max(0, start - 1);
+        const limit =
+          Math.min(state.activeEventCount - start, REWRITE_PAGE_ROWS + 1) + start - offset;
+        const rows = executeSqliteQuerySync(
+          database.db,
+          selectActiveTranscriptMetadataRows(database)
+            .innerJoin("transcript_event_identities as identity", (join) =>
+              join
+                .onRef("identity.session_id", "=", "active.session_id")
+                .onRef("identity.seq", "=", "active.event_seq"),
+            )
+            .select("identity.event_id as id")
+            .where("active.session_id", "=", resolved.sessionId)
+            .where("active.active_position", ">=", offset)
+            .orderBy("active.active_position", "asc")
+            .limit(limit),
+        ).rows;
+        if (rows.length !== limit || rows.some((row, i) => row.active_position !== offset + i)) {
+          throw new Error("Transcript rewrite requires an indexed entry");
+        }
+        const { rewrite, omitted } = selectTranscriptRewritePage(
+          rows
+            .slice(start - offset)
+            .map((row) => ({ id: row.id, seq: row.event_seq, bytes: row.serialized_bytes })),
+          request.retainedIds,
+          start > 0 ? rows[0]!.id : null,
+        );
+        return {
+          kind: "transcript-maintenance" as const,
+          version,
+          rewrite,
+          events: [
+            ...readTranscriptReportEvents(
+              database,
+              resolved.sessionId,
+              omitted.map((row) => row.seq),
+            ),
+          ],
+        };
+      });
+      if (snapshot.kind !== "value") {
+        throw new SessionTranscriptProjectionUnavailableError(resolved.sessionId);
+      }
+      return snapshot.value;
+    });
   }
   if (request.operation === "suffix") {
     return {

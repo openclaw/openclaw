@@ -37,6 +37,12 @@ export type SessionTranscriptMaintenanceRead =
   | { operation: "previous"; beforeSeq: number }
   | { operation: "identity"; eventId: string }
   | { operation: "version" }
+  | {
+      operation: "rewrite";
+      version: SessionTranscriptContextVersion;
+      entryId: string;
+      retainedIds: readonly string[];
+    }
   | { operation: "custom-branch"; leafEntryId: string | null; customType: string }
   | {
       operation: "nested-activity";
@@ -61,6 +67,7 @@ export type SessionTranscriptMaintenanceFacts = {
   appendParentId?: string | null;
   lifecycleRevision?: SessionTranscriptWriteScope["expectedLifecycleRevision"];
   events?: TranscriptEvent[];
+  rewrite?: { order: string[]; parentId: string | null; nextEntryId?: string };
   store?: { writes: CodeModeStoreWrites; incremental: boolean };
 };
 

@@ -2,15 +2,20 @@ import {
   iterateSessionContextMessages,
   iterateSessionContextEntries,
 } from "../../../packages/agent-core/src/harness/session/session.js";
+import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import { transcriptVersionCoversCommittedAppend } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
+import { REWRITE_PAGE_ROWS } from "../../config/sessions/session-transcript-maintenance-suffix.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
-import { freezeTranscriptSnapshot } from "../../config/sessions/transcript-snapshot.js";
+import {
+  freezeTranscriptEvents,
+  freezeTranscriptSnapshot,
+} from "../../config/sessions/transcript-snapshot.js";
 import {
   captureSessionTranscriptTargetBinding,
   sameSessionTranscriptTargetBinding,
@@ -27,8 +32,11 @@ import {
 } from "./session-manager-incognito.js";
 import { SessionEntryCommittedError } from "./session-manager-persistence-error.js";
 import { consumeSessionManagerReload } from "./session-manager-reload.js";
-import type { CompactionEntry } from "./session-manager-types.js";
-import { sessionManagerReadPersistedCompaction } from "./session-manager-view-types.js";
+import type { CompactionEntry, SessionEntry } from "./session-manager-types.js";
+import {
+  sessionManagerReadPersistedCompaction,
+  sessionManagerReadTranscriptBranch,
+} from "./session-manager-view-types.js";
 import type {
   PreparedSessionTranscriptReload,
   SessionManagerTranscriptCohort,
@@ -42,11 +50,82 @@ function isPreparedCheckpoint(event: unknown, entryId: string): event is Compact
   return metadata?.itemId === entryId;
 }
 
+export type TranscriptRewriteSuffix = {
+  order: ReadonlySet<string>;
+  appendParentId?: string | null;
+  parentId: string | null;
+  omitted: ReadonlyMap<string, SessionEntry>;
+};
+
 export class SessionManagerHydration extends SessionManagerCore {
   private fullReload?: {
     revision: number;
     fence: ReturnType<typeof resolveSessionTranscriptReadFence>;
   };
+
+  protected async readRewriteSuffix(
+    target: SessionTranscriptRuntimeTarget,
+    version: SessionTranscriptContextVersion,
+    firstId: string,
+    assertCurrent: () => void,
+  ): Promise<TranscriptRewriteSuffix> {
+    const visible = this[sessionManagerReadTranscriptBranch]();
+    let cursor = visible.findIndex((entry) => entry.id === firstId);
+    if (cursor < 0) {
+      throw new Error("Transcript rewrite target is no longer selected");
+    }
+    const reader = prepareSessionManagerHydration(target, { manager: this });
+    const order = new Set<string>();
+    const omitted = new Map<string, SessionEntry>();
+    let appendParentId: string | null | undefined;
+    let parentId: string | null = null;
+    let previous: string | undefined;
+    let entryId: string | undefined = firstId;
+    while (entryId !== undefined) {
+      const page = await reader.readMaintenance({
+        operation: "rewrite",
+        version,
+        entryId,
+        retainedIds: visible.slice(cursor, cursor + REWRITE_PAGE_ROWS).map((entry) => entry.id),
+      });
+      assertCurrent();
+      reader.assertCurrent();
+      const { rewrite } = page;
+      if (
+        !sameSessionTranscriptContextVersion(page.version, version) ||
+        rewrite?.order[0] !== entryId ||
+        (previous !== undefined && rewrite.parentId !== previous)
+      ) {
+        throw new Error("Session transcript changed before rewrite preparation");
+      }
+      if (previous === undefined) {
+        parentId = rewrite.parentId;
+        appendParentId = page.appendParentId;
+      }
+      const missing = freezeTranscriptEvents(page.events ?? []).values();
+      for (const id of rewrite.order) {
+        if (order.has(id)) {
+          throw new Error("Repeated entry on transcript rewrite path");
+        }
+        if (visible[cursor]?.id === id) {
+          cursor += 1;
+        } else {
+          const event = missing.next().value;
+          if (!event || !isIndexedSessionEntry(event) || event.id !== id || this.byId.has(id)) {
+            throw new Error("Invalid transcript rewrite entry");
+          }
+          omitted.set(id, event);
+        }
+        order.add(id);
+        previous = id;
+      }
+      entryId = rewrite.nextEntryId;
+    }
+    if (cursor !== visible.length) {
+      throw new Error("Incomplete transcript rewrite path");
+    }
+    return { order, parentId, omitted, appendParentId };
+  }
 
   async [sessionManagerReadPersistedCompaction](entryId: string, signal?: AbortSignal) {
     this.assertTranscriptViewAvailable();
