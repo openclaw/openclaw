@@ -424,8 +424,9 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
-function nodeOptionEnd(argv: string[], startIndex: number): number {
+function readNodeOptions(argv: string[], startIndex: number) {
   let index = startIndex;
+  let check = false;
   let next = argv[index] ?? "";
   while (next.startsWith("-")) {
     const option = parseInlineOptionToken(next);
@@ -446,13 +447,16 @@ function nodeOptionEnd(argv: string[], startIndex: number): number {
           (NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue))
         : NODE_RUNTIME_FLAGS.has(name)
     ) {
+      if (name === "-c" || name === "--check" || name === "--no-check") {
+        check = name !== "--no-check";
+      }
       index++;
     } else {
       break;
     }
     next = argv[index] ?? "";
   }
-  return index;
+  return { index, check };
 }
 
 function pythonScriptOperand(argv: string[]): number | null {
@@ -1089,7 +1093,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     if (executable.startsWith("node") && isInterpreterLikeSafeBin(executable)) {
       const { argv, baseIndex } = unwrapped;
-      let index = nodeOptionEnd(argv, 1);
+      const options = readNodeOptions(argv, 1);
+      let index = options.index;
       const next = argv[index] ?? "";
       const diagnostic = next.startsWith("--") ? next.replaceAll("_", "-") : next;
       if (
@@ -1106,13 +1111,16 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       if (next === "--") {
         index++;
       }
+      if (options.check && (index === argv.length || argv[index] === "-")) {
+        return { ok: true, argvIndex: null };
+      }
       if (argv[index] === "inspect") {
         index++;
         const target = argv[index] ?? "";
         if (/^[^:]+:\d+$/u.test(target)) {
           return UNBOUND_INTERPRETER;
         }
-        index = nodeOptionEnd(argv, /^--port=\d+$/u.test(target) ? index + 1 : index);
+        index = readNodeOptions(argv, /^--port=\d+$/u.test(target) ? index + 1 : index).index;
         if (argv[index] === "--") {
           index++;
         }

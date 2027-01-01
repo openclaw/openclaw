@@ -33,18 +33,25 @@ export function resolveRuntimeFile(
   }
   let entry: { index: number; file: string } | null = null;
   let diagnostic = false;
+  let lint = false;
   let positional = true;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
-    if (token === "--" || token === "-") {
+    if (token === "--") {
+      break;
+    }
+    if (token === "-") {
+      lint = false;
       break;
     }
     if (!token.startsWith("-")) {
       return entry ?? (positional ? { index, file: token } : null);
     }
     const option = token.replace(/^-[?CeHhilmnqsvw]+/u, "-");
+    lint ||= option === "--syntax-check" || (option === "-" && token.includes("l"));
     if (
       option === "--help" ||
+      option === "--usage" ||
       option === "--ini" ||
       option === "--ini=diff" ||
       option === "--info" ||
@@ -79,7 +86,7 @@ export function resolveRuntimeFile(
       entry = { index, file: value };
     }
   }
-  return entry ?? (diagnostic && positional ? "diagnostic" : null);
+  return entry ?? ((diagnostic || lint) && positional ? "diagnostic" : null);
 }
 
 export function hasPerlUnsafeApprovalFlag(argv: string[]): boolean {

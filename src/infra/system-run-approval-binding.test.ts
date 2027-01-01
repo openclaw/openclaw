@@ -1208,6 +1208,9 @@ describe("mutable file operand binding", () => {
             "report.js",
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
+          ["bash -lc 'node ./report.js --check >report.log'", "report.js"],
+          ["bash -lc 'php -nl ./report.php >lint.txt'", "report.php"],
           ["bash -lc 'node --icu-data-dir=./icu ./report.js input.txt >out'", "report.js"],
           ["bash -lc 'node --icu-data-dir ./icu ./report.js input.txt >out'", "report.js"],
           ["bash -lc 'node24 ./report.js ./input.txt >out'", "report.js"],
@@ -1682,6 +1685,9 @@ describe("mutable file operand binding", () => {
         "node24 --prof_process isolate.log",
         "node --permission --allow-fs-read . --completion_bash",
         "node --trace-warnings --no-deprecation -v",
+        "node --check - < report.js",
+        "node -c < report.js",
+        "node --no-check -c --no-warnings - < report.js",
         "php -m",
         "php --modules",
         "php8.4 -nm",
@@ -1699,6 +1705,9 @@ describe("mutable file operand binding", () => {
         "php -n -h",
         "php -nh",
         "php -n --help",
+        "php -n --usage",
+        "php -n --syntax-check < report.php",
+        "php -nl < report.php",
         'php -n "-?"',
         "php --rf strlen",
         "php -n --rclass=Exception",
@@ -2298,6 +2307,7 @@ describe("mutable file operand binding", () => {
       const startup = cannotBind + "shell startup files";
       const environment = cannotBind + "shell startup environment";
       const runtime = cannotBind + "runtime code-loading or cwd options";
+      const interpreter = cannotBind + "this interpreter/runtime command";
       const dispatch =
         cannotBind +
         "dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
@@ -2331,6 +2341,12 @@ describe("mutable file operand binding", () => {
           [["ruby", "--require=loader.rb", "app.rb"], null],
           [["ruby", "-Csub", "app.rb"], null],
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
+          ["bash -lc 'php -n < app.php >out'", null],
+          ["bash -lc 'php -nl - >out'", null],
+          ["bash -lc 'node - < app.js >out'", interpreter],
+          ["bash -lc 'node --title=--check - < app.js >out'", interpreter],
+          ["bash -lc 'node --check --no-check - < app.js >out'", interpreter],
+          ["bash -lc 'node --check --require loader.js - < app.js >out'", interpreter],
           ["bash -lc 'php -c input.ini app.php -- -c input.txt >out'", runtime],
           ["bash -lc 'php -ccustom.ini app.php >out'", runtime],
           ["bash -lc 'php8.4 -c input.ini -m >out'", runtime],
@@ -2341,6 +2357,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php -nidprecision=10 >out'", runtime],
           ["bash -lc 'php -nvdprecision=10 >out'", runtime],
           ["bash -lc 'php -nhdprecision=10 >out'", runtime],
+          ["bash -lc 'php -nldprecision=10 < app.php >out'", runtime],
           ["bash -lc 'php --info -c input.ini >out'", runtime],
           ["bash -lc 'php -f app.php -ccustom.ini >out'", runtime],
           ["bash -lc 'php -f app.php -c input.ini -- -c input.txt >out'", runtime],
