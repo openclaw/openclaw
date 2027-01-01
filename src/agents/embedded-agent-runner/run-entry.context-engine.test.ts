@@ -6,12 +6,17 @@ import {
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { registerContextEngineForOwner } from "../../context-engine/registry.js";
 import { captureContextEngineRegistryStateForTests } from "../../context-engine/registry.test-support.js";
+import { registerAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createClaudeCliBackends, testing as cliBackends } from "../cli-backends.test-support.js";
 import { FailoverError } from "../failover-error.js";
 import { createContextEngineRequiringAssembly } from "../harness/context-engine-lifecycle.test-support.js";
 import { listRegisteredAgentHarnesses, registerAgentHarness } from "../harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../harness/registry.test-support.js";
 import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
+import {
+  assertModelFallbackTranscriptContinuable,
+  TranscriptContinuationUnsupportedError,
+} from "../model-fallback-transcript-continuation.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
@@ -171,3 +176,114 @@ it.for([
     expect(dispatched).toEqual(expected);
   },
 );
+
+it("admits a redirected backup on the runtime's post-redirect host", async ({ onTestFinished }) => {
+  const previous = listRegisteredAgentHarnesses();
+  onTestFinished(() => restoreRegisteredAgentHarnesses(previous));
+  registerAgentHarness({
+    id: "native-redirect",
+    label: "Native redirect",
+    supports: () => ({ supported: true, priority: 10 }),
+    autoSelection: { providerIds: ["native-redirect"] },
+    contextEngineHostCapabilities: [],
+    runAttempt: async () => {
+      throw new Error("the entry callback owns dispatch");
+    },
+  });
+  const dispatched: string[] = [];
+  const error = new FailoverError("primary unavailable", { reason: "rate_limit" });
+  const run = runEmbeddedAgentEntry({
+    selection: {
+      cfg,
+      provider: "fixture",
+      model: "primary",
+      fallbacksOverride: ["native-redirect/redirect-target"],
+    },
+    identity: { agentId: "main", sessionId: "redirect-admission", runId: "redirect-admission" },
+    harness: createDirectHarness(),
+    behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+    sessionOverride: { kind: "preserve" },
+    runCandidate: async (provider, model, { contextEngineLogicalTurnLease: lease }) => {
+      // The before_model_resolve hook redirected the native candidate to the embedded API
+      // model, so runtime admission sees the redirected runtime's host, not the route's.
+      lease.selectForHost({
+        host: {
+          id: "agent-harness:openclaw",
+          label: 'agent harness "openclaw"',
+          capabilities: ["assemble-before-prompt"],
+        },
+        operation: "agent-run",
+        requiresDurableCommit: false,
+      });
+      expect(lease.effectiveEngineId).toBe("lossless-claw");
+      dispatched.push(`${model}:${lease.effectiveEngineId}`);
+      lease.begin();
+      if (model === "primary") {
+        throw error;
+      }
+      return makeResult({ provider, model, text: "redirected reply" });
+    },
+  });
+  expect(await run).toMatchObject({
+    outcome: "completed",
+    result: { payloads: [{ text: "redirected reply" }] },
+  });
+  expect(dispatched).toEqual(["primary:lossless-claw", "redirect-target:lossless-claw"]);
+});
+
+it("preserves the transcript rejection when only an incompatible CLI backup remains", async () => {
+  const runId = "transcript-guard-ordering";
+  registerAgentRunContext(runId, {});
+  getAgentRunContext(runId)!.transcriptContinuation = { unsettledTail: false };
+  const dispatched: string[] = [];
+  const error = new FailoverError("primary unavailable", { reason: "rate_limit" });
+  let committed = false;
+  const run = runEmbeddedAgentEntry({
+    selection: {
+      cfg,
+      provider: "fixture",
+      model: "primary",
+      fallbacksOverride: ["claude-cli/cli"],
+    },
+    identity: { agentId: "main", sessionId: "transcript-guard", runId },
+    harness: createDirectHarness(),
+    behavior: { kind: "command-rpc", hasCommittedSideEffect: () => committed },
+    sessionOverride: { kind: "preserve" },
+    runCandidate: async (provider, model, { contextEngineLogicalTurnLease: lease }) => {
+      if (provider === "claude-cli") {
+        // CLI turn admission: the transcript guard runs before compatibility admission.
+        assertModelFallbackTranscriptContinuable(runId, "CLI");
+        lease.selectForHost({
+          host: buildGenericCliContextEngineHostSupport({ backendId: "cli" }),
+          operation: "agent-run",
+          requiresDurableCommit: false,
+        });
+      } else {
+        lease.selectForHost({
+          host: {
+            id: "agent-harness:openclaw",
+            label: 'agent harness "openclaw"',
+            capabilities: ["assemble-before-prompt"],
+          },
+          operation: "agent-run",
+          requiresDurableCommit: false,
+        });
+      }
+      dispatched.push(`${model}:${lease.effectiveEngineId}`);
+      lease.begin();
+      if (model === "primary") {
+        throw error;
+      }
+      return makeResult({ provider, model });
+    },
+  });
+  let failure: unknown;
+  await run.catch((caught) => {
+    failure = caught;
+  });
+  expect(failure).toBeInstanceOf(TranscriptContinuationUnsupportedError);
+  expect((failure as Error).message).toMatch(
+    /The CLI runtime cannot continue this turn after its completed tool calls/,
+  );
+  expect(dispatched).toEqual(["primary:lossless-claw"]);
+});
