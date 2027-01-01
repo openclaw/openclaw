@@ -446,7 +446,8 @@ public enum ChatSessionSidebarModel {
         let declaredAttention = agentStatus?.attention == nil ? nil : agentStatus?.note
         let failedAttention = self.unreadFailureReason(for: session)
         let statusNote = agentStatus?.note
-        let queued = ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
+        let queued = !session.awaitsPromisedResult &&
+            ChatPayloadDecoding.trimmedNonEmptyString(session.status)?.lowercased() == "queued"
             ? String(localized: "Waiting for a concurrency slot")
             : nil
         let observer = self.visibleObserverDigest(for: session)?.headline
@@ -746,12 +747,17 @@ public enum ChatSessionSidebarModel {
         return normalized != "main" && normalized != "global" && normalized != normalizedMain
     }
 
+    /// Whether a chat's menus list Archive: every saved chat but the main one.
+    public static func offersArchive(_ session: OpenClawChatSessionEntry, mainSessionKey: String) -> Bool {
+        ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) != nil &&
+            self.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey)
+    }
+
     public static func canArchiveSession(
         _ session: OpenClawChatSessionEntry,
         mainSessionKey: String) -> Bool
     {
-        ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) != nil &&
-            self.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey) &&
+        self.offersArchive(session, mainSessionKey: mainSessionKey) &&
             !self.isRunning(session) && session.hasActiveSubagentRun != true
     }
 

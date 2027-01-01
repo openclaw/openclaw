@@ -64,7 +64,10 @@ import {
   requestSettledTurnFinalizationContext,
 } from "./run/settled-turn-finalization.js";
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./run/superseded-runtime-recovery.js";
-import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
+import {
+  resolveEmbeddedRunAttemptTerminalState,
+  yieldSilentTurnToOwedResult,
+} from "./run/terminal-outcome.js";
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
@@ -94,6 +97,7 @@ export async function runPreparedEmbeddedLoop(
     () =>
       prepareEmbeddedRunRuntime({
         ...input,
+        rateLimitRotation: refresh.providerRetries.rateLimitRotation,
         assertCurrent: input.laneController.throwIfAborted,
         getAuthDeadline: input.laneController.getExecutionDeadline,
         hookContext: preReplyGeneration?.assertCurrent
@@ -176,6 +180,10 @@ export async function runPreparedEmbeddedLoop(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
       config?.agents?.defaults?.userTimezone,
+      undefined,
+      typeof params.toolBindings?.knowledge_scribe_started_at === "number"
+        ? params.toolBindings.knowledge_scribe_started_at
+        : undefined,
     );
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
@@ -250,6 +258,7 @@ export async function runPreparedEmbeddedLoop(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
     );
     const attemptCarryover = createAttemptCarryover();
+    let nextHandoff = transcriptContinuation;
     while (true) {
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
@@ -322,11 +331,11 @@ export async function runPreparedEmbeddedLoop(
       const accounting = contextRecoveryState.beginAttempt(abortSignal);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
-        runParams: {
+        runParams: refresh.withDeliveryCallbacks({
           ...params,
           onCompactionRequestBudget: accounting.onCompactionRequestBudget,
           onContextAccountingEvent: accounting.onContextAccountingEvent,
-        },
+        }),
       };
       const terminalBase = (activeErrorContext: { provider: string; model: string }) => ({
         rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
@@ -344,6 +353,8 @@ export async function runPreparedEmbeddedLoop(
         resolvedToolResultFormat: input.resolvedToolResultFormat,
       });
       let dispatch: Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
+      const dispatchHandoff = nextHandoff;
+      nextHandoff = undefined;
       try {
         const dispatchAttempt = () =>
           prepareAndDispatchEmbeddedRunAttempt(
@@ -407,9 +418,15 @@ export async function runPreparedEmbeddedLoop(
       } catch (error) {
         accounting.close();
         providerReview.failure(error);
+        const canReprepareHandoff =
+          dispatchHandoff !== undefined &&
+          sessionPromptState.activePrompt.persisted &&
+          (sessionPromptState.activePrompt.internal ||
+            sessionPromptState.activePrompt.replayCurrentTranscript) &&
+          getAgentRunContext(params.runId)?.transcriptContinuation === dispatchHandoff;
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
-          transcriptContinuation === undefined &&
+          ((!transcriptContinuation && !dispatchHandoff) || canReprepareHandoff) &&
           params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
@@ -532,6 +549,10 @@ export async function runPreparedEmbeddedLoop(
           normalizedAttempt,
           runtimePlan,
           sessionPromptState,
+          onTranscriptContinuation: (handoff) => {
+            nextHandoff = handoff;
+            refresh.retainAttempt(attempt, handoff);
+          },
           failoverRetryController,
           compactionRuntime,
           contextEngine,
@@ -586,6 +607,9 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
+          if (attempt.requestBoundaryCompacted && attempt.answerSegments?.length) {
+            refresh.retainAttempt(attempt);
+          }
           if (recovery.authRetryPending) {
             recordAuthRefresh(lastProfileId);
           }
@@ -625,6 +649,9 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
+          if (recovery.settledToolContinuation === "same_model") {
+            refresh.retainAttempt(attempt);
+          }
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;
@@ -632,12 +659,11 @@ export async function runPreparedEmbeddedLoop(
         const finalizedTerminal = await sessionPromptState.withSessionWriterContext(() =>
           prepareTerminalWithSettledTurnFinalization({
             initial: {
-              attempt,
+              ...yieldSilentTurnToOwedResult(attempt, terminalState, params),
               attemptAssistant,
               currentAttemptCompletedAssistant,
               sessionIdUsed,
               sessionFileUsed,
-              terminalState,
               attemptCompactionCount,
             },
             terminalBase: terminalBase(activeErrorContext),

@@ -85,9 +85,20 @@ export async function readImageOriginalBlob(
   image: ImageBlock,
   opts?: ImageRenderOptions,
 ): Promise<Blob> {
+  if (image.url === undefined && image.inboundOriginal) {
+    try {
+      return await readOriginalFromUrl({ ...image, url: image.inboundOriginal }, opts);
+    } catch {
+      return await loadManagedImageBlob(undefined, opts, image.artifactId);
+    }
+  }
   if (image.url === undefined || isManagedOutgoingMediaSource(image.url)) {
     return await loadManagedImageBlob(image.url, opts, image.artifactId);
   }
+  return await readOriginalFromUrl(image, opts);
+}
+
+async function readOriginalFromUrl(image: ImageBlock, opts?: ImageRenderOptions): Promise<Blob> {
   const original = await loadGalleryImage(image, opts, true, true);
   if (!original) {
     throw new Error("Image download is unavailable");

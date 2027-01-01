@@ -13,6 +13,7 @@ import { prepareWorktreeRegistryGuard, readRegistryWorktrees } from "./registry-
 import {
   deferFailedWorktreeRemoval,
   deferWorktreeCleanup,
+  rejectedWorkspaceCheckpointDeferral,
   removalDeferralReason,
   workspaceByteLimitDeferral,
 } from "./registry-retirement.js";
@@ -253,8 +254,14 @@ export async function evictManagedWorktree(params: {
           return reason;
         },
       ).catch(async (error: unknown) => {
-        const refusal = workspaceByteLimitDeferral(error) ?? removalDeferralReason(error);
-        if (refusal && !hasSqliteWorkerOutcomeUnknown(error)) {
+        if (hasSqliteWorkerOutcomeUnknown(error)) {
+          throw error;
+        }
+        const refusal =
+          workspaceByteLimitDeferral(error) ??
+          (await rejectedWorkspaceCheckpointDeferral(error)) ??
+          removalDeferralReason(error);
+        if (refusal) {
           await deferFailedWorktreeRemoval({
             env,
             id: record.id,

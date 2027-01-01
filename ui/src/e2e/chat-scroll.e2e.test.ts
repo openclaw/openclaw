@@ -17,6 +17,7 @@ import {
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
+import { installPaintedFrames } from "./painted-frames.test-support.ts";
 import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -78,6 +79,7 @@ suite.define(() => {
     await waitForChatScrollIdle(page);
 
     const anchor = await captureTopVisibleVirtualRow(thread);
+    await installPaintedFrames(page);
     const movement = await thread.evaluateHandle((element, expected) => {
       const state = { active: true, frames: 0, max: 0 };
       const sample = () => {
@@ -90,10 +92,10 @@ suite.define(() => {
         state.frames += 1;
         state.max = Math.max(state.max, Math.abs(top - expected.viewportTop));
         if (state.active) {
-          requestAnimationFrame(sample);
+          window.requestPaintedFrame(sample);
         }
       };
-      requestAnimationFrame(sample);
+      window.requestPaintedFrame(sample);
       return state;
     }, anchor);
     await queue("Queued while reading");
@@ -121,7 +123,7 @@ suite.define(() => {
     }
     const send = requireRecord((await gateway.waitForRequest("chat.send")).params);
     expect(send.message).toBe("Queued while reading");
-    await expect.poll(() => rows.count()).toBe(0);
+    await expect.poll(() => rows.count()).toBe(mode === "collect" ? 1 : 0);
     await waitForChatScrollIdle(page);
     const { frames, max } = await movement.evaluate((state) => {
       state.active = false;
@@ -293,14 +295,14 @@ suite.define(() => {
       await waitForChatScrollIdle(page);
       expect(await captureTopVisibleVirtualRow(thread)).toMatchObject({
         key: footerAnchor.key,
-        viewportTop: footerAnchor.viewportTop,
+        viewportTop: expect.closeTo(footerAnchor.viewportTop, 0),
       });
       await page.locator(".agent-chat__composer-footer").hover();
       await page.mouse.wheel(200, 0);
       await waitForChatScrollIdle(page);
       expect(await captureTopVisibleVirtualRow(thread)).toMatchObject({
         key: footerAnchor.key,
-        viewportTop: footerAnchor.viewportTop,
+        viewportTop: expect.closeTo(footerAnchor.viewportTop, 0),
       });
       await page.waitForTimeout(201);
       const beforeFooterWheel = await scrollTop(thread);

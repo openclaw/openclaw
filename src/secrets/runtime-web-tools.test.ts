@@ -230,6 +230,24 @@ describe("runtime web tools resolution", () => {
     clearSecretsRuntimeSnapshotState();
   });
 
+  it("propagates the config writer assertion to web credential resolution", async () => {
+    const resolveSpy = vi.spyOn(secretResolve, "resolveSecretRefValues");
+    restoreResolveSecretRefValuesSpy = () => resolveSpy.mockRestore();
+    const { prepareSecretsRuntimeSnapshot } = await import("./runtime.js");
+    const assertCurrent = vi.fn();
+    await prepareSecretsRuntimeSnapshot({
+      config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
+      env: { FIRECRAWL_API_KEY: "fixture-value" },
+      assertCurrent,
+      includeAuthStoreRefs: false,
+      loadablePluginOrigins: new Map(),
+    });
+    expect(resolveSpy).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ assertCurrent }),
+    );
+  });
+
   it("keeps web search inactive when only web fetch is configured", async () => {
     const { metadata } = await runRuntimeWebTools({
       config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),

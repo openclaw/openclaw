@@ -34,6 +34,7 @@ export async function runProviderPluginAuthMethodUnpersisted(
     config: params.config,
     existingProfiles: params.existingProfiles,
     credentialOnly: params.credentialOnly,
+    ...(params.selectSetupModel ? { selectSetupModel: true } : {}),
     assertCurrent,
     env: params.env,
     agentDir: params.agentDir,

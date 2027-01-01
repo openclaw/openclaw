@@ -27,6 +27,7 @@ import type { SessionsListResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { selectAllSidebarSessions } from "./sidebar-navigation.test-support.ts";
@@ -439,8 +440,11 @@ const suite = createControlUiE2eSuite({
 
 function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
   page.on("websocket", (socket) => {
+    const observedFrames = new ControlUiWebSocketFrames();
+    socket.on("close", () => observedFrames.dispose());
     const pending = new Map<string, RpcObservation>();
     socket.on("framesent", ({ payload }) => {
+      observedFrames.sent(payload);
       const frame = requireRecord(JSON.parse(payload.toString()));
       if (
         frame.type !== "req" ||
@@ -470,7 +474,11 @@ function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
       pending.set(frame.id, metric);
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame = requireRecord(JSON.parse(payload.toString()));
+      const observed = observedFrames.received(payload);
+      if (!observed?.complete) {
+        return;
+      }
+      const frame = requireRecord(JSON.parse(observed.text));
       const metric =
         frame.type === "res" && typeof frame.id === "string" ? pending.get(frame.id) : undefined;
       if (!metric) {
@@ -731,13 +739,7 @@ suite.define(() => {
               keys: metadataKeys,
             });
             expect(notices).toEqual([
-              ...(response.truncated
-                ? [
-                    expectedHits > 0
-                      ? "More matches may exist. Refine your search."
-                      : "No matching messages in recent history. Add a distinctive word to search older messages.",
-                  ]
-                : []),
+              ...(response.truncated ? ["More matches may exist. Refine your search."] : []),
               ...(noMatches ? [expect.stringContaining("No results match your search.")] : []),
             ]);
             expect(

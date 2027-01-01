@@ -13,7 +13,10 @@ import {
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
-import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
+import {
+  isDashboardSessionKey,
+  isOneShotRunSessionKey,
+} from "../../../sessions/session-key-utils.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { captureExecRequestPresence, stopTaskExecProcesses } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
@@ -381,6 +384,14 @@ function taskCommands(entry: SubagentRunRecord, replyEndedAt?: number) {
   const taskRunId = entry.taskRunId ?? entry.runId;
   const endedAt = entry.execution.endedAt ?? replyEndedAt;
   if (endedAt === undefined || isDashboardSessionKey(childSessionKey)) {
+    return undefined;
+  }
+  if (
+    entry.spawnMode === "run" &&
+    entry.requesterSessionKey === childSessionKey &&
+    entry.expectsCompletionMessage === false &&
+    !isOneShotRunSessionKey(childSessionKey)
+  ) {
     return undefined;
   }
   const ended = hasSubagentRunEnded(entry);

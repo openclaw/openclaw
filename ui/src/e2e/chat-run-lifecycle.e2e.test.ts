@@ -7,7 +7,10 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openAiAuthor } from "./chat-flow.test-support.ts";
-import { openMockAbortableRun } from "./chat-run-lifecycle.test-support.ts";
+import {
+  advancePastPointerSendGuard,
+  openMockAbortableRun,
+} from "./chat-run-lifecycle.test-support.ts";
 import {
   createControlUiE2eSuite,
   holdModuleResponse,
@@ -540,6 +543,7 @@ suite.define(() => {
 
   it("replays the exact-run Stop and keeps the follow-up paused after reconnect", async () => {
     const page = await newPage({});
+    await page.clock.install();
     const sessionKey = "agent:main:main";
     const gateway = await installMockGateway(page, { sessionKey });
 
@@ -561,7 +565,7 @@ suite.define(() => {
     await stop.waitFor({ state: "visible" });
     expect(await stop.isEnabled()).toBe(true);
 
-    await page.waitForTimeout(750);
+    await advancePastPointerSendGuard(page);
     await stop.click();
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
     await composer.fill("keep this draft");

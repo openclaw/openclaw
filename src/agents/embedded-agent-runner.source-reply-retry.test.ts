@@ -26,6 +26,7 @@ import {
   immediateEnqueue,
 } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 
+const sleepWithAbort = vi.fn(async () => {});
 const runAttempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
 let runtime: Awaited<ReturnType<typeof loadRuntime>>;
 async function loadRuntime() {
@@ -33,9 +34,11 @@ async function loadRuntime() {
     runEmbeddedAttempt: (params) => runAttempt(params),
     hookRunner: "full",
     modelsConfig: "plain",
-    backoff: { computeBackoff: () => 0, sleepWithAbort: async () => {} },
+    backoff: { computeBackoff: () => 0, sleepWithAbort },
   });
   return {
+    classifyFallback: (await import("./embedded-agent-runner/result-fallback-classifier.js"))
+      .classifyEmbeddedRunnerResultForModelFallback,
     run: (await import("./embedded-agent-runner/run.js")).runEmbeddedAgent,
     prepare: (await import("./admitted-run-context.js")).prepareSystemAgentRunAdmission,
     operation: (await import("../sessions/session-controller.js")).createReplyOperation,
@@ -52,6 +55,7 @@ beforeAll(async () => {
 afterAll(async () => await cleanupEmbeddedAgentRunnerTestWorkspace(runtime.workspace));
 beforeEach(() => {
   runAttempt.mockReset();
+  sleepWithAbort.mockClear();
 });
 
 function completedAttempt(sessionId: string, text?: string) {
@@ -87,6 +91,79 @@ function run(
     ...options,
   });
 }
+
+it.each([
+  ["53m20s", 3200],
+  ["2s", 2],
+] as const)(
+  "surfaces a post-tool subscription quota reset in %s without waiting or replay",
+  async (countdown, seconds) => {
+    const id = `quota-${seconds}`;
+    const config = createEmbeddedAgentRunnerOpenAiConfig(["mock-1"]);
+    const message = `429 Antigravity individual subscription quota reached. Resets in ${countdown}.`;
+    const error = Object.assign(new Error(message), {
+      status: 429,
+      code: "RESOURCE_EXHAUSTED",
+      headers: { "retry-after": String(seconds) },
+    });
+    const retryAfterMs = seconds * 1000;
+    const assistant = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: message,
+      retryAfterMs,
+    });
+    runAttempt.mockResolvedValue(
+      makeEmbeddedRunnerAttempt({
+        sessionIdUsed: id,
+        terminal: { kind: "failed", source: "prompt", error },
+        lastAssistant: assistant,
+        currentAttemptCompletedAssistant: assistant,
+        toolMetas: [{ toolName: "exec", toolCallId: "done", replaySafe: false }],
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      }),
+    );
+    runtime.registry.setActivePluginRegistry(createTestRegistry([]));
+    runtime.config.setRuntimeConfigSnapshot(config);
+    const admission = runtime.prepare(config, id, "test", "source-reply-retry-test");
+    const onAgentEvent = vi.fn();
+    try {
+      const before = Date.now();
+      const result = await run(id, config, {
+        onAgentEvent,
+        sessionKey: `agent:test:${id}`,
+        preparedRunAdmission: admission,
+        terminalReplyExpectation: "required",
+      });
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+      expect(runAttempt).toHaveBeenCalledTimes(1);
+      expect(result.meta).toMatchObject({
+        replayInvalid: true,
+        error: { kind: "incomplete_turn", reason: "rate_limit", fallbackSafe: false },
+      });
+      expect(result.meta.error?.rateLimitResetAt).toBeGreaterThanOrEqual(before + retryAfterMs);
+      expect(result.meta.error?.rateLimitResetAt).toBeLessThanOrEqual(Date.now() + retryAfterMs);
+      expect(onAgentEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stream: "lifecycle",
+          data: expect.objectContaining({
+            phase: "error",
+            replayInvalid: true,
+            errorObservation: expect.objectContaining({
+              provider: "openai",
+              failoverReason: "rate_limit",
+              rateLimitResetAt: result.meta.error?.rateLimitResetAt,
+            }),
+          }),
+        }),
+      );
+      expect(runtime.classifyFallback({ provider: "openai", model: "mock-1", result })).toBeNull();
+    } finally {
+      admission.close();
+      runtime.config.clearRuntimeConfigSnapshot();
+      runtime.registry.resetPluginRuntimeStateForTest();
+    }
+  },
+);
 
 it.each([
   { mode: "final", fault: "rate-limit", delivered: true, failures: 1 },

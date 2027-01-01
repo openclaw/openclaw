@@ -12,8 +12,15 @@ import type {
   ControlUiSessionPullRequestSnapshot,
   ControlUiSessionPullRequestsChanged,
 } from "./control-ui-contract.js";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "./control-ui-contract.js";
-import { enqueuePrDelivery, invalidatePrReader } from "./control-ui-session-pr-delivery.js";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS,
+} from "./control-ui-contract.js";
+import {
+  enqueuePrDelivery,
+  invalidatePrReader,
+  isEmptyPrReceiptSnapshot,
+} from "./control-ui-session-pr-delivery.js";
 import { recordSessionPrDiagnostic } from "./control-ui-session-pr-diagnostics.js";
 import {
   createControlUiSessionPrPreparedRead,
@@ -63,6 +70,17 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     refreshPending?: boolean;
   };
   const subscriptions = new Map<string, Map<string, Watched>>();
+  const pendingClears = new Map<string, Set<string> | "all">();
+  const rememberPendingClear = (connId: string, sessionKey: string) => {
+    const keys = pendingClears.get(connId) ?? new Set<string>();
+    if (keys !== "all") {
+      keys.add(sessionKey);
+      pendingClears.set(
+        connId,
+        keys.size > CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS ? "all" : keys,
+      );
+    }
+  };
   const replacements = new Set<Promise<unknown>>();
   type Replacement = { refreshSessionKeys?: ReadonlySet<string> };
   const replacementGenerations = new Map<string, Replacement>();
@@ -191,6 +209,9 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       invalidatePrReader(connId, deps.broadcastToConnIds);
     }
     removeMembership(previous, connId, sessionKey);
+    if (!watched.deliveredHash) {
+      rememberPendingClear(connId, sessionKey);
+    }
     watched.deliveredHash = undefined;
     watched.target = target;
     addControlUiSessionPrMembership(state, connId, sessionKey);
@@ -399,6 +420,16 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
             }
             continue;
           }
+          const pendingClear = pendingClears.get(connId);
+          if (
+            current.taskReceiptsOnly &&
+            isEmptyPrReceiptSnapshot(snapshot) &&
+            pendingClear !== "all" &&
+            !pendingClear?.has(sessionKey)
+          ) {
+            watched.deliveredHash = hash;
+            continue;
+          }
           const sessions = Object.create(null) as ControlUiSessionPullRequestsChanged["sessions"];
           sessions[sessionKey] = snapshot;
           recordSessionPrDiagnostic("broadcast", state.target);
@@ -413,6 +444,15 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
           );
           if (subscriptions.get(connId)?.get(sessionKey) === watched) {
             watched.deliveredHash = hash;
+            if (
+              snapshot.status !== "ready" ||
+              snapshot.taskPullRequestCount ||
+              snapshot.taskPullRequests?.length
+            ) {
+              rememberPendingClear(connId, sessionKey);
+            } else if (snapshot.taskPullRequestCount === 0 && pendingClear !== "all") {
+              pendingClear?.delete(sessionKey);
+            }
             if (refresh) {
               delete watched.refreshPending;
             }
@@ -617,7 +657,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       }
       if (subscription.size === 0) {
         if (currentReplacement) {
-          unsubscribe(normalizedConnId);
+          clearWatches(normalizedConnId);
         }
         return;
       }
@@ -697,17 +737,21 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     return replacement;
   };
 
-  const unsubscribe = (connId: string) => {
-    const normalizedConnId = connId.trim();
-    if (!normalizedConnId) {
-      return;
-    }
+  const clearWatches = (normalizedConnId: string) => {
     replacementGenerations.delete(normalizedConnId);
     removeMemberships(normalizedConnId, subscriptions.get(normalizedConnId));
     subscriptions.delete(normalizedConnId);
     if (subscriptions.size === 0) {
       pollJob?.cancel();
       pollJob = undefined;
+    }
+  };
+
+  const unsubscribe = (connId: string) => {
+    const normalizedConnId = connId.trim();
+    if (normalizedConnId) {
+      pendingClears.delete(normalizedConnId);
+      clearWatches(normalizedConnId);
     }
   };
 
@@ -722,6 +766,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     stopLineage();
     pendingLineageKeys.clear();
     subscriptions.clear();
+    pendingClears.clear();
     replacementGenerations.clear();
     replacements.clear();
     for (const state of keyStates.values()) {

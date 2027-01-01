@@ -2,8 +2,10 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.SessionEditorAttachment
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
@@ -56,6 +58,8 @@ internal class ChatComposerStateStore(
       onSnapshotChanged = onDraftSnapshotChanged,
     )
   val attachments = attachmentStore.attachments
+  private val importedMedia = MutableSharedFlow<ChatComposerOwner>(extraBufferCapacity = 1)
+  val mediaAdded = importedMedia.asSharedFlow()
 
   private val attachmentNoticesState =
     MutableStateFlow<Map<ChatComposerOwner, Set<ChatComposerAttachmentNotice>>>(emptyMap())
@@ -278,6 +282,7 @@ internal class ChatComposerStateStore(
     synchronized(lock) {
       attachmentStore.completeImport(importId, candidates)?.let { (owner, omitted) ->
         recordImportOmissionsLocked(owner, omitted + failedCount, unsupportedCount, unreadableMetadataCount)
+        if (omitted < candidates.size) importedMedia.tryEmit(owner)
       }
     }
   }

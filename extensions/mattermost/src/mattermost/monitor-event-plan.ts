@@ -1,5 +1,6 @@
 import type { BuildChannelInboundEventContextParams } from "openclaw/plugin-sdk/channel-inbound";
 import type { ResolvedChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMattermostReplyToMode } from "./accounts.js";
 import type { MattermostChannel } from "./client.js";
 import { resolveMattermostTrustedChatKind, type MattermostCommandTurn } from "./monitor-auth.js";
@@ -18,6 +19,30 @@ type MattermostEventRouteParams = {
   channelName?: string | null;
   channelDisplay?: string | null;
 };
+
+export function createMattermostRoutingConfigReader(
+  cfg: MattermostMonitorContext["cfg"],
+  readConfig = createRuntimeConfigReader(cfg),
+) {
+  return () => {
+    const current = readConfig();
+    if (current === cfg) {
+      return cfg;
+    }
+    return {
+      ...cfg,
+      agents: current.agents,
+      bindings: current.bindings,
+      session: {
+        ...cfg.session,
+        dmScope: current.session?.dmScope,
+        groupScope: current.session?.groupScope,
+        identityLinks: current.session?.identityLinks,
+        mainKey: current.session?.mainKey,
+      },
+    };
+  };
+}
 
 export function planMattermostEventRoute(
   monitor: Pick<MattermostMonitorContext, "core" | "cfg" | "account">,
@@ -54,6 +79,7 @@ export function planMattermostEventRoute(
         : `mattermost:channel:${params.channelId}`;
 
   return {
+    cfg: monitor.cfg,
     channelId: params.channelId,
     senderId: params.senderId,
     kind,
@@ -128,6 +154,7 @@ export function planMattermostEventRoute(
 export async function buildMattermostEventPlan(
   monitor: MattermostMonitorContext,
   params: MattermostEventRouteParams & { dropLabel: string },
+  cfg = monitor.readConfig?.() ?? monitor.cfg,
 ) {
   const channelInfo =
     params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
@@ -138,9 +165,13 @@ export async function buildMattermostEventPlan(
     );
     return null;
   }
-  const plan = planMattermostEventRoute(monitor, { ...params, channelInfo, channelType });
+  const plan = planMattermostEventRoute(
+    { ...monitor, cfg },
+    { ...params, channelInfo, channelType },
+  );
   return {
     ...plan,
+    channelInfo,
     createReplyPlan: () => ({
       textLimit: monitor.core.channel.text.resolveTextChunkLimit(
         monitor.cfg,

@@ -344,7 +344,6 @@ describe("production lint suppressions", () => {
         "ui/src/components/desktop/novnc-first-image.ts|no-underscore-dangle|1",
         "ui/src/components/mascot-canvas.ts|unicorn/no-array-fill-with-reference-type|1",
         "ui/src/components/session-background.tsx|solid/reactivity|1",
-        "ui/src/components/session-progress-card.test-support.tsx|no-underscore-dangle|2",
         "ui/src/components/solid/markdown-html.tsx|solid/no-innerhtml|1",
         "ui/src/components/solid/sanitized-html.tsx|solid/no-innerhtml|1",
         "ui/src/pages/chat/components/chat-tool-cards.ts|unicorn/no-array-reverse|2",

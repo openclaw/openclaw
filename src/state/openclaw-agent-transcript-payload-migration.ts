@@ -12,7 +12,12 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
 
 const MIGRATION_TABLE = "transcript_events_payload_migration";
-const KNOWN_CHILDREN = new Set(["transcript_event_identities", "session_transcript_active_events"]);
+const KNOWN_CHILDREN = new Set([
+  "transcript_event_identities",
+  "session_transcript_active_events",
+  "transcript_report_runs",
+  "transcript_report_run_coverage",
+]);
 
 function assertTranscriptRebuildInputs(database: DatabaseSync): void {
   assertSqliteSchemaContains(

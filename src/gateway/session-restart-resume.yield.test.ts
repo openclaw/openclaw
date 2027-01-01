@@ -14,7 +14,6 @@ import {
   settleUnreachableYieldedSubagentRun,
 } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -29,7 +28,6 @@ import { ensureSessionPendingInputsSchema } from "../state/openclaw-agent-pendin
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
-import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import * as queuedInputs from "./queued-chat-inputs.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -501,33 +499,7 @@ it("preserves requester custody and resumes a subagent yielded on a background e
       },
     });
     addSession(proc);
-    const resumedSessions: Array<{
-      sessionKey: string;
-      source?: string;
-      operatorSource?: QueuedOperatorRecoverySource;
-    }> = [];
-    const resume = vi
-      .spyOn(sessionEvents, "enqueueSessionEventForHost")
-      .mockImplementation((_text, options) => {
-        resumedSessions.push({
-          sessionKey: options.sessionKey,
-          source: options.source,
-          operatorSource: captureQueuedOperatorRecoverySource(
-            options.expectedTarget &&
-              readSessionEventTargetOperatorAuthority(options.expectedTarget),
-          ),
-        });
-        return {
-          accepted: Promise.resolve({ ok: true }),
-          id: "restart-child-input",
-          settled: Promise.resolve({
-            status: "completed",
-            executionStarted: true,
-            delivered: false,
-          }),
-          cancel: () => false,
-        };
-      });
+    const { resume, resumedSources } = spyOnResumeSources("restart-child-input");
     try {
       await persistRunningSessionsForRestart({ cfg });
       expect(loadExactSessionEntry(childTarget)?.entry.resumeAfterRestart).toEqual({
@@ -565,6 +537,11 @@ it("preserves requester custody and resumes a subagent yielded on a background e
       expect(
         warn.mock.calls.filter(([message]) => String(message).includes("Skipped restart resume")),
       ).toEqual([]);
+      const resumedSessions = resume.mock.calls.map(([, { sessionKey, source }], index) => ({
+        sessionKey,
+        source,
+        operatorSource: resumedSources[index],
+      }));
       expect(resumedSessions).toEqual([
         {
           sessionKey: childTarget.sessionKey,

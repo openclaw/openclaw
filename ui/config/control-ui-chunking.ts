@@ -110,7 +110,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.css":
     case "ui/src/components/solid/modal-scroll-lock.css":
-      return "route-controls-runtime";
+      return "modal-dialog-runtime";
     case "ui/src/app/control-ui-environment-presentation.runtime.ts":
       return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
@@ -178,6 +178,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/text-direction.ts":
     case "ui/src/lib/reactive/application-native.ts":
+    case "ui/src/lib/reactive/document-root-attributes.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
@@ -564,6 +565,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/i18n/locales/en-session-people.ts");
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
+                modules.add("ui/src/pages/chat/components/chat-composer-content.tsx");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
                 modules.add("ui/src/lib/config-setting-id.ts");
                 modules.add("src/config/patch-replace-paths.ts");
@@ -590,6 +592,8 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 styles.add("ui/src/styles/sidebar-markdown.css");
                 styles.add("ui/src/styles/mcp-app-extensions.css");
                 styles.add("ui/src/styles/session-panel-rail.css");
+                styles.add("ui/src/styles/chat/emoji-menu.css");
+                styles.add("ui/src/styles/chat/mention-menu.css");
               }
               if (route === "new") {
                 styles.delete("ui/src/styles/select-picker.css");

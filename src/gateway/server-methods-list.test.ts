@@ -22,6 +22,7 @@ it.each([
     },
   ],
   ["health.ping", "operator.read", { since: "2026.12" }],
+  ["usage.account", "operator.admin", { since: "2026.12", lifetime: "observation" }],
   ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
   ["projects.rename", "operator.admin", { since: "2026.11" }],
   ["session.members.setAccess", "operator.write", { since: "2026.11" }],
@@ -79,12 +80,14 @@ it.each([
   }
 });
 
-it("acknowledges authorized pings without reading or refreshing health", async () => {
+it("acknowledges session-only pings without reading health or opening other reads", async () => {
   const context = { getHealthCache: vi.fn(), refreshHealthSnapshot: vi.fn() };
-  const ping = (scopes: string[]) =>
-    sendAuthorizationRequest("health.ping", {}, { scopes, context });
-  expect(await ping(["operator.read"])).toHaveBeenCalledExactlyOnceWith(true);
-  expect(await ping([])).toHaveBeenCalledExactlyOnceWith(
+  const send = (method: string, scopes: string[]) =>
+    sendAuthorizationRequest(method, {}, { scopes, context });
+  for (const scopes of [["operator.read"], ["operator.sessions.read"], []]) {
+    expect(await send("health.ping", scopes)).toHaveBeenCalledExactlyOnceWith(true);
+  }
+  expect(await send("status", ["operator.sessions.read"])).toHaveBeenCalledExactlyOnceWith(
     false,
     undefined,
     expect.objectContaining({ code: "FORBIDDEN", message: "missing scope: operator.read" }),
@@ -136,7 +139,7 @@ it.each([
   expect(coreGatewayHandlers[name]).toBeTypeOf("function");
 });
 
-it.each(["toolUsage.status", "toolUsage.import", "toolUsage.reset"])(
+it.each(["toolUsage.status", "toolUsage.import", "toolUsage.reset", "usage.account"])(
   "requires admin authority for %s, including inspection",
   (method) => {
     expect(authorizeOperatorScopesForMethod(method, ["operator.admin"]).allowed).toBe(true);
