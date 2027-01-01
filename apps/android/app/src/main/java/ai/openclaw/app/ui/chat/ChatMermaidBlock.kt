@@ -125,7 +125,7 @@ internal fun ChatMermaidBlock(source: String) {
       Box(modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
         when {
           showSource -> {
-            Column(modifier = Modifier.padding(top = 48.dp)) { ChatCodeBlock(source, language = null) }
+            Column(modifier = Modifier.padding(top = 48.dp)) { ChatCodeBlock(source, language = null, showHeader = false) }
           }
 
           rendered != null -> {
@@ -155,7 +155,7 @@ internal fun ChatMermaidBlock(source: String) {
                 style = ClawTheme.type.caption,
                 color = colors.textMuted,
               )
-              ChatCodeBlock(source, language = null)
+              ChatCodeBlock(source, language = null, showHeader = false)
             }
           }
         }

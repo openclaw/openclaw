@@ -18,7 +18,9 @@ import type { SessionPendingInputReceipt } from "../../config/sessions/session-a
 import { listLiveSessionPendingInputs } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
+import * as pendingReceipts from "../../config/sessions/session-pending-input-receipts.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   GatewayDrainingError,
@@ -103,6 +105,24 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("leaves no run behind when an edit is refused or its original can't be checked", async () => {
+    await using fixture = await createBrowserFollowupFixture();
+    const edit = {
+      ...fixture.params,
+      queueMode: "followup" as const,
+      replacesQueued: "gone",
+    };
+    const sendEdit = () => fixture.send(vi.fn<RespondFn>(), undefined, edit);
+    expectNotStarted(await sendEdit());
+    expect(getAgentRunContext(edit.idempotencyKey)).toBeUndefined();
+    vi.spyOn(pendingReceipts, "readSessionPendingInputReceiptsInWorker").mockRejectedValueOnce(
+      new Error("receipts unavailable"),
+    );
+    edit.idempotencyKey = "second-edit";
+    await expect(sendEdit()).rejects.toThrow("receipts unavailable");
+    expect(getAgentRunContext(edit.idempotencyKey)).toBeUndefined();
+  });
+
   it("records the admitted Memory sources independently of editable chat text", async () => {
     await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
     fixture.client.connect.client = {

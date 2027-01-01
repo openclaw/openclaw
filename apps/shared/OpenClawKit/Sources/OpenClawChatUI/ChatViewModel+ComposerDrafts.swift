@@ -95,6 +95,7 @@ extension OpenClawChatViewModel {
         to replacement: OpenClawChatViewModel) -> @MainActor () -> OpenClawChatViewModel?
     {
         replacement.input = self.input
+        replacement.openingNewChatMessage = self.openingNewChatMessage
         replacement.sessionPresence.mentionPicks = self.composerMentionPicks
         let resolve = replacement.composerModelResolver()
         self.composerDraftSync.replacementComposer = resolve

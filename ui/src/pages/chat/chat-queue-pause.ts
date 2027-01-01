@@ -39,7 +39,10 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
       continue;
     }
     rows.delete(item.id);
-    if (paused && !item.sendAttempts && !IN_FLIGHT.has(item.sendState)) {
+    const unconfirmedFollowUp =
+      item.sendState === "waiting-reconnect" &&
+      (item.queueMode === "followup" || item.queueMode === "collect");
+    if (paused && (!item.sendAttempts || unconfirmedFollowUp) && !IN_FLIGHT.has(item.sendState)) {
       rows.add(item.id);
     }
   }

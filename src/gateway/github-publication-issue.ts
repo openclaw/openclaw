@@ -171,9 +171,40 @@ export async function postSessionGitHubProjectItem(
         : `GitHub issue creation is unconfirmed. Check https://${host}/${repository}/issues before submitting again.`,
     );
   };
-  let dispatched = false;
-  const result = await registry
-    .withCurrent(async (current) => {
+  const endpoint = isComment
+    ? `repos/${repository}/issues/${params.issueNumber}/comments`
+    : `repos/${repository}/issues`;
+  const readPosted = (posted: unknown) => {
+    if (
+      !isRecord(posted) ||
+      posted.authorId !== identity.account.accountId ||
+      typeof posted.url !== "string"
+    ) {
+      return undefined;
+    }
+    const id = isComment ? posted.id : posted.number;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+      return undefined;
+    }
+    const root = `https://${host}/${repository}/`.toLowerCase();
+    const url = posted.url.toLowerCase();
+    if (!isComment) {
+      return url === `${root}issues/${id}`
+        ? { status: "created" as const, url: posted.url }
+        : undefined;
+    }
+    const suffix = `/${params.issueNumber}#issuecomment-${id}`;
+    if (
+      posted.body !== params.body ||
+      (url !== `${root}issues${suffix}` && url !== `${root}pull${suffix}`)
+    ) {
+      return undefined;
+    }
+    recordComment("posted", posted.url);
+    return { status: "posted" as const, url: posted.url };
+  };
+  const runForCurrentProject = async <T>(run: (assertCurrent: () => void) => Promise<T>) =>
+    await registry.withCurrent(async (current) => {
       const project = current.project;
       if (
         !project ||
@@ -196,40 +227,86 @@ export async function postSessionGitHubProjectItem(
       ) {
         throw unavailable;
       }
-      return await runPublicationCommand(
-        [
-          ...githubPublicationApiArgs(
-            isComment
-              ? `repos/${repository}/issues/${params.issueNumber}/comments`
-              : `repos/${repository}/issues`,
-            "POST",
-            host,
-          ),
-          "--jq",
-          isComment
-            ? "{id, url: .html_url, body, authorId: .user.id}"
-            : "{number, url: .html_url, authorId: .user.id}",
-        ],
-        {
-          env: identity.env,
-          input: JSON.stringify(
-            isComment ? { body: params.body } : { title: params.title, body: params.body ?? "" },
-          ),
-          beforeRun: () => {
-            current.assertCurrent();
-            assertPublisherCurrent();
-            dispatched = true;
-          },
-        },
-      );
-    })
-    .catch((error: unknown) => {
-      if (dispatched) {
-        throw unconfirmed();
-      }
-      recordComment("not-posted");
-      throw error;
+      return await run(() => {
+        current.assertCurrent();
+        assertPublisherCurrent();
+      });
     });
+  const currentSecond = () => new Date().toISOString().replace(/\.\d+Z$/u, "Z");
+  let dispatchedAt: string | undefined;
+  const findPosted = async () => {
+    const endedAt = currentSecond();
+    try {
+      const query = new URLSearchParams({
+        since: dispatchedAt ?? "",
+        per_page: "100",
+        ...(isComment ? {} : { creator: identity.account.login, state: "all" }),
+      });
+      const listed = await runForCurrentProject(
+        async (assertCurrent) =>
+          await runPublicationCommand(
+            [
+              ...githubPublicationApiArgs(`${endpoint}?${query}`, "GET", host),
+              "--jq",
+              "[.[] | {id, number, url: .html_url, title, body, authorId: .user.id, createdAt: .created_at}]",
+            ],
+            {
+              env: identity.env,
+              beforeRun: assertCurrent,
+              maxOutputBytes: 8 * 1024 * 1024,
+            },
+          ),
+      );
+      const items: unknown =
+        listed.code === 0 && !listed.error && JSON.parse(listed.stdout.toString("utf8"));
+      const complete = Array.isArray(items) && items.length < 100;
+      const matches = (complete ? items : []).filter(
+        (item) =>
+          isRecord(item) &&
+          typeof item.createdAt === "string" &&
+          item.createdAt >= (dispatchedAt ?? "\uffff") &&
+          item.createdAt <= endedAt &&
+          item.authorId === identity.account.accountId &&
+          (item.body ?? "") === (params.body ?? "") &&
+          (isComment || item.title === params.title),
+      );
+      const found = matches.length === 1 ? readPosted(matches[0]) : undefined;
+      if (found) {
+        return found;
+      }
+    } catch {}
+    throw unconfirmed();
+  };
+  const result = await runForCurrentProject(async (assertCurrent) => {
+    return await runPublicationCommand(
+      [
+        ...githubPublicationApiArgs(endpoint, "POST", host),
+        "--jq",
+        isComment
+          ? "{id, url: .html_url, body, authorId: .user.id}"
+          : "{number, url: .html_url, authorId: .user.id}",
+      ],
+      {
+        env: identity.env,
+        input: JSON.stringify(
+          isComment ? { body: params.body } : { title: params.title, body: params.body ?? "" },
+        ),
+        beforeRun: () => {
+          assertCurrent();
+          dispatchedAt = currentSecond();
+        },
+      },
+    );
+  }).catch((error: unknown) => {
+    if (dispatchedAt) {
+      return undefined;
+    }
+    recordComment("not-posted");
+    throw error;
+  });
+  if (!result) {
+    return await findPosted();
+  }
   if (result.code !== 0 || result.error) {
     const status = /\(HTTP (4\d{2})\)/u.exec(result.stderr.toString("utf8"))?.[1];
     if (status && status !== "408" && status !== "499") {
@@ -240,46 +317,13 @@ export async function postSessionGitHubProjectItem(
           : `GitHub rejected issue creation (HTTP ${status}). Check that issues are enabled and the selected account can file them.`,
       );
     }
-    throw unconfirmed();
+    return await findPosted();
   }
-  let posted: unknown;
   try {
-    posted = JSON.parse(result.stdout.toString("utf8"));
-  } catch {
-    throw unconfirmed();
-  }
-  if (
-    !isRecord(posted) ||
-    posted.authorId !== identity.account.accountId ||
-    typeof posted.url !== "string"
-  ) {
-    throw unconfirmed();
-  }
-  if (isComment) {
-    if (
-      typeof posted.id !== "number" ||
-      !Number.isSafeInteger(posted.id) ||
-      posted.id < 1 ||
-      posted.body !== params.body
-    ) {
-      throw unconfirmed();
+    const posted = readPosted(JSON.parse(result.stdout.toString("utf8")));
+    if (posted) {
+      return posted;
     }
-    const root = `https://${host}/${repository}/`.toLowerCase();
-    const suffix = `/${params.issueNumber}#issuecomment-${posted.id}`;
-    const url = posted.url.toLowerCase();
-    if (url !== `${root}issues${suffix}` && url !== `${root}pull${suffix}`) {
-      throw unconfirmed();
-    }
-    recordComment("posted", posted.url);
-    return { status: "posted" as const, url: posted.url };
-  }
-  if (
-    !Number.isSafeInteger(posted.number) ||
-    typeof posted.number !== "number" ||
-    posted.number < 1 ||
-    posted.url.toLowerCase() !== `https://${host}/${repository}/issues/${posted.number}`
-  ) {
-    throw unconfirmed();
-  }
-  return { status: "created" as const, url: posted.url };
+  } catch {}
+  return await findPosted();
 }

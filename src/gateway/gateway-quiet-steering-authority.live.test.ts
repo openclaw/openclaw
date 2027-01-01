@@ -856,6 +856,7 @@ describeLive("quiet steering with real caller authority", () => {
           () => authorityCase(true, highIncumbent),
         );
       }
+      config.tools = { ...config.tools, allow: ["read"] };
       await restartQueue(false, "queue");
 
       await caseRun("cold Gateway process restart with queued input", async () => {
@@ -877,6 +878,7 @@ describeLive("quiet steering with real caller authority", () => {
         gate.release.resolve();
         await instance.stopGateway();
         const replayGate = relay.arm();
+        const replayStart = relay.requests.length;
         await instance.startGateway();
         expect(instance.child?.pid).not.toBe(oldPid);
         high = await connect(0);
@@ -884,6 +886,8 @@ describeLive("quiet steering with real caller authority", () => {
         third = await connect(2);
         replayGate.release.resolve();
         await waitRun(queued.runId);
+        const tools = relay.requests.slice(replayStart).flatMap((request) => request.tools);
+        expect(tools).not.toContainEqual(expect.objectContaining({ name: "sessions_history" }));
         const after = await history(key, [queued.runId]);
         expectColdRecovery(after, queued.runId);
         await sleep(1000, signal);

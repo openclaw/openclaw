@@ -104,6 +104,7 @@ internal enum class SystemDividerKind {
   Compaction,
   Reset,
   ProjectMove,
+  GatewayRestart,
 }
 
 internal data class ChatTimeline(
@@ -575,7 +576,16 @@ private fun classifyTranscriptMessage(
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
     if (message.isHiddenHarnessContext()) return null
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
+    if (provenance.sourceTool == "restart-sentinel") {
+      return ChatTimelineItem.SystemDivider(
+        key = "divider:gateway-restart:$keySuffix",
+        kind = SystemDividerKind.GatewayRestart,
+        label = nativeString("Gateway restarted"),
+        secondary = rawBody.takeIf { it.isNotBlank() && it != "Gateway restarted." },
+      )
+    }
     val (label, body) =
       when (provenance.sourceTool) {
         "main_session_restart_recovery" -> {
@@ -583,16 +593,11 @@ private fun classifyTranscriptMessage(
             nativeString("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
         }
 
-        "restart-sentinel" -> {
-          nativeString("System · gateway restarted") to rawBody
-        }
-
         else -> {
           nativeString("System") to rawBody
         }
       }
     if (body.isBlank()) return null
-    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:$keySuffix",
       label = label,

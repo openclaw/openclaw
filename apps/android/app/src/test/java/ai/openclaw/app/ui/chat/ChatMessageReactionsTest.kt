@@ -6,11 +6,12 @@ import ai.openclaw.app.gateway.MessageReactionSummaryIdentitiesItem
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -20,9 +21,10 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -37,7 +39,7 @@ class ChatMessageReactionsTest {
   @get:Rule val composeRule = createComposeRule()
 
   @Test
-  fun savedPromptsAndRepliesShowCountsNamesAndToggleOnlyTheViewersReaction() {
+  fun oneMarkPerMessageListsEveryoneAndRemovesOnlyTheViewersReaction() {
     val actions = mutableListOf<Triple<String, String, Boolean>>()
     composeRule.setContent {
       ClawDesignTheme {
@@ -48,83 +50,64 @@ class ChatMessageReactionsTest {
       }
     }
 
-    composeRule.onNodeWithText("👍 4").assertIsDisplayed().assertIsSelected()
-    composeRule.onNodeWithContentDescription("👍 4. You, Alex, Blair and 1 others reacted with 👍").performClick()
-    composeRule.onNodeWithText("🚀 1").assertIsDisplayed().assertIsNotSelected()
-    composeRule.onNodeWithContentDescription("🚀 1. Alex reacted with 🚀").performClick()
-    assertEquals(listOf(Triple("saved-prompt", "👍", true), Triple("saved-reply", "🚀", false)), actions)
+    composeRule.onNodeWithContentDescription("Reactions: Alex 🚀").performClick()
+    composeRule.onNodeWithText("Alex").assertIsDisplayed().assert(hasClickAction().not())
+    composeRule.onNodeWithContentDescription("Close").performClick()
+    composeRule.onNodeWithContentDescription("Reactions: Alex 👍, Blair 👍, You 👍, Casey 👍").performClick()
+    listOf("Alex", "Blair", "Casey").forEach { composeRule.onNodeWithText(it).assertExists() }
+    composeRule.onNode(hasText("You") and hasClickAction()).performScrollTo().performClick()
+    assertEquals(listOf(Triple("saved-prompt", "👍", true)), actions)
+    composeRule.onNodeWithText("Alex").assertDoesNotExist()
   }
 
   @Test
-  fun permissionLossRetainsChipsWithoutControlsAndRetiresTheOpenPicker() {
-    val writable = mutableStateOf(true)
-    composeRule.setContent {
-      ClawDesignTheme {
-        Message(
-          reactions = listOf(ownReaction),
-          onReact = if (writable.value) ({ _, _, _ -> }) else null,
-        )
-      }
-    }
-    composeRule.onNodeWithContentDescription("Add reaction").performClick()
-    composeRule.onNodeWithText("Quick reactions").assertIsDisplayed()
-    composeRule.runOnIdle { writable.value = false }
-    composeRule.onNodeWithText("Quick reactions").assertDoesNotExist()
-    composeRule.onNodeWithContentDescription("Add reaction").assertDoesNotExist()
-    composeRule
-      .onNodeWithContentDescription("👍 4. You, Alex, Blair and 1 others reacted with 👍", useUnmergedTree = true)
-      .assertIsDisplayed()
-      .assert(hasClickAction().not())
-    composeRule.runOnIdle { writable.value = true }
-    composeRule.onNodeWithText("Quick reactions").assertDoesNotExist()
-  }
-
-  @Test
-  fun mediaOnlyRepliesOfferTheWebPaletteThroughMessageActions() {
+  fun choosingAnotherEmojiReplacesTheViewersReaction() {
     val actions = mutableListOf<Triple<String, String, Boolean>>()
     composeRule.setContent {
-      ClawDesignTheme {
-        Message(
-          content = listOf(ChatMessageContent(type = "file", fileName = "diagram.png")),
-          onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) },
-        )
+      ClawDesignTheme { Message(reactions = listOf(ownReaction, ownReaction.copy(emoji = "👀")), onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) }) }
+    }
+    composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
+    composeRule.onNodeWithContentDescription("React with 🎉").performClick()
+    composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
+    composeRule.onNodeWithContentDescription("Remove 👍").assertIsSelected().performClick()
+    assertEquals(listOf(Triple("saved-reply", "🎉", false), Triple("saved-reply", "👍", true)), actions)
+  }
+
+  @Test
+  fun losingPermissionLeavesTheOpenListReadable() {
+    val writable = mutableStateOf(true)
+    composeRule.setContent {
+      ClawDesignTheme { Message(reactions = listOf(ownReaction), onReact = if (writable.value) ({ _, _, _ -> }) else null) }
+    }
+    composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
+    composeRule.onNodeWithContentDescription("React with 🎉").assertExists()
+    composeRule.runOnIdle { writable.value = false }
+    composeRule.onNodeWithContentDescription("React with 🎉").assertDoesNotExist()
+    composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
+    composeRule.onNodeWithText("You").assert(hasClickAction().not())
+  }
+
+  @Test
+  @Config(qualifiers = "en-rUS-w640dp-h320dp-land-mdpi")
+  fun customEntryRejectsSeveralEmojiAndAcceptsOneJoinedEmojiInAShortWindow() {
+    val actions = mutableListOf<Triple<String, String, Boolean>>()
+    composeRule.setContent {
+      CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+        ClawDesignTheme {
+          Message(
+            content = listOf(ChatMessageContent(type = "file", fileName = "diagram.png")),
+            onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) },
+          )
+        }
       }
     }
     composeRule
       .onNode(hasContentDescription("OpenClaw") and hasText("diagram.png"))
       .performSemanticsAction(SemanticsActions.OnLongClick) { it() }
     composeRule.onNodeWithText("Copy").assertDoesNotExist()
-    composeRule.onNodeWithText("Add reaction").performClick()
-    val positions =
-      listOf("👍", "❤️", "🎉", "👀", "🚀", "😂").map { emoji ->
-        composeRule
-          .onNodeWithText(emoji)
-          .assertIsDisplayed()
-          .fetchSemanticsNode()
-          .boundsInRoot.left
-      }
-    assertTrue(positions.zipWithNext().all { (first, second) -> first < second })
-    composeRule.onNodeWithText("🎉").performClick()
-    assertEquals(listOf(Triple("saved-reply", "🎉", false)), actions)
-    composeRule.onNodeWithText("Quick reactions").assertDoesNotExist()
-  }
-
-  @Test
-  fun moreRejectsMultipleGraphemesAndAcceptsOneJoinedEmoji() {
-    val actions = mutableListOf<Triple<String, String, Boolean>>()
-    composeRule.setContent {
-      ClawDesignTheme {
-        Message(onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) })
-      }
-    }
-    composeRule
-      .onNode(hasContentDescription("OpenClaw") and hasText("Saved reply"))
-      .performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    composeRule.onNodeWithText("Add reaction").performClick()
-    composeRule.onNodeWithText("More…").performClick()
+    composeRule.onNodeWithText("React").performScrollTo().performClick()
     composeRule.onNode(hasSetTextAction()).performTextReplacement("👍🎉")
-    composeRule.onNode(hasSetTextAction()).performImeAction()
-    composeRule.onNodeWithText("Reactions are a single emoji.").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Add reaction").performScrollTo().performClick()
     assertTrue(actions.isEmpty())
     composeRule.onNode(hasSetTextAction()).performTextReplacement("👩🏽‍💻")
     assertEquals(listOf(Triple("saved-reply", "👩🏽‍💻", false)), actions)
@@ -141,13 +124,11 @@ class ChatMessageReactionsTest {
         }
       }
     }
-    composeRule.onNodeWithText("👍 4").assertDoesNotExist()
-    composeRule.onNodeWithText("🚀 1").assertDoesNotExist()
-    composeRule.onNodeWithContentDescription("Add reaction").assertDoesNotExist()
+    composeRule.onNodeWithContentDescription("Reactions:", substring = true).assertDoesNotExist()
     composeRule
       .onNode(hasContentDescription("You") and hasText("Saved reply"))
       .performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    composeRule.onNodeWithText("Add reaction").assertDoesNotExist()
+    composeRule.onNodeWithText("React").assertDoesNotExist()
   }
 
   @Composable
@@ -165,7 +146,6 @@ class ChatMessageReactionsTest {
       role = role,
       live = live,
       content = content,
-      timestampMs = null,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},
