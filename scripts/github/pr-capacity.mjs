@@ -1031,20 +1031,22 @@ async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, c
       throw new Error("Unknown security clearance decision");
     }
     if (decision.requiresApproval) {
-      const approval = await findMaintainerApproval(
-        {
-          ...contract,
-          ...context.repo,
-          pullRequest: pr,
-          pullPath: `${repoPath}/pulls/${pr.number}`,
-          issuePath,
-          api,
-          membershipApi,
-        },
-        { oldestFirst: true },
-      );
+      const guard = {
+        ...contract,
+        ...context.repo,
+        pullRequest: pr,
+        pullPath: `${repoPath}/pulls/${pr.number}`,
+        issuePath,
+        api,
+        membershipApi,
+      };
+      const approval = await findMaintainerApproval(guard, { oldestFirst: true });
       if (!approval) {
-        throw new Error("Security approval authority is no longer current");
+        if (guard.approvalBlocker || !time(guard.approvalRequest?.requestedAt)) {
+          throw new Error("Current security approval evidence is unverified");
+        }
+        snapshot.securityApprovalMissing = true;
+        return;
       }
       if (approval.kind === "comment") {
         const comments = snapshot.comments.filter((comment) => comment.html_url === approval.url);

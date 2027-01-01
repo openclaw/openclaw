@@ -263,6 +263,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (Number.isFinite(snapshot.changeRequestedAt) && snapshot.changeRequestedAt > 0) {
     return no("changes-requested");
   }
+  if (snapshot.securityApprovalMissing) {
+    return no("security-approval-required");
+  }
   if (snapshot.requiresConversationResolution && snapshot.reviewThreadsResolved === false) {
     return no("unresolved-review-threads");
   }
@@ -643,8 +646,10 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
         since &&
         sameStatusContext(context, gate.name) &&
         result.state === "pending" &&
-        result.description ===
-          `PR #${snapshot.pr.number}: CI and security review have not completed`
+        [
+          `PR #${snapshot.pr.number}: CI and security review have not completed`,
+          `PR #${snapshot.pr.number}: Review scheduled; CI and security review have not completed`,
+        ].includes(result.description)
       ) {
         continue;
       }

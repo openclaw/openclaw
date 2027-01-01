@@ -799,6 +799,8 @@ describe("protected contributor capacity", () => {
     it(`revalidates required ${mode} security approval before protecting a handoff`, async () => {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
+      h.state.get(21).pr.created_at = h.state.get(21).pr.updated_at = "2026-12-22T00:00:00Z";
+      h.context.payload.pull_request = structuredClone(h.state.get(21).pr);
       const contract =
         mode === "maintain"
           ? securityReviewContracts.sensitive
@@ -923,6 +925,7 @@ describe("protected contributor capacity", () => {
       if (mode === "schema") {
         assert.ok(commitReads > 0);
         contributor = true;
+        assert.equal((await h.read()).protected, 0);
         assert.equal((await h.read()).status, "reconcile");
         await h.run();
         assert.deepEqual(h.writes, []);
@@ -934,6 +937,71 @@ describe("protected contributor capacity", () => {
         commitEvidence = true;
         assert.equal((await h.read()).protected, 1);
       }
+      for (authority of ["revoked", "unavailable"]) {
+        const revoked = await h.read();
+        assert.equal(revoked.status, "reconcile");
+        if (authority === "revoked") {
+          assert.equal(revoked.active, 21);
+          assert.equal(revoked.protected, 0);
+        }
+        await h.run();
+        assert.deepEqual(h.writes, []);
+      }
+      const fresh = entry(22);
+      fresh.pr.created_at = fresh.pr.updated_at = "2026-12-23T00:00:00Z";
+      h.state.set(22, fresh);
+      const freshContext = { ...h.context, payload: { action: "opened", pull_request: fresh.pr } };
+      const readFresh = () =>
+        readContributorCapacity({
+          github: h.github,
+          context: freshContext,
+          candidate: fresh.pr,
+          now: NOW,
+        });
+      for (const missing of [
+        "authority",
+        "request",
+        ...(mode === "schema" ? ["contributors", "incomplete-contributors"] : []),
+      ]) {
+        authority = missing === "authority" ? "unavailable" : "revoked";
+        const notice = s.comments[1].body;
+        if (missing === "request") {
+          s.comments[1].body = contract.commentMarker;
+        }
+        if (missing === "contributors") {
+          commitEvidence = false;
+        }
+        if (missing === "incomplete-contributors") {
+          s.pr.commits = 2;
+        }
+        assert.equal((await readFresh()).status, "reconcile", missing);
+        await runBarnacleAutoResponse({
+          github: h.github,
+          context: freshContext,
+          core: h.core,
+          expectedAppId: 2729701,
+        });
+        assert.deepEqual(h.writes, []);
+        s.comments[1].body = notice;
+        commitEvidence = true;
+        s.pr.commits = 1;
+      }
+      authority = "revoked";
+      const excess = await readFresh();
+      assert.equal(excess.status, "restrict");
+      assert.equal(excess.active, 22);
+      assert.equal(excess.protected, 0);
+      await runBarnacleAutoResponse({
+        github: h.github,
+        context: freshContext,
+        core: h.core,
+        expectedAppId: 2729701,
+      });
+      assert.deepEqual(closed(h), [22]);
+      assert.equal(h.state.get(21).pr.state, "open");
+      h.state.delete(22);
+      h.writes.length = 0;
+      authority = "valid";
       for (let number = 2; number <= 11; number++) {
         h.state.set(number, entry(number, true));
       }
@@ -949,6 +1017,13 @@ describe("protected contributor capacity", () => {
       s.statuses.push(
         {
           ...combined,
+          id: 8000,
+          state: "pending",
+          description: "PR #1: Review scheduled; CI and security review have not completed",
+          created_at: "2026-12-21T00:00:00Z",
+        },
+        {
+          ...combined,
           id: 8001,
           state: "pending",
           description: "PR #1: CI and security review have not completed",
@@ -958,12 +1033,12 @@ describe("protected contributor capacity", () => {
       );
       assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
       s.comments.pop();
-      for (authority of ["revoked", "unavailable"]) {
-        assert.equal((await h.read()).status, "reconcile");
-        await h.run();
-        assert.deepEqual(h.writes, []);
-      }
+      authority = "unavailable";
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(h.writes, []);
       authority = "revoked";
+      assert.deepEqual((await h.read()).protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       s.comments.push({
         ...s.comments.at(-1),
         id: 9003,
@@ -983,7 +1058,12 @@ describe("protected contributor capacity", () => {
       assert.deepEqual((await h.read()).protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
       for (const invalidTime of ["invalid", new Date(NOW + 1000).toISOString()]) {
         replacement.created_at = replacement.updated_at = invalidTime;
-        assert.equal((await h.read()).status, "reconcile");
+        const invalid = await h.read();
+        if (invalidTime === "invalid") {
+          assert.deepEqual(invalid.protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        } else {
+          assert.equal(invalid.status, "reconcile");
+        }
       }
       replacement.created_at = replacement.updated_at = "2026-12-21T00:00:00Z";
       await h.run();
@@ -4960,6 +5040,12 @@ describe("protected contributor capacity", () => {
           description: "PR #11: CI and security review have not completed",
           created_at: stopped,
         };
+        statuses.push({
+          ...refresh,
+          id: 8000,
+          description: "PR #11: Review scheduled; CI and security review have not completed",
+        });
+        assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         statuses.push(refresh);
         assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         statuses.push({ ...statuses[0], id: 8002, created_at: resumed });
@@ -4981,7 +5067,7 @@ describe("protected contributor capacity", () => {
         }
         statuses[statuses.length - 2] = { ...refresh, id: undefined };
         assert.equal((await h.read()).status, "reconcile");
-        statuses.splice(-2);
+        statuses.splice(-3);
       }
       if (kind.endsWith("status")) {
         statuses.push({ ...statuses[0], id: 9001, state: "failure", created_at: stopped });
