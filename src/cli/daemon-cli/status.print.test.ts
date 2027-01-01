@@ -626,6 +626,31 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("Listed lifecycle jobs may be responsible");
   });
 
+  it("keeps Gateway status launchd repair commands on the selected default profile", () => {
+    printDaemonStatus({
+      service: {
+        runtime: { status: "running", pid: 8000 },
+        command: { programArguments: [], environment: { OPENCLAW_PROFILE: "default" } },
+        foreignLaunchdJobs: [
+          {
+            label: "ai.openclaw.test.w15.restart",
+            program: "/tmp/openclaw-test/restart.sh",
+            keepAlive: true,
+            gatewayActions: ["restart"],
+            safeToRemove: true,
+          },
+        ],
+      },
+    });
+
+    expect(output(runtime.error)).toContain(
+      "Removable with openclaw --profile default doctor --fix.",
+    );
+    expect(output(runtime.error)).toContain(
+      "Remove confirmed stray Gateway lifecycle jobs with openclaw --profile default doctor --fix.",
+    );
+  });
+
   it.each([
     {
       label: "detected jobs",
