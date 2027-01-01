@@ -540,6 +540,36 @@ it.for(
   },
 );
 
+it.for(["initial", "config.set", "config.apply"] as const)(
+  "matches a parsed apply status against the %s file after reload",
+  async (source, { gatewayPage }) => {
+    const raw = "{ logging: { level: 'debug' } }";
+    const file = { config: { logging: { level: "debug" } }, hash: "file" };
+    const seed = source === "initial" ? { ...file, raw } : { config: {}, hash: "blank" };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": seed },
+    });
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const saved =
+      source === "initial" ? file : await request("save", source, { raw, baseHash: seed.hash });
+    const status = {
+      config: file.config,
+      hash: saved.hash,
+      configRevisionHash: "resolved",
+      appliedConfigHash: "previous",
+      applyFailed: true,
+    };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", status);
+    expect(await request("failed", "config.get", {})).toMatchObject({ ...status, raw });
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await reloaded.request("again", "config.get", {})).toMatchObject({ ...status, raw });
+  },
+);
+
 it.for(["config.set", "config.apply"] as const)(
   "keeps the original file writable before the first %s through a limited read",
   async (method, { gatewayPage }) => {

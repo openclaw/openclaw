@@ -859,30 +859,31 @@ function installControlUiMockGateway(
     }
     const hash = configHash(view);
     return (
-      hasRawConfig(file) &&
       isRecord(view) &&
       !hasOwn(view, "raw") &&
       hash !== null &&
-      (hash === configHash(file) || hash === configState?.hash)
+      ((hasRawConfig(file) && hash === configHash(file)) ||
+        (hasRawConfig(configState) && hash === configState?.hash))
     );
   }
 
   function selectConfigFixture(next: unknown) {
     if (projectsConfigFile(next, configFixture)) {
-      if (configState && isRecord(next) && !hasOwn(next, "raw") && next.hash === configState.hash) {
+      const current = configState ?? readMockSnapshot(configFixture);
+      if (current && isRecord(next) && !hasOwn(next, "raw") && next.hash === current.hash) {
         for (const key of ["configRevisionHash", "appliedConfigHash"] as const) {
           const value = next[key];
           if (value === null || typeof value === "string") {
-            configState[key] = value;
+            current[key] = value;
           }
         }
         if (next.applyFailed === true) {
-          configState.applyFailed = true;
+          current.applyFailed = true;
         } else if (hasOwn(next, "applyFailed") || hasOwn(next, "appliedConfigHash")) {
-          delete configState.applyFailed;
+          delete current.applyFailed;
         }
       }
-      persistMockConfig();
+      persistMockConfig(current);
       return;
     }
     if (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next))) {
