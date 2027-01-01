@@ -147,7 +147,7 @@ async function startEmbeddingServer(params?: {
   return { baseUrl: await listen(server), requests, closed };
 }
 
-const EMBEDDING_ERROR_BOUNDARY_PREFIX = "x".repeat(999);
+const EMBEDDING_ERROR_BOUNDARY_PREFIX = "x".repeat(498);
 const EMBEDDING_ERROR_BOUNDARY_BODY = `${EMBEDDING_ERROR_BOUNDARY_PREFIX}😀${"x".repeat(
   8 * 1024 - EMBEDDING_ERROR_BOUNDARY_PREFIX.length - 4,
 )}`;
@@ -482,7 +482,7 @@ it("bounds exact-limit embedding errors without splitting UTF-16 and cancels", a
   );
   await expect(request).rejects.toBeInstanceOf(Error);
   await expect(request).rejects.toMatchObject({
-    message: `openai-compatible embeddings failed (model: text-embedding-bge-m3, batch size: 1): HTTP 502: ${EMBEDDING_ERROR_BOUNDARY_PREFIX}... [truncated]`,
+    message: `openai-compatible embeddings failed (model: text-embedding-bge-m3, batch size: 1): HTTP 502: ${EMBEDDING_ERROR_BOUNDARY_PREFIX}…`,
   });
   await expect(
     withTestTimeout(server.closed, 1_000, "timed out waiting for embedding error server to close"),
