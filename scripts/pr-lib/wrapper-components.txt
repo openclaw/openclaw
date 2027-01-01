@@ -404,6 +404,7 @@ src/agents/core-tool-facts.ts
 src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
+src/agents/tool-effect-receipt.ts
 src/agents/tool-error-summary.ts
 src/agents/tool-input-error.ts
 src/agents/tool-operation-identity.ts
@@ -2250,6 +2251,7 @@ src/shared/dot-path.ts
 src/shared/effect-authority.ts
 src/shared/env-var-candidates.ts
 src/shared/fast-mode.ts
+src/shared/fnv1a.ts
 src/shared/freebsd-process-identity-native.ts
 src/shared/freebsd-process-identity.ts
 src/shared/gateway-edge-auth-headers.ts

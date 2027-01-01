@@ -111,13 +111,13 @@ openclaw gateway discover --json
 
 ### 3. Connect from Android
 
-Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR or setup code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
+Create a setup code in the [Control UI](/web/control-ui) (**Devices → Connect a device**) or with `openclaw qr`. Android **Scan QR code** / **Enter setup code** rejects a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code); that is for headless node hosts via [`openclaw connect`](/cli/connect).
 
 See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` and Tailscale. Creating a code does not test reachability.
 
-- Choose **Scan QR or setup code** or **Set up manually**. In **Settings → Gateway → Manual Gateway**, enter the full URL (including custom port and path), then **Save & Connect**. Use HTTPS for Tailscale and public hosts.
-- Check the address. For [HTTP Basic](/gateway/config-gateway#http-authentication-behind-a-proxy), choose **Proxy authentication → HTTP Basic → Configure**. For browser-session proxies like Authelia, choose **Browser sign-in → Sign in with browser**. Browser sign-in requires WebView profiles and a certificate Android trusts, even with a pin. The app returns after native verification or a pairing request. Proxy login does not replace Gateway authentication.
-- After pairing, choose phone permissions. Tap **Approve access and continue**, or run the displayed commands and tap **I have approved**. **Continue to chat** leaves optional node access pending.
+- Choose **Scan QR code**, **Choose an image**, **Enter setup code**, or **Set up manually**. Under **Settings → Gateway → Set up manually**, enter the full URL, including any custom port and path, then tap **Save & connect**. Use HTTPS for Tailscale and public hosts.
+- Check the address. Under **Proxy login**, choose [**HTTP Basic**](/gateway/config-gateway#http-authentication-behind-a-proxy) → **Configure** or **Browser sign-in → Sign in**. Browser sign-in requires WebView profiles and an Android-trusted certificate, even with a pin. The app reopens after verification or a pairing request. Proxy login does not replace Gateway authentication.
+- After pairing, tap **Open chat** or choose what to share under **Permissions**. For pending node access, tap **Allow node access** or run the displayed commands and tap **Check again**. **Continue to chat** leaves access pending.
 
 `wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
 
@@ -159,7 +159,7 @@ openclaw gateway call node.list --params "{}"
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
-- **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
+- **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
 - **New chat** creates an independent chat for the selected agent without stopping the current response.
@@ -183,7 +183,7 @@ The offline queue budget does not raise these limits. A file within the limit mu
 
 ### Reactions
 
-Tap a reaction chip to toggle yours, or long-press a message and choose **Add reaction**. Controls follow operator and session-sharing permissions. See [Reactions](/concepts/multi-user#reactions).
+Long-press a message → **React**. Another emoji replaces yours. Tap reactions to see who reacted or remove yours. [Operator and session-sharing permissions](/concepts/multi-user#reactions) apply.
 
 ### Agent browser in chat
 
