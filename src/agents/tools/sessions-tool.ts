@@ -188,6 +188,9 @@ async function resolvePatchTarget(
   };
 }
 
+const isUnansweredGatewayError = (error: unknown) =>
+  error instanceof GatewayTransportError || isTransientNetworkError(error);
+
 export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool {
   const sandboxRenameOnly = opts.sandboxSessionRenameOnly === true;
   const controlOnly = opts.senderIsOwner === false || sandboxRenameOnly;
@@ -462,7 +465,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         readToolStringParam(params, "sessionKey"),
         gatewayRequest,
       );
-      const { archived, snoozedUntil } = values;
+      const { archived, snoozedUntil, sidebarRoot } = values;
       const requestedSessionId = readToolStringParam(params, "expectedSessionId");
       const renameSessionId = isRequesterSession
         ? normalizeOptionalString(opts.agentSessionId)
@@ -475,7 +478,9 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       }
       const selfSnooze = isRequesterSession && typeof snoozedUntil === "number";
       const lifecycle =
-        typeof archived === "boolean" || (snoozedUntil !== undefined && !selfSnooze);
+        typeof archived === "boolean" ||
+        typeof sidebarRoot === "boolean" ||
+        (snoozedUntil !== undefined && !selfSnooze);
       const expectedSessionId = restrictedRename
         ? renameSessionId
         : (requestedSessionId ?? (lifecycle && isRequesterSession ? renameSessionId : undefined));
@@ -568,6 +573,14 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
             }
 
             const archiveGatewayContext = getInProcessGatewayToolContext();
+            const readArchived = async () => {
+              const entry = await readSessionEntryReadOnlyInWorker({
+                agentId,
+                sessionKey: key,
+                storePath,
+              }).catch(() => undefined);
+              return entry && entry.archivedAt !== undefined;
+            };
             void runWithGatewayToolContinuationContext(
               () =>
                 released
@@ -578,12 +591,17 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
                       incarnation: expectedSessionIdentity.expectedSessionId,
                       agentId,
                     });
-                    const archivePatch = {
-                      key,
-                      ...agentScope,
-                      archived: true,
-                      ...expectedSessionIdentity,
+                    const archiveRequest = {
+                      method: "sessions.patch",
+                      params: {
+                        key,
+                        ...agentScope,
+                        archived: true,
+                        ...expectedSessionIdentity,
+                      },
+                      timeoutMs: null,
                     };
+                    let retried = false;
                     while (true) {
                       const competingRelease = captureSessionControllerSettlement({
                         target: archiveTarget,
@@ -595,13 +613,12 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
 
                       try {
                         await (controlOnly
-                          ? callSessionPatch(archivePatch)
-                          : callGateway("sessions.patch", archivePatch));
+                          ? callSessionToolControl(controlTarget(), archiveRequest, patchGateway)
+                          : gatewayRequest(archiveRequest));
                         return;
                       } catch (error) {
                         const retryableGatewayFailure =
-                          error instanceof GatewayTransportError ||
-                          isTransientNetworkError(error) ||
+                          isUnansweredGatewayError(error) ||
                           (typeof error === "object" &&
                             error !== null &&
                             "retryable" in error &&
@@ -613,18 +630,34 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
                           target: archiveTarget,
                         });
                         if (!retryAfterRelease) {
-                          throw error;
+                          if (
+                            retried ||
+                            isUnansweredGatewayError(error) ||
+                            (await readArchived()) !== false
+                          ) {
+                            throw error;
+                          }
+                          retried = true;
+                          continue;
                         }
                         await retryAfterRelease;
                       }
                     }
                   })
                   .catch(async (error: unknown) => {
+                    const isArchived = await readArchived();
+                    if (isArchived) {
+                      return;
+                    }
                     log.warn(
                       `deferred self-archive failed for ${key}: ${formatErrorMessage(error)}`,
                     );
                     await reportDeferredSessionVisibilityFailure({
                       operation: "archive",
+                      outcome:
+                        isArchived === false && !isUnansweredGatewayError(error)
+                          ? "failed"
+                          : "unconfirmed",
                       target: {
                         agentId,
                         storePath,

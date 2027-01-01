@@ -509,7 +509,7 @@ openclaw-activity-page {
 /* Person profile: a detail page whose header, usage and list scroll together.
    It starts at the top of the content area so the wash reaches the edge. */
 .activity-feed--profile {
-  margin-top: calc(-1 * var(--space-4) - var(--toolbar-inset, 0px));
+  margin-top: calc(-1 * var(--space-4));
 }
 
 .activity-feed__main.activity-profile {
@@ -1096,10 +1096,6 @@ openclaw-activity-page {
 
 .activity-feed__session-meta:not(:has(.session-row__fact, .activity-feed__git)) {
   display: none;
-}
-
-.activity-feed__session:not(:has(.session-row__fact, .activity-feed__git)) {
-  min-height: 0;
 }
 
 .activity-feed__images {

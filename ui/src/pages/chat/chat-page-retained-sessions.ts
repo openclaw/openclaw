@@ -342,6 +342,10 @@ export class ChatPageRetainedSessions {
     this.sessionsByPane.delete(paneId);
   }
 
+  forgetSession(paneId: string, sessionKey: string): void {
+    this.sessionsByPane.get(paneId)?.delete(sessionKey);
+  }
+
   readonly removeSession = (
     paneId: string,
     sessionKey: string,

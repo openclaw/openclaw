@@ -9,7 +9,7 @@ type Refresh = {
   consumer?: () => boolean;
   requested: boolean;
   source?: PluginRuntimeRefreshSource;
-  stillWanted?: () => boolean;
+  stillWanted?: Set<() => boolean>;
   stopped?: boolean;
   getSupersededRuntimeRetries?: () => number;
 };
@@ -41,14 +41,18 @@ export function captureAgentPluginRuntimeRefresh() {
       }
       owner.requested = true;
       owner.source = owner.source === "tool" ? "tool" : source;
-      owner.stillWanted = owner.source === "tool" ? undefined : stillWanted;
+      if (owner.source === "tool" || !stillWanted) {
+        owner.stillWanted = undefined;
+      } else {
+        (owner.stillWanted ??= new Set()).add(stillWanted);
+      }
       return true;
     },
     stopAtStep: (): boolean => {
       if (!owner?.active || !owner.requested || owner.holds !== 0) {
         return false;
       }
-      if (owner.stillWanted && !owner.stillWanted()) {
+      if (owner.stillWanted && ![...owner.stillWanted].some((wanted) => wanted())) {
         owner.requested = false;
         owner.source = undefined;
         owner.stillWanted = undefined;

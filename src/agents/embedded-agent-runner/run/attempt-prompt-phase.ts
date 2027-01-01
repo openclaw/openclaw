@@ -615,6 +615,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   preparedStreamRuntime.history.historyShortened === true,
                 discardsHistory: attempt.sessionForkRequest !== undefined,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
+                turnSignal: attempt.abortSignal,
                 createLateSummaryWriter: () =>
                   createUtilityCheckpointWriter({
                     config: attempt.config,

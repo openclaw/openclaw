@@ -117,6 +117,17 @@ struct ChatRowPassInputs {
         return self.actionSources.first { $0.id == message.id } ?? message
     }
 
+    func isOwn(_ message: OpenClawChatMessage) -> Bool {
+        message.role.lowercased() == "user" && self.peers[message.presentationID] == nil
+    }
+
+    #if os(iOS)
+    func isOwnMessage(_ cell: ChatAssistantListCell) -> Bool {
+        guard case let .row(.message(message)) = cell.part else { return false }
+        return self.isOwn(message)
+    }
+    #endif
+
     @MainActor
     func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {
         guard let run = message.workRunID, let calls = self.liveToolCalls[run] else { return [] }

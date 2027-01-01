@@ -42,12 +42,21 @@ async function seedChatIndex(sources?: Array<"memory" | "sessions">) {
   return cfg;
 }
 
-it.each([false, true])(
-  "switches between chats and notes across recall toggles (sessions only: %s)",
-  async (sessionsOnly) => {
+it.each([
+  { sessionsOnly: false, keepRecall: false },
+  { sessionsOnly: true, keepRecall: false },
+  { sessionsOnly: true, keepRecall: true },
+])(
+  "switches between chats and notes (sessions only: $sessionsOnly, keep recall: $keepRecall)",
+  async ({ sessionsOnly, keepRecall }) => {
     const sources: "sessions"[] | undefined = sessionsOnly ? ["sessions"] : undefined;
     const cfg = await seedChatIndex(sources);
-    const notes = await getFreshManager(createCfg({ sources }));
+    const notes = await getFreshManager(
+      createCfg({
+        sources: keepRecall ? ["memory"] : sources,
+        rememberAcrossConversations: keepRecall,
+      }),
+    );
     const hits = await notes.search("Zebra", { lexicalOnly: true });
     expect(hits[0]?.snippet).toContain("Zebra");
     expect(await notes.search("Nebula", { sources: ["sessions"], lexicalOnly: true })).toEqual([]);
