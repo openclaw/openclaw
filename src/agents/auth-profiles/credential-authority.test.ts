@@ -44,6 +44,7 @@ import type { WorkerWriteOperationContext } from "../../state/worker-operation-r
 import { withEnv } from "../../test-utils/env.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { createExternalAuthRuntime } from "./external-auth.js";
+import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { coercePersistedAuthProfileStore } from "./persisted-store.js";
 import { deleteAuthProfileJsonCell, writeAuthProfileJsonCell } from "./sqlite-json-write.js";
@@ -335,6 +336,98 @@ describe.each(["shared-state", "agent"] as const)("%s credential authority", (ki
     expectCredential(current, "original");
   });
 });
+
+it.each([
+  "catalog",
+  "native",
+  "unknown",
+  "replaced",
+  "mismatch",
+  "account",
+  "pending",
+  "retired",
+] as const)(
+  "reconciles overlapping shared OAuth refreshes with the durable store (%s)",
+  (outcome) => {
+    const current = fixture("shared-state");
+    const original = {
+      type: "oauth" as const,
+      provider: "openai",
+      authFlow: "chatgpt-token-sharing" as const,
+      accountId: "fixture",
+      access: "old",
+      refresh: "old-refresh",
+      idToken: "old-id",
+      expires: 100,
+    };
+    const retired = createFailedOAuthRefreshFence(
+      createOAuthRefreshFence({ profileId: "other", credential: original }),
+    );
+    const lifetime = "11111111-1111-4111-8111-111111111111";
+    const image = (value: AuthProfileCredential, generation = lifetime) => ({
+      version: 1,
+      profiles: { [profileId]: value, other: retired },
+      authorizationLifetimes: { [profileId]: generation },
+    });
+    const native = (value: AuthProfileCredential) =>
+      current.transact(({ db }) =>
+        writeAuthProfileJsonCell(db, "store", "shared-state", image(value)),
+      );
+    const worker = (value: AuthProfileCredential, generation?: string) => {
+      const snapshot = image(value, generation);
+      if (outcome === "retired" && generation) {
+        snapshot.profiles.other = { ...retired, accountId: "changed" };
+      }
+      const stage = vi
+        .spyOn(authProfileCredentialPublication, "stagePostimages")
+        .mockImplementationOnce(() => {});
+      try {
+        current.transact(({ db }) =>
+          writeAuthProfileJsonCell(db, "store", "shared-state", snapshot),
+        );
+      } finally {
+        stage.mockRestore();
+      }
+      return authProfileCredentialPublication.bound(
+        authProfileCredentialPublication.receipt(
+          current.database.db,
+          new Map([["store", { kind: "postimage", value: snapshot }]]),
+        ),
+      );
+    };
+    native(original);
+    const batch = beginAuthProfileCredentialBatch(current.context);
+    const refreshed = { ...original, access: "new", idToken: "new-id", expires: 200 };
+    const later = { ...refreshed, access: "later" };
+    if (outcome !== "native") {
+      native({ ...original, access: "concurrent" });
+    }
+    const claim = worker(createOAuthRefreshFence({ profileId, credential: original }));
+    const settled = worker(
+      outcome === "pending"
+        ? createOAuthRefreshFence({ profileId, credential: refreshed })
+        : outcome === "account"
+          ? { ...refreshed, accountId: "changed" }
+          : refreshed,
+      outcome === "replaced" ? "22222222-2222-4222-8222-222222222222" : lifetime,
+    );
+    if (outcome === "native") {
+      native(later);
+    } else if (outcome === "mismatch") {
+      worker(later);
+    }
+    batch.committed(structuredClone([claim, settled]));
+    current.denied();
+    batch.finish(outcome !== "unknown");
+    if (outcome === "catalog" || outcome === "native") {
+      const expected = outcome === "catalog" ? refreshed : later;
+      expect(current.readPersisted()).toEqual(expected);
+      expect(current.read()).toEqual(expected);
+    } else {
+      current.denied();
+    }
+  },
+);
 
 describe("credential authority captured before local database creation", () => {
   it("preserves absence through metadata creation and publishes a native credential before release", () => {
