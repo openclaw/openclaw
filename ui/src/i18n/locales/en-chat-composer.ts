@@ -253,6 +253,7 @@ const catalog = {
       steerQueuedMessage: "Steer queued message",
       states: {
         waitingToSend: "Waiting to send",
+        waitingForConfirmation: "Waiting for confirmation",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
       },

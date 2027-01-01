@@ -94,6 +94,7 @@ const resetRetryState = (
         }
       : {}),
     sendAttempts: attempted ? entry.sendAttempts : 0,
+    admissionPending: undefined,
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
@@ -522,6 +523,7 @@ export async function reconcileStoredChatOutboxHead(
       : {
           status: "send",
           item: accepted,
+          backgroundRevision: !visible && targetSessionId ? row.lifecycleRevision : undefined,
           ...(backgroundRetryLeaf !== undefined ? { backgroundRetryLeaf } : {}),
         };
   } catch (error) {

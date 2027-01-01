@@ -227,6 +227,7 @@ export type ChatQueueItem = {
   offlineTarget?: "captured";
   waitingForInjection?: true;
   sendAttempts?: number;
+  admissionPending?: true;
   sendError?: string;
   sendRunId?: string;
   retryLifecycleRevision?: string | null;

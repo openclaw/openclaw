@@ -278,12 +278,6 @@ export function normalizeStoredQueueItem(
       item.offlineTarget = "captured";
     }
   }
-  if (
-    (item.intent || item.offlineTarget) &&
-    (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
-  ) {
-    item.expectedLeafEntryId = entry.expectedLeafEntryId;
-  }
   if (typeof entry.orderKey === "number" && Number.isFinite(entry.orderKey)) {
     item.orderKey = entry.orderKey;
   }
@@ -386,6 +380,15 @@ export function normalizeStoredQueueItem(
   }
   const attempted =
     item.sendRunId && ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined);
+  if (attempted && entry.admissionPending === true) {
+    item.admissionPending = true;
+  }
+  if (
+    (item.intent || item.offlineTarget || item.admissionPending) &&
+    (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
+  ) {
+    item.expectedLeafEntryId = entry.expectedLeafEntryId;
+  }
   if (attempted && entry.offlineTarget === "guarded") {
     item.sendState = "held";
     item.sendError ??= "Sending was interrupted. Check the conversation before retrying.";

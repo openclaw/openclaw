@@ -543,7 +543,9 @@ function ChatQueueItem(rowProps: {
       case "waiting-reconnect":
         return isChatSendReconnecting(queueItem.sendState, connected)
           ? t("chat.queue.states.waitingForReconnect")
-          : waitingLabel();
+          : queueItem.admissionPending
+            ? t("chat.queue.states.waitingForConfirmation")
+            : waitingLabel();
       case "held":
         return t("chat.queue.states.needsReview");
       case "failed":

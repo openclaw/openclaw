@@ -181,6 +181,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
       });
       await runSessionMutation({
         diagnosticLabel: "compact",
+        allowPendingInputs: maxLines === undefined,
         target: captureSessionTarget({
           storeScope: storePath,
           sessionKey: target.canonicalKey,

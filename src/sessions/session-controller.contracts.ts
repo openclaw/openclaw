@@ -465,6 +465,7 @@ export type Mutation = {
   targets: SessionTarget[];
   kind?: SessionMutationKind;
   phase: "queued" | "active" | "released";
+  pendingInputBarrier?: Deferred;
   operations: Set<ReplyOperation>;
   ready: Deferred;
 };
