@@ -851,6 +851,72 @@ it("keeps the report search when explaining a creator’s matching sessions", as
   expect(page.read().filters.query).toBe(query);
 });
 
+it("uses the verified creator-filtered overview without a redundant breakdown request", async () => {
+  const { page, actions, reads } = await fixture();
+  page.querySelector<HTMLButtonElement>(".usage-creator-select")!.click();
+  await waitForSolid(() => expect(reads).toHaveLength(2));
+  expect(reads[1]!.params.creatorKey).toBe("0");
+  actions.accepted();
+  await waitForSolid(() => expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(1));
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  await page.updateComplete;
+  expect(reads).toHaveLength(2);
+  expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 91 · 100%"]);
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  actions.updated();
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 189 · 100%"]),
+  );
+  expect(reads).toHaveLength(3);
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  const call = reads[3]!;
+  const mismatch = report(call.params, newer);
+  mismatch.aggregates.byModel = [];
+  call.settled = true;
+  call.reply.resolve(mismatch);
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("unavailable"));
+  expect(page.querySelector(".usage-creator-models")?.textContent).not.toContain("%");
+  expect(reads).toHaveLength(4);
+});
+
+it.each([true, false])(
+  "keeps the last visible ranking until a sparse overview is complete (models: %s)",
+  async (models) => {
+    const { page, actions, reads } = await fixture(entries.slice(0, 2));
+    const ranking = page.querySelector(".usage-creators")!;
+    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    const refreshSolo = async (incomplete: boolean) => {
+      const index = reads.length;
+      actions.refresh();
+      await waitForSolid(() => expect(reads).toHaveLength(index + 1));
+      const call = reads[index]!;
+      const data = report(call.params, [one]);
+      if (incomplete) {
+        data.partial = partial;
+        if (!models) {
+          data.aggregates.byModel = [];
+        }
+      }
+      call.settled = true;
+      call.reply.resolve(data);
+      await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    };
+    await refreshSolo(true);
+    expect(ranking.isConnected && visible(ranking)).toBe(true);
+    expect(texts(ranking, ".usage-creator-name > span:last-child")).toEqual(["0", "1"]);
+    expect(ranking.textContent).not.toContain("%");
+    expect(reads).toHaveLength(3);
+    await refreshSolo(false);
+    expect(page.read().data.creatorBreakdown).toBeNull();
+    expect(visible(page.querySelector(".usage-creators"))).toBe(false);
+    expect(reads).toHaveLength(4);
+  },
+);
+
 it("does not offer a breakdown on a partial report", async () => {
   const { page, actions } = await fixture();
   actions.refresh();

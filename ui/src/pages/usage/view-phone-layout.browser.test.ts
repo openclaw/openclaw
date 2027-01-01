@@ -167,6 +167,17 @@ describe("Usage at phone width", () => {
       expect(details().getBoundingClientRect().height).toBeCloseTo(height, 1);
       if (scenario === "same") {
         expect(details().nextElementSibling!.getBoundingClientRect().top).toBeCloseTo(offset!, 1);
+        for (const status of ["partial", "error"] as const) {
+          update((previous) => ({
+            ...previous,
+            breakdown: { key: "Avery", status, rows: undefined, retry: vi.fn() },
+          }));
+          flush();
+          expect(details().querySelector("button")?.textContent).toContain("Retry");
+          expect(details().textContent).not.toContain("%");
+          expect(details().getBoundingClientRect().height).toBeCloseTo(height, 1);
+          expect(details().nextElementSibling!.getBoundingClientRect().top).toBeCloseTo(offset!, 1);
+        }
       }
       update((previous) => ({
         ...previous,

@@ -10,6 +10,7 @@ type Target = {
   key: string;
   total: number;
   freshness: number;
+  overview?: SessionsUsageResult;
 };
 
 type Outcome =
@@ -58,7 +59,9 @@ export function createCreatorBreakdown(
     client: () => GatewayBrowserClient | null;
     canRead: () => boolean;
     currentQuery: () => SessionUsageQuery;
-    currentTotal: (target: Target) => number | "incomplete" | undefined;
+    currentReport: (
+      target: Target,
+    ) => Pick<Target, "total" | "overview"> | "incomplete" | undefined;
     freshness: () => number;
     onAccessLoss: (error: unknown) => void;
   },
@@ -90,46 +93,49 @@ export function createCreatorBreakdown(
     target = undefined;
     value = { status: "loading" };
   }
-  function load(current: Target) {
-    if (!inputs.canRead()) {
-      close();
-      notify();
-      return;
-    }
-    if (target?.total !== current.total || value.status !== "ready") {
-      value = { status: "loading" };
-    }
-    target = current;
-    void request.run(current);
-  }
-  function reconcile() {
+  function reconcile(force = false) {
     if (!target) {
       return;
     }
-    const total = inputs.currentTotal(target);
-    if (target.client !== inputs.client() || total === undefined) {
+    const report = inputs.currentReport(target);
+    if (target.client !== inputs.client() || !report) {
       close();
       return;
     }
-    if (total === "incomplete") {
+    if (report === "incomplete") {
       request.cancel();
+      target.overview = undefined;
       value = { status: "suspended" };
       return;
     }
-    if (!(total > 0)) {
+    const freshness = inputs.freshness();
+    if (
+      !force &&
+      value.status !== "suspended" &&
+      target.freshness === freshness &&
+      target.total === report.total &&
+      target.overview === report.overview
+    ) {
+      return;
+    }
+    if (!inputs.canRead()) {
       close();
       return;
     }
-    const freshness = inputs.freshness();
-    if (value.status === "suspended" || target.freshness !== freshness || target.total !== total) {
-      load({ ...target, query: inputs.currentQuery(), total, freshness });
+    if (target.total !== report.total || value.status !== "ready") {
+      value = { status: "loading" };
+    }
+    target = { ...target, ...report, query: inputs.currentQuery(), freshness };
+    if (report.overview) {
+      request.cancel();
+      value = breakdown(report.overview, target);
+    } else {
+      void request.run(target);
     }
   }
   function retry() {
-    reconcile();
-    if (target && value.status !== "suspended" && !request.pending) {
-      load(target);
-    } else {
+    reconcile(true);
+    if (!request.pending) {
       notify();
     }
   }

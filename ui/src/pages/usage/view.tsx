@@ -283,7 +283,13 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
             </div>
           )}
         </Show>
-        <Show when={keepAnalytics() || props.data.creatorModelScope}>
+        <Show
+          when={
+            keepAnalytics() ||
+            props.data.creatorModelScope ||
+            props.data.creatorBreakdown?.status === "suspended"
+          }
+        >
           <UsageCreators
             analyticsVisible={showAnalytics()}
             groups={activeAggregates().byCreator ?? []}

@@ -231,51 +231,28 @@ export function UsageCreators(props: UsageCreatorsProps) {
         creatorLabel(a).localeCompare(creatorLabel(b)),
     );
   });
-  const hasRanking = () => props.groups.length > 1 || props.selectedKey !== null;
+  const expandedKey = createMemo(() => props.breakdown?.key);
+  const suspended = () => props.breakdown?.status === "suspended";
+  const hasRanking = () => suspended() || props.groups.length > 1 || props.selectedKey !== null;
   const rankingVisible = () =>
     props.modelScope
       ? props.modelScope.status === "ready"
-      : props.analyticsVisible !== false && hasRanking();
+      : suspended() || (props.analyticsVisible !== false && hasRanking());
   const ranking = createMemo<readonly UsageCreatorGroup[]>((previous) =>
-    rankingVisible() ? sortedGroups() : (previous ?? []),
+    rankingVisible() && !suspended() ? sortedGroups() : (previous ?? []),
   );
-  const expandedKey = createMemo(() => props.breakdown?.key);
-  const suspended = () => props.breakdown?.status === "suspended";
-  let panel!: HTMLDivElement;
-  const [panelHeight, setPanelHeight] = createSignal(() => {
-    expandedKey();
-    return 0;
-  });
   const [loadedHeight, setLoadedHeight] = createSignal(() => {
     expandedKey();
     return 0;
   });
-  const placement = createMemo<{ leadingKeys: string[]; detailIndex: number }>((previous) => {
-    if (suspended() && previous) {
-      return previous;
-    }
+  const leadingRows = createMemo<readonly UsageCreatorGroup[]>((previous) => {
     const rows = ranking();
     const active = expandedKey();
-    const detailIndex = active ? rows.findIndex((row) => row.key === active) : -1;
-    const retained = active && previous?.leadingKeys.includes(active);
-    const count = retained ? Math.max(8, detailIndex + 1) : 8;
-    return { leadingKeys: rows.slice(0, count).map((row) => row.key), detailIndex };
+    const retained = active && previous?.some((row) => row.key === active);
+    const count = retained ? Math.max(8, rows.findIndex((row) => row.key === active) + 1) : 8;
+    return rows.slice(0, count);
   });
-  const leadingRows = createMemo(() =>
-    ranking().slice(0, Math.max(8, placement().leadingKeys.length)),
-  );
   const moreCount = () => ranking().length - leadingRows().length;
-  const reserveAfter = createMemo(() => {
-    if (!suspended() || !loadedHeight()) {
-      return undefined;
-    }
-    const { leadingKeys, detailIndex } = placement();
-    if (detailIndex >= leadingKeys.length && !moreCount()) {
-      return undefined;
-    }
-    const rows = ranking();
-    return rows[Math.min(detailIndex, rows.length - 1)]?.key;
-  });
   const total = createMemo(() => {
     const value = metric();
     return ranking().reduce((sum, group) => sum + value(group), 0);
@@ -436,7 +413,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                     <td>{group().sessionCount}</td>
                   </Show>
                 </tr>
-                <Show when={reserveAfter() === group().key}>
+                <Show when={expanded() && suspended() && loadedHeight() > 0}>
                   <tr aria-hidden="true">
                     <td colspan={4} style={{ "grid-column": "1 / -1" }}>
                       <div style={{ height: `${loadedHeight()}px` }} />
@@ -447,14 +424,10 @@ export function UsageCreators(props: UsageCreatorsProps) {
                   {(_expanded) => {
                     let cell!: HTMLTableCellElement;
                     createResizeObserver(
-                      () => (props.breakdown?.rows ? [cell, panel] : []),
-                      (entries) => {
-                        for (const entry of entries) {
-                          if (entry.target === panel) {
-                            setPanelHeight(entry.borderBoxSize[0]?.blockSize ?? 0);
-                          } else if (entry.contentRect.height) {
-                            setLoadedHeight(entry.contentRect.height);
-                          }
+                      () => (props.breakdown?.rows ? [cell] : []),
+                      ([entry]) => {
+                        if (entry?.contentRect.height) {
+                          setLoadedHeight(entry.contentRect.height);
                         }
                       },
                     );
@@ -468,10 +441,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                                 role="status"
                                 style={{
                                   display: "block",
-                                  "min-height":
-                                    props.breakdown?.status === "loading"
-                                      ? `${loadedHeight()}px`
-                                      : undefined,
+                                  "min-height": `${loadedHeight()}px`,
                                 }}
                               >
                                 {props.breakdown?.status === "loading"
@@ -581,8 +551,6 @@ export function UsageCreators(props: UsageCreatorsProps) {
           </p>
         </Show>
         <div
-          ref={(element) => (panel = element)}
-          style={{ "min-height": suspended() ? `${panelHeight()}px` : undefined }}
           hidden={!rankingVisible()}
           inert={!rankingVisible()}
           class={[
@@ -610,7 +578,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
           <Show when={ranking().length}>
             <CreatorTable rows={leadingRows()} />
           </Show>
-          {ranking().length > 8 || suspended() ? (
+          {ranking().length > 8 ? (
             <details class="usage-creators-more" hidden={moreCount() === 0}>
               <Show when={moreCount() > 0}>
                 {(_visible) => {

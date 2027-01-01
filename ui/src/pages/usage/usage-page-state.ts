@@ -178,7 +178,7 @@ export function createUsagePage(context: ApplicationContext) {
     currentQuery,
     freshness: () => rankingFreshness,
     onAccessLoss: applyUsageError,
-    currentTotal: ({ key, query }) => {
+    currentReport: ({ key, query }) => {
       const availability = breakdownAvailability();
       if (
         creatorModels.read() ||
@@ -194,7 +194,15 @@ export function createUsagePage(context: ApplicationContext) {
       if (groups?.length === 1 && filters.creatorKey === null) {
         return undefined;
       }
-      return groups?.find((creator) => creator.key === key)?.totals.totalTokens;
+      const total = groups?.find((creator) => creator.key === key)?.totals.totalTokens;
+      if (!total || total <= 0) {
+        return undefined;
+      }
+      return {
+        total,
+        overview:
+          usageSnapshot?.query.creatorKey === key ? (usageSnapshot.result ?? undefined) : undefined,
+      };
     },
   });
 
