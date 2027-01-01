@@ -152,19 +152,12 @@ export async function admitSandboxSkillRuntime(params: {
     }
   };
   if (params.requiredRuntime?.kind !== "bundled") {
-    // A named runtime alone does not establish the bundled helpers' API contract.
-    // Reject each incapable candidate inside the loop so a capable Bun can win
-    // over an older Node without changing the guest's PATH.
     const installedProbe = [
       'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
-      // Bun ignores unknown flags in eval mode. Qualify the first release with --no-env-file.
       `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
       'const supported=family===process.argv[2]&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
       "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable:process.argv[1]}));if(!supported)process.exitCode=3;",
     ].join(";");
-    // Both CLIs print their native version before running JavaScript. Keep the
-    // caller's cwd for project-aware wrappers, but never try Node eval on Bun:
-    // even an unsuccessful eval would already have loaded the workspace .env.
     const probeInstalled = `unset NODE_OPTIONS NODE_PATH
 probe() {
   runtime=$1
@@ -267,8 +260,6 @@ exit 3`
   ) {
     throw new Error("Sandbox helper runtime requires the current protected skills mount.");
   }
-  // A cold retained packaged runtime must pass the same protected mount and
-  // pinned-byte admission as first use, without materializing missing bytes.
   if (
     params.requiredRuntime &&
     (params.requiredRuntime.family !== "node" ||

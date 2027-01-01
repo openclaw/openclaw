@@ -379,8 +379,6 @@ export async function syncWorkspaceSkills(params: {
     if (
       expectedManifestKey &&
       manifest &&
-      // Ordinary discovery cannot establish guest readiness. Recheck every
-      // generation and repeat discovery on the first admission-enabled sync.
       !manifest.runtime &&
       previousFingerprint &&
       resolveSyncedSkillsManifestKey(
@@ -418,8 +416,6 @@ export async function syncWorkspaceSkills(params: {
       executionWorkspaceDir: skillRoots?.executionWorkspaceDir,
       executionWorkspaceFileHost,
     };
-    // Turn-local filters control advertisement, not another live context's files.
-    // Only explicit global policy revokes these previously committed bundled slots.
     const allowlist = resolveBundledAllowlist(params.config);
     const globallyAllowed = (selection: { identity: string; skillName: string }) => {
       const skillKey = readSyncedSkillKey(selection);
@@ -453,8 +449,6 @@ export async function syncWorkspaceSkills(params: {
           .map((generation) => generation.destination),
       );
       if (revokedDestinations.size) {
-        // Global revocation precedes fallible sibling discovery. A surviving
-        // authorized generation sharing the same destination still owns its bytes.
         for (const relativePath of revokedDestinations) {
           await filesystem({ operation: "remove", target, relativePath });
         }
@@ -504,9 +498,6 @@ export async function syncWorkspaceSkills(params: {
       );
     }
 
-    // Reserve prior legacy slots before any ordinary copy is allocated, including
-    // selected helpers whose preflight cannot admit a runtime yet. Classification
-    // preserves bytes; it never selects an omitted helper or admits its runtime.
     const knownRuntimeDestinations = new Set(
       [...generations, ...legacyRetirements].map((selection) => selection.destination),
     );
@@ -688,8 +679,6 @@ export async function syncWorkspaceSkills(params: {
               "Sandbox skill runtime admission failed. Resume the sandbox after repairing its runtime or preserving its data and recreating it.",
           };
         });
-      // Unverified declarations cannot materialize a fresh runtime. A retained
-      // generation instead qualifies the exact invocation recorded with its bytes.
       const admission = packagedSource ? await admit() : undefined;
       assertCurrent?.();
       for (const plan of plans) {
@@ -699,8 +688,6 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
-          // A still-discovered selected slot may retain its verified prior update.
-          // Cold recovery instead carries the exact producer-matched generation.
           const previous = source.retentionUnavailable
             ? undefined
             : (source.retained ??
@@ -729,8 +716,6 @@ export async function syncWorkspaceSkills(params: {
             retainedUsage.set(plan.identity, usage);
             selectedRuntime.set(plan.identity, previous);
           } else {
-            // A pending first use has no destination. Do not checkpoint its source
-            // basename as an owned copy that could belong to an ordinary sibling.
             plan.destinationPath = undefined;
             const previousDestination = manifest?.destinations[plan.identity];
             if (
@@ -759,9 +744,6 @@ export async function syncWorkspaceSkills(params: {
         const files = projectSandboxSkillFiles(source.files, runtime);
         const revision = prepareSkillBundle(files).revision;
         runtimeFiles.set(plan.identity, files);
-        // A live legacy user can defer retirement while this exact replacement
-        // is already published. Keep its verified destination instead of copying
-        // it again under the ordinary allocator's reserved-name suffix.
         const published = generations.findLast(
           (generation) =>
             generation.contextKey === params.sandboxRuntime!.contextKey &&
@@ -791,8 +773,6 @@ export async function syncWorkspaceSkills(params: {
           !generations.some((generation) => generation.destination === previousDestination) &&
           !legacyRetirements.some((retirement) => retirement.destination === previousDestination)
         ) {
-          // Keep the original ordinary path until replacement publication and the
-          // existing sole-use retirement owner both succeed. It is not selectable.
           legacyRetirements.push({
             contextKey: params.sandboxRuntime.contextKey,
             identity: plan.identity,
@@ -818,20 +798,13 @@ export async function syncWorkspaceSkills(params: {
       }
     }
 
-    // Allocate ordinary copies only after runtime plans have their real paths.
-    // Provisional basenames must not take a suffix from an established ordinary
-    // helper or let the stale sweep remove that helper during a live cutover.
     const destinationKey = (name: string) => (prepared.caseSensitive ? name : name.toLowerCase());
     const usedDirNames = new Set([SANDBOX_NODE_DIRECTORY, ...preservedRuntime].map(destinationKey));
-    // Unicode filesystem aliases are not equivalent to JavaScript lowercase.
-    // Reserve the actual existing entries too, so an alias cannot claim a live helper.
     const entryIdentity = async (name: string) => {
       assertCurrent?.();
       const stat = await fsp
         .lstat(path.join(targetSkillsDir, name), { bigint: true })
         .catch((error: unknown) => {
-          // A collision suffix can exceed the filesystem name limit. No entry
-          // can exist there; leave its refusal to the per-skill copy owner.
           if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENAMETOOLONG")) {
             throw error;
           }
@@ -864,8 +837,6 @@ export async function syncWorkspaceSkills(params: {
         plan.destinationPath !== undefined && !runtimeSources.has(plan.entry),
     );
     const priorOrdinaryPlans = new Set<(typeof ordinaryPlans)[number]>();
-    // Reuse only this source basename or its numeric allocator suffix. A prior
-    // binding must not redirect an ordinary copy into a runtime generation.
     if (params.sandboxRuntime) {
       for (const plan of ordinaryPlans) {
         const base = path.basename(plan.destinationPath);
@@ -1012,8 +983,6 @@ export async function syncWorkspaceSkills(params: {
             ? { runtime: runtimeState(committedGenerations) }
             : {}),
           destinations: Object.fromEntries([
-            // A cancelled copy must retain established ordinary slots for the
-            // next sync. New allocations remain uncommitted until publication.
             ...[...priorOrdinaryPlans].map((plan) => [
               plan.identity,
               path.basename(plan.destinationPath),
@@ -1165,8 +1134,6 @@ export async function syncWorkspaceSkills(params: {
         assertCurrent?.();
         if (!existing) {
           if (children.has(path.basename(destinationPath))) {
-            // Do not overwrite or advertise damaged immutable bytes. Their refusal
-            // belongs to this helper; verified siblings and ordinary tools stay usable.
             runtimePending.set(
               entry.skill.name,
               "Sandbox skill files are incomplete or changed; preserve their data and recreate the sandbox.",
@@ -1269,8 +1236,6 @@ export async function syncWorkspaceSkills(params: {
       survivingPlans.push({ destinationPath, entry });
     }
     if (params.sandboxRuntime) {
-      // Only verified selection, including cold rollback, becomes current.
-      // Retirement must not infer it from the newest source ever encountered.
       for (const selectedBundle of selectedRuntime.values()) {
         const previousIndex = generations.findIndex(
           (previous) =>
@@ -1302,8 +1267,6 @@ export async function syncWorkspaceSkills(params: {
       }),
     );
     skillUsagePaths.push(...retainedUsage.values());
-    // Node-hosted entries are already selected, but remain at their node URI.
-    // Carry that selection so bound prompts do not mistake no copy for no access.
     for (const { destinationPath, entry } of plans) {
       if (!destinationPath && entry.skill.filePath.startsWith("node://")) {
         skillUsagePaths.push({
@@ -1363,8 +1326,6 @@ export async function syncWorkspaceSkills(params: {
           !copyFailed && params.readOnlyTarget
             ? JSON.stringify([skillRootsFingerprint, trees])
             : skillRootsFingerprint,
-        // Ready runtime paths need durable custody even when an ordinary copy
-        // fails. Invalid versions preserve the ordinary retry without caching it.
         skillsVersion: copyFailed ? -1 : skillsVersion,
         sourceVersion: copyFailed ? -1 : sourceVersion,
       };
@@ -1382,8 +1343,6 @@ export async function syncWorkspaceSkills(params: {
           skillsVersion === getSkillsSnapshotVersion(sourceWorkspace) &&
           sourceVersion === getSkillsResourceVersion(sourceWorkspace)
         : true;
-      // Remote skills use node:// paths. Only local copies have a tree that
-      // can validate usage without asking discovery for the current selection.
       if (
         canCacheUsage &&
         !failedPlanIndices.size &&

@@ -213,7 +213,6 @@ it.each([true, false])(
       expect(usage.find((entry) => entry.skillName === "remote-report")?.readPath).toBe(
         canExec ? remotePath : undefined,
       );
-      // A stale unselected local copy must not become eligible during prompt reload.
       await fs.cp(local, path.join(f.target, "skills", "unselected-local"), { recursive: true });
       const sandbox = {
         ...createAgentToolsSandboxContext({
@@ -414,8 +413,6 @@ it("defers an older Bun projection until it can publish the corrected invocation
     "'/usr/bin/bun' --no-env-file --no-install",
     "'/usr/bin/bun' --no-install",
   );
-  // Published files are read-only. Install the historical bytes as a fresh
-  // generation file with the original permissions before computing its revision.
   const mode = (await fs.stat(published!.readPath)).mode & 0o777;
   await fs.rm(published!.readPath);
   await fs.writeFile(published!.readPath, oldInstructions, { flag: "wx", mode });
@@ -720,8 +717,6 @@ it("keeps a committed delivery bound when its package lookup fails", async () =>
   expect(f.bound).toHaveBeenCalledExactlyOnceWith();
 });
 
-// Discovery is intentionally completed before the source disappears. The owner
-// must distinguish an absent entry from a present, unresolved symlink.
 it.each(["document", "directory"] as const)(
   "does not attribute an unresolved present %s to the packaged manifest",
   async (kind) => {
@@ -768,7 +763,7 @@ it.each(["document", "directory"] as const)(
     await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
     f.admission.mockClear();
     expect(await f.sync()).toEqual([original]);
-    expect(f.admission).not.toHaveBeenCalled(); // Workspace-only retention never starts a guest.
+    expect(f.admission).not.toHaveBeenCalled();
     expect(original!.sourceRevision).toBe(f.revision);
     expect(original!.sourceArtifact).toBe("skills/demo");
     f.config.skills!.allowBundled = [];
@@ -894,7 +889,6 @@ async function removePackagedSource(
     await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
     return;
   }
-  // Package resolution runs after discovery has claimed the skill's name.
   vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockImplementationOnce(async () => {
     await remove();
     return f.packageRoot;
@@ -1292,8 +1286,6 @@ it.each([
     });
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
 
-    // The ordinary destinations checkpoint must survive another narrow sync and
-    // remain subject to explicit global revocation before any replacement exists.
     expect((await f.sync(narrow)).map((row) => row.skillName).toSorted()).toEqual(narrow);
     const checkpoint = JSON.parse(
       await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
@@ -1321,8 +1313,6 @@ it.each([
             : dispatch(request, ...args),
         );
       f.pending.mockClear();
-      // Another live context still holds retirement. Reuse must not depend on
-      // successfully writing a duplicate of the already verified replacement.
       expect((await f.sync()).find((row) => row.skillName === "demo")).toEqual(current);
       expect(
         publication.mock.calls.filter(([request]) => request.operation === "generation"),
@@ -1385,8 +1375,6 @@ it.each([
     await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
     const selected = [ordinaryName, "demo"].toSorted();
 
-    // Pre-backend preparation and admitted publication must preserve established
-    // ordinary paths in either discovery order, without taking the legacy slot.
     const preflight = await f.sync(selected);
     expect(preflight.map((row) => row.skillName)).toEqual([ordinaryName]);
     const ordinaryPath = preflight[0]!.readPath;
@@ -1429,8 +1417,6 @@ it.each([
     expect(await fs.readdir(path.dirname(ordinaryPath))).toEqual(["SKILL.md"]);
     expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
 
-    // Once retirement frees the bare name, an interrupted checkpoint must keep
-    // the established ordinary suffix for callers still using its returned path.
     const dispatch = refresh.syncSkillsFilesystem;
     const cancelled = new Error("Cancelled after the durable in-progress checkpoint.");
     const interruption = vi

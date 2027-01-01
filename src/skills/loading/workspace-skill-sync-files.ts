@@ -145,8 +145,6 @@ export async function runSkillsSyncFilesystem(
     assertCurrent();
     phase("manifest_read");
     const manifest = await tryReadJson<unknown>(path.join(request.directory, MANIFEST));
-    // Observe this backing directory, not the host OS: a container mount may be
-    // case-insensitive. Unknown observations must not allocate aliased names.
     const caseSensitive =
       probePathCaseInsensitiveSync(path.join(request.directory, ".gitignore"), {
         allowTemporaryProbe: false,
@@ -322,8 +320,6 @@ export async function runSkillsSyncFilesystem(
         );
         return { generation: ok(undefined) };
       } catch (error) {
-        // Only a settled helper-local refusal is recoverable. Cancellation,
-        // changed custody and incomplete cleanup still fail the owning operation.
         assertMutationCurrent();
         assertDirectoryIdentitySync(
           request.target.directory + path.sep + ".",

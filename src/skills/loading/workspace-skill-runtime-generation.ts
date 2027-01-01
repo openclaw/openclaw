@@ -25,8 +25,6 @@ export type SyncedSkillGeneration = {
 
 export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
-  // Ordinary copies predate runtime admission. These paths protect existing users
-  // through first cutover; they never authorize a new selection or invocation.
   legacyRetirements?: (Pick<
     SyncedSkillGeneration,
     "contextKey" | "identity" | "destination" | "skillName"
@@ -117,8 +115,6 @@ export async function readSyncedSkillGeneration(
       return undefined;
     }
     if (bundle.runtime.family === "bun") {
-      // Older projections can match their own digest while still loading workspace .env files.
-      // Keep their bytes for active readers but require the current invocation for new selections.
       const document = verified.files.find((file) => file.path === "SKILL.md")!;
       const instructions = Buffer.from(sandboxRuntimeInstructions(bundle.runtime));
       if (!document.bytes.subarray(-instructions.length).equals(instructions)) {

@@ -220,7 +220,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       skillsSnapshot: selectedSnapshot,
       ...(params.sandbox.skillsSelectionBound
         ? {
-            // Keep session selection policy, never host content or paths.
             skillsSnapshot: undefined,
             skillOverrides: snapshot?.skillOverrides,
             selectedSkills: (params.sandbox.skillUsagePaths ?? []).map((usage) => ({

@@ -66,7 +66,6 @@ const licenseEntry = () => entry(`${prefix}LICENSE`, license);
 it("reads effective GNU names before validating the pinned payload", () => {
   const rawName = `${"x".repeat(99)}/`;
   const unrelated = entry(rawName, Buffer.from("ignored"));
-  // GNU writers truncate this field at 100 bytes; the preceding record owns the full name.
   unrelated.fill(0, 0, 100);
   unrelated.write(rawName, 0, 100);
   unrelated.fill(32, 148, 156);

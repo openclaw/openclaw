@@ -78,8 +78,6 @@ export async function retireUnusedSandboxSkillGenerations(params: {
         targetWorkspaceDir: params.targetWorkspaceDir,
         stateOwnerPath: params.stateOwnerPath,
         assertCurrent: assertRetirement,
-        // Lock and queue waits precede exclusive use. A competing turn makes this
-        // decline immediately; it must never wait for the requester's own leases.
         retire: async (run) => {
           await params.retire(async (assertUseCurrent) => {
             const assertCurrent = () => {
