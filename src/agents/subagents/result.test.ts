@@ -7,6 +7,10 @@ import {
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
+import {
+  bindGatewayContextResolver,
+  hasGatewayContextOwner,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import type { Owed, OwedResult } from "../../sessions/owed.js";
 import type { OwedWake } from "../../sessions/wake.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -317,6 +321,21 @@ it("runs the parent's turn on the model of the run that started the helper", () 
     const wake = expectDefined(sessions.wakes[0], "wake for the result");
     const { target } = await wake.admit((_requester, check) => check());
     expect(readSessionEventTargetProducingRunModel(target)).toEqual(model);
+  }));
+
+it("gives a reloaded helper's result turn to the Gateway that reads it", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const gateway = () => undefined;
+    const helper = finishedRun();
+    bindGatewayContextResolver(subagentRuns, gateway);
+
+    await deliverSubagentResult(helper);
+
+    const admit = expectDefined(sessions.wakes.at(-1), "result wake").admit;
+    const { target, release } = await admit((_requester, check) => check());
+    release?.();
+    expect(hasGatewayContextOwner(target, gateway)).toBe(true);
   }));
 
 describe("whose permission a result is checked with", () => {

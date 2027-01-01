@@ -69,6 +69,9 @@ const helperName = (run: SubagentRunRecord) =>
 
 type GatewayResolver = ReturnType<typeof getGatewayContextResolver>;
 
+const gatewayOf = (run: SubagentRunRecord): GatewayResolver =>
+  getGatewayContextResolver(run) ?? getGatewayContextResolver(subagentRuns);
+
 function replyInstruction(parentSessionKey: string, completedOk: boolean): string {
   if (isSubagentSessionKey(parentSessionKey)) {
     return `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Convert the reviewed outcome into a concise update for your parent agent in your own words.`;
@@ -459,7 +462,7 @@ export async function deliverSubagentStallNotice(
     sessionId: run.completionRequesterSessionId ?? "",
     requester: JSON.stringify(run.requesterOperatorSource) ?? "",
     options: { deliveryContext: run.requesterOrigin },
-    admit: () => admitRequester(owed, getGatewayContextResolver(run)),
+    admit: () => admitRequester(owed, gatewayOf(run)),
   }).settled;
 }
 
@@ -482,7 +485,7 @@ async function deliverToParent(
     await tellRunningAutomation(owed, parentSessionId);
     return;
   }
-  await deliverOwedResult(owed, parentSessionId, getGatewayContextResolver(run));
+  await deliverOwedResult(owed, parentSessionId, gatewayOf(run));
 }
 
 /**
