@@ -20,6 +20,7 @@ import {
   pinnedActionlintBuild,
   PREK_VERSION,
   stageZizmor,
+  withPrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
 } from "./lib/workflow-lint-tools.mts";
@@ -250,6 +251,7 @@ function selectPinnedHook(
   }
   return {
     args: hook.args,
+    passFilenames: hook.pass_filenames,
     selected,
     filenames: hook.pass_filenames ? selected : [],
     cache: { repo, revision, tool: id, languageVersion },
@@ -358,7 +360,30 @@ function runActionlint(hook: SelectedHook) {
   if (runCachedHook(cached, (command) => hookExit(lint(command)))) {
     return;
   }
-  const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
+  const config = {
+    repos: [
+      {
+        repo: ACTIONLINT_REPO,
+        rev: ACTIONLINT_REVISION,
+        hooks: [
+          {
+            id: "actionlint",
+            files: "",
+            types: [],
+            always_run: true,
+            pass_filenames: hook.passFilenames,
+            args: hookArgs,
+            language_version: cache.languageVersion,
+          },
+        ],
+      },
+    ],
+  };
+  withPrekConfig(JSON.stringify(config), (file) => runPrek(file, selected));
+}
+
+function runPrek(file: string, selected: string[]) {
+  const args = ["run", "--config", file, "actionlint", "--files0-from", "-"];
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;

@@ -353,6 +353,9 @@ reinterpret project selectors or change the pinned executable.
 If no matching installation is available, pnpm runs the pinned package on
 platforms where it supplies a binary.
 
+The checker applies file filters once. It gives prek a temporary config with
+the pinned Go hook, its arguments, language version and filename setting. This
+keeps a second regular expression engine from dropping selected workflows.
 Workflow names go to prek over standard input so spaces and characters such
 as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 `&` or `%`, install `@j178/prek@0.6.2` globally with npm. The checker

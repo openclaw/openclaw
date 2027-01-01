@@ -485,7 +485,7 @@ function buildPath(tool: "actionlint" | "prek" | "zizmor", version: string) {
   );
 }
 
-function toolStage(parent: string, tool: "actionlint" | "zizmor") {
+function toolStage(parent: string, tool: "actionlint" | "zizmor" | "prek") {
   try {
     return mkdtempSync(join(realpathSync(parent), `openclaw-${tool}-`));
   } catch (error) {
@@ -776,37 +776,57 @@ function privateZizmorFromPinnedBytes(file: string) {
   return sha256(bytes) === wheels[platform].binary ? privateZizmor(file, bytes) : undefined;
 }
 
-function privateZizmor(file: string, bytes: Buffer) {
-  return (lint: (command: string) => void) => {
-    const toolCache = () => ownCacheDirectory(workflowToolCache());
-    for (const parent of [tmpdir, toolCache]) {
-      let stage: string | undefined;
-      try {
-        const command = tryToolInstall(() => {
-          stage = toolStage(parent(), "zizmor");
-          if (!stage || !cachePathAllowed(stage, stage)) {
+function usePrivateFile(
+  tool: "prek" | "zizmor",
+  name: string,
+  bytes: Buffer,
+  use: (file: string) => void,
+) {
+  const toolCache = () => ownCacheDirectory(workflowToolCache());
+  for (const parent of [tmpdir, toolCache]) {
+    let stage: string | undefined;
+    try {
+      const file = tryToolInstall(() => {
+        stage = toolStage(parent(), tool);
+        if (!stage || !cachePathAllowed(stage, stage)) {
+          return undefined;
+        }
+        const target = join(stage, name);
+        writeFileSync(target, bytes, { flag: "wx", mode: tool === "prek" ? 0o600 : 0o700 });
+        if (!cachePathAllowed(target, stage)) {
+          return undefined;
+        }
+        if (tool === "zizmor") {
+          accessSync(target, constants.X_OK);
+          if (!matchesVersion(target, `zizmor ${ZIZMOR_VERSION}`)) {
             return undefined;
           }
-          const exe = join(stage, basename(file));
-          writeFileSync(exe, bytes, { flag: "wx", mode: 0o700 });
-          if (!cachePathAllowed(exe, stage)) {
-            return undefined;
-          }
-          accessSync(exe, constants.X_OK);
-          return matchesVersion(exe, `zizmor ${ZIZMOR_VERSION}`) ? exe : undefined;
-        });
-        if (command) {
-          lint(command);
-          return true;
         }
-      } finally {
-        if (stage) {
-          rmSync(stage, { recursive: true, force: true });
-        }
+        return target;
+      });
+      if (file) {
+        use(file);
+        return true;
+      }
+    } finally {
+      if (stage) {
+        rmSync(stage, { recursive: true, force: true });
       }
     }
-    return false;
-  };
+  }
+  return false;
+}
+
+function privateZizmor(file: string, bytes: Buffer) {
+  return (lint: (command: string) => void) => usePrivateFile("zizmor", basename(file), bytes, lint);
+}
+
+export function withPrekConfig(contents: string, run: (file: string) => void) {
+  if (!usePrivateFile("prek", ".pre-commit-config.yaml", Buffer.from(contents), run)) {
+    throw new Error(
+      "Cannot prepare the pinned Go hook. Use a private, writable temporary directory.",
+    );
+  }
 }
 
 function unreadableCacheEntry(error: unknown) {
@@ -965,10 +985,16 @@ export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: ()
     if (!bytes || sha256(bytes) !== digests.binary) {
       throw new Error(`SHA-256 or ownership mismatch for ${name}`);
     }
-    return cachePathAllowed(installed, root) &&
-      (!process.getuid || statSync(installed).uid === process.getuid())
-      ? installed
-      : privateZizmor(installed, bytes);
+    if (cachePathAllowed(installed, root)) {
+      const executable = tryToolInstall(() => {
+        accessSync(installed, constants.X_OK);
+        return installed;
+      });
+      if (executable) {
+        return executable;
+      }
+    }
+    return privateZizmor(installed, bytes);
   }
   const cached = join(cache, filename);
   const cachedWheel = existsSync(cached);

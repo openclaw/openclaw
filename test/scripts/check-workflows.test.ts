@@ -104,20 +104,22 @@ function readWindowsProbe() {
 }
 
 describe("check-workflows", () => {
-  it.skipIf(process.platform === "win32").each([
-    { actionlint: "pinned", expected: "installed" },
-    { actionlint: "hook-build", expected: "installed" },
-    { actionlint: "released", go: "pass", expected: "go" },
-    { actionlint: "released", go: "wrong-build", expected: "install", status: 1 },
-    { actionlint: "released", go: "acquire-fail", expected: "prek" },
-    { actionlint: "released", go: "cache-blocked", expected: "go" },
-    { actionlint: "released", go: "cache-file", expected: "go", status: 7 },
-    { actionlint: "missing", expected: "prek" },
-    { actionlint: "missing", expected: "pnpm", wrongPrek: true },
-    { actionlint: "released", go: "lint-fail", expected: "go", status: 7 },
-    { actionlint: "missing", expected: "prek", prekStatus: 3, status: 3 },
-    { actionlint: "pinned", expected: "installed", zizmorStatus: 14, status: 1 },
-  ])("selects $expected for $actionlint ($go/$status)", (scenario) => {
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      { actionlint: "pinned", expected: "installed" },
+      { actionlint: "hook-build", expected: "installed" },
+      { actionlint: "released", go: "pass", expected: "go" },
+      { actionlint: "released", go: "wrong-build", expected: "install", status: 1 },
+      { actionlint: "released", go: "acquire-fail", expected: "prek" },
+      { actionlint: "released", go: "cache-blocked", expected: "go" },
+      { actionlint: "released", go: "cache-file", expected: "go", status: 7 },
+      { actionlint: "missing", expected: "prek" },
+      ...(hasPrekPackage() ? [{ actionlint: "missing", expected: "pnpm", wrongPrek: true }] : []),
+      { actionlint: "released", go: "lint-fail", expected: "go", status: 7 },
+      { actionlint: "missing", expected: "prek", prekStatus: 3, status: 3 },
+      { actionlint: "pinned", expected: "installed", zizmorStatus: 14, status: 1 },
+    ])("selects $expected for $actionlint ($go/$status)", (scenario) => {
     const { temp, workflowDir, config, configPath } = workflowFixture();
     const bin = path.join(temp, "bin");
     const marker = path.join(temp, "commands");
@@ -160,12 +162,16 @@ describe("check-workflows", () => {
       checkEnv,
       `if [ "$1" = --version ]; then echo "prek ${scenario.wrongPrek ? "0.6.1" : "0.6.2"}"; exit 0; fi`,
       'echo "prek $*" >> "$MARKER"',
+      '/bin/cat "$3" > "$MARKER.config"',
+      'echo "$3" > "$MARKER.stage"',
       '/bin/cat > "$MARKER.files"',
       `exit ${scenario.prekStatus ?? 0}`,
     ]);
     writeCommand(bin, "pnpm", [
       checkEnv,
       'echo "pnpm $*" >> "$MARKER"',
+      '/bin/cat "$5" > "$MARKER.config"',
+      'echo "$5" > "$MARKER.stage"',
       '/bin/cat > "$MARKER.files"',
     ]);
     writeCommand(bin, "zizmor", [
@@ -174,14 +180,8 @@ describe("check-workflows", () => {
       `exit ${scenario.zizmorStatus ?? 0}`,
     ]);
     writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
-    const target = scenario.wrongPrek
-      ? [
-          "--import",
-          "data:text/javascript,Object.defineProperties(process,{platform:{value:'darwin'},arch:{value:'arm64'}})",
-        ]
-      : [];
     const run = (skip = "") =>
-      spawnSync(testNodeExecPath, [...target, scriptPath], {
+      spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
         encoding: "utf8",
         env: {
@@ -207,8 +207,12 @@ describe("check-workflows", () => {
     }
     if (scenario.expected === "prek" || scenario.expected === "pnpm") {
       const runner = scenario.expected === "pnpm" ? "pnpm dlx @j178/prek@0.6.2" : "prek";
+      const file = readFileSync(`${marker}.stage`, "utf8").trimEnd();
+      expect(path.basename(file)).toBe(".pre-commit-config.yaml");
+      expect(existsSync(path.dirname(file))).toBe(false);
+      expect(readFileSync(configPath, "utf8")).toBe(config);
       expect(commands.filter((line) => /^(?:prek|pnpm) /u.test(line))).toEqual([
-        `${runner} run --config .pre-commit-config.yaml actionlint --files0-from -`,
+        `${runner} run --config ${file} actionlint --files0-from -`,
       ]);
       expect(readFileSync(`${marker}.files`, "utf8")).toBe(
         ".github/workflows/a.yaml\0.github/workflows/two & words.yml\0",
@@ -289,6 +293,48 @@ describe("check-workflows", () => {
       const afterSkip = readFileSync(marker, "utf8");
       expect(afterSkip).toMatch(/^zizmor arg:/u);
       expect(afterSkip.match(/^node /gmu)).toHaveLength(3);
+    }
+    if (scenario.expected === "prek" && !scenario.go && !scenario.prekStatus) {
+      for (const name of ["a_generated.yml", "e\u0301_generated.yml"]) {
+        writeFileSync(path.join(workflowDir, name), "");
+      }
+      const scoped = config.replace("- id: actionlint\n", () =>
+        [
+          "- id: actionlint",
+          "        files: '_generated\\.yml$'",
+          "        exclude: '/\\w+_generated\\.yml$'",
+          "        args: ['-verbose']",
+          "        pass_filenames: false",
+          "        language_version: system",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(configPath, scoped);
+      const filtered = run("zizmor");
+      expect(filtered.status, filtered.stderr).toBe(0);
+      expect(readFileSync(`${marker}.files`, "utf8")).toBe(
+        ".github/workflows/e\u0301_generated.yml\0",
+      );
+      expect(parse(readFileSync(`${marker}.config`, "utf8"))).toEqual({
+        repos: [
+          {
+            repo: "https://github.com/rhysd/actionlint",
+            rev: "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
+            hooks: [
+              {
+                id: "actionlint",
+                files: "",
+                types: [],
+                always_run: true,
+                pass_filenames: false,
+                language_version: "system",
+                args: ["-verbose"],
+              },
+            ],
+          },
+        ],
+      });
+      expect(readFileSync(configPath, "utf8")).toBe(scoped);
     }
     if (scenario.go === "pass" || scenario.actionlint === "hook-build") {
       for (const name of ["東京_１２", "東京", "東京語", "東京_１２a"]) {
@@ -553,7 +599,7 @@ describe("check-workflows", () => {
     writeFileSync(path.join(workflowDir, "run.yml"), "", { mode: 0o755 });
     writeFileSync(
       configPath,
-      config.replace(/- id: (actionlint|zizmor)\n/gu, "- id: $1\n        " + filter + "\n"),
+      config.replace(/- id: (?:actionlint|zizmor)\n/gu, (line) => `${line}        ${filter}\n`),
     );
     for (const [tool, version] of [
       ["actionlint", "v1.7.13-0.20260419144658-011a6d15e749"],
