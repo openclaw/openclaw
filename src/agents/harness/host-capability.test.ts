@@ -598,6 +598,36 @@ describe("agent harness host capability", () => {
     ).toMatchObject({ skillName: "safe", activation: "read", skillSource: "workspace" });
   });
 
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "keeps writable login arguments tied to the admitted file check",
+    async () => {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-host-login-"));
+      const { attempt } = await admittedAttempt("run-login-binding", { cwd });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+      try {
+        vi.stubEnv("PATH", `${cwd}:/usr/bin:/bin`);
+        fs.writeFileSync(path.join(cwd, "pnpm"), "#!/bin/sh\necho approved\n", { mode: 0o755 });
+        const prepared = await host.capabilities.prepareMutableFileApproval?.({
+          command: "/bin/bash -lc 'pnpm test'",
+          cwd,
+        });
+        expect(prepared).toMatchObject({
+          ok: true,
+          requiresOneShot: true,
+          writableLoginArgv: ["pnpm", "test"],
+        });
+        if (!prepared?.ok) {
+          throw new Error("expected login approval");
+        }
+        expect(Object.isFrozen(prepared.writableLoginArgv)).toBe(true);
+        host.close();
+        await expect(prepared.revalidate()).rejects.toThrow("no longer active");
+      } finally {
+        fs.rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("closes prepared mutable-file approval revalidators with the admitted run", async () => {
     vi.stubEnv("BASH_ENV", undefined);
     vi.stubEnv("ENV", undefined);
@@ -615,6 +645,7 @@ describe("agent harness host capability", () => {
         throw new Error("expected mutable file approval binding");
       }
 
+      expect(prepared.writableLoginArgv).toBeUndefined();
       host.close();
 
       await expect(prepared.revalidate()).rejects.toThrow("no longer active");

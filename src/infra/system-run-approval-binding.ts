@@ -1839,6 +1839,7 @@ export async function prepareSystemRunMutableFileApproval(params: {
   | {
       ok: true;
       requiresOneShot: boolean;
+      writableLoginArgv?: readonly string[];
       revalidate: () => Promise<{ ok: true } | { ok: false; message: string }>;
     }
   | { ok: false; message: string }
@@ -1851,9 +1852,24 @@ export async function prepareSystemRunMutableFileApproval(params: {
     return { ok: false, message: prepared.message };
   }
   const binding = prepared.binding;
+  const [outer] = binding.commands;
+  const [tool, shell] = binding.operands;
+  const writableLoginArgv =
+    binding.commands.length === 1 &&
+    outer &&
+    hasPosixLoginStartup(outer) &&
+    binding.operands.length === 2 &&
+    tool?.executable &&
+    tool.kind === "mutable" &&
+    shell?.kind === "identity" &&
+    shell.snapshot.path &&
+    argvMatches(shell.argv, outer)
+      ? Object.freeze([...tool.argv])
+      : undefined;
   return {
     ok: true,
     requiresOneShot: binding.operands.some((operand) => operand.kind === "mutable"),
+    ...(writableLoginArgv ? { writableLoginArgv } : {}),
     revalidate: async () =>
       await revalidateSystemRunMutableFileBinding({ binding, cwd: params.cwd }),
   };

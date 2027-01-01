@@ -304,6 +304,10 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
   const canGrant = () => canDecideApproval(approval(), props.canGrant);
   const decisions = createMemo(() => inboxDecisionOrder(resolveApprovalDecisions(approval())));
   const offersAlways = () => canGrant() && decisions().includes("allow-always");
+  const showPluginTerms = () =>
+    approval().kind === "plugin" &&
+    approval().request.allowedDecisions?.includes("allow-always") &&
+    Boolean(approval().pluginDescription);
   const nowMs = createMemo(() => readApprovalTime(approval().expiresAtMs));
   const expired = () => approval().expiresAtMs <= nowMs();
   const login = createMemo(() =>
@@ -417,7 +421,11 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <ApprovalTurnLabel actor={approval().request.turnActor} sidebar />
           <Show when={approval().kind === "plugin"}>
-            <PluginApprovalArguments approval={approval()} />
+            {showPluginTerms() ? (
+              renderPluginBody(approval(), "inline")
+            ) : (
+              <PluginApprovalArguments approval={approval()} />
+            )}
             <a href={approvalReviewPath(approval(), application?.basePath)}>
               {t("execApproval.details")}
             </a>
@@ -429,7 +437,10 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           >
             <For each={decisions()}>
               {(decision) => {
-                const label = createMemo(() => approvalDecisionLabel(decision, approval()));
+                const label = createMemo(() => {
+                  const name = approvalDecisionLabel(decision, approval());
+                  return showPluginTerms() ? name : inboxDecisionLabel(name);
+                });
                 return (
                   <Show
                     when={approval().kind === "system-agent" && decision !== "deny"}
@@ -443,13 +454,13 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
                           { primary: decision === "allow-once", "btn--ghost": decision === "deny" },
                         ]}
                         aria-label={t("execApproval.decisionRequest", {
-                          decision: inboxDecisionLabel(label()),
+                          decision: label(),
                           command: command(),
                         })}
                         disabled={!props.connected || busy() || !canGrant() || expired()}
                         onClick={(event: Event) => props.onDecision(event, approval().id, decision)}
                       >
-                        {inboxDecisionLabel(label())}
+                        {label()}
                       </button>
                     }
                   >

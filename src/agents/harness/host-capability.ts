@@ -787,6 +787,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return Object.freeze({
         ok: true,
         requiresOneShot: prepared.requiresOneShot,
+        ...(prepared.writableLoginArgv ? { writableLoginArgv: prepared.writableLoginArgv } : {}),
         revalidate: async () => {
           assertActive();
           const current = await prepared.revalidate();

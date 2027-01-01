@@ -427,7 +427,7 @@ export function SidebarAttentionPanel(
     () => list,
   );
   const approvalDecision = createApprovalDecisionPresentation();
-  const decideApproval = async (
+  const decideApproval = (
     event: Event,
     presented: ExecApprovalRequest,
     decision: ExecApprovalDecision,
@@ -436,7 +436,7 @@ export function SidebarAttentionPanel(
     if (!(target instanceof HTMLElement)) {
       return;
     }
-    await focus.keepRow(
+    void focus.keepRow(
       target,
       approvalDecision.run(
         context.overlays.decideApproval(decision, presented.id, undefined, presented),

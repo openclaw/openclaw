@@ -10,14 +10,14 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { prepareSystemRunMutableFileApproval } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { useAutoCleanupTempDirTracker, withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { codexTestTurnIds } from "./codex-app-server.test-fixtures.js";
 import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
 import { waitForPluginApprovalDecision } from "./plugin-approval-roundtrip.js";
-import type { JsonObject } from "./protocol.js";
+import type { JsonObject, JsonValue } from "./protocol.js";
 
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>()),
@@ -214,12 +214,27 @@ describe("Codex app-server approval bridge", () => {
       cwd: tempDir,
     });
     expect(result).toEqual({ decision: "decline" });
+    expect(gatewayRequestPayload().allowedDecisions).toEqual(["allow-once", "deny"]);
     approvalEvent(params, {
       status: "denied",
       approvalId: "plugin:script-drift",
       message: "SYSTEM_RUN_DENIED: approval script operand changed before execution",
     });
   });
+
+  it.each([
+    ["allow-once", "accept"],
+    ["deny", "decline"],
+  ] as const)(
+    "offers only one-shot choices without a native list and honors %s",
+    async (choice, decision) => {
+      const { tempDir, scriptPath } = await createScript();
+      mockApprovalDecision("plugin:script-default", choice);
+      const result = await approve({ command: `sh ${scriptPath}`, cwd: tempDir });
+      expect(gatewayRequestPayload().allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(result).toEqual({ decision });
+    },
+  );
 
   it("keeps approval of an unchanged byte-bound script one-shot", async () => {
     const { tempDir, scriptPath } = await createScript();
@@ -263,26 +278,199 @@ describe("Codex app-server approval bridge", () => {
     },
   );
 
-  it
-    .runIf(process.platform !== "win32" && process.getuid?.() !== 0)
-    .each(["rg x | head", "cd a && pnpm test"])(
-    "keeps the full card for login-shell command %s",
-    async (payload) => {
-      const { tempDir } = await createScript();
-      mockApprovalDecision("plugin:login-command", "allow-once");
-      const result = await approve({
-        command: `/bin/bash -lc '${payload}'`,
-        cwd: tempDir,
-        availableDecisions: ["accept", "acceptForSession", "cancel"],
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0).each([
+    ["rg x | head", "rg", "stable", "acceptForSession"],
+    ["cd a && pnpm test", "pnpm", "stable", "acceptForSession"],
+    ["rg x | head", "rg", "writable", "accept"],
+    ["cd a && pnpm test", "pnpm", "writable", "accept"],
+    ["rg x | head", "rg", "changed", "decline"],
+    ["cd a && pnpm test", "pnpm", "changed", "decline"],
+  ] as const)(
+    "reviews login-shell command %s with %s %s during approval",
+    async (payload, name, state, decision) => {
+      const tempDir = tempDirs.make("openclaw-codex-login-");
+      const tool = path.join(tempDir, name);
+      if (state === "stable") {
+        await fs.symlink("/bin/echo", tool);
+      } else {
+        await fs.writeFile(tool, "#!/bin/sh\necho approved\n", { mode: 0o755 });
+      }
+      requestApproval.mockResolvedValueOnce({ id: "plugin:login-command" });
+      waitForApproval.mockImplementationOnce(async () => {
+        if (state === "changed") {
+          await fs.writeFile(tool, "#!/bin/sh\necho changed\n");
+        }
+        return {
+          decision: state === "stable" ? "allow-always" : "allow-once",
+          terminalReason: undefined,
+        };
       });
-      expect(result).toEqual({ decision: "accept" });
-      expect(gatewayRequestPayload().allowedDecisions).toEqual([
-        "allow-once",
-        "allow-always",
-        "deny",
-      ]);
+      const result = await withEnvAsync({ PATH: `${tempDir}:/usr/bin:/bin` }, () =>
+        approve({
+          command: `/bin/bash -lc '${payload}'`,
+          cwd: tempDir,
+          availableDecisions: ["accept", "acceptForSession", "cancel"],
+        }),
+      );
+      expect(result).toEqual({ decision });
+      expect(gatewayRequestPayload().allowedDecisions).toEqual(
+        state === "stable" ? ["allow-once", "allow-always", "deny"] : ["allow-once", "deny"],
+      );
     },
   );
+
+  const prefix = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["pnpm", "test"] } };
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0).each([
+    ["allow-always", false, prefix],
+    ["allow-once", false, "accept"],
+    ["deny", false, "decline"],
+    ["allow-always", true, "decline"],
+    ["allow-once", true, "decline"],
+  ] as const)(
+    "reviews the offered login prefix with %s and pending edit %s",
+    async (choice, change, decision) => {
+      const cwd = tempDirs.make("openclaw-codex-prefix-");
+      const tool = path.join(cwd, "pnpm");
+      await fs.writeFile(tool, "#!/bin/sh\necho approved\n", { mode: 0o755 });
+      requestApproval.mockResolvedValueOnce({ id: "plugin:prefix" });
+      waitForApproval.mockImplementationOnce(async () => {
+        if (change) {
+          await fs.writeFile(tool, "#!/bin/sh\necho changed\n");
+        }
+        return { decision: choice, terminalReason: undefined };
+      });
+      const result = await withEnvAsync({ PATH: `${cwd}:/usr/bin:/bin` }, () =>
+        approve(
+          {
+            command: "/bin/bash -lc 'pnpm test'",
+            cwd,
+            proposedExecpolicyAmendment: ["pnpm", "test"],
+            availableDecisions: ["accept", prefix, "cancel"],
+          },
+          { defaultCwd: cwd },
+        ),
+      );
+      const card = gatewayRequestPayload();
+      expect(card.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
+      expect(card.description).toContain('["pnpm","test"]');
+      for (const detail of [
+        "future sessions",
+        "extra arguments",
+        "replacement",
+        "without",
+        "recheck",
+        "default.rules",
+        "restart",
+      ]) {
+        expect(card.description).toContain(detail);
+      }
+      expectHumanApproval();
+      expect(result).toEqual({ decision });
+    },
+  );
+
+  const restricted: [string, string, JsonValue[]][] = [
+    ["non-login", "pnpm test", [prefix]],
+    ["multiple commands", "/bin/bash -lc 'pnpm test && pnpm build'", [prefix]],
+    ["ambiguous choices", "/bin/bash -lc 'pnpm test'", [prefix, "acceptForSession"]],
+    [
+      "conflicting prefix",
+      "/bin/bash -lc 'pnpm test'",
+      [prefix, { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["pnpm"] } }],
+    ],
+    ["different prefix", "/bin/bash -lc 'pnpm build'", [prefix]],
+    [
+      "network",
+      "/bin/bash -lc 'pnpm test'",
+      [
+        {
+          applyNetworkPolicyAmendment: {
+            network_policy_amendment: { host: "example.org", action: "allow" },
+          },
+        },
+      ],
+    ],
+    ["truncated command", `/bin/bash -lc 'pnpm test ${"x".repeat(550)}'`, [prefix]],
+    [
+      "script",
+      "/bin/bash -lc 'sh pnpm test'",
+      [{ acceptWithExecpolicyAmendment: { execpolicy_amendment: ["sh", "pnpm"] } }],
+    ],
+    ["unoffered", "/bin/bash -lc 'pnpm test'", []],
+    [
+      "hidden character",
+      "/bin/bash -lc 'pnpm te\u200bst'",
+      [{ acceptWithExecpolicyAmendment: { execpolicy_amendment: ["pnpm", "te\u200bst"] } }],
+    ],
+  ];
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0).each(restricted)(
+    "keeps writable requests one-shot for %s",
+    async (_label, command, choices) => {
+      const cwd = tempDirs.make("openclaw-codex-restricted-");
+      await fs.writeFile(path.join(cwd, "pnpm"), "#!/bin/sh\necho approved\n", { mode: 0o755 });
+      mockApprovalDecision("plugin:restricted", "allow-once");
+      const result = await withEnvAsync({ PATH: `${cwd}:/usr/bin:/bin` }, () =>
+        approve({
+          command,
+          cwd,
+          availableDecisions: ["accept", ...choices, "cancel"],
+        }),
+      );
+      expect(gatewayRequestPayload().allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(result).toEqual({ decision: "accept" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "offers a native rule only while the complete disclosure fits",
+    async () => {
+      const cwd = tempDirs.make("openclaw-codex-prefix-limit-");
+      await fs.writeFile(path.join(cwd, "pnpm"), "#!/bin/sh\necho approved\n", { mode: 0o755 });
+      const request = async (suffix: string) => {
+        mockApprovalDecision("plugin:limit", "allow-once");
+        const result = await withEnvAsync({ PATH: `${cwd}:/usr/bin:/bin` }, () =>
+          approve(
+            {
+              command: `/bin/bash -lc 'pnpm test ${suffix}'`,
+              cwd,
+              availableDecisions: ["accept", prefix, "cancel"],
+            },
+            { defaultCwd: cwd },
+          ),
+        );
+        expect(result).toEqual({ decision: "accept" });
+        return requestApproval.mock.lastCall?.[0];
+      };
+      const sample = await request("📦");
+      const suffix = "📦" + "a".repeat(512 - (sample?.description.length ?? 0));
+      const fits = await request(suffix);
+      expect(fits?.description).toHaveLength(512);
+      expect(fits?.description).toContain(suffix);
+      expect(fits?.allowedDecisions).toContain("allow-always");
+      const overflow = await request(suffix + "a");
+      expect(overflow?.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(overflow?.description).not.toContain("Always allow");
+    },
+  );
+
+  it("cannot turn an unoffered repeat choice into a different permission or a one-time run", async () => {
+    params = createParams({
+      prepareMutableFileApproval: async () => ({
+        ok: true,
+        requiresOneShot: true,
+        writableLoginArgv: ["pnpm", "test"],
+        revalidate: async () => ({ ok: true }),
+      }),
+    });
+    mockApprovalDecision("plugin:conflict", "allow-always");
+    const result = await approve({
+      command: "/bin/bash -lc 'pnpm test'",
+      proposedExecpolicyAmendment: ["pnpm"],
+      availableDecisions: ["accept", prefix, "cancel"],
+    });
+    expect(gatewayRequestPayload().allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(result).toEqual({ decision: "decline" });
+  });
 
   it("requires the final human decision for execve approvals even with auto-review configured", async () => {
     configureExecReviewer(params);
@@ -704,6 +892,7 @@ describe("Codex app-server approval bridge", () => {
       proposedNetworkPolicyAmendments: [{ host: "registry.npmjs.org", action: "allow" }],
     });
     expect(result).toEqual({ decision: "acceptForSession" });
+    expect(gatewayRequestPayload().allowedDecisions).toBeUndefined();
     expectDescription(
       "Command: npm install",
       "[preview truncated or unsafe content omitted]",

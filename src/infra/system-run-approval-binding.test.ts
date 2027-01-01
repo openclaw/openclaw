@@ -900,11 +900,9 @@ describe("mutable file operand binding", () => {
         ]) {
           await fsp.writeFile(bash, "true\n");
           const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
-          expect(binding.operands.map((entry) => entry.snapshot.path).toSorted(), text).toEqual([
-            bash,
-            sh,
-            script,
-          ]);
+          const paths = binding.operands.map((entry) => entry.snapshot.path);
+          expect(paths, text).toHaveLength(3);
+          expect(paths, text).toEqual(expect.arrayContaining([bash, sh, script]));
           await fsp.writeFile(bash, "false\n");
           await expectRevalidation(binding, cwd, false);
         }

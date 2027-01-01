@@ -457,6 +457,37 @@ describe("exec approval card", () => {
     expect(elements("mark").map((mark) => mark.textContent)).toEqual(["echo", "hello", "cat"]);
   });
 
+  it("shows the complete persistent plugin permission before the sidebar actions", async () => {
+    const description =
+      'Always allow saves ["pnpm","test"] for future sessions.\nExtra arguments and replacement programs may run without another prompt.';
+    const request = plugin(
+      {
+        title: "Run tests?",
+        description,
+        detail: "Project tests",
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
+      },
+      true,
+    );
+    const onDecision = vi.fn(async () => undefined);
+    renderSurface(request, "sidebar", onDecision);
+    const [summary, detail] = elements(".exec-approval-command");
+    expect(summary?.textContent).toBe(description);
+    expect(detail?.textContent).toBe("Project tests");
+    expect(elements("[data-approval-arguments]")).toHaveLength(1);
+    expect(text("a")).toBe("Details");
+    const actions = buttons();
+    expect(actions.map((button) => button.textContent?.trim())).toEqual([
+      "Allow once",
+      "Always allow",
+      "Deny",
+    ]);
+    expect(actions[1]?.getAttribute("aria-label")).toContain("Always allow");
+    expect(actions[1]?.getAttribute("aria-label")).not.toContain("here");
+    actions[1]?.click();
+    expect(onDecision).toHaveBeenCalledExactlyOnceWith(request.id, "allow-always");
+  });
+
   it.each(["modal", "sidebar"] as const)(
     "uses plugin decision action labels and resolves their original decisions in the %s surface",
     async (variant) => {

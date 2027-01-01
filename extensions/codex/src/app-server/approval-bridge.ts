@@ -130,6 +130,8 @@ export async function handleCodexAppServerApprovalRequest(params: {
     requestParams,
     defaultCwd: params.defaultCwd,
   });
+  const commandRequest = params.method === "item/commandExecution/requestApproval";
+  let commandCapabilities = commandRequest ? commandApprovalCapabilities(requestParams) : undefined;
   const emitEvent = (data: Omit<AgentApprovalEventData, "kind" | "title">) => {
     void params.paramsForRun.onAgentEvent?.({
       stream: "approval",
@@ -153,19 +155,18 @@ export async function handleCodexAppServerApprovalRequest(params: {
         : {}),
       message,
     });
-    return buildApprovalResponse(params.method, requestParams, outcome);
+    return buildApprovalResponse(params.method, requestParams, outcome, commandCapabilities);
   };
   if (params.signal?.aborted) {
     if (params.signal.reason instanceof CodexServerRequestResolvedError) {
       return undefined;
     }
     recordNativeToolFailureDisposition(params, context, "cancelled");
-    return buildApprovalResponse(params.method, requestParams, "cancelled");
+    return buildApprovalResponse(params.method, requestParams, "cancelled", commandCapabilities);
   }
   let revalidateMutableFileApproval:
     | (() => Promise<{ ok: true } | { ok: false; message: string }>)
     | undefined;
-  let mutableFileApprovalRequiresOneShot = false;
   let approvalId: string | undefined;
   const resolvePolicyApproval = async (
     outcome: Extract<AppServerApprovalOutcome, "denied" | "approved-once" | "approved-session">,
@@ -181,18 +182,17 @@ export async function handleCodexAppServerApprovalRequest(params: {
         resolvedMessage = binding.message;
       }
     }
-    if (resolvedOutcome === "approved-session" && mutableFileApprovalRequiresOneShot) {
-      resolvedOutcome = "approved-once";
-      resolvedMessage = "Codex app-server approval granted for this byte-bound command only.";
-    }
-    if (params.method === "item/commandExecution/requestApproval" && resolvedOutcome !== "denied") {
-      const resolution = resolveCommandApproval(requestParams, resolvedOutcome);
+    if (commandCapabilities && resolvedOutcome !== "denied") {
+      const resolution = resolveCommandApproval(commandCapabilities, resolvedOutcome);
       if (resolution.scope === "denied") {
         resolvedOutcome = "denied";
         resolvedMessage = "Codex app-server request does not offer the approved scope.";
       } else if (resolvedOutcome === "approved-session" && resolution.scope === "once") {
         resolvedOutcome = "approved-once";
-        resolvedMessage = approvalResolutionMessage(resolvedOutcome);
+        resolvedMessage =
+          revalidateMutableFileApproval && commandCapabilities.byteBound
+            ? "Codex app-server approval granted for this byte-bound command only."
+            : approvalResolutionMessage(resolvedOutcome);
       } else if (resolution.scope === "persistent") {
         resolvedMessage =
           "Codex app-server approval granted; persistent policy amendment requested for future sessions.";
@@ -241,7 +241,13 @@ export async function handleCodexAppServerApprovalRequest(params: {
           message: `Approval could not bind this command, so no approval was requested (${prepared.message}). Retry with a simpler command (for example, without shell operators) or ask an operator.`,
         });
       }
-      mutableFileApprovalRequiresOneShot = prepared.requiresOneShot;
+      if (prepared.requiresOneShot) {
+        commandCapabilities = commandApprovalCapabilities(requestParams, {
+          writableLoginArgv: prepared.writableLoginArgv,
+          description: context.description,
+          preview: context.eventDetails.command,
+        });
+      }
       revalidateMutableFileApproval = prepared.revalidate;
     }
     const policyOutcome = await runOpenClawToolPolicyForApprovalRequest({
@@ -270,16 +276,12 @@ export async function handleCodexAppServerApprovalRequest(params: {
         "Codex app-server approval auto-approved by runtime policy.",
       );
     }
-    const allowedDecisions = nativeApprovalAllowedDecisions({
-      method: params.method,
-      requestParams,
-      requiresOneShot: mutableFileApprovalRequiresOneShot,
-    });
-    const repeatedApproval =
-      params.method === "item/commandExecution/requestApproval" &&
-      allowedDecisions?.includes("allow-always")
-        ? commandApprovalCapabilities(requestParams).repeated
+    const allowedDecisions: ExecApprovalDecision[] | undefined = commandCapabilities
+      ? commandApprovalAllowedDecisions(commandCapabilities)
+      : params.method === "item/fileChange/requestApproval"
+        ? ["allow-once", "allow-always", "deny"]
         : undefined;
+    const repeatedApproval = commandCapabilities?.repeated;
     const requestResult = await requestPluginApproval({
       hostCapabilities: params.paramsForRun.hostCapabilities,
       signal: params.signal,
@@ -390,9 +392,10 @@ function buildApprovalResponse(
   method: string,
   requestParams: JsonObject | undefined,
   outcome: AppServerApprovalOutcome,
+  commandCapabilities: ReturnType<typeof commandApprovalCapabilities> | undefined,
 ): JsonValue {
-  if (method === "item/commandExecution/requestApproval") {
-    return { decision: resolveCommandApproval(requestParams, outcome).decision };
+  if (commandCapabilities) {
+    return { decision: resolveCommandApproval(commandCapabilities, outcome).decision };
   }
   if (method === "item/fileChange/requestApproval") {
     return {
@@ -758,19 +761,6 @@ function buildOpenClawToolPolicyRequest(
     return { toolName: "codex_permission_approval", params: requestParams ?? {} };
   }
   return undefined;
-}
-
-function nativeApprovalAllowedDecisions(params: {
-  method: string;
-  requestParams: JsonObject | undefined;
-  requiresOneShot: boolean;
-}): ExecApprovalDecision[] | undefined {
-  if (params.method === "item/fileChange/requestApproval") {
-    return ["allow-once", "allow-always", "deny"];
-  }
-  return params.method === "item/commandExecution/requestApproval"
-    ? commandApprovalAllowedDecisions(params.requestParams, params.requiresOneShot)
-    : undefined;
 }
 
 function requestedPermissions(requestParams: JsonObject | undefined): JsonObject {
