@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { t } from "../../i18n/index.ts";
 import { createCronJob } from "../../test-helpers/cron.ts";
 import { createStateWithRequest } from "./cron.test-support.ts";
 import * as cron from "./index.ts";
@@ -42,10 +41,11 @@ it.each([
   if (action === "run") {
     expect(outcome).toBe(cron.getCronFeedback(state, "cronError"));
   }
+  const message = code
+    ? "Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again."
+    : "Synthetic action unavailable";
   expect(cron.getCronFeedback(state, "cronError")).toBe(
-    selection === "same"
-      ? "Synthetic action unavailable"
-      : `alpha display name: ${code ? t("cron.changedOnGateway") : "Synthetic action unavailable"}`,
+    selection === "same" ? message : `alpha display name: ${message}`,
   );
   expect(state.cronEditingJob).toBe(selected);
   expect(state.cronForm).toBe(form);

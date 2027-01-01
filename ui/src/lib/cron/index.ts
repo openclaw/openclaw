@@ -533,7 +533,7 @@ async function updateCronJobDefinition(
       (operation === "toggle" && state.cronEditingJob?.id !== job.id)
     ) {
       if (details?.code === "CRON_JOB_CHANGED" && operation === "toggle") {
-        reportFeedback(t("cron.changedOnGateway"));
+        reportFeedback(t("cron.toggleConflict"));
       } else if (operation === "toggle" || ownsEditor()) {
         throw error;
       }
