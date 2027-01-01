@@ -645,6 +645,7 @@ function installControlUiMockGateway(
 ) {
   const NativeWebSocket = window.WebSocket;
   type DeferredResponse = {
+    isOpen: () => boolean;
     method: string;
     params?: unknown;
     respond: (response: unknown, defaultResponse?: boolean) => void;
@@ -799,7 +800,7 @@ function installControlUiMockGateway(
     configRevisionHash: string | null;
     appliedConfigHash: string | null;
   };
-  let configRevision = 0;
+  let configRevision = 0n;
   let configFixture = scenario.methodResponses["config.get"];
   const configScriptOnLoad = isConfigScript(configFixture);
   let rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
@@ -809,8 +810,8 @@ function installControlUiMockGateway(
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
-    if (isRecord(stored) && typeof stored.revision === "number") {
-      configRevision = stored.revision;
+    if (isRecord(stored) && typeof stored.revision === "string") {
+      configRevision = BigInt(stored.revision);
       configState = readMockSnapshot(stored.snapshot, true);
       if (
         configScriptOnLoad ||
@@ -841,6 +842,23 @@ function installControlUiMockGateway(
     }
   } catch {}
 
+  function reserveConfigRevisions(file: unknown) {
+    if (!isRecord(file)) {
+      return false;
+    }
+    const before = configRevision;
+    for (const label of [file.hash, file.configRevisionHash, file.appliedConfigHash]) {
+      const digits = typeof label === "string" && /^mock-config-hash-([1-9]\d*)$/.exec(label)?.[1];
+      if (digits) {
+        const revision = BigInt(digits);
+        if (revision > configRevision) {
+          configRevision = revision;
+        }
+      }
+    }
+    return configRevision > before;
+  }
+
   function persistMockConfig(snapshot: MockConfigSnapshot | null = configState) {
     configState = snapshot;
     if (!snapshot) {
@@ -851,7 +869,7 @@ function installControlUiMockGateway(
         configStateKey,
         JSON.stringify({
           snapshot,
-          revision: configRevision,
+          revision: configRevision.toString(),
           fixture: configFixture,
           readbacks: [...configReadbackIndexes],
           readScript: configReadbackIndexes.size
@@ -1113,6 +1131,7 @@ function installControlUiMockGateway(
     previous: unknown,
     parsed: Record<string, unknown>,
   ) {
+    reserveConfigRevisions(snapshot);
     const hash = `mock-config-hash-${++configRevision}`;
     const defaults = configDefaults();
     const project = (effective: unknown, inherited: unknown) =>
@@ -1357,10 +1376,29 @@ function installControlUiMockGateway(
     isRecord,
   );
 
+  const configMethods = new Set(["config.get", "config.set", "config.apply", "config.patch"]);
   const defaultRejection = { code: "INVALID_REQUEST", message: "mock Gateway rejected request" };
 
   function fixtureRejected(response: unknown) {
     return isRecord(response) && (Boolean(response["__mockError"]) || response.ok === false);
+  }
+
+  function configReplySnapshot(method: string, payload: unknown) {
+    const error = isRecord(payload) ? payload["__mockError"] : null;
+    if (!isRecord(error)) {
+      return payload;
+    }
+    const details = error.details;
+    return method !== "config.get" &&
+      error.code === "UNAVAILABLE" &&
+      isRecord(details) &&
+      details.publication !== "partial" &&
+      details.publication !== "complete" &&
+      isRecord(details.persistedConfig) &&
+      isRecord(details.persistedConfig.config) &&
+      configHash(details.persistedConfig)
+      ? details.persistedConfig
+      : null;
   }
 
   function commitFixtureResponse(
@@ -1375,7 +1413,7 @@ function installControlUiMockGateway(
         isRecord(inputResponse) &&
         inputResponse.ok === false &&
         !isRecord(inputResponse["__mockError"]) &&
-        ["config.get", "config.set", "config.apply", "config.patch"].includes(method)
+        configMethods.has(method)
       ) {
         return {
           __mockError: isRecord(inputResponse.error) ? inputResponse.error : defaultRejection,
@@ -2412,6 +2450,7 @@ function installControlUiMockGateway(
     };
     if (deferredRequests.shouldDefer(method, params)) {
       deferredRequests.responses.push({
+        isOpen: () => socket.readyState === MockWebSocket.OPEN,
         method,
         params,
         respond: (response, defaultResponse) => complete(response, true, defaultResponse),
@@ -2541,6 +2580,13 @@ function installControlUiMockGateway(
           this,
           preferenceScope,
         );
+        if (
+          this.readyState === MockWebSocket.OPEN &&
+          configMethods.has(method) &&
+          reserveConfigRevisions(configReplySnapshot(method, payload))
+        ) {
+          persistMockConfig();
+        }
         const mockError = responseFixtures.deliver(
           { id, method, params: frame.params },
           payload,
@@ -2655,6 +2701,9 @@ function installControlUiMockGateway(
     requests,
     resolveDeferred(method, payload, options) {
       for (const response of deferredRequests.take(method, options)) {
+        if (response.method === "config.get" && !response.isOpen()) {
+          continue;
+        }
         const responsePayload = payload ?? buildResponse(response.method, response.params);
         response.respond(
           responseFixtures.applyAgentModel(response.method, responsePayload),

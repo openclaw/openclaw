@@ -1249,6 +1249,156 @@ it.for(
   },
 );
 
+it("rejects a stale full save after patching a scripted revision", async ({ gatewayPage }) => {
+  const file = { hash: "mock-config-hash-1", raw: "{}", config: {} };
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": { cases: [{ match: { probe: true }, response: file }] } },
+  });
+  gatewayPage.execute(script);
+  const { request, frames } = gatewayPage.connect();
+  await flushMockTimers();
+  const before = await request("before", "config.get", { probe: true });
+  expect(before).toMatchObject(file);
+  const config = { ui: { prefs: { theme: "claw" } } };
+  const saved = await request("theme", "config.patch", { raw: JSON.stringify(config) });
+  await request("stale", "config.set", { baseHash: before.hash, raw: before.raw });
+  expect(frames.find((frame) => frame.id === "stale")).toMatchObject({
+    ok: false,
+    error: { code: "INVALID_REQUEST" },
+  });
+  expect(saved).toMatchObject({ ok: true, config, hash: "mock-config-hash-2" });
+  gatewayPage.execute(script);
+  const restored = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await restored.request("read", "config.get", { probe: true })).toMatchObject({
+    config,
+    hash: saved.hash,
+    appliedConfigHash: saved.hash,
+  });
+});
+
+it("keeps a full save pending past both scripted status labels", async ({ gatewayPage }) => {
+  const file = {
+    hash: "file",
+    config: {},
+    configRevisionHash: "mock-config-hash-2",
+    appliedConfigHash: "mock-config-hash-1",
+  };
+  const script = createControlUiMockGatewayInitScript({ methodResponses: { "config.get": file } });
+  gatewayPage.execute(script);
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  const config = { logging: { level: "debug" } };
+  const raw = JSON.stringify(config);
+  const saved = await request("save", "config.set", { baseHash: file.hash, raw });
+  expect(saved).toMatchObject({ ok: true, config, hash: "mock-config-hash-3" });
+  gatewayPage.execute(script);
+  const restored = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await restored.request("pending", "config.get", {})).toMatchObject({
+    hash: saved.hash,
+    configRevisionHash: saved.hash,
+    appliedConfigHash: file.appliedConfigHash,
+    config,
+  });
+  expect(
+    await restored.request("apply", "config.apply", { baseHash: saved.hash, raw }),
+  ).toMatchObject({
+    ok: true,
+    hash: "mock-config-hash-4",
+  });
+});
+
+it.for(["success", "persisted", "rollback", "disconnected"] as const)(
+  "reserves only delivered config revisions across reload for %s",
+  async (outcome, { gatewayPage }) => {
+    const file = { hash: "initial", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": file },
+    });
+    gatewayPage.execute(script);
+    const { frames, send } = gatewayPage.connect();
+    await flushMockTimers();
+    const gateway = getGateway(gatewayPage.window);
+    const config = { ui: { prefs: { theme: "claw" } } };
+    const receipt = { hash: "mock-config-hash-1", config };
+    const method = outcome === "disconnected" ? "config.get" : "config.apply";
+    gateway.deferNext(method);
+    const params =
+      method === "config.get" ? {} : { baseHash: file.hash, raw: JSON.stringify(config) };
+    send("held", method, params);
+    await flushMockTimers();
+    if (outcome === "disconnected") {
+      gateway.closeLatest();
+      gateway.resolveDeferred(method, receipt);
+      expect(frames.some((frame) => frame.id === "held")).toBe(false);
+    } else if (outcome === "success") {
+      gateway.resolveDeferred(method, { ok: true, ...receipt });
+      expect(frames.find((frame) => frame.id === "held")).toMatchObject({
+        ok: true,
+        payload: receipt,
+      });
+    } else {
+      const details = {
+        persistedConfig: receipt,
+        ...(outcome === "rollback" ? { publication: "partial", rollbackStatus: "restored" } : {}),
+      };
+      gateway.rejectDeferred(method, { code: "UNAVAILABLE", message: "Apply failed", details });
+      expect(frames.find((frame) => frame.id === "held")).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", details },
+      });
+    }
+    gatewayPage.execute(script);
+    const restored = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await restored.request("file", "config.get", {})).toEqual(file);
+    const saved = await restored.request("save", "config.set", {
+      baseHash: file.hash,
+      raw: '{"logging":{"level":"debug"}}',
+    });
+    const reserved = outcome === "success" || outcome === "persisted";
+    expect(saved).toMatchObject({
+      hash: reserved ? "mock-config-hash-2" : "mock-config-hash-1",
+      config: { logging: { level: "debug" } },
+    });
+  },
+);
+
+it("leaves a scripted file available when a deferred read loses its socket", async ({
+  gatewayPage,
+}) => {
+  const file = { hash: "initial", config: {} };
+  const replacement = { hash: "mock-config-hash-9", config: { logging: { level: "debug" } } };
+  gatewayPage.execute(
+    createControlUiMockGatewayInitScript({
+      methodResponses: {
+        "config.get": { sequence: [file, replacement, { hash: "last", config: {} }] },
+      },
+    }),
+  );
+  const gateway = getGateway(gatewayPage.window);
+  const first = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await first.request("load", "config.get", {})).toEqual(file);
+  gateway.deferNext("config.get");
+  first.send("lost", "config.get", {});
+  await flushMockTimers();
+  gateway.closeLatest();
+  gateway.resolveDeferred("config.get");
+  expect(first.frames.some((frame) => frame.id === "lost")).toBe(false);
+  const next = gatewayPage.connect();
+  await flushMockTimers();
+  const config = { ui: { prefs: { theme: "claw" } } };
+  expect(await next.request("save", "config.patch", { raw: JSON.stringify(config) })).toMatchObject(
+    {
+      hash: "mock-config-hash-1",
+      config,
+    },
+  );
+  expect(await next.request("selected", "config.get", {})).toMatchObject(replacement);
+});
+
 it.for(["cases", "sequence"] as const)(
   "keeps edits when the startup script replays a saved reply from %s",
   async (mode, { gatewayPage }) => {
