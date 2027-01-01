@@ -35,10 +35,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.autoSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +54,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import java.util.Locale
 
 internal object ChatUserMessageDisclosurePolicy {
@@ -208,13 +207,6 @@ internal fun ChatBubble(
       )
     },
   ) {
-    // One image window for the whole message, including separated assistant runs.
-    // Paging disposes previews instead of retaining every decoded bitmap in Compose.
-    val imageCount = displayableContent.count { it.type == "image" && it.isDetachedChatAttachment() }
-    // Keep the existing saved-state parcel shape when using primitive state at runtime.
-    var imagePage by rememberSaveable(messageId, stateSaver = autoSaver<Int>()) { mutableIntStateOf(0) }
-    val lastImagePage = ((imageCount - 1) / CHAT_MESSAGE_IMAGE_WINDOW).coerceAtLeast(0)
-    val currentImagePage = imagePage.coerceIn(0, lastImagePage)
     val orderedContent =
       remember(displayableContent, isUser) {
         if (isUser) {
@@ -224,7 +216,7 @@ internal fun ChatBubble(
         }
       }
     val groups = remember(orderedContent) { chatMessageContentGroups(orderedContent) }
-    var imageOffset = 0
+    val photoSlots = remember { Semaphore(CHAT_PHOTO_LOAD_LIMIT) }
     var transcriptShown = false
     val firstTextGroup = if (codeReaders == null) -1 else groups.indexOfFirst { parts -> parts.any { it.type == "text" } }
     caption?.let {
@@ -232,17 +224,14 @@ internal fun ChatBubble(
     }
     groups.forEachIndexed { groupIndex, parts ->
       if (parts.first().isDetachedChatAttachment()) {
-        val groupImageOffset = imageOffset
-        imageOffset += parts.count { it.type == "image" }
         ChatMessageAttachmentGroup(
           parts = parts,
           user = isUser,
-          firstImageIndex = groupImageOffset,
-          imagePage = currentImagePage,
           resolverReady = inlineWidgetResolverReady,
           inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
           loadMedia = loadMediaArtifact,
+          photoSlots = photoSlots,
         )
       } else {
         ChatMessageTextSurface(isUser) {
@@ -309,12 +298,6 @@ internal fun ChatBubble(
         ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
     }
-    ChatImagePageControls(
-      imageCount = imageCount,
-      currentPage = currentImagePage,
-      lastPage = lastImagePage,
-      onPageChange = { imagePage = it },
-    )
     Column(Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       disclosure()
       if (interrupted) {
