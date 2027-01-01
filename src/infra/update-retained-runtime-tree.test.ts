@@ -70,7 +70,6 @@ async function fixture(setup?: (source: string) => Promise<void>) {
   await fs.mkdir(candidateRoot);
   const worker = await writeFile(source, "dist/state/worker.js", workerCode);
   await fs.chmod(worker, 0o444);
-  // pnpm stores publish package files as hard links of one inode.
   await fs.link(worker, path.join(source, "dist", "worker-alias.js"));
   const launcher = await writeFile(
     source,
@@ -251,7 +250,6 @@ it.each([false, true])(
         );
       }
     });
-    // Exercise both cross-kind and same-kind scopes in the unfavorable input order.
     const nestedManifest = path.join("icons", "openclaw.plugin.json");
     const outerManifest = path.join(f.source, relativePlugin, "openclaw.plugin.json");
     const rank = (file: string) =>
@@ -365,8 +363,18 @@ it.each(["native", "portable-copy", "fallback-first", "fallback-second"] as cons
       : f.link());
     expect(counts).toEqual(
       portable
-        ? { linked: 0, copied: 3 + nestedFiles.length }
-        : { linked: fallback ? 1 : mode === "native" ? 3 : 2, copied: fallback ? 2 : 1 },
+        ? {
+            linked: 0,
+            copied: 3 + nestedFiles.length,
+            linkFallback: { count: 2 + nestedFiles.length, code: "EMLINK" },
+          }
+        : {
+            linked: fallback ? 1 : mode === "native" ? 3 : 2,
+            copied: fallback ? 2 : 1,
+            linkFallback: fallback
+              ? { count: 1, code: mode === "fallback-first" ? "EXDEV" : "EMLINK" }
+              : undefined,
+          },
     );
     const retainedWorker = f.projected(fallback ?? f.worker);
     const retainedStat = stat(retainedWorker, { bigint: true });
@@ -409,8 +417,6 @@ async function fileWindowFixture() {
   const parent = path.join(f.source, "parallel");
   const files = f.plan.entries.filter((entry) => path.dirname(entry.path) === parent);
   f.plan.entries = [...files, ...f.plan.entries.filter((entry) => !files.includes(entry))];
-  // Complete admission reads in one microtask turn so native writes expose their
-  // overlap independently of filesystem read latency and callback ordering.
   const lstat = fs.lstat;
   vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
     if (typeof args[0] === "string" && path.dirname(args[0]) === parent) {

@@ -31,7 +31,6 @@ describe("fallback-skip-cache", () => {
   });
 
   it("treats falsy sessionId as a no-op for both mark and check", () => {
-    // Missing scope must never suppress candidates across conversations.
     mark({ sessionId: undefined, ttlMs: 10_000 });
     mark({ sessionId: "", ttlMs: 10_000 });
     expect(listFallbackSkipCacheSessionIdsForTest()).toEqual([]);
@@ -46,6 +45,13 @@ describe("fallback-skip-cache", () => {
     expect(skipped(10_000)).toBe(true);
     expect(skipped(11_001)).toBe(false);
     expect(getFallbackCandidateSkipReason({ ...candidate, now: 11_001 })).toBeUndefined();
+  });
+
+  it("isolates literal sibling IDs in the same session and auth scope", () => {
+    const ref = { provider: "lab", model: "vision", authScope: "lab:one" };
+    mark({ ...ref, ttlMs: 1200 });
+    expect(skipped(1100, ref)).toBe(true);
+    expect(skipped(1100, { ...ref, model: "lab/vision" })).toBe(false);
   });
 
   it("isolates entries across explicit and automatic auth scopes", () => {

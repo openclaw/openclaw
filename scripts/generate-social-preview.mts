@@ -6,8 +6,6 @@ import {
   socialPreviewFontFiles,
 } from "../ui/config/control-ui-social-preview.ts";
 
-// Authoring tool, not a build dependency. Releases copy the authored MP4 from ui/public.
-// Bump the asset name and its share-route mapping when replacing published artwork.
 const output = fileURLToPath(new URL("../ui/public/social-preview-v1.mp4", import.meta.url));
 const fontFiles = socialPreviewFontFiles.map((file) => fileURLToPath(file));
 const frames: Buffer[] = [];

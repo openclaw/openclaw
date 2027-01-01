@@ -12,6 +12,7 @@ import {
   identifiedClient,
   initializeSessionReadContext,
 } from "./sessions-read-cache.test-support.js";
+import { seedSharedProfileSession } from "./sessions-sharing-state.test-support.js";
 import { sessionSuggestionHandlers } from "./sessions-suggestions.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -97,18 +98,10 @@ describe("session typing handler", () => {
       other.connect.scopes = ["operator.sessions.write"];
       const sessionKey = "agent:main:typing-scoped";
       const sessionId = "typing-scoped";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId,
-          updatedAt: 1,
-          createdActor: {
-            type: "human",
-            source: "profile",
-            id: owner.authenticatedUserProfile!.profileId,
-          },
-          visibility: "shared",
-        },
+      await seedSharedProfileSession(
+        sessionKey,
+        sessionId,
+        owner.authenticatedUserProfile!.profileId,
       );
       mocks.presence = [owner, other].map((requestClient) => ({
         user: profileUser(requestClient.authenticatedUserProfile!.profileId),
@@ -208,15 +201,7 @@ describe("session typing handler", () => {
       setRuntimeConfigSnapshot({});
       const sessionKey = `agent:main:typing-namespace-${name.replaceAll(" ", "-")}`;
       const sessionId = "typing-namespace";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId,
-          updatedAt: 1,
-          createdActor: { type: "human", source: "profile", id: "shared" },
-          visibility: "shared",
-        },
-      );
+      await seedSharedProfileSession(sessionKey, sessionId, "shared");
       mocks.presence = presence.map((entry) => ({ ...entry, watchedSessions: [sessionKey] }));
       const broadcast = vi.fn();
       expect(
@@ -247,15 +232,7 @@ describe("session typing handler", () => {
       vi.useFakeTimers();
       vi.setSystemTime(30_000);
       const sessionKey = "agent:main:preview";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "session-preview",
-          updatedAt: 1,
-          createdActor: { type: "human", source: "profile", id: "owner" },
-          visibility: "shared",
-        },
-      );
+      await seedSharedProfileSession(sessionKey, "session-preview", "owner");
       mocks.presence = [
         { user: profileUser("alice"), watchedSessions: [sessionKey] },
         { user: profileUser("owner"), watchedSessions: [sessionKey] },
@@ -314,15 +291,7 @@ describe("session typing handler", () => {
       vi.useFakeTimers();
       vi.setSystemTime(40_000);
       const sessionKey = "agent:main:shared-preview";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "session-shared-preview",
-          updatedAt: 1,
-          createdActor: { type: "human", source: "profile", id: "owner" },
-          visibility: "shared",
-        },
-      );
+      await seedSharedProfileSession(sessionKey, "session-shared-preview", "owner");
       mocks.presence = [
         { user: profileUser("alice"), watchedSessions: [sessionKey] },
         { user: profileUser("owner"), watchedSessions: [sessionKey] },
@@ -380,15 +349,7 @@ describe("session typing handler", () => {
         vi.setSystemTime(50_000);
         const sessionKey = `agent:main:stopped-${state}-preview`;
         const sessionId = `session-stopped-${state}-preview`;
-        await upsertSessionEntryCore(
-          { agentId: "main", sessionKey },
-          {
-            sessionId,
-            updatedAt: 1,
-            createdActor: { type: "human", source: "profile", id: "owner" },
-            visibility: "shared",
-          },
-        );
+        await seedSharedProfileSession(sessionKey, sessionId, "owner");
         mocks.presence = [
           { user: profileUser("alice"), watchedSessions: [sessionKey] },
           { user: profileUser("owner"), watchedSessions: [sessionKey] },
@@ -422,15 +383,7 @@ describe("session typing handler", () => {
         agents: { entries: { main: {}, work: {} } },
       } satisfies OpenClawConfig;
       setRuntimeConfigSnapshot(cfg);
-      await upsertSessionEntryCore(
-        { agentId, sessionKey: "global" },
-        {
-          sessionId: `session-${agentId}`,
-          updatedAt: 1,
-          createdActor: { type: "human", source: "profile", id: "owner" },
-          visibility: "shared",
-        },
-      );
+      await seedSharedProfileSession("global", `session-${agentId}`, "owner", agentId);
       mocks.presence = [
         { user: profileUser("alice"), watchedSessions: ["global"] },
         { user: profileUser("owner"), watchedSessions: ["global"] },
@@ -461,15 +414,7 @@ describe("session typing handler", () => {
       vi.useFakeTimers();
       vi.setSystemTime(10_000);
       const sessionKey = "agent:main:main";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "session-main",
-          updatedAt: 1,
-          createdActor: { type: "human", source: "profile", id: "owner" },
-          visibility: "shared",
-        },
-      );
+      await seedSharedProfileSession(sessionKey, "session-main", "owner");
       mocks.presence = [
         { user: profileUser("multi"), watchedSessions: [sessionKey] },
         { user: profileUser("owner"), watchedSessions: [sessionKey] },
@@ -592,12 +537,7 @@ describe("session typing handler", () => {
         vi.setSystemTime(20_000);
         const sessionKey = "agent:main:typing-reset";
         const scope = { agentId: "main", sessionKey };
-        await upsertSessionEntryCore(scope, {
-          sessionId: "session-before-reset",
-          updatedAt: 1,
-          createdActor: { type: "human", source: "profile", id: "owner" },
-          visibility: "shared",
-        });
+        await seedSharedProfileSession(scope.sessionKey, "session-before-reset", "owner");
         mocks.presence = [
           { user: profileUser("alice"), watchedSessions: [sessionKey] },
           { user: profileUser("owner"), watchedSessions: [sessionKey] },

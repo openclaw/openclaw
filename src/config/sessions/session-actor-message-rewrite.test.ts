@@ -14,7 +14,10 @@ import {
   prepareSessionMessageRewrite,
 } from "./session-message-rewrite.worker.js";
 import { readSessionTranscriptAnchorFactsInDatabase } from "./session-transcript-anchor-read.kernel.js";
-import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
+import {
+  markSessionTranscriptIndexDirtyInTransaction,
+  reconcileSessionTranscriptIndexInTransaction,
+} from "./session-transcript-index.js";
 import type { SessionMessageRewriteSelection } from "./session-transcript-mutation.types.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { timedMessageEvent } from "./transcript-message.test-support.js";
@@ -29,16 +32,16 @@ vi.mock("./session-history-eviction.js", () => ({ kickSessionHistoryDiskBudgetMa
 const message = { role: "user", content: "Original question" };
 const question = timedMessageEvent("question", null, "2026-01-01T00:00:01Z", message);
 
-function fixture(f: Fixture, sideEvents = 0) {
+function fixture(f: Fixture, sideEvents = 0, initial = question) {
   const header = {
     type: "session",
     id: f.scope.sessionId,
     version: 3,
   };
-  const eventJson = JSON.stringify(question);
+  const eventJson = JSON.stringify(initial);
   runSqliteImmediateTransactionSync(f.database.db, () => {
     appendTranscriptEventInTransaction(f.database, f.scope, header);
-    appendTranscriptEventInTransaction(f.database, f.scope, question, { eventJson });
+    appendTranscriptEventInTransaction(f.database, f.scope, initial, { eventJson });
     appendTranscriptEventsInTransaction(
       f.database,
       f.scope,
@@ -92,6 +95,46 @@ function fixture(f: Fixture, sideEvents = 0) {
   };
 }
 
+it("publishes recording eligibility and byte facts together, matching a full rebuild", () =>
+  withActor((f) => {
+    const confirmed = {
+      ...message,
+      __openclaw: { chatSendRuntime: { recordingRevision: "audio" } },
+    };
+    const held = { ...question, message: { ...confirmed, excludeFromContext: true } };
+    const rewrite = fixture(f, 0, held);
+    const expected = rewrite.prepare();
+    const { db } = f.database;
+    const snapshot = () =>
+      db
+        .prepare(
+          "SELECT active_position, message_position, context_eligible, serialized_bytes, dependency_navigation_json FROM session_transcript_active_events AS a LEFT JOIN session_transcript_active_event_facts AS facts ON facts.session_id = a.session_id AND facts.seq = a.event_seq WHERE a.session_id = ? ORDER BY active_position",
+        )
+        .all(f.scope.sessionId);
+    const before = snapshot();
+    expect(() =>
+      runSqliteImmediateTransactionSync(db, () => {
+        rewrite.commit(expected, confirmed);
+        throw new Error("rollback confirmation");
+      }),
+    ).toThrow("rollback confirmation");
+    expect(snapshot()).toEqual(before);
+    expect(rewrite.prepare().event.message).toEqual(held.message);
+    rewrite.commit(expected, confirmed);
+    const after = snapshot();
+    expect(after.at(-1)).toMatchObject({
+      context_eligible: 1,
+      serialized_bytes: Buffer.byteLength(JSON.stringify({ ...question, message: confirmed })) + 1,
+      dependency_navigation_json: "{}",
+    });
+    f.read();
+    runSqliteImmediateTransactionSync(db, () => {
+      markSessionTranscriptIndexDirtyInTransaction(db, f.scope.sessionId);
+      reconcileSessionTranscriptIndexInTransaction(db, f.scope.sessionId);
+    });
+    expect(snapshot()).toEqual(after);
+  }));
+
 it("rewrites an active anchor older than the resident transcript window", () =>
   withActor((f) => {
     const rewrite = fixture(f, 520);
@@ -119,6 +162,19 @@ it("rejects a reset between preparation and commit even when the replacement byt
       rewrite.commit(expected, { ...message, __openclaw: { steerTargetRunId: "stale" } }),
     ).toThrow(SessionTranscriptWriterClaimReboundError);
     expect(rewrite.rows().at(-1)?.eventJson).toBe(expected.eventJson);
+  }));
+
+it("accepts an exact anchor that carries the writer's display stamps", () =>
+  withActor((f) => {
+    const rewrite = fixture(f);
+    const target = rewrite.selection.target;
+    const stamped = {
+      ...target,
+      anchor: { ...target.anchor, displaySeq: 1, recordTimestampMs: 1, activityAfterRawSeq: null },
+    };
+    const updated = { ...message, __openclaw: { steerTargetRunId: "stamped-run" } };
+    rewrite.commit(rewrite.prepare(stamped), updated);
+    expect(rewrite.prepare().event.message).toEqual(updated);
   }));
 
 it("rejects a missing anchor in the current resident facts", () =>
@@ -190,6 +246,18 @@ it.each([
     ).toBe(text === message.content);
     if (lostResponse) {
       expect(outcome.failure?.message).toBe("synthetic lost response after commit");
+      expect(
+        outcome.receipt.transcript.authorityReceipts?.[0]?.facts.get(f.scope.sessionKey),
+      ).toMatchObject({
+        kind: "postimage",
+        value: {
+          generation: outcome.receipt.transcript.after.generation,
+          unchangedPrefix: {
+            previousGeneration: before.transcript.version.generation,
+            firstChangedSeq: rewrite.selection.target.anchor.rawSeq,
+          },
+        },
+      });
     }
     f.restartActor();
     await f.reopenDatabase();

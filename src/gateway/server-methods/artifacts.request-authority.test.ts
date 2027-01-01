@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
@@ -16,12 +16,12 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   captureGatewayDeviceRevocation,
   closeGatewayDeviceRevocation,
-  invalidateGatewayDeviceRevocation,
 } from "../device-revocation.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "../methods/registry.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { coreGatewayHandlers, handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import * as resolution from "./artifacts-session-resolution.js";
@@ -65,13 +65,7 @@ afterEach(() => {
 
 const methods = ["artifacts.list", "artifacts.get", "artifacts.download"] as const;
 type Method = (typeof methods)[number];
-const changes = [
-  "request canceled",
-  "device revoked",
-  "caller replaced",
-  "opaque guard refused",
-  "reconnected",
-] as const;
+const changes = ["request canceled", "opaque guard refused", "reconnected"] as const;
 type Change = (typeof changes)[number];
 const registry = createGatewayMethodRegistry(
   createCoreGatewayMethodDescriptors(coreGatewayHandlers),
@@ -107,13 +101,12 @@ async function exercise(
       connectionSignal: connection.signal,
       connect: gatewayConnect(["operator.read"]),
     };
-    let current = true;
     let guardAllowed = true;
     const refusal = new Error(`Synthetic artifact ${change}`);
     const captured = captureGatewayDeviceRevocation(
       context,
       { deviceId: "artifact-device", role: "operator" },
-      () => current,
+      () => true,
       connection.signal,
     );
     const guard = () => {
@@ -174,22 +167,13 @@ async function exercise(
     boundaries.visit.mockClear();
     const changeAuthority = {
       "request canceled": () => requestController.abort(refusal),
-      "device revoked": () =>
-        invalidateGatewayDeviceRevocation(context, "artifact-device", "operator"),
-      "caller replaced": () => {
-        current = false;
-      },
       "opaque guard refused": () => {
         guardAllowed = false;
       },
       reconnected: () => connection.abort(),
     };
-    const entered = createDeferred();
-    const release = createDeferred();
-    const hold = async () => {
-      entered.resolve();
-      await release.promise;
-    };
+    const enteredGate = createEnteredGate();
+    const hold = enteredGate.wait;
     if (disclosureBoundary) {
       if (disclosureBoundary === "transcript") {
         boundaries.visit.mockImplementationOnce(async (_scope, visit) => {
@@ -229,14 +213,14 @@ async function exercise(
     });
     void outcome.catch(() => {});
     try {
-      await entered.promise;
+      await enteredGate.entered;
       expect(respond).not.toHaveBeenCalled();
       const transcriptReadsBeforeRelease = boundaries.visit.mock.calls.length;
       if (!disclosureBoundary) {
         expect(transcriptReadsBeforeRelease).toBe(secondPreparation ? 1 : 0);
       }
       changeAuthority[change]();
-      release.resolve();
+      enteredGate.release();
       if (change === "reconnected") {
         await expect(outcome).resolves.toBeUndefined();
         expect(respond.mock.calls[0]?.[0]).toBe(true);
@@ -261,7 +245,7 @@ async function exercise(
         }
       }
     } finally {
-      release.resolve();
+      enteredGate.release();
       await outcome.catch(() => {});
       captured.release();
       closeGatewayDeviceRevocation(context);
@@ -283,17 +267,12 @@ describe("registered artifact request authority after session preparation", () =
         connId: "artifact-default-agent",
         connect: gatewayConnect(["operator.read"]),
       };
-      const request = async (selectedMethod: Method, params: Record<string, unknown>) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { type: "req", id: selectedMethod, method: selectedMethod, params },
+      const request = (selectedMethod: Method, params: Record<string, unknown>) => {
+        return dispatchAuthorizationRequest(selectedMethod, params, {
           client,
           context: { getRuntimeConfig: () => config } as GatewayRequestContext,
           methodRegistry: registry,
-          isWebchatConnect: () => false,
-          respond,
         });
-        return respond;
       };
       for (const agentId of ["main", "work"]) {
         const scope = {

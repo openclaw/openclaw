@@ -1,7 +1,3 @@
-/**
- * Regression coverage for plugin-only tool allowlist analysis.
- * Confirms plugin group expansion and unknown allowlist reporting.
- */
 import { describe, expect, it } from "vitest";
 import {
   analyzeAllowlistByToolType,
@@ -12,6 +8,7 @@ import {
 const pluginGroups: PluginToolGroups = {
   all: ["lobster", "workflow_tool"],
   byPlugin: new Map([["lobster", ["lobster", "workflow_tool"]]]),
+  allowByPlugin: new Map([["lobster", ["lobster", "workflow_tool"]]]),
 };
 const coreTools = new Set(["read", "write", "exec", "session_status"]);
 

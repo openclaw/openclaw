@@ -11,7 +11,6 @@ type BrowserClientRequest = {
   signal?: AbortSignal;
 };
 
-/** An explicit execution route; node routing and fallback stay with its caller. */
 export type BrowserClientTarget =
   | string
   | ((request: BrowserClientRequest) => Promise<unknown>)
@@ -22,11 +21,9 @@ export function browserClientTimeout(
   requested: number | undefined,
   localDefault: number,
 ): number | undefined {
-  // An omitted node timeout also belongs to its safe host-fallback contract.
   return typeof target === "function" ? requested : resolveTimerTimeoutMs(requested, localDefault);
 }
 
-/** Send the same explicitly projected request through the selected transport. */
 export async function requestBrowserJson<T>(
   target: BrowserClientTarget,
   path: string,

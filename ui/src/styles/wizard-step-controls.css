@@ -1,3 +1,5 @@
+@import "./wizard-sign-in.css";
+
 .wizard-step__form {
   display: grid;
   gap: 12px;
@@ -73,10 +75,27 @@
   opacity: 0.55;
 }
 
-.wizard-step__option small {
+.wizard-step__option small,
+.wizard-step__choices small {
   display: block;
   margin-top: 2px;
+}
+
+.wizard-step__option small {
   color: var(--muted);
+}
+
+.wizard-step__choices {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+}
+
+.wizard-step__choices .btn {
+  min-height: 40px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .wizard-step__actions:not(openclaw-modal-actions) {
@@ -106,14 +125,6 @@
   height: 18px;
   flex: 0 0 18px;
   color: var(--accent);
-  background: currentColor;
-  mask: var(--spinner-mask);
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wizard-step__spinner {
-    animation: none;
-  }
 }

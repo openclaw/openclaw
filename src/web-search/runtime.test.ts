@@ -8,14 +8,17 @@ import {
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import * as authSource from "../agents/auth-profiles/source-check.js";
 import { ToolAuthorizationError } from "../agents/tool-input-error.js";
+import { readWebSearchApiKey } from "../agents/tools/web-search-provider-common.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { setLoggerOverride } from "../logging/logger.js";
 import type * as Registry from "../plugins/plugin-registry-contributions.js";
 import type { WebSearchProviderToolDefinition } from "../plugins/web-provider-types.js";
 import type * as Providers from "../plugins/web-search-providers.runtime.js";
+import { setPathExistingStrict } from "../secrets/path-utils.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
 import { activateSecretsRuntimeSnapshot, clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
@@ -32,10 +35,9 @@ vi.mock("../plugins/bundled-discovery-state.js", () => ({
   prepareBundledDiscoveryMode: async () => () => {},
   readBundledDiscoveryModeMemoized: () => undefined,
 }));
-const { ownerMock, pluginProvidersMock, runtimeProvidersMock } = vi.hoisted(() => ({
+const { ownerMock, providersMock } = vi.hoisted(() => ({
   ownerMock: vi.fn<typeof Registry.resolveManifestContractOwnerPluginId>(),
-  pluginProvidersMock: vi.fn<typeof Providers.resolvePluginWebSearchProviders>(),
-  runtimeProvidersMock: vi.fn<typeof Providers.resolveRuntimeWebSearchProviders>(),
+  providersMock: vi.fn<typeof Providers.resolvePluginWebSearchProviders>(),
 }));
 // mock-isolation: Synthetic manifest owners keep installed plugin state out of provider selection.
 vi.mock("../plugins/plugin-registry-contributions.js", () => ({
@@ -43,8 +45,7 @@ vi.mock("../plugins/plugin-registry-contributions.js", () => ({
 }));
 // mock-isolation: Fixture providers exercise search execution without loading installed plugins.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
-  resolvePluginWebSearchProviders: pluginProvidersMock,
-  resolveRuntimeWebSearchProviders: runtimeProvidersMock,
+  resolvePluginWebSearchProviders: providersMock,
 }));
 
 const selected = (provider: string): OpenClawConfig => ({
@@ -58,7 +59,7 @@ const tool = (execute: WebSearchProviderToolDefinition["execute"]) => ({
 const customConfig = (apiKey: unknown): OpenClawConfig => ({
   plugins: { entries: { "custom-search": { enabled: true, config: { webSearch: { apiKey } } } } },
 });
-function customProvider(overrides: Partial<WebSearchTestProviderParams> = {}) {
+function customProvider(overrides: Partial<WebSearchTestProviderParams>) {
   return createWebSearchTestProvider({
     pluginId: "custom-search",
     id: "custom",
@@ -107,12 +108,11 @@ describe("web search runtime", () => {
   ) =>
     expect(search(options)).resolves.toEqual({ provider, result: { query: "hello", ...fields } });
   function useProviders(...providers: ReturnType<typeof searchProvider>[]) {
-    runtimeProvidersMock.mockReturnValue(providers);
+    providersMock.mockReturnValue(providers);
   }
   function useCustom(overrides: Partial<WebSearchTestProviderParams> = {}) {
     const provider = customProvider(overrides);
     useProviders(provider);
-    pluginProvidersMock.mockReturnValue([provider]);
   }
   function publishOAuth(agentDir: string) {
     replaceRuntimeAuthProfileStoreSnapshots([
@@ -136,8 +136,7 @@ describe("web search runtime", () => {
   beforeEach(() => {
     clearRuntimeConfigSnapshot();
     ownerMock.mockReset().mockReturnValue(undefined);
-    pluginProvidersMock.mockReset().mockReturnValue([]);
-    runtimeProvidersMock.mockReset().mockReturnValue([]);
+    providersMock.mockReset().mockReturnValue([]);
   });
   afterEach(() => {
     clearRuntimeConfigSnapshot();
@@ -178,7 +177,7 @@ describe("web search runtime", () => {
         ]);
       }
       const attempts: string[] = [];
-      runtimeProvidersMock.mockReturnValue(
+      providersMock.mockReturnValue(
         [
           { pluginId: "xai", id: "grok", authProviderId: "xai", autoDetectOrder: 30 },
           { pluginId: "tavily", id: "tavily", autoDetectOrder: 70 },
@@ -260,7 +259,6 @@ describe("web search runtime", () => {
           config: customConfig("resolved-custom-key"),
           preferInputConfig: true,
           providerId: "custom",
-          preferRuntimeProviders: false,
         },
         "custom",
         { apiKey: "resolved-custom-key" },
@@ -268,7 +266,7 @@ describe("web search runtime", () => {
     });
 
     it("prefers the active runtime-selected provider when callers omit runtime metadata", async () => {
-      runtimeProvidersMock.mockReturnValue(
+      providersMock.mockReturnValue(
         ["alpha", "beta"].map((id, index) =>
           searchProvider(id, {
             pluginId: `${id}-search`,
@@ -297,7 +295,9 @@ describe("web search runtime", () => {
       useProviders(searchProvider("google", { createTool }));
       const config = selected("missing-id");
       activateSnapshot("google", config);
-      await expect(search({ config: structuredClone(config) })).rejects.toThrow(unavailable);
+      await expect(search({ config: structuredClone(config) })).rejects.toThrow(
+        'web_search provider "missing-id" is selected, but its plugin is disabled or not loaded.',
+      );
       expect(createTool).not.toHaveBeenCalled();
     });
   });
@@ -306,15 +306,13 @@ describe("web search runtime", () => {
     await expect(
       hasUsableWebSearchProvider({
         config: {},
-        preferRuntimeProviders: true,
         runtimeWebSearch: {
           ...metadata("brave"),
           selectedProviderKeySource: "config",
         },
       }),
     ).resolves.toBe(true);
-    expect(runtimeProvidersMock).not.toHaveBeenCalled();
-    expect(pluginProvidersMock).not.toHaveBeenCalled();
+    expect(providersMock).not.toHaveBeenCalled();
   });
 
   it("passes the active agentDir and abort signal to the selected provider", async () => {
@@ -400,9 +398,7 @@ describe("web search runtime", () => {
         entries: { main: { agentDir: defaultAgentDir }, side: { agentDir: activeAgentDir } },
       },
     } satisfies OpenClawConfig;
-    await expect(
-      hasUsableWebSearchProvider({ agentDir, config, preferRuntimeProviders: true }),
-    ).resolves.toBe(true);
+    await expect(hasUsableWebSearchProvider({ agentDir, config })).resolves.toBe(true);
     await expectSearch({ agentDir, config }, "grok", { ok: true });
   });
 
@@ -465,13 +461,13 @@ describe("web search runtime", () => {
   it("scopes runtime provider loading through manifest ownership when provider id differs from plugin id", async () => {
     ownerMock.mockImplementation(({ value }) => (value === "gemini" ? "google" : undefined));
     useProviders(searchProvider("google", { id: "gemini", pluginId: "google" }));
-    await expect(
-      search({ runtimeWebSearch: metadata("gemini", "configured") }),
-    ).resolves.toMatchObject({ provider: "gemini" });
+    await expect(search({ config: selected("gemini") })).resolves.toMatchObject({
+      provider: "gemini",
+    });
     const ownerCall = ownerMock.mock.calls[0]?.[0];
     expect(ownerCall).toMatchObject({ contract: "webSearchProviders", value: "gemini" });
     expect(ownerCall).not.toHaveProperty("origin");
-    expect(runtimeProvidersMock.mock.calls[0]?.[0]?.onlyPluginIds).toEqual(["google"]);
+    expect(providersMock.mock.calls[0]?.[0]?.onlyPluginIds).toEqual(["google"]);
   });
 
   it("keeps runtime provider loading unscoped when configured provider ownership is unknown", async () => {
@@ -479,7 +475,7 @@ describe("web search runtime", () => {
     expect((await search({ config: selected("external-search") })).provider).toBe(
       "external-search",
     );
-    expect(runtimeProvidersMock.mock.calls[0]?.[0]?.onlyPluginIds).toBeUndefined();
+    expect(providersMock.mock.calls[0]?.[0]?.onlyPluginIds).toBeUndefined();
   });
 
   it("fails fast when an explicit provider cannot create a tool", async () => {
@@ -587,28 +583,6 @@ describe("web search runtime", () => {
     expect(execute).toHaveBeenCalledWith(expect.any(Object), { signal: undefined, modelSelection });
   });
 
-  it("honors preferRuntimeProviders during execution", async () => {
-    ownerMock.mockImplementation(({ value }) => (value === "google" ? "google" : undefined));
-    const configuredProvider = searchProvider("google");
-    const runtimeProvider = searchProvider("runtime-search", {
-      autoDetectOrder: 0,
-      requiresCredential: false,
-    });
-    useProviders(configuredProvider, runtimeProvider);
-    pluginProvidersMock.mockReturnValue([configuredProvider]);
-    await expectSearch(
-      {
-        config: selected("google"),
-        preferRuntimeProviders: false,
-        runtimeWebSearch: metadata("runtime-search", "configured"),
-      },
-      "google",
-    );
-    expect(pluginProvidersMock).toHaveBeenCalledWith(
-      expect.objectContaining({ onlyPluginIds: ["google"] }),
-    );
-  });
-
   it("returns a clear error when every fallback-capable provider is unavailable", async () => {
     useProviders(
       searchProvider("google", { createTool: () => null }),
@@ -620,9 +594,12 @@ describe("web search runtime", () => {
   });
   function executeSearch(
     providers: ReturnType<typeof candidate>[],
-    options: Pick<Parameters<typeof runWebSearch>[0], "signal" | "assertCurrent"> = {},
+    options: Pick<
+      Parameters<typeof runWebSearch>[0],
+      "signal" | "assertCurrent" | "config" | "providerId"
+    > = {},
   ) {
-    runtimeProvidersMock.mockReturnValue(
+    providersMock.mockReturnValue(
       providers.map((provider, autoDetectOrder) => ({ ...provider, autoDetectOrder })),
     );
     return search({
@@ -640,6 +617,143 @@ describe("web search runtime", () => {
     });
   }
   describe("web search provider execution", () => {
+    it.each([
+      "store",
+      "inherited",
+      "inherited-env",
+      "inherited-store-first",
+      "preferred-auth",
+      "plain",
+      "missing",
+      "missing-continues",
+      "missing-payload",
+      "missing-error",
+      "explicit",
+      "primary-success",
+    ] as const)("resolves only an attempted automatic backup credential: %s", async (mode) => {
+      const secrets = await import("../secrets/resolve.js");
+      using resolve = vi.spyOn(secrets, "resolveSecretRefString").mockResolvedValue("backup-key");
+      using warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+      vi.stubEnv(
+        "CUSTOM_API_KEY",
+        mode === "inherited-env"
+          ? "backup-key"
+          : mode === "inherited-store-first"
+            ? "unused-env-key"
+            : undefined,
+      );
+      const inherited =
+        mode === "inherited" || mode === "inherited-env" || mode === "inherited-store-first";
+      const missing =
+        mode === "missing" ||
+        mode === "missing-continues" ||
+        mode === "missing-payload" ||
+        mode === "missing-error";
+      const ref = { source: "store", provider: "default", id: "PRIVATE_BACKUP_KEY" };
+      const key = mode === "plain" ? "backup-key" : ref;
+      const config: OpenClawConfig = {
+        plugins: {
+          entries: {
+            "custom-search": {
+              enabled: true,
+              config: inherited ? { inheritedKey: key } : { apiKey: key },
+            },
+          },
+        },
+      };
+      const readKey = (cfg?: OpenClawConfig) =>
+        cfg?.plugins?.entries?.["custom-search"]?.config?.[inherited ? "inheritedKey" : "apiKey"];
+      const path = `plugins.entries.custom-search.config.${inherited ? "inheritedKey" : "apiKey"}`;
+      const request = vi.fn(async (apiKey: string | undefined) => ({
+        authenticated: apiKey === "backup-key",
+      }));
+      const primaryFailure = new Error("primary quota exhausted");
+      if (missing || mode === "inherited-env" || mode === "preferred-auth") {
+        resolve.mockRejectedValue(new Error(`unavailable store reference ${ref.id}`));
+      }
+      try {
+        const pending = executeSearch(
+          [
+            candidate("first", async () => {
+              if (mode === "primary-success") {
+                return { ok: true };
+              }
+              throw primaryFailure;
+            }),
+            {
+              ...customProvider({
+                credentialPath: "plugins.entries.custom-search.config.apiKey",
+                getConfiguredCredentialValue: inherited ? () => undefined : readKey,
+                getConfiguredCredentialFallback: inherited
+                  ? (cfg) => ({ path, value: readKey(cfg) })
+                  : undefined,
+                createTool: ({ config: prepared }) =>
+                  tool(async () => {
+                    if (mode === "preferred-auth") {
+                      return request("backup-key");
+                    }
+                    if (mode === "missing-payload" && typeof readKey(prepared) !== "string") {
+                      return { error: "missing_custom_api_key" };
+                    }
+                    if (mode === "missing-error" && typeof readKey(prepared) !== "string") {
+                      throw new Error("The provider needs a configured API key");
+                    }
+                    return request(
+                      (inherited && mode !== "inherited-store-first"
+                        ? readWebSearchApiKey(undefined, path, ["CUSTOM_API_KEY"])
+                        : undefined) ?? readWebSearchApiKey(readKey(prepared), path, []),
+                    );
+                  }),
+              }),
+              setConfiguredCredentialValue: (target, value) => {
+                setPathExistingStrict(target, path.split("."), value);
+              },
+            },
+            ...(mode === "missing-continues"
+              ? [candidate("last", async () => ({ ok: true }))]
+              : []),
+          ],
+          { config, ...(mode === "explicit" ? { providerId: "custom" } : {}) },
+        );
+        if ((missing && mode !== "missing-continues") || mode === "explicit") {
+          await expect(pending).rejects.toMatchObject(
+            missing ? { provider: "first", cause: primaryFailure } : { provider: "custom" },
+          );
+          expect(request).not.toHaveBeenCalled();
+        } else {
+          await expect(pending).resolves.toEqual(
+            mode === "primary-success"
+              ? { provider: "first", result: { ok: true } }
+              : mode === "missing-continues"
+                ? { provider: "last", result: { ok: true } }
+                : { provider: "custom", result: { authenticated: true } },
+          );
+          expect(request).toHaveBeenCalledTimes(
+            mode === "primary-success" || mode === "missing-continues" ? 0 : 1,
+          );
+        }
+        if (mode !== "preferred-auth" && mode !== "inherited-env") {
+          expect(resolve).toHaveBeenCalledTimes(mode === "store" || inherited || missing ? 1 : 0);
+        }
+        expect(readKey(config)).toEqual(key);
+        expect(warning).toHaveBeenCalledTimes(missing ? 1 : 0);
+        if (missing) {
+          const diagnostic: unknown = JSON.parse(String(warning.mock.calls[0]?.[0]));
+          expect(diagnostic).toMatchObject({
+            message: expect.stringContaining('provider "custom"'),
+          });
+          expect(diagnostic).toMatchObject({
+            message: expect.stringContaining("store-backed API key"),
+          });
+          expect(JSON.stringify(diagnostic)).not.toContain(ref.id);
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        setLoggerOverride(null);
+      }
+    });
+
     it.each([
       new ToolAuthorizationError("Search is not authorized for this run"),
       new SecretSurfaceUnavailableError({

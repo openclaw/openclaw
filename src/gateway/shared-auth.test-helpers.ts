@@ -1,5 +1,3 @@
-// Shared-auth websocket test helpers.
-// Opens authenticated gateway sockets and reads config snapshots in tests.
 import { expect } from "vitest";
 import { WebSocket } from "../../packages/gateway-client/src/websocket.js";
 import { acquireGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
@@ -15,7 +13,6 @@ export async function openAuthenticatedGatewayWs(
   return await acquireGatewayTestWebSocket(ws, timeoutMs, () => connectOk(ws, { token }));
 }
 
-/** Waits for a gateway websocket to close and returns the close details. */
 export async function waitForGatewayWsClose(
   ws: WebSocket,
   timeoutMs = 10_000,
@@ -36,7 +33,6 @@ export async function waitForGatewayWsClose(
   });
 }
 
-/** Loads the current config through the gateway RPC API for mutation tests. */
 export async function loadGatewayConfig(ws: WebSocket): Promise<{
   hash: string;
   config: Record<string, unknown>;

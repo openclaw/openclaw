@@ -3,17 +3,16 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isOpenClawRuntimeContextCustomMessage } from "../agents/internal-runtime-context.js";
-import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
+import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
+import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import {
-  isCompletionReportInputProvenance,
-  isCronExecutionInputProvenance,
   isSubagentCoordinationInputProvenance,
-  INTER_SESSION_PROMPT_PREFIX_BASE,
   normalizeInputProvenance,
+  readHiddenWakeSource,
   stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
+import { readReplyRecipient } from "../sessions/reply-recipient.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
@@ -23,14 +22,18 @@ import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-o
 import { extractChatHistoryBlockText } from "./chat-display-projection.canvas.js";
 import {
   asRoleContentMessage,
+  attachProjectedTurnBoundary,
+  projectCompletionReportInput,
   extractProjectedText,
   hasAssistantNonTextContent,
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
-  isEmptyTextOnlyContent,
   isProjectedForwardedMessage,
   isForwardedUserMessage,
   isCronRunMessage,
+  isDisplayHeartbeatAcknowledgement,
+  isHiddenChatMessage,
+  isSubagentAnnounceInterSessionUserMessage,
   userMessageStartsDisplayTurn,
   type RoleContentMessage,
 } from "./chat-display-projection.helpers.js";
@@ -58,7 +61,6 @@ export function isSubagentCoordinationHistoryInput(
   );
 }
 
-/** Keep coordination in the model transcript while projecting only human-facing outcomes. */
 export function createSubagentCoordinationHistoryProjection(
   resolver?: SubagentCoordinationDisplayResolver,
   state: {
@@ -82,7 +84,6 @@ export function createSubagentCoordinationHistoryProjection(
       const metadata = readRecord(record["__openclaw"]);
       if (isSubagentCoordinationHistoryInput(record, resolver?.isSubagentSession)) {
         const inputKey = record.idempotencyKey ?? metadata?.idempotencyKey;
-        // Steering belongs to an already-running turn, not the sender's requested run.
         if (typeof inputKey === "string" && !metadata?.steerTargetRunId) {
           hiddenInputKeys.add(inputKey);
         }
@@ -98,9 +99,9 @@ export function createSubagentCoordinationHistoryProjection(
         if (typeof steerTargetRunId === "string") {
           visibleSteerRunIds.add(steerTargetRunId);
         }
-        return message;
+        return projectCompletionReportInput(record, projectedHistoryTurnBoundary(record));
       }
-      if (record.display === false) {
+      if (record.display === false || isOpenClawDeliveryMirrorAssistantMessage(record)) {
         return message;
       }
       if (
@@ -164,7 +165,6 @@ function readAssistantTtsSupplementMarker(
   return hasSupplementBlock ? marker : undefined;
 }
 
-/** Recognize stored supplements using the same display content as full history. */
 export function isAssistantTtsSupplementMessage(message: unknown): boolean {
   const record = readRecord(message);
   return (
@@ -241,8 +241,6 @@ export function mergeTtsSupplementMessages(
           expectDefined(merged[targetIndex], "merged entry at target index"),
           message,
         );
-        // Appended media can carry text. Only this replaced position loses its
-        // prepared facts; other positions still refer to their original messages.
         targetTexts[targetIndex] = targetHashes[targetIndex] = undefined;
         changed = true;
         continue;
@@ -251,25 +249,6 @@ export function mergeTtsSupplementMessages(
     merged.push(message);
   }
   return changed ? merged : messages;
-}
-
-function isSubagentAnnounceInterSessionUserMessage(
-  message: Record<string, unknown>,
-  readText?: (message: Record<string, unknown>) => string | undefined,
-): boolean {
-  const provenance = normalizeInputProvenance(message.provenance);
-  if (
-    provenance?.kind === "inter_session" &&
-    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
-  ) {
-    return true;
-  }
-  const text = readText ? readText(message) : extractProjectedText(message.content ?? message.text);
-  return (
-    typeof text === "string" &&
-    text.includes(INTER_SESSION_PROMPT_PREFIX_BASE) &&
-    text.includes("sourceTool=subagent_announce")
-  );
 }
 
 function readChatHistoryRecordTimestampMs(message: unknown): number | undefined {
@@ -313,7 +292,6 @@ export function createPreSessionStartAnnouncePairFilter(sessionStartedAt: number
       ) {
         const ts = readChatHistoryRecordTimestampMs(current);
         if (typeof ts === "number" && ts < sessionStartedAt) {
-          // The adjacent assistant may arrive in the next appended chunk.
           precedingAnnounce = true;
           changed = true;
           continue;
@@ -344,7 +322,6 @@ export function readPluginSteeringId(message: unknown): string | undefined {
     : undefined;
 }
 
-/** Plugin input stays canonical and hidden; only the Control UI requests this display copy. */
 export function projectPluginSteeringMessage(message: Record<string, unknown>) {
   const pluginId = readPluginSteeringId(message);
   if (!pluginId) {
@@ -361,7 +338,6 @@ export function projectPluginSteeringMessage(message: Record<string, unknown>) {
       : { content: [{ type: "text", text: displayText }], text: displayText }),
     __openclaw: {
       ...metadata,
-      // The body belongs in capped content, not duplicated in uncapped metadata.
       pluginSteering: {
         pluginId,
         ...(typeof steering?.pluginName === "string" ? { pluginName: steering.pluginName } : {}),
@@ -370,76 +346,6 @@ export function projectPluginSteeringMessage(message: Record<string, unknown>) {
   };
 }
 
-function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): boolean {
-  if (message.display === false) {
-    return true;
-  }
-  return isOpenClawRuntimeContextCustomMessage(message);
-}
-
-function isDisplayHeartbeatAcknowledgement(
-  message: RoleContentMessage,
-  allowTruncated = false,
-): boolean {
-  // Model history ignores reasoning when classifying no-op heartbeats. Chat
-  // displays reasoning-only items, so empty answer text cannot hide those rows.
-  return (
-    (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
-    isHeartbeatOkResponse(message, undefined, allowTruncated)
-  );
-}
-
-function shouldHideProjectedHistoryMessage(
-  message: Record<string, unknown>,
-  roleContent: RoleContentMessage | null,
-  heartbeatUser: boolean,
-): boolean {
-  if (isDisplayHiddenProjectedMessage(message)) {
-    return true;
-  }
-  if (isProjectedForwardedMessage(message)) {
-    return false;
-  }
-  if (!roleContent) {
-    return false;
-  }
-  const provenance = normalizeInputProvenance(message.provenance);
-  if (
-    roleContent.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    (provenance.sourceTool === "exec" ||
-      provenance.sourceTool === "restart" ||
-      provenance.sourceTool === "cron_failure_repair" ||
-      provenance.sourceTool === "tool_handoff")
-  ) {
-    // Internal repair instructions and yielded tool results belong to the model transcript,
-    // not the chat feed.
-    // Keep the agent's authored outcome visible, including requests for user help.
-    return true;
-  }
-  if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {
-    return true;
-  }
-  if (roleContent.role === "user" && isCompletionReportInputProvenance(message.provenance)) {
-    return true;
-  }
-  if (roleContent.role === "user" && isSubagentAnnounceInterSessionUserMessage(message)) {
-    return true;
-  }
-  if (
-    roleContent.role === "user" &&
-    isEmptyTextOnlyContent(message.content ?? message.text) &&
-    !hasTranscriptMediaFacts(message)
-  ) {
-    return true;
-  }
-  if (roleContent.role === "assistant" && isEmptyTextOnlyContent(message.content ?? message.text)) {
-    return false;
-  }
-  return heartbeatUser || isDisplayHeartbeatAcknowledgement(roleContent);
-}
-
-/** Identifies the hidden native input that starts a heartbeat-driven turn. */
 function isHeartbeatHistoryTurnBoundaryMessage(message: unknown): boolean {
   const record = readRecord(message);
   if (!record || isForwardedUserMessage(record)) {
@@ -449,36 +355,22 @@ function isHeartbeatHistoryTurnBoundaryMessage(message: unknown): boolean {
   return roleContent?.role === "user" && isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT);
 }
 
-/** Hidden heartbeat, exec, or restart input keeps the next reply in its own turn. */
-export function isProjectedHistoryTurnBoundaryMessage(message: unknown): boolean {
+export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBoundary {
   if (isHeartbeatHistoryTurnBoundaryMessage(message)) {
     return true;
   }
   const record = readRecord(message);
-  if (!record || isForwardedUserMessage(record)) {
+  if (!record || isForwardedUserMessage(record) || asRoleContentMessage(record)?.role !== "user") {
     return false;
   }
-  const roleContent = asRoleContentMessage(record);
   const provenance = normalizeInputProvenance(record.provenance);
-  return (
-    roleContent?.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    (provenance.sourceTool === "exec" || provenance.sourceTool === "restart")
-  );
-}
-
-function attachProjectedTurnBoundary(message: Record<string, unknown>): Record<string, unknown> {
-  const metadata = readRecord(message["__openclaw"]);
-  if (metadata?.turnBoundary === true) {
-    return message;
+  const wake = readHiddenWakeSource(provenance);
+  if (wake) {
+    return wake;
   }
-  return {
-    ...message,
-    __openclaw: {
-      ...metadata,
-      turnBoundary: true,
-    },
-  };
+  return provenance?.kind === "inter_session" && provenance.sourceTool === "subagent_settle"
+    ? "subagent"
+    : false;
 }
 
 function canCarryProjectedTurnBoundary(message: RoleContentMessage | null): boolean {
@@ -556,10 +448,10 @@ export function toProjectedMessages(messages: unknown[]): Array<Record<string, u
 
 export function filterVisibleProjectedHistoryMessages(
   messages: Array<Record<string, unknown>>,
-  turnBoundaryPending = false,
+  turnBoundaryPending: PendingTurnBoundary = false,
 ): {
   messages: Array<Record<string, unknown>>;
-  turnBoundaryPending: boolean;
+  turnBoundaryPending: PendingTurnBoundary;
 } {
   if (messages.length === 0) {
     return { messages, turnBoundaryPending };
@@ -596,9 +488,9 @@ export function filterVisibleProjectedHistoryMessages(
       i++;
       continue;
     }
-    if (shouldHideProjectedHistoryMessage(current, currentRoleContent, heartbeatUser)) {
+    if (isHiddenChatMessage(current, currentRoleContent, heartbeatUser)) {
       changed = true;
-      pendingTurnBoundary ||= isProjectedHistoryTurnBoundaryMessage(current);
+      pendingTurnBoundary = projectedHistoryTurnBoundary(current) || pendingTurnBoundary;
       continue;
     }
     const mirrorSourceId = readRecord(current.openclawDeliveryMirror)?.sourceAssistantMessageId;
@@ -613,12 +505,10 @@ export function filterVisibleProjectedHistoryMessages(
       currentRoleContent?.role === "user" &&
       userMessageStartsDisplayTurn(current)
     ) {
-      // Plain user text already starts the next turn. Drop the boundary so
-      // this turn's assistant stays with that user.
       pendingTurnBoundary = false;
       visible.push(current);
     } else if (pendingTurnBoundary && canCarryProjectedTurnBoundary(currentRoleContent)) {
-      visible.push(attachProjectedTurnBoundary(current));
+      visible.push(attachProjectedTurnBoundary(current, pendingTurnBoundary));
       pendingTurnBoundary = false;
       changed = true;
     } else {
@@ -655,15 +545,15 @@ function stripPromptPrefixFromContent(content: unknown, strip: (text: string) =>
   });
 }
 
+function readCronRunJobId(sessionKey: string | undefined) {
+  return parseAgentSessionKey(sessionKey)?.rest.match(/^cron:([^:]+):run:[^:]+$/u)?.[1];
+}
+
 function readForwardedSender(message: Record<string, unknown>) {
-  // Only structured provenance identifies the sender; prompt headers are display text.
   const provenance = normalizeInputProvenance(message.provenance);
   const sourceSessionKey = provenance?.sourceSessionKey;
-  const parsed = parseAgentSessionKey(sourceSessionKey);
-  const agentId = parsed?.agentId;
-  const jobId = isCronRunMessage(message)
-    ? provenance?.jobId
-    : parsed?.rest.match(/^cron:([^:]+):run:[^:]+$/u)?.[1];
+  const agentId = parseAgentSessionKey(sourceSessionKey)?.agentId;
+  const jobId = isCronRunMessage(message) ? provenance?.jobId : readCronRunJobId(sourceSessionKey);
   return { sourceSessionKey, agentId, jobId };
 }
 
@@ -681,10 +571,13 @@ function resolveForwardedSenderSession(
 export function readForwardedCronJobIds(messages: readonly unknown[]) {
   return messages.flatMap((value) => {
     const message = readRecord(value);
-    if (!message || (!isForwardedUserMessage(message) && !isProjectedForwardedMessage(message))) {
+    if (!message) {
       return [];
     }
-    const jobId = readForwardedSender(message).jobId;
+    const jobId =
+      isForwardedUserMessage(message) || isProjectedForwardedMessage(message)
+        ? readForwardedSender(message).jobId
+        : readCronRunJobId(readReplyRecipient(message)?.sessionKey);
     return jobId ? [jobId] : [];
   });
 }
@@ -707,7 +600,16 @@ export function projectForwardedMessages(
   };
   return mapChatDisplayMessages(messages, (message) => {
     if (!isForwardedUserMessage(message) && !isProjectedForwardedMessage(message)) {
-      return message;
+      const recipient = resolveCronJobName && readReplyRecipient(message);
+      const jobId = readCronRunJobId(recipient?.sessionKey);
+      if (!jobId) {
+        return message;
+      }
+      const label = resolveName(jobId) ?? "Automation";
+      const metadata = readRecord(message["__openclaw"]);
+      return readRecord(metadata?.replyRecipient)?.label === label
+        ? message
+        : { ...message, __openclaw: { ...metadata, replyRecipient: { ...recipient, label } } };
     }
     const senderSession = resolveForwardedSenderSession(message, resolveName);
     if (message.role === "assistant") {

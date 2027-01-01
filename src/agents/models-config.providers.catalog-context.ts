@@ -5,11 +5,16 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type {
   ProviderCatalogOutcome,
   ProviderCatalogResult,
 } from "../plugins/provider-catalog.types.js";
+import {
+  isProviderCatalogSourceAllowed,
+  resolveConfiguredProviderCatalogBaseUrl,
+} from "../plugins/provider-config-owner.js";
 import {
   normalizePluginDiscoveryResult,
   type runProviderCatalog,
@@ -24,7 +29,11 @@ import {
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { buildOAuthRefreshFailureLoginCommand } from "./auth-profiles/oauth-refresh-failure.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import type { ProviderConfig } from "./models-config.providers.secret-helpers.js";
+import type { ProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
+import type {
+  ProviderAuthResolver,
+  ProviderConfig,
+} from "./models-config.providers.secret-helpers.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
@@ -50,8 +59,6 @@ export function buildPluginCatalogConfig(
       providerId,
     );
     if (runtime && matchesProviderPluginRef(provider, providerId)) {
-      // Keep source auth selection and other providers private; only this hook's
-      // request surfaces consume the matching materialized runtime values.
       providers[providerId] = { ...source, headers: runtime.headers, request: runtime.request };
     }
   }
@@ -62,6 +69,48 @@ export function buildPluginCatalogConfig(
       providers,
     },
   };
+}
+
+function catalogPreparesOAuth(provider: ProviderPlugin, providerIds?: readonly string[]) {
+  return (
+    provider.auth.some((method) => method.kind === "oauth" || method.kind === "device_code") &&
+    (providerIds === undefined || providerIds.some((id) => matchesProviderPluginRef(provider, id)))
+  );
+}
+
+export async function listCatalogOAuthRuntimeOwners(params: {
+  providers: readonly ProviderPlugin[];
+  providerIds: readonly string[];
+  discoveryScope: ProviderDiscoveryScope;
+  registered: ReadonlySet<string>;
+  config: OpenClawConfig;
+  manifests: PluginMetadataSnapshot["byPluginId"];
+  authStore: AuthProfileStore;
+  resolveProviderAuth: ProviderAuthResolver;
+}) {
+  const { selectExpiringCatalogOAuthProfile } =
+    await import("./models-config.providers.discovery-auth.runtime.js");
+  return params.providers.flatMap((provider) => {
+    if (!provider.pluginId || params.registered.has(provider.pluginId) || !provider.catalog) {
+      return [];
+    }
+    const plugin = params.manifests.get(provider.pluginId);
+    const ownerRefs = params.discoveryScope.get(provider.pluginId);
+    const eligibleRefs = params.providerIds.filter(
+      (ref) =>
+        ownerRefs?.includes(normalizeProviderId(ref)) &&
+        isProviderCatalogSourceAllowed({
+          provider: ref,
+          config: params.config,
+          plugin,
+          sourceBaseUrl: resolveConfiguredProviderCatalogBaseUrl(params.config, ref),
+        }),
+    );
+    return catalogPreparesOAuth(provider, eligibleRefs) &&
+      selectExpiringCatalogOAuthProfile(params.authStore, params.resolveProviderAuth, provider.id)
+      ? [provider.pluginId]
+      : [];
+  });
 }
 
 export async function prepareProviderCatalogRun(
@@ -79,20 +128,10 @@ export async function prepareProviderCatalogRun(
   }
 > {
   const { authStore, isActive, preparationAuthority, ...catalogParams } = params;
-  if (
-    !params.provider.auth.some(
-      (method) => method.kind === "oauth" || method.kind === "device_code",
-    ) ||
-    (params.providerIds !== undefined &&
-      !params.providerIds.some((providerId) =>
-        matchesProviderPluginRef(params.provider, providerId),
-      ))
-  ) {
+  if (!catalogPreparesOAuth(params.provider, params.providerIds)) {
     return catalogParams;
   }
   const agentId = resolveRegisteredAgentIdForDir(params.agentDir, params.env);
-  // Preparation stays internal and provider-generic. The helper exits before
-  // materialization unless this catalog's selected credential is expiring OAuth.
   const { prepareProviderCatalogOAuthAuth } =
     await import("./models-config.providers.discovery-auth.runtime.js");
   const failedProfileIds = new Set<string>();
@@ -165,8 +204,6 @@ export async function prepareProviderCatalogRun(
           ) {
             continue;
           }
-          // A plugin's selected result wins; only otherwise-unreported exhaustion
-          // carries every attempted profile into compatible inventory retention.
           for (const profileId of failedProfileIds) {
             const outcome: ProviderCatalogOutcome = { provider, profileId, status: "unavailable" };
             reportedOutcomes.push(outcome);
@@ -174,7 +211,6 @@ export async function prepareProviderCatalogRun(
           }
         }
       }
-      // Carry the accepted snapshot forward without evaluating plugin getters again.
       return result ? { providers, outcomes: reportedOutcomes } : result;
     },
   };
@@ -204,7 +240,6 @@ export async function reportProviderCatalogSecretFailure(
   return true;
 }
 
-/** An authorized selected profile reuses normal bounded provider discovery without failover. */
 export async function loadSelectedProviderAccountCatalog(params: {
   provider: ProviderPlugin;
   providerId: string;
@@ -238,8 +273,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
   await withCurrentReadAuthority(authority, () => {});
   const selectedStore = { ...authStore, profiles: { [profileId]: credential } };
   const authProvider = resolveProviderIdForAuth(providerId, { config: params.config });
-  // This local view selects the authorized profile, not the provider default.
-  // The catalog hook still receives the unchanged request/endpoint configuration below.
   const selectedProviders = Object.fromEntries(
     Object.entries(params.config.models?.providers ?? {}).map(([id, provider]) => {
       if (resolveProviderIdForAuth(id, { config: params.config }) !== authProvider) {
@@ -260,7 +293,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
   const preparedAuth = await withCurrentReadAuthority(authority, () =>
     createProviderAuthResolver(process.env, selectedStore, selectedConfig)(providerId),
   );
-  // Provider callbacks stay synchronous and consume only the already-authorized auth facts.
   const lockedAuth: ReturnType<typeof createProviderAuthResolver> = (requested, options) => {
     assertCurrent();
     if (
@@ -276,9 +308,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
     };
   };
   const acquired: ProviderCatalogOutcome[] = [];
-  // Reuse the HTTP owner's closure-bound fence: auth refresh, lazy imports,
-  // DNS/proxy preparation, and every redirect retain this exact selected scope.
-  // Closing the bounded run also denies late/detached guarded requests.
   const hook = params.provider.catalog;
   const catalogRequest = {
     provider: {
@@ -327,7 +356,6 @@ export async function loadSelectedProviderAccountCatalog(params: {
   await withCurrentReadAuthority(authority, () =>
     withGuardedFetchRequestAuthority(
       assertCurrent,
-      // Selected-account refresh must reach HTTP caches, not just re-run the hook.
       async () =>
         captureProviderCatalogExpiries(() => runProviderCatalogWithTimeout(catalogRequest), {
           refresh: params.refresh,

@@ -3,8 +3,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-// Share canonical roots per prefix, avoiding macOS /var symlink mismatches.
-// Private case directories admit secure filesystem helpers under permissive umasks.
 type PrefixRootState = { path: string; activeCount: number };
 type RootOptions = { prefix: string; parentDir?: string };
 type DirOptions = RootOptions & { subdir?: string };
@@ -29,7 +27,6 @@ async function acquireAsyncPrefixRoot(options: RootOptions): Promise<PrefixRootS
   }
   let pending = pendingAsyncPrefixRoots.get(key);
   if (!pending) {
-    // Concurrent cases acquire the same in-flight root.
     pending = fs
       .mkdtemp(path.join(options.parentDir ?? os.tmpdir(), options.prefix))
       .then((root) => fs.realpath(root))
@@ -72,7 +69,6 @@ export async function withTestDir<T>(options: DirOptions, run: (dir: string) => 
   }
 }
 
-// Stable suite root with isolated children.
 export function createSuiteTempRootTracker(options: RootOptions) {
   let root = "";
   let nextIndex = 0;

@@ -119,7 +119,6 @@ for (const exactOptionalPropertyTypes of [true, false]) {
       }
     }
     fixture = `${lines.join("\n")}\n`;
-    // These consumer assignments are checked in a fresh snapshot and never executed or emitted.
     const proofSnapshot = session.snapshot.update({
       fileNotifications: { changed: [fixturePath] },
       ensurePrograms: true,

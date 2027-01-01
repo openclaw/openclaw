@@ -14,6 +14,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
@@ -31,8 +32,10 @@ def eprint(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def run_codexbar_cost(provider: str) -> List[Dict[str, Any]]:
+def run_codexbar_cost(provider: str, days: Optional[int] = None) -> List[Dict[str, Any]]:
     cmd = ["codexbar", "cost", "--format", "json", "--provider", provider]
+    if days is not None:
+        cmd.extend(["--days", str(days)])
     try:
         output = subprocess.check_output(cmd, text=True)
     except FileNotFoundError:
@@ -48,16 +51,18 @@ def run_codexbar_cost(provider: str) -> List[Dict[str, Any]]:
     return payload
 
 
-def load_payload(input_path: Optional[str], provider: str) -> Dict[str, Any]:
+def load_payload(
+    input_path: Optional[str], provider: str, days: Optional[int] = None
+) -> Dict[str, Any]:
     if input_path:
         if input_path == "-":
             raw = sys.stdin.read()
         else:
             with open(input_path, "r", encoding="utf-8") as handle:
                 raw = handle.read()
-        data = json.loads(raw)
+        data = json.loads(raw.removeprefix("\ufeff"))
     else:
-        data = run_codexbar_cost(provider)
+        data = run_codexbar_cost(provider, days)
 
     if isinstance(data, dict):
         if data.get("provider", provider) != provider:
@@ -187,7 +192,10 @@ def pick_current_model(entries: List[Dict[str, Any]]) -> Tuple[Optional[str], Op
 def usd(value: Optional[float]) -> str:
     if value is None:
         return "—"
-    return f"${value:,.2f}"
+    rounded = f"{value:,.2f}"
+    if value and rounded in ("0.00", "-0.00"):
+        rounded = format(Decimal(f"{value:.3g}"), "f")
+    return f"${rounded}"
 
 
 def latest_day_cost(entries: List[Dict[str, Any]], model: str) -> Tuple[Optional[str], Optional[float]]:
@@ -282,7 +290,7 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        payload = load_payload(args.input, args.provider)
+        payload = load_payload(args.input, args.provider, args.days)
     except Exception as exc:
         eprint(str(exc))
         return 1

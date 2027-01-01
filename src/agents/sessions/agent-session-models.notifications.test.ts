@@ -1,6 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import {
   createModelSelectionSession,
@@ -117,8 +118,7 @@ describe("metadata notifications after publication", () => {
   });
 
   it("joins both started hooks and retains both notification failures", async () => {
-    const modelHookStarted = createDeferredCore();
-    const releaseModelHook = createDeferredCore();
+    const modelHookGate = createEnteredGate();
     const failures: Error[] = [];
     const fixture = await createNotificationSession({
       reasoning: false,
@@ -128,8 +128,7 @@ describe("metadata notifications after publication", () => {
         throw failure;
       },
       model: async () => {
-        modelHookStarted.resolve();
-        await releaseModelHook.promise;
+        await modelHookGate.hold();
         const failure = notificationFailure(fixture, new Error("model hook failed"));
         failures.push(failure);
         throw failure;
@@ -147,11 +146,11 @@ describe("metadata notifications after publication", () => {
       },
     );
     try {
-      await modelHookStarted.promise;
+      await modelHookGate.entered;
       await setImmediate();
       expect(settled).toBe(false);
     } finally {
-      releaseModelHook.resolve();
+      modelHookGate.release();
     }
     const failure = await outcome;
     expect(failure).toBeInstanceOf(SessionMetadataCommittedError);
@@ -189,13 +188,9 @@ describe("metadata notifications after publication", () => {
       defaultModel: settingsManager.getGlobalSettings().defaultModel,
       defaultThinking: settingsManager.getDefaultThinkingLevel(),
     };
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const held = withSessionManagerWrite(sessionManager, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const gate = createEnteredGate();
+    const held = withSessionManagerWrite(sessionManager, gate.wait);
+    await gate.entered;
     let settled = false;
     const change = extensionRuntime.setModel(plainModel).catch((error: unknown) => error);
     void change.then(() => {
@@ -207,7 +202,7 @@ describe("metadata notifications after publication", () => {
       expect(sessionManager.getEntries()).toEqual(before.entries);
       extensionRuntime.invalidate("detached extension invalidated while queued");
     } finally {
-      release.resolve();
+      gate.release();
       await held;
       await change;
     }

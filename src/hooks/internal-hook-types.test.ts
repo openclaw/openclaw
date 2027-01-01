@@ -1,6 +1,10 @@
-// Internal hook event key validation tests.
-import { describe, expect, it } from "vitest";
-import { isKnownInternalHookEventKey } from "./internal-hook-types.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  isKnownInternalHookEventKey,
+  type AgentBootstrapHookContext,
+  type GatewayStartupHookEvent,
+  type InternalHookEvent,
+} from "./internal-hook-types.js";
 
 describe("isKnownInternalHookEventKey", () => {
   it("accepts every emitted type:action key", () => {
@@ -35,14 +39,76 @@ describe("isKnownInternalHookEventKey", () => {
     for (const key of [
       "command:nwe",
       "message:recieved",
-      "startup", // bare action without its family
+      "startup",
       "gateway:started",
-      "session:compact", // partial multi-segment action
+      "session:compact",
       "webhook:received",
       "",
       "COMMAND:NEW",
     ]) {
       expect(isKnownInternalHookEventKey(key), key).toBe(false);
+    }
+  });
+});
+
+describe("isAgentBootstrapEvent", () => {
+  const event: InternalHookEvent = {
+    type: "agent",
+    action: "bootstrap",
+    sessionKey: "test-session",
+    context: {
+      workspaceDir: "/tmp",
+      bootstrapFiles: [],
+    } satisfies AgentBootstrapHookContext,
+    timestamp: new Date(0),
+    messages: [],
+  };
+  it("returns true for agent:bootstrap events with expected context", async () => {
+    const { isAgentBootstrapEvent } = await import("./internal-hook-types.js");
+    expect(isAgentBootstrapEvent(event)).toBe(true);
+  });
+});
+
+describe("isGatewayStartupEvent", () => {
+  const event: InternalHookEvent = {
+    type: "gateway",
+    action: "startup",
+    sessionKey: "gateway:startup",
+    context: {
+      cfg: {},
+    } satisfies GatewayStartupHookEvent["context"],
+    timestamp: new Date(0),
+    messages: [],
+  };
+  it("returns true for gateway:startup events with expected context", async () => {
+    const { isGatewayStartupEvent } = await import("./internal-hook-types.js");
+    expect(isGatewayStartupEvent(event)).toBe(true);
+  });
+});
+
+describe("hook facade", () => {
+  it("classifies bootstrap events without loading the hook runtime", async () => {
+    vi.resetModules();
+    const runtime = vi.fn(() => {
+      throw new Error("internal hook runtime loaded");
+    });
+    // mock-isolation: A throwing runtime trap proves the facade uses only the event owner.
+    vi.doMock("./internal-hooks.js", runtime);
+    try {
+      const { isAgentBootstrapEvent } = await import("./hooks.js");
+      const event: InternalHookEvent = {
+        type: "agent",
+        action: "bootstrap",
+        sessionKey: "test-session",
+        context: { workspaceDir: "/tmp", bootstrapFiles: [] },
+        timestamp: new Date(0),
+        messages: [],
+      };
+      expect(isAgentBootstrapEvent(event)).toBe(true);
+      expect(runtime).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("./internal-hooks.js");
+      vi.resetModules();
     }
   });
 });

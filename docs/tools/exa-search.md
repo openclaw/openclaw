@@ -1,16 +1,16 @@
 ---
-summary: "Exa AI search -- neural and keyword search with content extraction"
+summary: "Exa web search with query-relevant highlights"
 read_when:
   - You want to use Exa for web_search
   - You need an EXA_API_KEY
-  - You want neural search or content extraction
+  - You want search highlights or content extraction
 title: "Exa search"
 ---
 
-[Exa AI](https://exa.ai/) is a `web_search` provider. It offers the `auto`,
-`neural`, `fast`, `deep`, `deep-reasoning`, and `instant` search modes described
-in [Search modes](#search-modes). It also has built-in content extraction
-(highlights, text, summaries).
+[Exa](https://exa.ai/) provides agent-optimized search with query-relevant
+highlights. The [Exa Search API](https://exa.ai/docs/reference/search) also
+supports people and company search.
+Choose a [search mode](#search-modes) and extract text, highlights, or summaries.
 
 ## Install plugin
 
@@ -64,17 +64,13 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 }
 ```
 
-**Environment alternative:** set `EXA_API_KEY` in the Gateway environment. For
-a gateway install, put it in `~/.openclaw/.env`. See
-[Env vars](/help/faq#env-vars-and-env-loading).
+You can set `EXA_API_KEY` in the Gateway environment instead of `apiKey`, for example in
+`~/.openclaw/.env`. See [Env vars](/help/faq#env-vars-and-env-loading).
 
 ## Base URL override
 
-Set `plugins.entries.exa.config.webSearch.baseUrl` to route Exa search
-requests through a compatible proxy or alternate endpoint. OpenClaw
-normalizes bare hosts by prepending `https://` and appends `/search` unless
-the path already ends there. The resolved endpoint is part of the search
-cache key, so results from different endpoints are never shared.
+Set `plugins.entries.exa.config.webSearch.baseUrl` to use a compatible proxy or another endpoint. OpenClaw
+adds `https://` and `/search` if they are missing.
 
 ## Tool parameters
 
@@ -86,7 +82,7 @@ Search query.
 Results to return (1-100, subject to Exa search-type limits).
 </ParamField>
 
-<ParamField path="type" type="'auto' | 'neural' | 'fast' | 'deep' | 'deep-reasoning' | 'instant'">
+<ParamField path="type" type="'auto' | 'lite' | 'deep-lite' | 'deep' | 'neural' | 'fast' | 'instant' | 'deep-reasoning'" default="auto">
 Search mode.
 </ParamField>
 
@@ -104,6 +100,7 @@ Results before this date (`YYYY-MM-DD`).
 
 <ParamField path="contents" type="object">
 Content extraction options (see below).
+Omit `contents.summary` when using `lite`.
 </ParamField>
 
 ### Content extraction
@@ -113,7 +110,7 @@ Pass a `contents` object to control extracted content in results:
 ```javascript
 await web_search({
   query: "transformer architecture explained",
-  type: "neural",
+  type: "auto",
   contents: {
     text: true, // full page text
     highlights: { numSentences: 3 }, // key sentences
@@ -128,30 +125,24 @@ await web_search({
 | `highlights`    | `boolean \| { maxCharacters, query, numSentences, highlightsPerUrl }` | Extract key sentences  |
 | `summary`       | `boolean \| { query }`                                                | AI-generated summary   |
 
-If `contents` is omitted, Exa defaults to `{ highlights: true }` so results
-include key-sentence excerpts. Result descriptions resolve from highlights
-first, then summary, then full text -- whichever is available first. Results
-also preserve the raw `highlightScores` and `summary` fields from the Exa API
-response when available.
+Without `contents`, results include highlights.
 
 ### Search modes
 
-| Mode             | Description                       |
-| ---------------- | --------------------------------- |
-| `auto`           | Exa picks the best mode (default) |
-| `neural`         | Semantic/meaning-based search     |
-| `fast`           | Quick keyword search              |
-| `deep`           | Thorough deep search              |
-| `deep-reasoning` | Deep search with reasoning        |
-| `instant`        | Fastest results                   |
+| Mode        | Description                                                  |
+| ----------- | ------------------------------------------------------------ |
+| `auto`      | Balances quality and speed (default)                         |
+| `lite`      | Low-latency search with text and highlights from Exa's index |
+| `deep-lite` | Lightweight research with synthesized results                |
+| `deep`      | Multi-step research with synthesis                           |
+
+OpenClaw still forwards explicit requests for the legacy modes `neural`, `fast`,
+`instant`, and `deep-reasoning` to compatible endpoints.
 
 ## Notes
 
-- `count` accepts up to 100, subject to Exa search-type limits.
-- Results are cached for 15 minutes by default. Configure the shared
-  `tools.web.search.cacheTtlMinutes` (minutes) and
-  `tools.web.search.timeoutSeconds` (default 30s) to change caching and
-  request timeout for all `web_search` providers, including Exa.
+Results are cached for 15 minutes. To change caching or the 30-second timeout for all `web_search` providers,
+set `tools.web.search.cacheTtlMinutes` and `tools.web.search.timeoutSeconds`.
 
 ## Related
 

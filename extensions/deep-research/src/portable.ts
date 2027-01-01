@@ -6,9 +6,16 @@ import type {
   ResearchResult,
   ResearchSource,
 } from "./contract.js";
-import { evidenceProblem, researchPlainText, renderResearchDocument } from "./evidence.js";
+import {
+  evidenceProblem,
+  researchFindingKey,
+  researchPlainText,
+  renderResearchDocument,
+} from "./evidence.js";
 import { parseValue } from "./validation.js";
 import type { ResearchObservation } from "./view-contract.js";
+
+export class SearchRefused extends Error {}
 
 export type ResearchIO = {
   complete: (
@@ -98,13 +105,13 @@ const verificationSchema = Type.Object(
             Type.Literal("unsupported"),
             Type.Literal("contradicted"),
           ]),
-          reason: Type.String({ maxLength: 500 }),
+          reason: Type.String(),
         },
         { additionalProperties: false },
       ),
       { maxItems: 12 },
     ),
-    unanswered: Type.Array(Type.String({ maxLength: 500 }), { maxItems: 8 }),
+    unanswered: Type.Array(Type.String(), { maxItems: 8 }),
   },
   { additionalProperties: false },
 );
@@ -137,7 +144,6 @@ function normalizeUrl(raw: string): string {
 function parseJson(raw: string): unknown {
   return JSON.parse(raw.trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/iu, "$1"));
 }
-// Keeps a model reply's top-level lists within the schema limits; overflow is dropped, not fatal.
 function clampLists(value: unknown, limits: Record<string, number>): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return value;
@@ -154,7 +160,6 @@ function clampLists(value: unknown, limits: Record<string, number>): unknown {
 class BudgetReached extends Error {}
 class ModelUnavailable extends Error {}
 
-/** One controller owns all call admission, including parallel retrieval branches. */
 export async function runPortableResearch(
   request: ResearchRequest,
   io: ResearchIO,
@@ -255,7 +260,9 @@ export async function runPortableResearch(
     }
   };
   const addSource = (source: Omit<ResearchSource, "id" | "fingerprint">) => {
-    // Bound the entire retained corpus, not only individual pages. Keep whole UTF-8 characters.
+    if (source.url && sources.some((item) => item.url === source.url)) {
+      return;
+    }
     const remaining = 60_000 - retainedBytes;
     const originalBytes = Buffer.byteLength(source.text);
     if (originalBytes > remaining) {
@@ -326,7 +333,7 @@ export async function runPortableResearch(
       return undefined;
     }
   };
-  const webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
+  let webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
   const explore = async (queries: string[]) => {
     if (!webEnabled) {
       return;
@@ -342,12 +349,17 @@ export async function runPortableResearch(
         const hits = await io.search(query, signal);
         current();
         urls.push(...hits.map((hit) => hit.url));
-      } catch {
+      } catch (error) {
         current();
+        if (error instanceof SearchRefused) {
+          webEnabled = false;
+          usage.searches--;
+          gaps.push(error.message);
+          break;
+        }
         gaps.push(`Search unavailable: ${query}`);
       }
     }
-    // A bounded worker pool shares the same admission counter, not one budget per branch.
     const pendingUrls = urls.entries();
     const pages: Array<Awaited<ReturnType<typeof fetchUrl>>> = [];
     const results = await Promise.allSettled(
@@ -361,7 +373,6 @@ export async function runPortableResearch(
       }),
     );
     const failed = results.find((result) => result.status === "rejected");
-    // Source IDs follow selection order, independent of network completion order.
     for (const page of pages) {
       if (page) {
         addSource(page);
@@ -429,21 +440,21 @@ export async function runPortableResearch(
       );
       pendingRoundGaps.push(...extracted.gaps);
       const priorByStatement = new Map(
-        findings.map((finding) => [researchPlainText(finding.statement), finding]),
+        findings.map((finding) => [researchFindingKey(finding.statement), finding]),
       );
       const candidatesByStatement = new Map(priorByStatement);
       for (const finding of extracted.findings) {
         const candidate: ResearchFinding = { ...finding, support: "quote-matched" };
         const problem = evidenceProblem(candidate, sources);
         if (!problem) {
-          const key = researchPlainText(candidate.statement);
+          const key = researchFindingKey(candidate.statement);
           if (candidatesByStatement.has(key) || candidatesByStatement.size < 12) {
             candidatesByStatement.set(key, candidate);
           } else {
             findingGaps.set(key, `Finding capacity reached: ${candidate.statement}`);
           }
         } else {
-          const key = researchPlainText(finding.statement);
+          const key = researchFindingKey(finding.statement);
           if (!priorByStatement.has(key)) {
             findingGaps.set(key, `Unverifiable citation omitted: ${finding.statement}`);
           }
@@ -464,7 +475,7 @@ export async function runPortableResearch(
         const verified: ResearchFinding[] = [];
         for (const [index, candidate] of candidates.entries()) {
           const verdicts = verification.verdicts.filter((verdict) => verdict.index === index);
-          const key = researchPlainText(candidate.statement);
+          const key = researchFindingKey(candidate.statement);
           if (verdicts.length === 1 && verdicts[0]?.verdict === "supported") {
             verified.push({ ...candidate, support: "model-supported" });
             findingGaps.delete(key);

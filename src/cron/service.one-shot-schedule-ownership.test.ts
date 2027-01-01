@@ -11,6 +11,7 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronService } from "./service.js";
 import {
   createCronServiceWithStateForTest,
+  mockCronAvailableMemory,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
 import type { CronServiceDeps } from "./service/state.js";
@@ -52,6 +53,7 @@ function createCron(params: Partial<CronServiceDeps>) {
 }
 
 function createQueueBlocker() {
+  mockCronAvailableMemory(0);
   const started = createDeferred();
   const release = createDeferred();
   let active = 0;
@@ -249,6 +251,12 @@ it.for([
       await cron.start();
       expect(runSessionEvent).toHaveBeenCalledTimes(1);
       expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(continuationAtMs);
+      if (!overdueRestart) {
+        expect((await cron.update(job.id, { enabled: false })).state.nextRunAtMs).toBeUndefined();
+        expect((await cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(
+          continuationAtMs,
+        );
+      }
       clock.setTime(continuationAtMs + 2_000);
       await expect(cron.run(job.id, "due")).resolves.toMatchObject({ ok: true, ran: true });
       expect(runSessionEvent).toHaveBeenCalledTimes(2);
@@ -259,6 +267,13 @@ it.for([
           expect(jobs).toHaveLength(1);
           expect([jobs[0]?.enabled, jobs[0]?.state.nextRunAtMs]).toEqual([false, undefined]);
         }
+      }
+      if (!deleteAfterRun) {
+        const end = cron.getJob(job.id)?.state.oneShotEnded;
+        expect(end).toBe(true);
+        await cron.update(job.id, { enabled: true });
+        await cron.update(job.id, { enabled: false });
+        expect(cron.getJob(job.id)?.state.oneShotEnded).toBe(end);
       }
     } finally {
       payload.release.resolve();
@@ -303,8 +318,6 @@ it.for(["queued force", "scheduled", "due", "late force"] as const)(
         clock.setTime(atMs + 1);
         await expectDefined(releaseBlockers, "queued capacity release")();
       } else {
-        // A completed manual run leaves preservation provenance behind. An actual
-        // scheduled receipt must still be retired after uncertain execution.
         await expect(cron.run(job.id, "force")).resolves.toEqual({ ok: true, ran: true });
         expect((await cron.readJob(job.id))?.state.forcePreservedNextRunAtMs).toBe(atMs);
         interruptPayload = true;
@@ -332,8 +345,6 @@ it.for(["queued force", "scheduled", "due", "late force"] as const)(
           : undefined,
       );
 
-      // Reject the real terminal transaction, leaving the admitted receipt and
-      // running marker exactly as a crash before terminal persistence would.
       const database = openOpenClawStateDatabase().db;
       database.exec(`
           CREATE TRIGGER reject_borrowed_occurrence_terminal
@@ -464,7 +475,6 @@ it.each([
       expect(finishedEvents).toMatchObject([
         { ...removed, job: { name: "removed original one-shot" } },
       ]);
-      // Direct runs have no public request ID; history still identifies the canceled run.
       const runId =
         finishedEvents[0]?.runId ??
         `cron:${original.id}:${receipt.startedAtMs}:${receipt.receiptId}`;
@@ -608,9 +618,13 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
   try {
     await cron.start();
     expect(runSessionEvent).not.toHaveBeenCalled();
-    expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(
+    expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(replacementAt);
+    expect(cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs).toBe(
       now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
     );
+    clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS - 1);
+    await onTimer(state);
+    expect(runSessionEvent).not.toHaveBeenCalled();
     clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS);
     await onTimer(state);
     expect(runSessionEvent).toHaveBeenCalledOnce();
@@ -639,9 +653,124 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
       ]),
     );
     expect(finished).toHaveLength(2);
+    clock.setTime(now + DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS + 1);
+    await onTimer(state);
+    expect(runSessionEvent).toHaveBeenCalledOnce();
     expect(finished.find((event) => event.status === "error")?.error).toBe(
       "cron: job interrupted by gateway restart",
     );
+  } finally {
+    cron.stop();
+  }
+});
+
+it.for([
+  { name: "one-shot moved between attempts", recurring: false, move: "between" },
+  { name: "one-shot moved during an attempt", recurring: false, move: "during" },
+  { name: "one-shot moved away and back during an attempt", recurring: false, move: "round trip" },
+  { name: "recurring interval change", recurring: true, move: "between" },
+] as const)(
+  "restarts transient retries only when a one-shot moves ($name)",
+  async ({ recurring, move }, { signal }) => {
+    const overloaded = { status: "error" as const, error: "HTTP 529", provider: "fixture" };
+    const gate = { started: createDeferred(), release: createDeferred(), armed: false };
+    const runIsolatedAgentJob = vi.fn(async () => {
+      if (gate.armed) {
+        gate.armed = false;
+        gate.started.resolve();
+        await gate.release.promise;
+      }
+      return overloaded;
+    });
+    const schedule = (ms: number, everyMs: number) =>
+      recurring ? { kind: "every" as const, everyMs } : at(ms);
+    const { cron } = createCron({ runIsolatedAgentJob });
+    try {
+      await cron.start();
+      cron.pauseScheduling();
+      const job = await addOneShot(cron, "dentist reminder", clock.clock.now() + 1_000, {
+        schedule: schedule(clock.clock.now() + 1_000, 3_600_000),
+      });
+      const runDue = () => {
+        const dueAtMs = expectDefined(cron.getJob(job.id)?.state.nextRunAtMs, "due slot");
+        clock.setTime(Math.max(clock.clock.now(), dueAtMs));
+        return cron.run(job.id, "due");
+      };
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await runDue();
+      }
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(3);
+      const movedAtMs = clock.clock.now() + 7_200_000;
+      if (move === "between") {
+        await cron.update(job.id, { schedule: schedule(movedAtMs, 7_200_000) });
+      } else {
+        gate.armed = true;
+        const pendingRun = runDue();
+        await withinTest(gate.started.promise, signal);
+        await cron.update(job.id, { schedule: schedule(movedAtMs, 7_200_000) });
+        if (move === "round trip") {
+          await cron.update(job.id, { schedule: job.schedule });
+        }
+        gate.release.resolve();
+        await pendingRun;
+      }
+      if (!recurring) {
+        expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(0);
+        if (move !== "round trip") {
+          expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(movedAtMs);
+        }
+      }
+      await runDue();
+      const failedAtMs = clock.clock.now();
+      for (const jobs of await jobViews(cron)) {
+        const stored = jobs.find((entry) => entry.id === job.id);
+        expect(stored?.enabled).toBe(true);
+        if (recurring) {
+          expect(stored?.state.consecutiveErrors).toBe(4);
+        } else {
+          expect(stored?.state.consecutiveErrors).toBe(1);
+          expect(stored?.state.nextRunAtMs).toBe(failedAtMs + 30_000);
+        }
+      }
+      expect(runIsolatedAgentJob).toHaveBeenCalledTimes(move === "between" ? 4 : 5);
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
+it("keeps the full retry schedule for a one-shot after failed Run Now previews", async () => {
+  const runIsolatedAgentJob = vi.fn(async () => ({
+    status: "error" as const,
+    error: "HTTP 529",
+    provider: "fixture",
+  }));
+  const { cron } = createCron({ runIsolatedAgentJob });
+  try {
+    await cron.start();
+    cron.pauseScheduling();
+    const job = await addOneShot(cron, "dentist reminder", clock.clock.now() + 3_600_000);
+    for (let preview = 0; preview < 3; preview += 1) {
+      await cron.run(job.id, "force");
+    }
+    const attempts: Array<{ errors?: number; retryAfterMs?: number }> = [];
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      clock.setTime(expectDefined(cron.getJob(job.id)?.state.nextRunAtMs, "due slot"));
+      await cron.run(job.id, "due");
+      const state = cron.getJob(job.id)?.state;
+      attempts.push({
+        errors: state?.consecutiveErrors,
+        retryAfterMs:
+          state?.nextRunAtMs === undefined ? undefined : state.nextRunAtMs - clock.clock.now(),
+      });
+    }
+    expect(attempts).toEqual([
+      { errors: 4, retryAfterMs: 30_000 },
+      { errors: 5, retryAfterMs: 60_000 },
+      { errors: 6, retryAfterMs: 300_000 },
+      { errors: 7, retryAfterMs: undefined },
+    ]);
+    expect(cron.getJob(job.id)?.enabled).toBe(false);
   } finally {
     cron.stop();
   }

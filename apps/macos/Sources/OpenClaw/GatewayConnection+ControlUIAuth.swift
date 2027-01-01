@@ -67,9 +67,13 @@ extension GatewayConnection {
             // binding identifies its selected credential, not merely saved config.
             method = binding.source == .sharedToken ? "token" : binding.source.rawValue
         }
-        guard let credential = Self.controlUiCredential(
-            method: method, source: binding.source, config: endpoint.config, token: deviceToken)
-        else { throw CancellationError() }
+        let credential: DashboardNativeGatewayAuth.Credential? = if lease.route.isOpenClawIDTunnel {
+            .ingress
+        } else {
+            Self.controlUiCredential(
+                method: method, source: binding.source, config: endpoint.config, token: deviceToken)
+        }
+        guard let credential else { throw CancellationError() }
         let client = [
             "id": "openclaw-macos", "mode": "ui",
             "displayName": InstanceIdentity.displayName,
@@ -123,6 +127,10 @@ extension GatewayConnection {
         case "password":
             guard source == .password else { return nil }
             return config.password?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map { .password($0) }
+        case "remote-ingress":
+            // Ingress issues no reusable device token; its live grant authorizes the signed proof.
+            guard source == .none else { return nil }
+            return .ingress
         case "device-token", "bootstrap-token", "tailscale", "trusted-proxy", "none":
             // Nonshared native authentication can authorize a reusable device
             // grant, but never permits exporting bootstrap or rejected config.

@@ -67,7 +67,20 @@ it.each([
 function configAt(path: string, value: unknown): unknown {
   return path.split(".").reduceRight<unknown>((child, key) => ({ [key]: child }), value);
 }
+it("loads existing proxy settings without enrolling them for HTTP trace context", async () => {
+  const gateway = { trustedProxies: ["192.0.2.10"] };
+  const otel = { enabled: true, sampleRate: 0.25 };
+  await withSnapshot({ gateway, diagnostics: { enabled: true, otel } }, (snapshot) => {
+    expect(snapshot.valid).toBe(true);
+    expect(snapshot.config.gateway?.trustedProxies).toEqual(gateway.trustedProxies);
+    expect(snapshot.config.diagnostics?.otel).toMatchObject(otel);
+    expect(snapshot.config.diagnostics?.otel?.httpTraceparentProxies).toBeUndefined();
+  });
+});
+
 const schemaCases: Array<[string, unknown, boolean]> = [
+  ["diagnostics.otel.httpTraceparentProxies", ["192.0.2.10", "2001:db8::/64"], true],
+  ["diagnostics.otel.httpTraceparentProxies", ["*"], false],
   ["update.auto.schedule", "30 3 * * *", true],
   ["update.auto.schedule", "15 4 * * MON", true],
   ["update.auto.schedule", "*/5 * * * *", true],
@@ -114,6 +127,8 @@ const schemaCases: Array<[string, unknown, boolean]> = [
     { allowPromptInjection: false, allowConversationAccess: "yes" },
     false,
   ],
+  ["plugins.entries.voice-call.hooks", { allowModelRequest: true }, true],
+  ["plugins.entries.voice-call.hooks", { allowModelRequest: "true" }, false],
   ["plugins.entries.voice-call.subagent", { allowModelOverride: "yes", allowedModels: [1] }, false],
   [
     "plugins.entries.voice-call.llm",
@@ -153,6 +168,24 @@ const schemaCases: Array<[string, unknown, boolean]> = [
     true,
   ],
   ["mcp.apps.sandboxPort", 65536, false],
+  ["mcp.servers.probe.propagateTraceparent", true, true],
+  ["mcp.servers.probe.propagateTraceparent", "true", true],
+  ["nodeHost.mcp.servers.probe.propagateTraceparent", "true", true],
+  ["mcp.traceparentOrigins.probe", "https://mcp.example.test:8443", true],
+  ["mcp.traceparentOrigins.probe", "  https://MCP.example.test:443/  ", true],
+  ["mcp.traceparentOrigins.probe", "https://mcp.example.test /", false],
+  ...["/mcp", "/?", "/#"].map((suffix): [string, unknown, boolean] => [
+    "mcp.traceparentOrigins.probe",
+    "https://mcp.example.test" + suffix,
+    false,
+  ]),
+  ["mcp.traceparentOrigins.probe", true, false],
+  ["mcp.traceContextTargets.probe", "stdio", false],
+  ["mcp.traceContextTargets.probe", "stdio:" + "a".repeat(64), true],
+  ["mcp.traceContextTargets.probe", "https://mcp.example.test", true],
+  ["mcp.traceContextTargets.probe", "https://mcp.example.test/path", false],
+  ["nodeHost.mcp.traceContextTargets.probe", "stdio", false],
+  ["nodeHost.mcp.traceparentOrigins.probe", "https://mcp.example.test", false],
   ...[
     "https://mcp-apps.example.com/path",
     "https://mcp-apps.example.com?query=1",

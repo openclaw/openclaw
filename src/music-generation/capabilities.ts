@@ -5,7 +5,42 @@ import type {
   MusicGenerationProviderCapabilities,
 } from "./types.js";
 
-/** List modes supported by a provider in stable display order. */
+export function getOwnModelEntry<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  model: string,
+): T | undefined {
+  return record && Object.hasOwn(record, model) ? record[model] : undefined;
+}
+
+export function validateMusicGenerationDuration(params: {
+  capabilities: MusicGenerationModeCapabilities;
+  model: string;
+  durationSeconds: number | undefined;
+}): boolean {
+  const constraint = getOwnModelEntry(params.capabilities.durationConstraintsByModel, params.model);
+  const duration = params.durationSeconds;
+  if (constraint === undefined) {
+    return false;
+  }
+  if (duration === undefined) {
+    return true;
+  }
+  if (constraint === false) {
+    throw new Error(`${params.model} does not support durationSeconds.`);
+  }
+  if (
+    !Number.isFinite(duration) ||
+    duration < constraint.minSeconds ||
+    duration > constraint.maxSeconds ||
+    (constraint.integer && !Number.isInteger(duration))
+  ) {
+    throw new Error(
+      `${params.model} requires durationSeconds between ${constraint.minSeconds} and ${constraint.maxSeconds}${constraint.integer ? " (integer seconds)" : ""}.`,
+    );
+  }
+  return true;
+}
+
 export function listSupportedMusicGenerationModes(provider: {
   capabilities: MusicGenerationProviderCapabilities;
 }): MusicGenerationMode[] {
@@ -17,7 +52,6 @@ export function listSupportedMusicGenerationModes(provider: {
   return modes;
 }
 
-/** Resolve the provider capability contract for one request. */
 export function resolveMusicGenerationModeCapabilities(params: {
   provider: { capabilities: MusicGenerationProviderCapabilities };
   inputImageCount: number;

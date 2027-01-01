@@ -7,7 +7,7 @@ import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import "../../../components/tooltip.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { EDITOR_IDS, EDITOR_LABELS } from "../../../lib/editor-links.ts";
 import "../../../styles/session-panel-rail.css";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -19,7 +19,7 @@ import type { FileReaderWorkspace } from "./chat-sidebar-view-types.ts";
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 registerCodeBlocksEnglish();
-registerFilePreviewEnglish();
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export function DesktopFileNavigation(props: {
   name: string;
@@ -89,7 +89,6 @@ export function DesktopFileNavigation(props: {
 export function DesktopFileChrome(props: FileReaderChromeProps) {
   const id = createUniqueId();
   const searchMenus: Partial<Record<"wide" | "compact", MenuHandle>> = {};
-  // Resolve on Escape: container layout can change while Find is open.
   const searchTrigger = () =>
     Object.values(searchMenus)
       .map((handle) => handle.overlay.trigger)
@@ -99,8 +98,10 @@ export function DesktopFileChrome(props: FileReaderChromeProps) {
           trigger.checkVisibility({ checkVisibilityCSS: true }),
       );
   const mode = () => props.controls.readingMode ?? "highlighted";
+  const hasPreview = () =>
+    props.controls.markdown || props.controls.imagePreview || props.controls.filePreviewRenderer;
   const modeEntries = (): MenuEntry[] =>
-    (props.controls.markdown || props.controls.imagePreview
+    (hasPreview()
       ? (["preview", "highlighted", "plain"] as const)
       : (["highlighted", "plain"] as const)
     ).map((value) => ({
@@ -142,7 +143,7 @@ export function DesktopFileChrome(props: FileReaderChromeProps) {
         ]
       : []),
     ...(compact && !props.controls.htmlPreview
-      ? props.controls.markdown || props.controls.imagePreview
+      ? hasPreview()
         ? modeEntries()
         : [
             {
@@ -263,7 +264,7 @@ export function DesktopFileChrome(props: FileReaderChromeProps) {
             when={props.controls.htmlPreview}
             fallback={
               <Show
-                when={props.controls.markdown || props.controls.imagePreview}
+                when={hasPreview()}
                 fallback={
                   <FileAction
                     label={t("chat.detailPanel.syntaxHighlighting")}
@@ -311,7 +312,7 @@ export function DesktopFileChrome(props: FileReaderChromeProps) {
               />
             )}
           </Show>
-          <Show when={props.controls.markdown || props.controls.imagePreview}>
+          <Show when={hasPreview()}>
             <span class="session-panel-rail__separator" aria-hidden="true" />
           </Show>
           <FileAction
@@ -321,10 +322,7 @@ export function DesktopFileChrome(props: FileReaderChromeProps) {
             icon="wrapText"
             pressed={props.controls.wrap}
             accent={
-              !props.controls.editing &&
-              !props.controls.markdown &&
-              !props.controls.htmlPreview &&
-              !props.controls.imagePreview
+              !props.controls.editing && !hasPreview() && !props.controls.htmlPreview
                 ? !props.controls.wrap
                 : undefined
             }

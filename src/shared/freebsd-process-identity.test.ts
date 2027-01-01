@@ -1,5 +1,6 @@
 import nodeModule from "node:module";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 
 const { loadNative, readProcessIdentity } = vi.hoisted(() => ({
@@ -18,10 +19,7 @@ beforeEach(() => {
     startTimeSinceBootMicros: 5_200_002,
   });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 async function read(pid = 42) {
   return withMockedPlatform("freebsd", async () => {

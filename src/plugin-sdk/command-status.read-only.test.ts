@@ -1,9 +1,10 @@
-/** Direct status must inspect pinned sessions without changing their saved selections. */
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { describe, expect, it, vi } from "vitest";
+import { model as modelDefinition } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -64,7 +65,7 @@ const cfg: OpenClawConfig = {
     ownership: "explicit",
     entries: { main: {} },
     defaults: {
-      model: { primary: `anthropic/${model}` },
+      model: { primary: `anthropic/${model}`, fallbacks: ["openai/backup"] },
       models: { [`anthropic/${model}`]: {} },
       thinkingDefault: "off",
       reasoningDefault: "off",
@@ -72,6 +73,18 @@ const cfg: OpenClawConfig = {
   },
   session: { mainKey: "primary" },
 };
+
+function directStatus(config = cfg) {
+  return resolveDirectStatusReplyForSessionCore({
+    cfg: config,
+    sessionKey: "main",
+    channel: "discord",
+    senderIsOwner: true,
+    isAuthorizedSender: true,
+    isGroup: false,
+    defaultGroupActivation: () => "mention",
+  });
+}
 
 describe("direct status selection is read-only", () => {
   it.each([
@@ -109,15 +122,7 @@ describe("direct status selection is read-only", () => {
         const before = loadExactSessionEntryReadOnly(target)?.entry;
         expect(before?.authProfileOverride).toBe("anthropic:status");
 
-        const result = await resolveDirectStatusReplyForSessionCore({
-          cfg,
-          sessionKey: "main",
-          channel: "discord",
-          senderIsOwner: true,
-          isAuthorizedSender: true,
-          isGroup: false,
-          defaultGroupActivation: () => "mention",
-        });
+        const result = await directStatus();
 
         expect(result?.text).toContain(`🧠 Model: anthropic/${model}`);
         expect(result?.text).toContain(`🧵 Session: ${sessionKey}`);
@@ -125,6 +130,81 @@ describe("direct status selection is read-only", () => {
       });
     },
   );
+
+  it.each([false, true])(
+    "separates the selected model from the last reply (channel override=%s)",
+    async (channelOverride) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const config: OpenClawConfig = {
+          ...cfg,
+          channels: channelOverride
+            ? { modelByChannel: { discord: { "123": "openai/backup" } } }
+            : undefined,
+          models: {
+            providers: {
+              openai: {
+                baseUrl: "https://backup.example.test",
+                models: [modelDefinition("backup", "Backup", { contextWindow: 200_000 })],
+              },
+              anthropic: {
+                baseUrl: "https://primary.example.test",
+                models: [modelDefinition(model, model, { contextWindow: 1_048_576 })],
+              },
+            },
+          },
+        };
+        await state.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey, env: state.env },
+          {
+            sessionId: "previous-answer",
+            updatedAt: 1,
+            groupId: "123",
+            modelProvider: "openai",
+            model: "backup",
+            contextTokens: 1_048_576,
+            totalTokens: 49_000,
+            totalTokensFresh: true,
+            totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+          },
+        );
+        const result = await directStatus(config);
+        const primary = `anthropic/${model}`;
+        expect(result?.text).toContain(`Model: ${channelOverride ? "openai/backup" : primary}`);
+        expect(result?.text?.includes("channel override")).toBe(channelOverride);
+        if (channelOverride) {
+          expect(result?.text).toContain("Context: 49k/200k");
+          expect(result?.text).not.toContain("Context: 49k/1.0m");
+        }
+        expect(result?.text).toContain(
+          `Fallback chain: ${channelOverride ? primary : "openai/backup"}`,
+        );
+      });
+    },
+  );
+
+  it("uses the saved provider for a bare model override", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const config = {
+        ...cfg,
+        agents: {
+          ...cfg.agents,
+          defaults: {
+            ...cfg.agents?.defaults,
+            models: { ...cfg.agents?.defaults?.models, "openai/gpt-5.4": {} },
+          },
+        },
+      };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey, env: state.env },
+        { sessionId: "bare", updatedAt: 1, modelProvider: "openai", modelOverride: "gpt-5.4" },
+      );
+      expect((await directStatus(config))?.text).toContain("Model: openai/gpt-5.4");
+    });
+  });
 
   it("does not reset a disallowed saved model while rendering status", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -143,17 +223,10 @@ describe("direct status selection is read-only", () => {
       const before = loadExactSessionEntryReadOnly(target)?.entry;
       expect(before?.modelOverride).toBe("no-longer-allowed-model");
 
-      const result = await resolveDirectStatusReplyForSessionCore({
-        cfg,
-        sessionKey: "main",
-        channel: "discord",
-        senderIsOwner: true,
-        isAuthorizedSender: true,
-        isGroup: false,
-        defaultGroupActivation: () => "mention",
-      });
+      const result = await directStatus();
 
       expect(result?.text).toContain("anthropic/no-longer-allowed-model");
+      expect(result?.text).toContain("Fallback chain: openai/backup");
       expect(result?.text).toContain(`🧵 Session: ${sessionKey}`);
       expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
     });

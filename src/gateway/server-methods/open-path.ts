@@ -17,7 +17,6 @@ export function resolveOpenPathCommand(
   platform: NodeJS.Platform = process.platform,
 ): OpenPathCommand {
   if (platform === "win32") {
-    // Use a PowerShell string literal so the path stays data, not code.
     return {
       command: "powershell.exe",
       args: [
@@ -35,11 +34,8 @@ export function resolveOpenPathCommand(
 }
 
 async function observeXdgOpenStartup(command: OpenPathCommand): Promise<void> {
-  // xdg-open can synchronously own a foreground application. Observe startup
-  // failures without making the Gateway own the launched application's lifetime.
   const child = spawnCommand([command.command, ...command.args], {
     buffer: false,
-    // Independent applications must survive Gateway/broker shutdown.
     cleanup: false,
     detached: true,
     reject: true,
@@ -63,8 +59,6 @@ async function observeXdgOpenStartup(command: OpenPathCommand): Promise<void> {
       stderr?.destroy();
       return;
     }
-    // Keep draining after the observation window. Closing the pipe can send
-    // SIGPIPE to a foreground application that writes diagnostics later.
     stderr?.resume();
     (stderr as (typeof stderr & { unref?: () => void }) | null)?.unref?.();
   };

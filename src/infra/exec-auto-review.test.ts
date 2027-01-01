@@ -1,4 +1,3 @@
-// Covers conservative default exec auto-review decisions.
 import { describe, expect, it } from "vitest";
 import {
   buildExecAutoReviewFailureDecision,

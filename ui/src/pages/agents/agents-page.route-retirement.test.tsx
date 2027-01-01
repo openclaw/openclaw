@@ -3,7 +3,7 @@
 import { createRouter, definePage } from "@openclaw/uirouter";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../../test/helpers/promise.js";
 import type { SkillStatusReport } from "../../api/types.ts";
 import type { RouteId } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
@@ -35,10 +35,15 @@ afterEach(() => vi.restoreAllMocks());
 
 function mountAgentsRoute(
   baseContext: ApplicationContext,
-  routeData: AgentsRouteData,
-  destination: string,
-  leaveLabel = "Leave Agents",
+  panel: "overview" | "files" = "overview",
+  agentId = "main",
 ) {
+  completeContext(baseContext);
+  const { gateway: currentGateway, agents, settingsAgentSelection } = baseContext;
+  const routeData = {
+    ...agentsRouteData(currentGateway, agents.state.agentsList, agentId, settingsAgentSelection),
+    panel,
+  };
   const router = createRouter<
     RouteId,
     ApplicationContext,
@@ -53,36 +58,56 @@ function mountAgentsRoute(
       definePage({
         id: "about",
         path: "/next",
-        component: () => ({ renderSolid: () => <section>{destination}</section> }),
+        component: () => ({ renderSolid: () => <section>Destination body</section> }),
       }),
     ],
   });
   const context: ApplicationContext = { ...baseContext, router };
   const mounted = mountSolid(() => (
     <ApplicationProvider value={context}>
-      <button onClick={() => void router.navigate("about", context)}>{leaveLabel}</button>
+      <button onClick={() => void router.navigate("about", context)}>Leave Agents</button>
       <RouterOutlet router={router} retryContext={context} />
     </ApplicationProvider>
   ));
-  return { router, context, mounted };
+  function expectDestination() {
+    expect(mounted.getByText("Destination body", { exact: true })).toBeTruthy();
+    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+  }
+  return {
+    mounted,
+    enter: () => router.navigate("agents", context),
+    async leave() {
+      mounted.getByRole("button", { name: "Leave Agents" }).click();
+      await waitForSolid(() => mounted.getByText("Destination body", { exact: true }));
+      expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    },
+    expectDestination,
+    dispose() {
+      mounted.unmount();
+      router.stop();
+    },
+  };
+}
+
+function pendingRequest(expectedMethod: string, result: Promise<unknown>) {
+  return vi.fn((method: string) => {
+    if (method === "models.list") {
+      return { models: [] };
+    }
+    if (method === expectedMethod) {
+      return result;
+    }
+    throw new Error(`Unexpected request: ${method}`);
+  });
 }
 
 it("leaves Agents through RouterOutlet while an admitted identity save settles later", async () => {
   const pending = createDeferred<object>();
-  const request = vi.fn((method: string) => {
-    if (method === "models.list") {
-      return { models: [] };
-    }
-    if (method === "agents.update") {
-      return pending.promise;
-    }
-    throw new Error(`Unexpected request: ${method}`);
-  });
+  const request = pendingRequest("agents.update", pending.promise);
   const client = createTestGatewayClient(request);
   const currentGateway = gateway(snapshot(client));
   const agents = agentsCapability(async () => ({ agentId: "main", workspace: "", files: [] }));
   const baseContext = pageContext(currentGateway, agents);
-  completeContext(baseContext);
   const invalidate = vi.fn();
   baseContext.agentIdentity.invalidate = invalidate;
   baseContext.runtimeConfig.runExternalMutation = async (task) => ({
@@ -90,17 +115,10 @@ it("leaves Agents through RouterOutlet while an admitted identity save settles l
     value: await task(client),
     refresh: { ok: true as const },
   });
-  const routeData = {
-    ...agentsRouteData(currentGateway, agentsList, "main", baseContext.settingsAgentSelection),
-    panel: "overview" as const,
-  };
-  const { router, context, mounted } = mountAgentsRoute(
-    baseContext,
-    routeData,
-    "Identity destination body",
-  );
+  const route = mountAgentsRoute(baseContext);
+  const { mounted } = route;
   try {
-    await router.navigate("agents", context);
+    await route.enter();
     const name = await waitForSolid(() =>
       mounted.getByRole<HTMLInputElement>("textbox", { name: "Display name" }),
     );
@@ -114,21 +132,17 @@ it("leaves Agents through RouterOutlet while an admitted identity save settles l
         name: "Saved after departure",
       }),
     );
-    mounted.getByRole("button", { name: "Leave Agents" }).click();
-    await waitForSolid(() => mounted.getByText("Identity destination body", { exact: true }));
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    await route.leave();
     expect(mounted.queryByRole("textbox", { name: "Display name" })).toBeNull();
     expect(invalidate).not.toHaveBeenCalled();
 
     pending.resolve({});
     await waitForSolid(() => expect(invalidate).toHaveBeenCalledWith(["main"]));
-    expect(mounted.getByText("Identity destination body", { exact: true })).toBeTruthy();
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    route.expectDestination();
     expect(request.mock.calls.filter(([method]) => method === "agents.update")).toHaveLength(1);
   } finally {
     pending.resolve({});
-    mounted.unmount();
-    router.stop();
+    route.dispose();
   }
 });
 
@@ -168,20 +182,15 @@ it("leaves Agents through RouterOutlet while its admitted default write settles 
   };
   const agents = agentsCapability(async () => ({ agentId: "research", workspace: "", files: [] }));
   agents.state.agentsList = roster;
-  const baseContext: ApplicationContext = { ...pageContext(currentGateway, agents), runtimeConfig };
-  completeContext(baseContext);
-  const routeData = {
-    ...agentsRouteData(currentGateway, roster, "research", baseContext.settingsAgentSelection),
-    panel: "overview" as const,
-  };
-  const { router, context, mounted } = mountAgentsRoute(
-    baseContext,
-    routeData,
-    "Default destination body",
+  const route = mountAgentsRoute(
+    { ...pageContext(currentGateway, agents), runtimeConfig },
+    "overview",
+    "research",
   );
+  const { mounted } = route;
   try {
     await runtimeConfig.ensureLoaded();
-    await router.navigate("agents", context);
+    await route.enter();
     const defaultItem = () =>
       [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) =>
         /^(Set default|Saving)/.test(item.textContent?.trim() ?? ""),
@@ -206,21 +215,17 @@ it("leaves Agents through RouterOutlet while its admitted default write settles 
     expect(
       defaultItem()?.getAttribute("aria-disabled") === "true" || defaultItem()?.disabled === true,
     ).toBe(true);
-    mounted.getByRole("button", { name: "Leave Agents" }).click();
-    await waitForSolid(() => mounted.getByText("Default destination body", { exact: true }));
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    await route.leave();
     expect(persisted.agents.defaults.systemAgent.agentId).toBe("main");
 
     pending.resolve();
     await waitForSolid(() => expect(runtimeConfig.state.configSaving).toBe(false));
     expect(persisted.agents.defaults.systemAgent.agentId).toBe("research");
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("saved");
-    expect(mounted.getByText("Default destination body", { exact: true })).toBeTruthy();
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    route.expectDestination();
   } finally {
     pending.resolve();
-    mounted.unmount();
-    router.stop();
+    route.dispose();
     runtimeConfig.dispose();
   }
 });
@@ -259,28 +264,17 @@ it("leaves Agents through RouterOutlet while its admitted file write settles", a
   const client = createTestGatewayClient(request);
   const currentGateway = gateway({
     ...snapshot(client),
-    hello: gatewayHelloForMethods(["agents.files.set"]),
+    hello: gatewayHelloForMethods(["agents.files.list", "agents.files.get", "agents.files.set"]),
   });
   const agents = agentsCapability(async () => ({
     agentId: "main",
     workspace: "/synthetic/garden",
     files: [file().file],
   }));
-  const baseContext = pageContext(currentGateway, agents);
-  completeContext(baseContext);
-  const routeData = agentsRouteData(
-    currentGateway,
-    agentsList,
-    "main",
-    baseContext.settingsAgentSelection,
-  );
-  const { router, context, mounted } = mountAgentsRoute(
-    baseContext,
-    routeData,
-    "File destination body",
-  );
+  const route = mountAgentsRoute(pageContext(currentGateway, agents), "files");
+  const { mounted } = route;
   try {
-    await router.navigate("agents", context);
+    await route.enter();
     const editor = await waitForSolid(() => {
       const textarea = mounted.container.querySelector<HTMLTextAreaElement>(".agent-file-textarea");
       expect(textarea?.value).toBe(persisted);
@@ -298,57 +292,37 @@ it("leaves Agents through RouterOutlet while its admitted file write settles", a
       ),
     );
     await waitForSolid(() => expect(save.textContent).toContain("Saving"));
-    expect(save.disabled).toBe(true);
-    mounted.getByRole("button", { name: "Leave Agents" }).click();
-    await waitForSolid(() => mounted.getByText("File destination body", { exact: true }));
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    save.click();
+    expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(1);
+    await route.leave();
     expect(persisted).toBe("Original instructions");
 
     pending.resolve();
     await waitForSolid(() => expect(persisted).toBe("Saved after leaving"));
-    expect(mounted.getByText("File destination body", { exact: true })).toBeTruthy();
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    route.expectDestination();
     expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(1);
   } finally {
     pending.resolve();
-    mounted.unmount();
-    router.stop();
+    route.dispose();
   }
 });
 
 it("leaves the avatar route before its admitted generation settles", async () => {
   const pending = createDeferred<GeneratedAvatar>();
-  const request = vi.fn((method: string) => {
-    if (method === "models.list") {
-      return { models: [] };
-    }
-    if (method !== "agents.avatar.generate") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return pending.promise;
-  });
+  const request = pendingRequest("agents.avatar.generate", pending.promise);
   const currentGateway = gateway({
     ...snapshot(createTestGatewayClient(request)),
-    hello: gatewayHelloForMethods(["agents.update", "agents.avatar.generate"]),
+    hello: gatewayHelloForMethods(["agents.list", "agents.update", "agents.avatar.generate"]),
   });
   const agents = agentsCapability(async () => ({ agentId: "main", workspace: "", files: [] }));
-  const baseContext = pageContext(currentGateway, agents);
-  completeContext(baseContext);
-  const routeData = {
-    ...agentsRouteData(currentGateway, agentsList, "main", baseContext.settingsAgentSelection),
-    panel: "overview" as const,
-  };
   const convert = vi
     .spyOn(avatarImage, "svgToAvatarDataUrl")
     .mockResolvedValue({ ok: true, dataUrl: "data:image/png;base64,YXZhdGFy" });
-  const { router, context, mounted } = mountAgentsRoute(
-    baseContext,
-    routeData,
-    "Avatar destination body",
-    "Leave avatar page",
-  );
+  const route = mountAgentsRoute(pageContext(currentGateway, agents));
+  const { mounted } = route;
   try {
-    await router.navigate("agents", context);
+    await route.enter();
     const avatar = await waitForSolid(() => mounted.getByRole("button", { name: "Edit avatar" }));
     avatar.click();
     const generateTab = await waitForSolid(() =>
@@ -376,21 +350,17 @@ it("leaves the avatar route before its admitted generation settles", async () =>
       { agentId: "main", prompt: "A patient gardener" },
       { timeoutMs: 100_000 },
     );
-    mounted.getByRole("button", { name: "Leave avatar page" }).click();
-    await waitForSolid(() => mounted.getByText("Avatar destination body", { exact: true }));
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
+    await route.leave();
     expect(mounted.queryByRole("textbox")).toBeNull();
     pending.resolve({ name: "Retired gardener", description: "Late result", svg: "<svg/>" });
-    await pending.promise;
-    await waitForSolid(() => mounted.getByText("Avatar destination body", { exact: true }));
+    await nextEventLoopTurn();
+    await waitForSolid(route.expectDestination);
     expect(convert).not.toHaveBeenCalled();
-    expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
     expect(mounted.queryByText("Retired gardener")).toBeNull();
     expect(generationCalls()).toHaveLength(1);
     expect(request.mock.calls.some(([method]) => method === "agents.update")).toBe(false);
   } finally {
-    mounted.unmount();
-    router.stop();
+    route.dispose();
     pending.reject(new Error("Retired synthetic generation"));
     await pending.promise.catch(() => undefined);
   }

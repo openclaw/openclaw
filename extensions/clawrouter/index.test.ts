@@ -1,12 +1,22 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, streamSimple } from "openclaw/plugin-sdk/llm";
-import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createQueuedWizardPrompter,
+  createRuntimeEnv,
+  registerSingleProviderPlugin,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const providerAuthRuntimeMocks = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
+const providerAuthRuntimeMocks = vi.hoisted(() => ({
+  resolveApiKeyForProvider: vi.fn(),
+  isProviderAuthError: (error: unknown, code: string) =>
+    error instanceof Error && error.name === "ProviderAuthError" && "code" in error
+      ? error.code === code
+      : false,
+}));
 
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMocks);
 
@@ -137,6 +147,53 @@ describe("ClawRouter plugin", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("keeps model and upstream denials separate from shared-key failures", () => {
+    const denied = JSON.stringify({ error: { code: "model_not_allowed", message: "Denied" } });
+    const classify = (
+      overrides: Partial<Parameters<NonNullable<typeof provider.classifyFailoverReason>>[0]>,
+    ) =>
+      provider.classifyFailoverReason?.({
+        provider: "clawrouter",
+        status: 403,
+        errorMessage: "",
+        ...overrides,
+      });
+    const spend = (reason: string) => ({
+      status: 429,
+      code: "429",
+      errorMessage: `429 ${JSON.stringify({ error: { details: { error_code: reason } } })}; Retry-After: 7 seconds`,
+    });
+    expect(classify(spend("enforced_spend_limit_reached"))).toBe("route_unavailable");
+    expect(
+      classify({
+        status: 429,
+        code: "429",
+        errorMessage: '429 {"error":{"code":"insufficient_quota"}}',
+      }),
+    ).toBe("route_unavailable");
+    expect(classify({ status: 429, code: "project_spend_limit_exceeded" })).toBe(
+      "route_unavailable",
+    );
+    expect(classify({ code: "model_not_allowed" })).toBe("route_unavailable");
+    expect(classify({ code: "403", errorMessage: `403: ${denied}` })).toBe("route_unavailable");
+    for (const overrides of [
+      spend("schema_compilation_rate_limit_exceeded"),
+      { status: 429, code: "rate_limit_exceeded", errorMessage: "credits_required" },
+      { status: 429, code: "insufficient_quota", provider: "openai" },
+      { code: "proxy_key_revoked" },
+      { code: "403", errorMessage: "403 Forbidden" },
+      { code: "403", errorMessage: '403: {"error":{"code":"proxy_key_revoked"}}' },
+      { code: "403", errorMessage: `403: {"attempts":[${denied}]}` },
+      { code: "403", errorMessage: `403: ${denied.slice(0, -1)}` },
+      { code: "403", errorMessage: "model_not_allowed" },
+      { code: "proxy_key_revoked", errorMessage: `403: ${denied}` },
+      { code: "model_not_allowed", status: 401 },
+      { code: "model_not_allowed", provider: "google" },
+    ]) {
+      expect(classify(overrides)).toBeUndefined();
+    }
+  });
+
   it("resolves authoritative catalog thinking profiles without inventing minimal", () => {
     const efforts = ["none", "low", "medium", "high", "xhigh", "max"];
     const catalogLevels = ["off", "low", "medium", "high", "xhigh", "max"];
@@ -152,6 +209,41 @@ describe("ClawRouter plugin", () => {
     expect(bounded).toEqual(["off", "max", "ultra"]);
     expect(resolveLevels(["ultra", "custom"])).toBeUndefined();
   });
+
+  it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
+    "%s sends inline audio URLs on routed OpenAI Responses without altering SDK input",
+    async (hook) => {
+      const { streamFn } = createStreamCapture(provider);
+      const model = streamModel();
+      const wrapped = provider[hook]?.({ provider: "clawrouter", modelId: model.id, streamFn });
+      const text = { type: "input_text", text: "Listen" };
+      const image = { type: "input_image", image_url: "data:image/png;base64,AA==" };
+      const audio = {
+        type: "input_audio",
+        input_audio: { data: "UklGRgQAAABXQVZF", format: "wav" },
+      };
+      const original = {
+        input: [{ type: "message", role: "user", content: [text, audio, image] }],
+      };
+      const snapshot = structuredClone(original);
+      void wrapped?.(model, { messages: [] }, { onPayload: async () => original });
+      const request = await streamFn.mock.calls[0]?.[2]?.onPayload?.({}, model);
+      expect(request).toEqual({
+        input: [
+          {
+            type: "message",
+            role: "user",
+            content: [
+              text,
+              { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+              image,
+            ],
+          },
+        ],
+      });
+      expect(original).toEqual(snapshot);
+    },
+  );
 
   it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "%s attaches the proxy key only at request dispatch",
@@ -181,6 +273,64 @@ describe("ClawRouter plugin", () => {
       });
     },
   );
+
+  it.each([
+    ["a configured row", {}],
+    [
+      "a discovered row",
+      {
+        params: {
+          clawrouterRoute: {
+            api: "openai-responses",
+            baseUrl: "https://clawrouter.example/v1",
+            upstreamModel: "gpt-5.5",
+          },
+        },
+      },
+    ],
+  ] as const)("keeps optional tool inputs optional for %s on OpenAI Responses", async (_, row) => {
+    const payloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        payloads.push((await new Request(input, init).json()) as Record<string, unknown>);
+        const completed = { status: "completed", output: [], usage: { input_tokens: 1 } };
+        return new Response(
+          `data: ${JSON.stringify({ type: "response.completed", response: completed })}\n\n`,
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const wrapped = provider.wrapStreamFn?.({
+      provider: "clawrouter",
+      modelId: "openai/gpt-5.5",
+      streamFn: streamSimple,
+    });
+    const parameters = {
+      type: "object",
+      properties: { document: { type: "string" }, recommendation: { type: "string" } },
+      required: ["document"],
+      additionalProperties: false,
+    };
+    const stream = await wrapped!(
+      streamModel(row),
+      {
+        messages: [{ role: "user", content: "Send the synthetic document", timestamp: 1 }],
+        tools: [{ name: "send_report", description: "Send a document", parameters }],
+      },
+      { apiKey: "synthetic-router-key", cacheRetention: "none" },
+    );
+    await stream.result();
+    expect(payloads[0]?.tools).toEqual([
+      {
+        type: "function",
+        name: "send_report",
+        description: "Send a document",
+        strict: false,
+        parameters,
+      },
+    ]);
+  });
 
   it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "%s preserves the catalog model identity through an Anthropic response",
@@ -342,6 +492,36 @@ describe("ClawRouter plugin", () => {
     });
   });
 
+  it("returns the granted chat model to Quick start after key confirmation", async () => {
+    const fetchMock = mockCatalogAuth();
+    const { prompter, progress } = createQueuedWizardPrompter();
+    const ctx = {
+      config: {},
+      env: {},
+      opts: { clawrouterApiKey: "test-proxy-key" },
+      prompter,
+      runtime: createRuntimeEnv(),
+      isRemote: false,
+      openUrl: vi.fn(),
+      oauth: { createVpsAwareHandlers: vi.fn() },
+    };
+    const method = provider.auth[0]!;
+    for (const login of [ctx, { ...ctx, credentialOnly: true }]) {
+      expect((await method.run(login)).profiles).toHaveLength(1);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    expect(await method.run({ ...ctx, selectSetupModel: true })).toMatchObject({
+      profiles: [],
+      setupError: expect.stringContaining("retry"),
+    });
+    expect(progress).toHaveBeenCalledBefore(fetchMock);
+    expect(progress.mock.results[0]?.value.stop).toHaveBeenCalledOnce();
+    const result = await method.run({ ...ctx, selectSetupModel: true });
+    expect(progress.mock.results[1]?.value.stop).toHaveBeenCalledOnce();
+    expect(result.defaultModel).toBe("clawrouter/openai/gpt-5.5");
+  });
+
   it("resolves managed secret refs before scoped discovery", async () => {
     const fetchMock = mockCatalogAuth();
     const result = await provider?.catalog?.run({
@@ -366,6 +546,31 @@ describe("ClawRouter plugin", () => {
     expect(new Headers(fetchCall?.[1]?.headers).get("Authorization")).toBe(
       "Bearer resolved-proxy-key",
     );
+  });
+
+  it("reports key resolution failures to discovery and stays quiet without a key", async () => {
+    const fetchMock = mockCatalogAuth();
+    const context = {
+      ...catalogContext("unused"),
+      resolveProviderAuth: () => ({
+        apiKey: undefined,
+        discoveryApiKey: undefined,
+        mode: "api_key" as const,
+        source: "profile" as const,
+      }),
+    };
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      new Error("secret provider timed out"),
+    );
+    await expect(provider?.catalog?.run(context)).rejects.toThrow("secret provider timed out");
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      Object.assign(new Error("No API key found"), {
+        name: "ProviderAuthError",
+        code: "missing-provider-auth",
+      }),
+    );
+    expect(await provider?.catalog?.run(context)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("surfaces catalog authentication failures", async () => {
@@ -394,6 +599,44 @@ describe("ClawRouter plugin", () => {
     expect(providerAuthRuntimeMocks.resolveApiKeyForProvider).toHaveBeenCalledWith(SCOPED_AUTH);
     providerAuthRuntimeMocks.resolveApiKeyForProvider.mockResolvedValue(undefined);
     expect(await provider.prepareDynamicModel?.(context as never)).toBeUndefined();
+  });
+
+  it("keeps the selected Responses input separate from canonical input across refreshes", async () => {
+    const fetchMock = mockCatalogAuth();
+    const source = LIVE_CATALOG.providers[0]!;
+    for (const input of [["text", "audio"], ["text"]]) {
+      clearLiveCatalogCacheForTests();
+      fetchMock.mockResolvedValueOnce(
+        Response.json({
+          providers: [
+            {
+              ...source,
+              models: [
+                {
+                  ...source.models[0],
+                  input: ["text", "audio"],
+                  nativeCapabilities: {
+                    version: "clawrouter.native-capabilities.v1",
+                    endpoints: {
+                      responses: { input },
+                      chat_completions: { input: ["text", "audio"] },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(await prepare()).toMatchObject({
+        input: ["text"],
+        [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+          api: "openai-responses",
+          baseUrl: "https://clawrouter.openclaw.ai/v1",
+          modalities: input,
+        },
+      });
+    }
   });
 
   it("returns only the requested model from the caller's credential and endpoint", async () => {
@@ -527,20 +770,50 @@ describe("ClawRouter plugin", () => {
     }
   });
 
-  it("surfaces catalog refresh failures", async () => {
+  it("keeps turns on their published model row while the catalog is unreachable", async () => {
     providerAuthRuntimeMocks.resolveApiKeyForProvider
-      .mockResolvedValueOnce({ apiKey: "decoy-token" })
-      .mockResolvedValueOnce({ apiKey: "changeme" });
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce(Response.json(LIVE_CATALOG))
-        .mockRejectedValueOnce(new Error("catalog unavailable")),
-    );
+      .mockResolvedValueOnce({ apiKey: "proxy-key" })
+      .mockResolvedValueOnce({ apiKey: "other-key" })
+      .mockResolvedValue({ apiKey: "proxy-key" });
+    const retry = Promise.withResolvers<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(LIVE_CATALOG))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"))
+      .mockReturnValueOnce(retry.promise);
+    vi.stubGlobal("fetch", fetchMock);
     const context = dynamicModelContext();
     await expectPrepared(context);
-    await expect(prepare(context)).rejects.toThrow("catalog unavailable");
+    await expect(prepare(context)).resolves.toBeUndefined();
+    clearLiveCatalogCacheForTests();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    const modelId = "anthropic/claude-opus-5-5";
+    const claude = {
+      ...context,
+      modelId,
+      modelRegistry: { find: () => streamModel({ id: modelId }) },
+    };
+    await expect(prepare(claude)).rejects.toMatchObject({ code: "clawrouter_catalog_unavailable" });
+    const route = {
+      api: "anthropic-messages",
+      baseUrl: "https://router.example/v1/native/anthropic",
+    };
+    const retained = { ...streamModel({ id: modelId }), params: { clawrouterRoute: route } };
+    const published = { ...claude, modelRegistry: { find: () => retained } };
+    await expect(prepare(published)).resolves.toMatchObject(route);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    retry.resolve(Response.json(LIVE_CATALOG));
+    await vi.waitFor(expectPrepared);
+    await expect(prepare(claude)).rejects.toThrow(/does not offer/);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    clearLiveCatalogCacheForTests();
+    for (const status of [401, 403]) {
+      fetchMock.mockResolvedValueOnce(Response.json({}, { status }));
+      await expect(prepare(claude)).rejects.toMatchObject({ status });
+    }
   });
 
   it.each([
@@ -563,6 +836,17 @@ describe("ClawRouter plugin", () => {
       provider.buildReplayPolicy?.({ provider: "clawrouter", modelApi, modelId } as never),
     ).toMatchObject(expected);
   });
+
+  it("uses native reasoning for Gemini GenerateContent only", () => {
+    const context = { provider: "clawrouter", modelId: "google/gemini-4-neon" };
+    expect(
+      provider.resolveReasoningOutputMode?.({ ...context, modelApi: "google-generative-ai" }),
+    ).toBe("native");
+    expect(
+      provider.resolveReasoningOutputMode?.({ ...context, modelApi: "openai-completions" }),
+    ).toBeUndefined();
+  });
+
   function toolSchema(name: string, parameters: unknown) {
     return [{ name, description: "Test tool", parameters }];
   }

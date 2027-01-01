@@ -12,6 +12,8 @@ export type SystemRunDeniedReason =
   | "approval-required"
   | "auto-review-denied"
   | "approval-state-write-failed"
+  | "approval-read-failed"
+  | "approval-store-unavailable"
   | "allowlist-miss"
   | "execution-plan-miss"
   | "companion-unavailable"
@@ -20,6 +22,8 @@ export type SystemRunDeniedReason =
   | "too-large"
   | "cwd-unavailable"
   | "permission:screenRecording";
+
+export const APPROVAL_READ_FAILED_PREFIX = "APPROVAL_READ_FAILED: ";
 
 const transportErrorCodes: Partial<Record<SystemRunDeniedReason, string>> = {
   "companion-unavailable": "UNAVAILABLE",
@@ -32,6 +36,8 @@ export function normalizeDeniedReason(reason: string | null | undefined): System
   switch (reason) {
     case "security=deny":
     case "approval-required":
+    case "approval-read-failed":
+    case "approval-store-unavailable":
     case "allowlist-miss":
     case "execution-plan-miss":
     case "companion-unavailable":
@@ -68,12 +74,11 @@ export async function sendSystemRunDenied(
   });
   await opts.sendInvokeResult({
     ok: false,
-    // A missing or late companion reply can follow execution; it is not a policy denial.
     error: {
       code: permissionDetails
         ? "PERMISSION_MISSING"
         : (transportErrorCodes[reason] ?? "SYSTEM_RUN_DENIED"),
-      message,
+      message: reason === "approval-read-failed" ? APPROVAL_READ_FAILED_PREFIX + message : message,
       ...(permissionDetails ? { details: permissionDetails } : {}),
     },
   });

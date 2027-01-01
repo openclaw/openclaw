@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { ErrorDetails } from "../components/config-error.tsx";
 import { Icon, type IconName } from "../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { formatUiExternalText } from "./format-error.ts";
@@ -23,13 +22,11 @@ const SEVERITY_ICONS = {
   progress: "loaderCircle",
 } as const satisfies Record<ToastSeverity, IconName>;
 
-/** Shared presentation; transient and persistent owners keep their own lifetimes. */
 export function ToastNotice(props: {
   toast: ToastOptions;
   class?: string;
   action?: JSX.Element;
-  detailAction?: JSX.Element;
-  detailLabel?: string;
+  bodyContent?: JSX.Element;
   dismissLabel?: string;
   lane?: ToastLane;
   active?: boolean;
@@ -48,7 +45,12 @@ export function ToastNotice(props: {
   const dismiss = (reason: "action" | "dismiss") => props.onDismiss?.(reason);
   const content = createMemo(() => toast().message);
   const hasAction = () => Boolean(toast().actionLabel && toast().onAction);
+  const actionName = () => {
+    const targets = toast().actionTargets?.map((target) => formatUiExternalText(target));
+    return targets?.length ? `${toast().actionLabel}: ${targets.join(", ")}` : undefined;
+  };
   const [singleRow, setSingleRow] = createSignal(false);
+  let swipeStart: Touch | undefined;
   let contentElement!: HTMLDivElement;
   let bodyElement!: HTMLDivElement;
   let messageElement!: HTMLSpanElement;
@@ -57,8 +59,6 @@ export function ToastNotice(props: {
     const measure = () => {
       const action = hasAction() ? actionElement : undefined;
       const titleHeight = messageElement.offsetHeight;
-      // Measure the contents, not the card: padding must not feed back into the
-      // decision, and collapsed stack cards borrow the newest card's height.
       setSingleRow(
         titleHeight > 0 &&
           titleHeight <= Number.parseFloat(getComputedStyle(messageElement).lineHeight) + 1 &&
@@ -71,7 +71,6 @@ export function ToastNotice(props: {
     measure();
     return () => observer.disconnect();
   });
-  // Two-sentence copy reads as a title and a muted description, without rewording.
   const copy = createMemo(() => {
     const value = content();
     const text = typeof value === "string" ? formatUiExternalText(value) : "";
@@ -85,7 +84,6 @@ export function ToastNotice(props: {
     if (typeof value === "string") {
       return copy().title;
     }
-    // Snapshot only on message changes: inserting a fragment consumes its children.
     return value instanceof DocumentFragment ? Array.from(value.childNodes) : value;
   });
   return (
@@ -104,7 +102,7 @@ export function ToastNotice(props: {
             "app-toast--progress": toast().severity === "progress",
             "app-toast--avatar": Boolean(toast().avatar),
             "app-toast--action": Boolean(props.action) || hasAction(),
-            "app-toast--single-row": !copy().description && toast().detail == null && singleRow(),
+            "app-toast--single-row": !copy().description && !props.bodyContent && singleRow(),
           },
         ]}
         data-active={props.active === false ? "false" : "true"}
@@ -128,6 +126,61 @@ export function ToastNotice(props: {
             event.stopPropagation();
             dismiss("dismiss");
           }
+        }}
+        onTouchStart={(event) => {
+          swipeStart = undefined;
+          if (
+            !props.onDismiss ||
+            props.active === false ||
+            event.touches.length !== 1 ||
+            !(event.target instanceof Element) ||
+            event.target.closest("a, button, input, select, textarea, summary")
+          ) {
+            return;
+          }
+          for (
+            let element: Element | null = event.target;
+            element && element !== event.currentTarget;
+            element = element.parentElement
+          ) {
+            if (
+              element.scrollHeight > element.clientHeight &&
+              /^(auto|scroll)$/.test(getComputedStyle(element).overflowY)
+            ) {
+              return;
+            }
+          }
+          swipeStart = event.touches[0];
+        }}
+        onTouchMove={(event) => {
+          const touch = event.touches[0];
+          if (!swipeStart || !touch) {
+            return;
+          }
+          if (event.touches.length !== 1 || !event.cancelable) {
+            swipeStart = undefined;
+            return;
+          }
+          const dy = touch.clientY - swipeStart.clientY;
+          if (dy < -8 && -dy > Math.abs(touch.clientX - swipeStart.clientX)) {
+            event.preventDefault();
+          }
+        }}
+        onTouchEnd={(event) => {
+          const start = swipeStart;
+          swipeStart = undefined;
+          const end = event.changedTouches[0];
+          if (!start || !end || end.identifier !== start.identifier || props.active === false) {
+            return;
+          }
+          const dy = end.clientY - start.clientY;
+          if (dy <= -40 && -dy > Math.abs(end.clientX - start.clientX)) {
+            event.preventDefault();
+            dismiss("dismiss");
+          }
+        }}
+        onTouchCancel={() => {
+          swipeStart = undefined;
         }}
         onPointerEnter={() => {
           if (lane() === "anchored") {
@@ -180,15 +233,7 @@ export function ToastNotice(props: {
             {copy().description ? (
               <span class="app-toast__description">{formatUiExternalText(copy().description)}</span>
             ) : undefined}
-            <Show when={toast()} keyed>
-              {(options) => (
-                <ErrorDetails
-                  error={options.detail}
-                  action={props.detailAction}
-                  label={props.detailLabel}
-                />
-              )}
-            </Show>
+            {props.bodyContent}
           </div>
           {props.action}
           {!props.action && hasAction() ? (
@@ -199,6 +244,7 @@ export function ToastNotice(props: {
                   "app-toast__action",
                   { "app-toast__action--primary": toast().actionPrimary },
                 ]}
+                aria-label={actionName()}
                 href={toast().actionHref}
                 onClick={(event) => {
                   const action = toast().onAction;
@@ -216,6 +262,7 @@ export function ToastNotice(props: {
               <button
                 ref={(element) => (actionElement = element)}
                 type="button"
+                aria-label={actionName()}
                 class={[
                   "app-toast__action",
                   { "app-toast__action--primary": toast().actionPrimary },

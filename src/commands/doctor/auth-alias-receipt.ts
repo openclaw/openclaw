@@ -48,7 +48,6 @@ function profiles(raw: unknown): Record<string, unknown> {
   return isRecord(raw) && isRecord(raw.profiles) ? raw.profiles : {};
 }
 
-/** Persist the collision decision before independently committed owners can lose its source. */
 export function recordAuthAliasMigration(params: {
   profileIdMap: ReadonlyMap<string, string>;
   stores: readonly (AuthAliasStoreSnapshot & { migratedStore: unknown })[];
@@ -152,12 +151,9 @@ export function recordAuthAliasMigration(params: {
     ({ db, path }) => {
       const prior = readLegacyMigrationReceiptFromDatabase(db, SOURCE_KEY);
       const previous = prior ? receiptSchema.parse(JSON.parse(prior.reportJson)).mappings : [];
-      // A concurrent or interrupted plan must not replace an earlier committed mapping.
       const records = new Map<string, AliasReceipt["mappings"][number]>(
         params.normalizeCredentialFields ? [] : previous.map((entry) => [digest(entry), entry]),
       );
-      // Preserve each owner's exact preimage and its field-only normalization.
-      // Independent owner commits may settle on either side of this conversion.
       for (const entry of params.normalizeCredentialFields ? previous : []) {
         for (const expected of entry.credentials) {
           const store = params.stores.find(
@@ -235,7 +231,6 @@ export function runWithAuthAliasMigrationReceipt<T>(
   );
 }
 
-/** Recover only a recorded account, never a same-suffix credential or a newly reused source ID. */
 export function recoverAuthAliasMigration(params: {
   stores: readonly AuthAliasStoreSnapshot[];
   env: NodeJS.ProcessEnv;
@@ -256,7 +251,6 @@ export function recoverAuthAliasMigration(params: {
       sourcePaths.length > 0 && sourcePaths.every((source) => !fs.existsSync(source));
     let matched: boolean;
     if (archived) {
-      // The import owner validates archived bytes, refreshed OAuth identity and ambiguity.
       const archive = params.archivedMappings?.get(mapping.from);
       const recordedSources = report.mappings
         .filter((entry) => entry.from === mapping.from && entry.to === mapping.to)

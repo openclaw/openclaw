@@ -1,11 +1,12 @@
-// QA Lab suite model selection follows an explicitly selected scenario lane.
 import {
   isQaFastModeEnabled,
   normalizeQaProviderMode,
+  splitQaModelRef,
   type QaProviderMode,
 } from "./model-selection.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
 import { DEFAULT_QA_LIVE_PROVIDER_MODE } from "./providers/index.js";
+import { readQaLiveProviderConfig } from "./providers/live-config.js";
 import {
   resolveQaScenarioRequiredProviderMode,
   type QaSeedScenarioWithSource,
@@ -19,7 +20,6 @@ export function resolveRequestedQaSuiteModels(params: {
   scenarioIds?: readonly string[];
   scenarios: readonly QaSeedScenarioWithSource[];
 }) {
-  // A scenario supplies a single-run default; an explicit provider always owns the selected lane.
   const selectedScenario =
     params.providerMode === undefined && params.scenarioIds?.length === 1
       ? params.scenarios.find((scenario) => scenario.id === params.scenarioIds?.[0])
@@ -42,4 +42,40 @@ export function resolveRequestedQaSuiteModels(params: {
     primaryModel,
     providerMode,
   };
+}
+
+export async function resolveQaEfficiencyBenchmarkModels(
+  params: Parameters<typeof resolveRequestedQaSuiteModels>[0],
+) {
+  const models = resolveRequestedQaSuiteModels(params);
+  if (models.providerMode !== "live-frontier") {
+    return models;
+  }
+  const refs = [...new Set([models.primaryModel, models.alternateModel])];
+  const entries = refs.flatMap((ref) => {
+    const model = splitQaModelRef(ref);
+    return model ? [{ ref, ...model }] : [];
+  });
+  const { providers } = await readQaLiveProviderConfig({
+    providerIds: entries.map(({ provider }) => provider),
+  });
+  for (const { ref, provider, model } of entries) {
+    const id = provider.toLowerCase();
+    let comparable =
+      (id === "openai" || id === "codex") && providers[provider]?.auth !== "native-command";
+    if (comparable) {
+      const { isQaOpenClawCodexRouteComparable } = await import("openclaw/plugin-sdk/qa-runtime");
+      comparable = await isQaOpenClawCodexRouteComparable(
+        { models: { providers } },
+        provider,
+        model,
+      );
+    }
+    if (!comparable) {
+      throw new Error(
+        `--token-efficiency cannot compare ${ref} across OpenClaw and Codex. Select models and provider routes supported by both runtimes with --model and --alt-model.`,
+      );
+    }
+  }
+  return models;
 }

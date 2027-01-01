@@ -1,22 +1,25 @@
 const IDENTIFY_WINDOW_MS = 5_000;
 
 class GatewayIdentifyLimiter {
-  private nextAllowedAt: number | undefined;
+  private nextAllowedAt = 0;
 
-  async wait(): Promise<void> {
-    const now = Date.now();
-    const nextAllowedAt = this.nextAllowedAt ?? now;
-    const waitMs = Math.max(0, nextAllowedAt - now);
-    this.nextAllowedAt = Math.max(now, nextAllowedAt) + IDENTIFY_WINDOW_MS;
-    if (waitMs > 0) {
+  async schedule(identify: () => boolean): Promise<void> {
+    for (;;) {
+      const waitMs = this.nextAllowedAt - performance.now();
+      if (waitMs <= 0) {
+        break;
+      }
       await new Promise<void>((resolve) => {
         setTimeout(resolve, waitMs).unref();
       });
     }
+    if (identify()) {
+      this.nextAllowedAt = performance.now() + IDENTIFY_WINDOW_MS;
+    }
   }
 
   reset(): void {
-    this.nextAllowedAt = undefined;
+    this.nextAllowedAt = 0;
   }
 }
 

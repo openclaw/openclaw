@@ -1,21 +1,13 @@
-// Implementation of the Control UI's disruptive-update dialog. It stays behind
-// the `update-confirmation.ts` lazy boundary because nothing here runs until an
-// operator clicks an update affordance, and the startup bundle has no room for
-// a dialog nobody has opened yet.
-//
-// The dialog is the operator's primary surface for the whole update: it opens
-// as a confirmation, becomes a progress report on confirm, and reports a
-// failure in place. It is mounted on `document.body`, outside the shell, so the
-// Gateway restart that tears down the connection cannot unmount it.
 import { render } from "@solidjs/web";
 import { createMemo, createStore, Errored, For, isPending, Loading, Show } from "solid-js";
-import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
+import { isUpdateRepairRun, type UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import { DialogHeader } from "../components/solid/dialog-header.tsx";
 import { UpdateGitRevisions } from "../components/solid/update-git-revisions.tsx";
 import { UpdateRunView } from "../components/update-run-view.tsx";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { registerUpdateHistoryEnglish } from "../i18n/locales/en-update-history.ts";
 import "../components/modal-dialog.tsx";
 import { formatUiError } from "../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
@@ -24,8 +16,8 @@ import type { ConfirmAndStartUpdateParams, UpdateProgress } from "./update-confi
 import { formatUpdateTargetLabel, getUpdateGitComparison } from "./update-schedule-projection.ts";
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
+registerEnglishCatalog(registerUpdateHistoryEnglish);
 
-/** Bounds the wait for the request to be accepted before calling it a no-start. */
 const UPDATE_ACCEPT_GRACE_MS = 4_000;
 const UPDATE_DIALOG_OPEN_CLASS = "update-dialog-open";
 
@@ -48,8 +40,6 @@ function formatInstalledAndAvailable(
     : null;
   const available = formatUpdateTargetLabel(updateSchedule, updateAvailable);
   if (installed && available) {
-    // A commit count already reads as a distance, so "Available 246 commits
-    // behind" would double the framing; only a version needs the label.
     const behind = getUpdateGitComparison(updateSchedule, updateAvailable) !== null;
     return t(behind ? "updates.confirm.versionsBehind" : "updates.confirm.versions", {
       available,
@@ -62,15 +52,11 @@ function formatInstalledAndAvailable(
 export async function confirmAndStartUpdateRuntime(
   params: ConfirmAndStartUpdateParams,
 ): Promise<void> {
-  // Native confirms block reentrancy; refuse a second request rather than
-  // stacking a dialog over an update that is already being reported.
   if (updateDialogOpen || (!params.existingRun && !params.isCurrentTarget())) {
     return;
   }
   const host = document.createElement("div");
   document.body.append(host);
-  // One surface owns the outcome at a time: the ambient copy stays hidden while
-  // the dialog that started this update is still reporting it.
   document.body.classList.add(UPDATE_DIALOG_OPEN_CLASS);
   let viaNativeApp = params.viaNativeApp;
   let prepareRetry = params.prepareRetry;
@@ -84,7 +70,6 @@ export async function confirmAndStartUpdateRuntime(
     let acceptTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
     let sawBusy = false;
     let latestProgress: UpdateProgress | undefined;
-    // Admission stays synchronous while the native boundary observes completion.
     let checkingStatus = false;
     let statusRead: StatusRead | null = null;
     let dispose: (() => void) | undefined;
@@ -127,14 +112,12 @@ export async function confirmAndStartUpdateRuntime(
           return;
         }
         latestProgress = progress;
-        // Restart retains the scoped row; its removal retires permission to display it.
         if (phase.kind === "run" && !progress.run) {
           close();
           return;
         }
         listener(progress);
       });
-      // Subscribe may synchronously retire an existing row before returning its disposer.
       if (settled) {
         stop();
       } else {
@@ -176,19 +159,31 @@ export async function confirmAndStartUpdateRuntime(
           : current.kind === "failed"
             ? current.message
             : current.kind === "working"
-              ? t(disconnected ? "updates.dialog.disconnected" : "updates.dialog.installing")
+              ? t(disconnected ? "updates.dialog.reconnecting" : "updates.dialog.starting")
               : `${route.message} ${t("updates.confirm.impact")}`;
       return {
         route,
+        title:
+          current.kind === "confirm"
+            ? route.title
+            : current.kind === "failed" || (run && isUpdateRepairRun(run))
+              ? t("updates.run.title")
+              : t(`updates.history.untargeted.${run?.status ?? "running"}`),
         details,
         run,
         working,
         finished,
         failed,
+        failureDetails:
+          current.kind === "failed" && latestProgress?.failure
+            ? latestProgress.failureDetails
+            : undefined,
         statusRead,
         readError,
         showRecovery,
         disconnected,
+        restartScheduled: latestProgress?.restartScheduled === true,
+        live: latestProgress?.live === true,
         body,
         confirmed: current.kind === "confirm",
         updateAvailable,
@@ -206,9 +201,7 @@ export async function confirmAndStartUpdateRuntime(
         return;
       }
       dispose = render(() => {
-        // Run and schedule records retain the identity published by their owner.
         const [view, setView] = createStore(snapshot, { shallow: true });
-        // Controls retain their idle read while each status receipt gets its own boundary.
         const statusCompletion = createMemo(() => {
           const read = view.statusRead;
           return read && "promise" in read ? read.promise : "idle";
@@ -220,17 +213,23 @@ export async function confirmAndStartUpdateRuntime(
         return (
           <openclaw-modal-dialog
             prop:initialFocus={() => (closeButton?.isConnected ? closeButton : cancelButton)}
-            label={view.route.title}
+            label={view.title}
             description={view.body}
             onModal-cancel={finish}
           >
             <div class="oc-dialog confirm-dialog update-run-dialog">
-              <DialogHeader
-                title={view.route.title}
-                description={<p>{view.body}</p>}
-                onClose={finish}
-              />
+              <DialogHeader title={view.title} description={<p>{view.body}</p>} onClose={finish} />
               <div class="oc-dialog__body">
+                <Show when={view.failureDetails}>
+                  {(output) => (
+                    <details class="update-run-view__diagnostics">
+                      <summary>{t("updates.run.details")}</summary>
+                      <pre class="update-run-view__details" tabindex={0}>
+                        {output()}
+                      </pre>
+                    </details>
+                  )}
+                </Show>
                 <For each={[view.statusRead]}>
                   {(read) => {
                     const statusMessage = (refreshed = false) => (
@@ -279,7 +278,14 @@ export async function confirmAndStartUpdateRuntime(
                   }}
                 </For>
                 <Show when={view.run}>
-                  {(run) => <UpdateRunView run={run()} connected={!view.disconnected} />}
+                  {(run) => (
+                    <UpdateRunView
+                      run={run()}
+                      connected={!view.disconnected}
+                      restartScheduled={view.restartScheduled}
+                      live={view.live}
+                    />
+                  )}
                 </Show>
               </div>
               <openclaw-modal-actions class="oc-dialog__footer">
@@ -378,7 +384,6 @@ export async function confirmAndStartUpdateRuntime(
 
     function observeStatus(promise: Promise<"idle" | "success">) {
       statusRead = { promise };
-      // Closing the dialog retires its boundary before an admitted read may settle.
       void promise.catch(() => undefined);
       draw();
     }
@@ -476,7 +481,6 @@ export async function confirmAndStartUpdateRuntime(
           statusRead = null;
         }
       } catch {
-        // The status boundary owns this read's visible error.
       } finally {
         checkingStatus = false;
         draw();
@@ -527,11 +531,6 @@ export async function confirmAndStartUpdateRuntime(
       }
       phase = { kind: "working" };
       draw();
-      // Start before subscribing: an accepted run clears the retained banner
-      // synchronously, before its first await. Producers then emit that fresh
-      // snapshot as the subscribe-time emit, so a failure still present on it
-      // belongs to the previous attempt and is not this update's outcome —
-      // a refused request is reported by the accept timer below instead.
       if (!retainTarget()) {
         return;
       }
@@ -547,6 +546,10 @@ export async function confirmAndStartUpdateRuntime(
           sawBusy = true;
           phase = { kind: "run", run: progress.run };
           draw();
+          return;
+        }
+        if (progress.updated && !staleFailure) {
+          close();
           return;
         }
         const failure =

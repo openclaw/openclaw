@@ -66,7 +66,9 @@ suite.define(() => {
       await summary.click();
       await expect.poll(() => working.textContent()).toContain("Waiting for a response");
       await status(2, "waiting_for_model", "slot");
-      await expect.poll(() => working.textContent()).toContain("Waiting for a free model slot");
+      await expect
+        .poll(() => working.textContent())
+        .toContain("Waiting for a model slot. Your request will continue automatically.");
       await writeFile(
         path.join(artifactDir, "after-slot-wait.png"),
         await takeControlUiViewportScreenshot(page, page.locator(".shell"), [working]),
@@ -86,6 +88,21 @@ suite.define(() => {
         ts: 1,
         stream: "assistant",
         data: { text: "First result." },
+      });
+      await gateway.emitGatewayEvent("session.message", {
+        sessionKey,
+        runId,
+        messageId: "first-response",
+        messageSeq: 1,
+        hasActiveRun: true,
+        activeRunIds: [runId],
+        message: {
+          role: "assistant",
+          phase: "commentary",
+          content: "First result.",
+          timestamp: Date.now(),
+          __openclaw: { id: "first-response", seq: 1, runId },
+        },
       });
       await expect.poll(() => working.count()).toBe(0);
       await status(4, "waiting_for_model", "response");
@@ -133,7 +150,7 @@ suite.define(() => {
         data: { ...activity, phase: "start", status: "running" },
       });
       const workBubble = page.locator(".chat-activity-group--working");
-      await expect.poll(() => workBubble.textContent()).toContain("Checking the tests");
+      await expect.poll(() => workBubble.textContent()).toContain("pnpm test");
       expect(await bubble.count()).toBe(0);
       expect(await page.locator(".chat-bubble-dots--working").count()).toBe(1);
       await writeFile(

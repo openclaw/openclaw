@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { extract } from "tar";
+import { extract } from "tar/raw";
 import { expectDefined } from "../packages/normalization-core/src/expect.js";
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../src/cli/completion-runtime.ts";
 import { escapeRegExp } from "../src/shared/regexp.js";
@@ -1337,7 +1337,7 @@ export async function checkPackedTargetBootstrap(
     if (archives.length !== 1 || !archives[0]!.isFile()) {
       throw new Error("release-check: packaged worker bundle must contain one regular archive.");
     }
-    const archiveMatch = /^([a-f0-9]{64})\.tar\.gz$/u.exec(archives[0]!.name);
+    const archiveMatch = /^([a-f0-9]{64})\.tar\.(?:gz|zst)$/u.exec(archives[0]!.name);
     if (!archiveMatch) {
       throw new Error("release-check: packaged worker bundle archive name is invalid.");
     }

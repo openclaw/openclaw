@@ -22,7 +22,6 @@ const manifest = { id: pluginId, configSchema: { type: "object" } };
 const readVersion = async (dir: string) =>
   JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8")).version;
 
-// The real command runner still owns timeout, termination and child settlement.
 const npmChildSource = String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
@@ -177,13 +176,17 @@ if (process.argv[2] === 'doctor' && process.argv.includes('--lint')) {
 }
 event('complete');\n`,
       );
+      const setupLifecycle = new UpdateFinalizationLifecycle(false, undefined, () => {});
       // oxlint-disable-next-line typescript/unbound-method -- Capture before spying; every call supplies the lifecycle instance via .call.
       const budget = UpdateFinalizationLifecycle.prototype.budget;
       vi.spyOn(UpdateFinalizationLifecycle.prototype, "budget").mockImplementation(function (
         this: UpdateFinalizationLifecycle,
         phase,
       ) {
-        return phase === "plugins" && explicit === undefined ? allowance : budget.call(this, phase);
+        if (phase !== "plugins") {
+          return budget.call(setupLifecycle, phase);
+        }
+        return explicit === undefined ? allowance : budget.call(this, phase);
       });
       await updateFinalizeCommand({
         json: true,

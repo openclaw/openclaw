@@ -12,7 +12,6 @@ const wordmarkLightText = new URL(
   import.meta.url,
 ).href;
 
-/** Cold connections use the real shell; presented conversations retain their own feedback. */
 export function GatewayConnectionView(props: {
   kind: GatewayStatus;
   retryPending: boolean;
@@ -44,7 +43,6 @@ export function GatewayConnectionView(props: {
   };
   const busy = () => !["offline", "paused", "reload"].includes(state());
   const canRetry = () => state() === "offline" && !props.retryPending;
-  // The mascot is the busy indicator; settled, it looks toward the button or up at the news.
   const pose = () =>
     busy() ? "busy" : state() === "offline" ? "error" : state() === "reload" ? "updated" : "rest";
   return (
@@ -76,8 +74,7 @@ export function GatewayConnectionView(props: {
   );
 }
 
-/** The OpenClaw mascot from the brand wordmark, split so its claws, eyes and lids can move. */
-function GatewayMascot(props: { pose: "busy" | "error" | "updated" | "rest" }): JSX.Element {
+export function GatewayMascot(props: { pose: "busy" | "error" | "updated" | "rest" }): JSX.Element {
   return (
     <span class="gateway-mascot mount-fallback__mascot" data-pose={props.pose} aria-hidden="true">
       <span class="gateway-mascot__ground mount-fallback__mascot-ground" />

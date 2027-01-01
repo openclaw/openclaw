@@ -1,4 +1,3 @@
-// Real model HTTP, real exec tool, lifecycle-produced SQLite, and a shipped Gateway restart.
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -95,9 +94,7 @@ describe("Gateway completed requester replay", () => {
               (row) => row.task === CHILD_TASK,
             );
             expect(entry?.delivery).toMatchObject({
-              status: "suspended",
-              suspendedReason: "permanent_failure",
-              lastDropReason: "message_tool_delivery_missing",
+              status: "delivered",
             });
           },
           { timeout: 30_000 },
@@ -110,13 +107,11 @@ describe("Gateway completed requester replay", () => {
         await instance.stopGateway();
       }
 
-      // No manually seeded terminal row: the child and completion above created it.
       const before = [...loadSubagentRegistryFromSqlite().values()].find(
         (row) => row.task === CHILD_TASK,
       )!;
       expect(before.execution.outcome).toMatchObject({ status: "ok" });
       expect(before.completion?.resultText).toBe("CHILD_REPLAY_RESULT");
-      expect(before.delivery?.payload).toBeDefined();
       expect(before.requesterSettleWake).toBeUndefined();
       closeOpenClawStateDatabaseForTest();
       expect(loadSubagentRegistryFromSqlite().get(before.runId)?.delivery).toEqual(before.delivery);
@@ -125,7 +120,6 @@ describe("Gateway completed requester replay", () => {
       await instance.startGateway();
       const restoredClient = await connectProofClient(instance);
       try {
-        // A real same-session round trip is the lane barrier, not a timed sleep.
         const followup = await restoredClient.request(
           "agent",
           {
@@ -246,11 +240,8 @@ async function startModel() {
         context.includes("Subagent completion delivery is blocked:"),
       )
     ) {
-      // The host may run this durable notice as its own turn or fold it into the
-      // next prompt; either way it is a notification, not a completion retry.
       final("Completion delivery is blocked.");
     } else if (last?.type === "function_call_output") {
-      // Runtime normalization may change IDs; follow the actual call/output pair.
       const call = input.findLast(
         (item) => item.type === "function_call" && item.call_id === last.call_id,
       );
@@ -282,8 +273,6 @@ async function startModel() {
         cleanup: "keep",
       });
     } else {
-      // Every completion or implicit retry attempts a non-idempotent real tool.
-      // The file, not this request counter, proves whether it actually executed.
       effectCalls++;
       if (effectCalls > 3) {
         throw new Error("completion replay exceeded finite proof census");

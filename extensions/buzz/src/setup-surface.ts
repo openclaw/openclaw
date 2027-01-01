@@ -46,8 +46,6 @@ async function resolveSetupCredential(params: {
   field: "privateKey" | "authTag";
 }): Promise<string | undefined> {
   const { config, configPath, allowEnv } = resolveBuzzAccountConfig(params);
-  // Setup receives authored config, not the Gateway's materialized secret snapshot.
-  // Resolve through the canonical provider without replacing the saved reference.
   const { resolveConfiguredSecretInputWithFallback } =
     await import("openclaw/plugin-sdk/secret-input-runtime");
   const resolved = await resolveConfiguredSecretInputWithFallback({
@@ -149,8 +147,6 @@ export const buzzSetupWizard: ChannelSetupWizardAdapter = {
       decodeBuzzPrivateKey(currentPrivateKey);
       privateKey = currentPrivateKey;
     } else if (secretInputMode !== "ref") {
-      // Back navigation replays the full channel setup function. Keep one generated
-      // identity per account/session so replay cannot invalidate already granted access.
       let accountKeys = generatedPrivateKeys.get(prompter);
       if (!accountKeys) {
         accountKeys = new Map();

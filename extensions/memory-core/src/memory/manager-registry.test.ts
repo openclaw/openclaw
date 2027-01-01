@@ -1,4 +1,3 @@
-// Memory Core tests cover manager registry behavior.
 import path from "node:path";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
@@ -259,14 +258,18 @@ describe("memory index", () => {
     expect((replacement as unknown as { closed: boolean }).closed).toBe(true);
   });
 
-  it("declines a maintenance manager that arrives during global teardown", async () => {
+  it("stops new work on every agent while a provider holds up global teardown", async () => {
     const cfg = createCfg({});
     await initialized(cfg);
+    const other = await acquire(cfg, { agentId: "other" });
     const releaseProviderClose = holdProviderClose();
 
     const globalClose = closeAllMemoryIndexManagers();
     try {
       await vi.waitFor(() => expect(providerFixture.providerCloseCalls).toBe(1));
+      await expect(other.probeVectorAvailability()).rejects.toThrow(
+        "Memory index manager is closed",
+      );
       await expect(
         RuntimeMemoryIndexManager.get({
           runInBackgroundContext: runInMemoryTestBackgroundContext,
@@ -277,8 +280,8 @@ describe("memory index", () => {
       ).resolves.toBeNull();
     } finally {
       releaseProviderClose();
+      await globalClose;
     }
-    await globalClose;
   });
 
   it("retains failed reload retirement through healthy acquisition and final close", async () => {

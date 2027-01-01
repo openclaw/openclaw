@@ -8,10 +8,15 @@ const { lookup } = vi.hoisted(() => ({
   lookup: vi.fn<(hostname: string, options: { all: true }) => Promise<LookupAddress[]>>(),
 }));
 
-vi.mock("node:dns/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:dns/promises")>()),
-  lookup,
-}));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup,
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 const DNS_ANSWER: LookupAddress[] = [{ address: "127.0.0.1", family: 4 }];
 const PROFILE = { displayname: "Nested Matrix reader" };
@@ -24,6 +29,12 @@ class SdkCallbackMatrixClient extends MatrixClient {
     vi.spyOn(event, "getDecryptionPromise").mockImplementation(callback);
     await this.client.decryptEventIfNeeded(event);
   }
+
+  async readKeyBackupVersion() {
+    return await this.client.http.fetch(
+      "http://127.0.0.1:8008/_matrix/client/v3/room_keys/version",
+    );
+  }
 }
 
 afterEach(() => {
@@ -31,7 +42,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([true, false])("guards SDK callback scope: closed=%s", async (closeB) => {
+it.each([
+  { closeB: true, request: "profile" },
+  { closeB: false, request: "profile" },
+  { closeB: true, request: "backup version" },
+] as const)("guards SDK callback scope: closed=$closeB, $request", async ({ closeB, request }) => {
   lookup.mockReset().mockResolvedValue(DNS_ANSWER);
   const dnsStarted = createDeferred<void>();
   const dnsResult = createDeferred<LookupAddress[]>();
@@ -51,13 +66,16 @@ it.each([true, false])("guards SDK callback scope: closed=%s", async (closeB) =>
     ssrfPolicy: { allowPrivateNetwork: true },
   });
   let decryption: Promise<void> | undefined;
-  let nestedRequest: ReturnType<MatrixClient["getUserProfile"]> | undefined;
+  let nestedRequest: Promise<unknown> | undefined;
 
   try {
     await withAuthority(async () => {
       decryption = client.runSdkDecryptionCallback(() =>
         withAuthority(async () => {
-          nestedRequest = client.getUserProfile("@nested:example.org");
+          nestedRequest =
+            request === "profile"
+              ? client.getUserProfile("@nested:example.org")
+              : client.readKeyBackupVersion();
           await finishB.promise;
         }),
       );
@@ -67,9 +85,8 @@ it.each([true, false])("guards SDK callback scope: closed=%s", async (closeB) =>
         await decryption;
       }
 
-      // Resume DNS outside B's final fence while A and the generation remain live.
       const result = closeB
-        ? expect(nestedRequest).rejects.toThrow("Channel read authority is no longer active.")
+        ? expect(nestedRequest).rejects.toThrow("Channel read ended. Retry the action.")
         : expect(nestedRequest).resolves.toEqual(PROFILE);
       dnsResult.resolve(DNS_ANSWER);
       await result;

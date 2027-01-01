@@ -1,4 +1,3 @@
-// Telegram heartbeat fixture preserves thread and reply routing for conversation tests.
 import {
   resolveOutboundSendDep,
   type OutboundSendDeps,

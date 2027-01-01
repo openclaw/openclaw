@@ -1,4 +1,3 @@
-/** Pure repair rules for OpenClaw-generated plugin model catalogs. */
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
 
@@ -15,12 +14,10 @@ function hasCatalogApi(value: unknown): boolean {
   return typeof value === "string" && value.length > 0;
 }
 
-/** Detects the existing generated-catalog marker without admitting arrays or null. */
 export function isGeneratedPluginModelCatalog(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && value.generatedBy === PLUGIN_MODEL_CATALOG_GENERATED_BY;
 }
 
-/** Removes unusable transport rows and completes numeric partial costs with the writer's rule. */
 export function repairPluginModelCatalogTransportMetadata(
   contents: string,
 ): PluginModelCatalogRepair {
@@ -54,8 +51,6 @@ export function repairPluginModelCatalogTransportMetadata(
       providers[providerId] = provider;
       continue;
     }
-    // A provider-level API covers rows that do not declare their own; only an
-    // undeclared transport API is unrepairable, and that shape is dropped.
     const providerApi = hasCatalogApi(provider.api);
     const models: unknown[] = [];
     let providerChanged = false;
@@ -88,7 +83,6 @@ export function repairPluginModelCatalogTransportMetadata(
   };
 }
 
-/** Returns null for unusable generated rows, which must not retain or export unknown secrets. */
 export function stripPluginModelCatalogCredentials(
   contents: string,
   credentials?: ReadonlySet<string>,

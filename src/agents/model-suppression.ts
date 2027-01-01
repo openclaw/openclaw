@@ -21,11 +21,6 @@ export function resolveBuiltInModelSuppressionFromManifest(params: {
   })(params);
 }
 
-/**
- * Return true only for unconditional manifest suppressions.
- * Inline model entries may override conditional suppressions, but not absolute
- * provider capability blocks.
- */
 export function shouldUnconditionallySuppress(params: {
   provider?: string | null;
   id?: string | null;
@@ -50,6 +45,7 @@ export function buildSuppressedBuiltInModelError(params: {
 
 export function buildShouldSuppressBuiltInModelCore(params: {
   config?: OpenClawConfig;
+  metadataSnapshot?: PluginMetadataSnapshot;
 }): (input: { provider?: string | null; id?: string | null; baseUrl?: string | null }) => boolean {
   const resolver = buildManifestBuiltInModelSuppressionResolver({
     env: process.env,

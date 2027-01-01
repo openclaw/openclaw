@@ -34,7 +34,6 @@ export const sessionStateReadOperations = {
       db,
       getSessionStateKysely(db)
         .selectFrom("session_watch_cursors")
-        // Older admitted stores omit watcher_store_path until the first feature write.
         .selectAll()
         .whereRef("material_sequence", ">", "last_seen_sequence"),
     )
@@ -66,7 +65,6 @@ export const sessionStateReadOperations = {
   "sessionState.versions": (refs: ReadonlyArray<{ sessionKey: string; agentId: string }>, db) => {
     const keys = [...new Set(refs.map((ref) => ref.sessionKey).filter(Boolean))];
     const versions = new Map<string, Map<string, number>>();
-    // sessions_list accepts arbitrary limits; keep each statement below SQLite's bind limit.
     for (let offset = 0; offset < keys.length; offset += 500) {
       const rows = executeSqliteQuerySync(
         db,
@@ -135,7 +133,6 @@ export const sessionStateReadOperations = {
           truncated: rows.length > boundedLimit,
           earliestAvailableSequence:
             normalizeOptionalSqliteNumber(earliest?.sequence) ?? (head > 0 ? head + 1 : 0),
-          // Global sequence gaps do not prove pruning; only this session's watermark does.
           historyGap: afterSequence < prunedMax,
         },
       };

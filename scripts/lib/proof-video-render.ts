@@ -169,7 +169,6 @@ export function planProofVideoRender(
   const { width, height } = cues.viewport;
   const inputs: string[] = [];
   let annotated = "[timed]";
-  // Composite at raw resolution before the camera transform so marks follow their targets.
   for (const cue of cues.cues.filter((entry) => entry.kind === "annotation")) {
     inputs.push(cue.image);
     const output = `[annotation${inputs.length}]`;

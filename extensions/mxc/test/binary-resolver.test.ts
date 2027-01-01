@@ -1,18 +1,13 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-// Mock node:fs and node:os for controlled testing
-const { existsSyncMock, homedirMock } = vi.hoisted(() => ({
+const { existsSyncMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
-  homedirMock: vi.fn(),
 }));
 
 vi.mock("node:fs", () => ({
   existsSync: existsSyncMock,
-}));
-
-vi.mock("node:os", () => ({
-  homedir: homedirMock,
 }));
 
 import { resolveMxcBinaryPath } from "../src/binary-resolver.js";
@@ -22,7 +17,6 @@ describe("resolveMxcBinaryPath", () => {
 
   beforeEach(() => {
     existsSyncMock.mockReset();
-    homedirMock.mockReturnValue("/home/openclaw");
     process.env.PATH = "";
   });
 
@@ -47,7 +41,7 @@ describe("resolveMxcBinaryPath", () => {
 
   test("ignores project, PATH, and home candidates during discovery", () => {
     const projectCandidate = path.join(process.cwd(), "bin", "wxc-exec.exe");
-    const homeCandidate = path.join("/home/openclaw", ".mxc", "wxc-exec.exe");
+    const homeCandidate = path.join(homedir(), ".mxc", "wxc-exec.exe");
     const trustedDir = "/trusted-path";
     const pathCandidate = path.join(trustedDir, "wxc-exec.exe");
     process.env.PATH = trustedDir;

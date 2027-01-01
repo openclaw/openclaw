@@ -1,4 +1,3 @@
-// Doctor-only import of legacy channel pairing JSON into shared SQLite state.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -69,8 +68,6 @@ export function detectLegacyChannelPairingState(params: {
           (stem === channelId || stem.startsWith(`${channelId}-`)),
       );
     });
-  // Pairing requests carry their own account metadata. Only allowFrom filenames need
-  // config facts, which can materialize channel runtimes even when no input exists.
   const accounts =
     !accountDiscoveryDeferred && files.some((filename) => filename.endsWith(ALLOW_FROM_SUFFIX))
       ? params.resolveAccounts?.()
@@ -139,7 +136,7 @@ function parseAllowFromFilename(
   defaultAccountIds: Readonly<Record<string, string>>,
   accountIds: Readonly<Record<string, readonly string[]>>,
 ):
-  | { target: { channel: PairingChannel; accountId: string }; reason?: never }
+  | { target: { channel: PairingChannel; accountId: string; inferred?: boolean }; reason?: never }
   | { target: null; reason: "ambiguous" | "unresolved" | "removed" }
   | null {
   if (!filename.endsWith(ALLOW_FROM_SUFFIX)) {
@@ -162,7 +159,6 @@ function parseAllowFromFilename(
       continue;
     }
     const accountKey = stem.slice(channel.length + 1);
-    // Fold case only: either side may contain punctuation that safe-key encoding would conflate.
     const matchingAccountIds = (accountIds[channel] ?? []).filter((accountId) => {
       try {
         const encodedAccountId = safeAccountKey(accountId);
@@ -172,7 +168,6 @@ function parseAllowFromFilename(
         }
         return accountId.toLowerCase() === accountKey.toLowerCase();
       } catch {
-        // One invalid configured candidate must not abort every legacy migration.
         return false;
       }
     });
@@ -181,9 +176,6 @@ function parseAllowFromFilename(
     } else if (matchingAccountIds.length > 1) {
       hasAccountCollision = true;
     } else if (accountKey === DEFAULT_ACCOUNT_ID && CHANNEL_IDS.includes(channel)) {
-      // "default" is canonical, so bundled `<channel>-default` files resolve without config.
-      // Keep this on CHANNEL_IDS: knownChannelIds also includes configured and pairing-file ids.
-      // After safeAccountKey finds no match, those other channels must remain unresolved.
       targets.push({ channel: channel as PairingChannel, accountId: DEFAULT_ACCOUNT_ID });
     } else if (accountIds[channel]) {
       hasRemovedAccount = true;
@@ -192,12 +184,16 @@ function parseAllowFromFilename(
   if (hasAccountCollision || targets.length > 1) {
     return { target: null, reason: "ambiguous" };
   }
-  return targets[0]
-    ? { target: targets[0] }
-    : {
-        target: null,
-        reason: hasRemovedAccount && !hasEncodedAccountMatch ? "removed" : "unresolved",
-      };
+  if (targets[0]) {
+    return { target: targets[0] };
+  }
+  if (!hasRemovedAccount || hasEncodedAccountMatch) {
+    return { target: null, reason: "unresolved" };
+  }
+  const [channel, otherChannel] = knownChannelIds.filter((id) => stem.startsWith(`${id}-`));
+  return channel && !otherChannel && stem === `${channel}-${DEFAULT_ACCOUNT_ID}`
+    ? { target: { channel, accountId: DEFAULT_ACCOUNT_ID, inferred: true } }
+    : { target: null, reason: "removed" };
 }
 
 function normalizeLegacyPairingRequest(value: unknown): PairingRequest | null {
@@ -245,7 +241,6 @@ function normalizeAllowEntry(channel: PairingChannel, value: unknown): string {
   try {
     adapter = getPairingAdapter(channel);
   } catch {
-    // Doctor must preserve an unknown/external channel's ids even when its runtime is not loaded.
     adapter = null;
   }
   const normalized = adapter?.normalizeAllowEntry ? adapter.normalizeAllowEntry(raw) : raw;
@@ -367,9 +362,10 @@ export function migrateLegacyChannelPairingState(params: {
     }
     const entries = readLegacyAllowFrom(filePath, allowTarget.target.channel);
     if (!Array.isArray(entries)) {
-      (entries instanceof Utf8InputError ? recoverableWarnings : warnings).push(
-        `Legacy channel allowFrom file unreadable; left in place at ${filePath}`,
-      );
+      (entries instanceof Utf8InputError || allowTarget.target.inferred
+        ? recoverableWarnings
+        : warnings
+      ).push(`Legacy channel allowFrom file unreadable; left in place at ${filePath}`);
       continue;
     }
     const accountId = resolveAllowFromAccountId(allowTarget.target.accountId);

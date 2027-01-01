@@ -1,4 +1,6 @@
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { createAgentPatchedSessionModelFallback } from "../../../config/sessions/session-model-fallback.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { ModelDefinitionConfig } from "../../../config/types.models.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -87,6 +89,18 @@ it("repairs a session override without changing its selected profile", () => {
   });
 });
 
+it("keeps a pending rollback when it replaces the retired model", () => {
+  const modelFallback = createAgentPatchedSessionModelFallback({
+    provider: "openai",
+    model: "gpt-5.4",
+    entry: {},
+    ts: 1,
+  });
+  const entry: SessionEntry = { ...session("xai-pending-rollback"), modelFallback };
+  expect(repairSession(entry, "main", resolver(), "xai/grok-4.7", [])).toBe(true);
+  expect(entry).toMatchObject({ modelOverride: "grok-4.7", modelFallback });
+});
+
 it("preserves a custom endpoint's explicit auto model", async () => {
   cfg = configForRoute("https://custom-models.example/v1", [
     createTestModelDefinition("auto", {
@@ -137,4 +151,36 @@ it("keeps a pinned session when its successor is outside the allowed models", as
   expect(repairSession(entry, "main", resolve, "xai/grok-4.7", warnings)).toBe(false);
   expect(entry).toMatchObject({ modelOverride: "auto", authProfileOverride: "xai:fixture" });
   expect(warnings).toEqual([expect.stringContaining("not permitted")]);
+  const profileWarnings: string[] = [];
+  const profileResolve = createResolver({
+    cfg,
+    env: { ...state.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+    warnings: profileWarnings,
+    checkModelPolicy: true,
+  });
+  expect(repairSession(entry, "main", profileResolve, "xai/grok-4.7", profileWarnings)).toBe(false);
+  profileResolve({
+    modelRef: "xai/auto",
+    agentId: "main",
+    authProfileId: "xai:missing",
+    authProfileSource: "user",
+  });
+  expect(profileWarnings).toHaveLength(2);
+  expect(
+    profileWarnings.every((line) => line.includes("openclaw --profile work doctor --fix")),
+  ).toBe(true);
+});
+
+it("removes a Decision selection its provider manifest retires", () => {
+  const subq = fileURLToPath(new URL("../../../../extensions/subq", import.meta.url));
+  const plugins = { load: { paths: [subq] }, entries: { subq: { enabled: true } } };
+  const decision = { agents: { defaults: { decisionModel: "subq/subq-snap-preview" } }, plugins };
+  const { config, changes } = repairConfig(
+    decision,
+    createResolver({ cfg: decision, env: state.env }),
+  );
+  expect(config.agents?.defaults).toEqual({});
+  expect(changes).toEqual([
+    'Removed retired agents.defaults.decisionModel "subq/subq-snap-preview"; decisions use the inherited Decision model, or stay off without one.',
+  ]);
 });
