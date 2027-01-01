@@ -184,7 +184,7 @@ export async function preparePluginUninstall(
         env,
       );
       return err(
-        `Plugin "${requestedPluginId}" ships with OpenClaw, so it can't be uninstalled. To turn it off, run ${disable}.`,
+        `Plugin "${requestedPluginId}" ships with OpenClaw, so it can't be uninstalled. To turn it off, run ${disable}`,
       );
     }
     return ownership;

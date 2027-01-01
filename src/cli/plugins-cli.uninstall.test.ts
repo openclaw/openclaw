@@ -125,8 +125,8 @@ it("points to disable when uninstall cannot remove a bundled plugin", async () =
 
   await expect(uninstall("sample plugin", "--dry-run")).rejects.toThrow("__exit__:1");
 
-  expect(cli.runtimeErrors.at(-1)).toContain(
-    "openclaw --profile work plugins disable 'sample plugin'.",
+  expect(cli.runtimeErrors.at(-1)).toBe(
+    `Plugin "sample plugin" ships with OpenClaw, so it can't be uninstalled. To turn it off, run openclaw --profile work plugins disable 'sample plugin'`,
   );
   expectNoCalls(cli.configWriteMock, removeDirectoryMock, writeRecordsMock);
 });
