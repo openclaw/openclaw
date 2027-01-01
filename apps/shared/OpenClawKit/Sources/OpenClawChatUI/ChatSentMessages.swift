@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import OpenClawKit
+import SwiftUI
 
 struct ChatSentMessage: Hashable {
     let text: String
@@ -8,7 +9,8 @@ struct ChatSentMessage: Hashable {
     let sessionKey: String
     let label: String?
     let hasReply: Bool
-    let uncertainty: String?
+    let error: String?
+    let runID: String?
 }
 
 extension ChatTranscriptRow {
@@ -60,12 +62,77 @@ extension ChatTranscriptRow {
 extension OpenClawChatViewModel {
     func recipient(of sent: ChatSentMessage) -> ChatForwardedSource {
         let name = sent.label ?? self.addressedChatName(for: sent.sessionKey)
-        var key = "sessionSend.\(sent.action)"
-        if name != nil { key += "Named" }
+        let key = "sessionSend.\(sent.runID.flatMap { self.settledSends[$0] } ?? sent.action)"
         return ChatForwardedSource(
             name: name,
             link: OpenClawChatSessionLink.key(sent.sessionKey),
-            sentTitle: ToolOperationCatalog.text(key, ["name": name ?? ""]))
+            sentTitle: name.flatMap { ToolOperationCatalog.text(key + "Named", ["name": $0]) }
+                ?? ToolOperationCatalog.text(key))
+    }
+
+    func isUnsettled(_ sent: ChatSentMessage) -> Bool {
+        sent.action == "queued" && sent.runID.map { self.settledSends[$0] == nil } == true
+    }
+
+    func settle(_ sent: ChatSentMessage, sentAt: Double?, access: OpenClawForwardedSessionAccess) async {
+        guard self.isUnsettled(sent), let runID = sent.runID,
+              let data = await access.readSend(sent.sessionKey, runID),
+              let receipt = try? JSONDecoder().decode(ChatSendReceipt.self, from: data),
+              let action = receipt.action(runID: runID, sentAt: sentAt) else { return }
+        self.settledSends[runID] = action
+    }
+}
+
+struct ChatSendReceipt: Decodable {
+    private struct Input: Decodable {
+        let runId: String
+        let state: String
+        let cancelled: Bool?
+    }
+
+    private enum CodingKeys: CodingKey {
+        case inputReceipts, sessionCreatedAt
+    }
+
+    private let inputs: [Input]
+    private let createdAt: Double?
+    private let isMissing: Bool
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.inputs = try values.decode([Input].self, forKey: .inputReceipts)
+        self.createdAt = try values.decodeIfPresent(Double.self, forKey: .sessionCreatedAt)
+        self.isMissing = values.contains(.sessionCreatedAt) && self.createdAt == nil
+    }
+
+    func action(runID: String, sentAt: Double?) -> String? {
+        if self.isMissing { return "deleted" }
+        if let createdAt, let sentAt, createdAt > sentAt { return "deleted" }
+        let latest = self.inputs.first { $0.runId == runID + ":resend" } ?? self.inputs.first { $0.runId == runID }
+        if latest?.cancelled == true { return "failed" }
+        return latest?.state == "consumed" ? "sent" : nil
+    }
+}
+
+struct ChatSentMessageTitle: View {
+    @Environment(\.openClawForwardedSessionAccess) private var access
+    @State private var changes: UInt64 = 0
+    let viewModel: OpenClawChatViewModel
+    let sent: ChatSentMessage
+    let sentAt: Double?
+
+    var body: some View {
+        ChatForwardedAttributionLine(
+            source: self.viewModel.recipient(of: self.sent),
+            sharingChanges: self.viewModel.forwardedSharingChanges,
+            showsAssistantAvatar: false)
+            .onReceive(self.viewModel.sessionChanges) { key in
+                if key == self.sent.sessionKey, self.viewModel.isUnsettled(self.sent) { self.changes &+= 1 }
+            }
+            .task(id: self.access.map { [$0.generation, self.changes] }) {
+                guard let access else { return }
+                await self.viewModel.settle(self.sent, sentAt: self.sentAt, access: access)
+            }
     }
 }
 #endif
