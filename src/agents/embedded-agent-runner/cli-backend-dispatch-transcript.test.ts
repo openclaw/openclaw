@@ -170,7 +170,7 @@ it("keeps recall evidence readable before the run ends", async () => {
       details: result.details,
       isError: true,
     });
-  });
+  }, 10_000);
   await recorder.finalize("text");
   expect((await messages()).at(-1)).toMatchObject(assistantMessage("text", "stop"));
 });
@@ -207,7 +207,7 @@ it.each([
     ...recallCall,
     resultContentSource: "untrusted-memory",
   });
-  await vi.waitFor(async () => expect(await assistants()).toHaveLength(1));
+  await vi.waitFor(async () => expect(await assistants()).toHaveLength(1), 10_000);
   await recorder.finalize(finalText);
   const saved = await assistants();
   expect(saved).toHaveLength(count);

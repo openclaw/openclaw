@@ -89,6 +89,8 @@ export function createSessionTurnHistory(
                 config,
                 runId,
                 expectedSessionId: scope.sessionId,
+                expectedLifecycleRevision: scope.expectedLifecycleRevision,
+                expectedWriterRunId: scope.expectedWriterRunId,
                 atomicGroup: !options?.onlyUnsaved,
                 updateMode: "inline",
                 assistantItemIds: options?.itemIds,
@@ -122,7 +124,9 @@ export function createSessionTurnHistory(
             turn.rejectedReason ||
             (!options?.onlyUnsaved && turn.messages.length !== messages.length)
           ) {
-            throw new Error("Session changed before the turn was saved");
+            throw new Error("Session changed before the turn was saved", {
+              cause: turn.rejectedReason,
+            });
           }
           // SAFETY: Each result carries the message this call supplied.
           return turn.messages as TranscriptMessageAppendResult<AgentMessage>[];
