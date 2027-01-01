@@ -360,7 +360,7 @@ export function hasLiveRequesterChildWait(
             isYieldedSubagentRun(child) ||
             child.delivery?.status === "pending");
     const matches =
-      Boolean(pending) &&
+      pending &&
       resolveRecordedRequester(child) === agentId &&
       (child.requesterStorePath
         ? child.requesterStorePath === storePath ||

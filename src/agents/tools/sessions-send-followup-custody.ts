@@ -116,7 +116,7 @@ export async function prepareSessionsSendFollowup(params: {
     assertCurrent();
     return {
       assertCurrent,
-      assertStillAllowed() {
+      assertStillAllowed: () => {
         assertCurrent();
         admitTargets();
       },

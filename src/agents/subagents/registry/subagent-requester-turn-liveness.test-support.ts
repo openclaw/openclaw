@@ -1,23 +1,5 @@
-import { vi } from "vitest";
 import { admitReplyTurn } from "../../../auto-reply/reply/reply-turn-admission.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
-import * as requesterTurnLiveness from "./subagent-requester-turn-liveness.js";
-
-export function holdLiveRequesterTurns(...runIds: string[]) {
-  const live = new Set(runIds);
-  const spy = vi
-    .spyOn(requesterTurnLiveness, "isClaimedByLiveRequesterTurn")
-    .mockImplementation(
-      (entry) =>
-        entry.expectsCompletionMessage === true &&
-        entry.requesterTurnRunId !== undefined &&
-        live.has(entry.requesterTurnRunId),
-    );
-  return {
-    end: (runId: string) => live.delete(runId),
-    restore: () => spy.mockRestore(),
-  };
-}
 
 export async function admitRequesterTurnForTest(sessionKey: string, storePath: string) {
   await replaceSessionEntry(

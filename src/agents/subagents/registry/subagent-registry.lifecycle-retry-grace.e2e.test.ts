@@ -243,7 +243,7 @@ const { flushAsync, waitForRun, waitForDeliveredCleanup } = createLifecycleWaits
 const waitForWakes = (count: number) => wakeWaits.waitForWakeCount(count);
 const flushOwnedWork = () => wakeWaits.flushOwnedWork();
 const resultId = (runId: string) => `subagent:${runId}`;
-const holdParentTurn = (runId: string) => heldTurns.set(resultId(runId), createDeferred<void>());
+const holdParentTurn = (runId: string) => heldTurns.set(resultId(runId), createDeferred());
 const endParentTurn = (runId: string) => {
   heldTurns.get(resultId(runId))?.resolve();
   heldTurns.delete(resultId(runId));

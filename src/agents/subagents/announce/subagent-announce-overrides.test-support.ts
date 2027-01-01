@@ -1,11 +1,7 @@
 import { vi, type MockInstance } from "vitest";
 import * as configRuntime from "../../../config/config.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
-import * as sessionEntryWorker from "../../../config/sessions/session-entry-read-runtime.js";
 import * as sessionHistory from "../../../config/sessions/session-history.js";
-import * as outboundMessage from "../../../infra/outbound/message.js";
-import * as sessionQueries from "../../../sessions/session-controller.queries.js";
-import * as deliveryRuntime from "./subagent-announce-delivery.runtime.js";
 import * as announceRuntime from "./subagent-announce.runtime.js";
 
 type Implementation<T extends (...args: never[]) => unknown> = Parameters<
@@ -29,20 +25,8 @@ type OutputTestDeps = Pick<
   findSessionTranscriptArchiveEventReadOnly: typeof sessionHistory.findSessionTranscriptArchiveEventReadOnly;
 };
 
-export type SubagentAnnounceDeliveryTestDeps = AnnounceTestDeps & {
-  isSessionRunActive: typeof sessionQueries.isSessionRunActive;
-  loadSessionEntry: typeof sessionAccessor.loadSessionEntryReadOnly;
-  loadSessionEntryByKey: typeof deliveryRuntime.loadSessionEntryByKey;
-  loadRequesterSessionEntry: (
-    ...args: Parameters<typeof deliveryRuntime.loadRequesterSessionEntry>
-  ) => Awaited<ReturnType<typeof deliveryRuntime.loadRequesterSessionEntry>>;
-  sendMessage: typeof outboundMessage.sendMessage;
-};
-
-type DeliveryTestOverrides = Partial<SubagentAnnounceDeliveryTestDeps>;
-
-type Overrides = Partial<AnnounceTestDeps & OutputTestDeps & SubagentAnnounceDeliveryTestDeps>;
-type Scope = "announce" | "output" | "delivery";
+type Overrides = Partial<AnnounceTestDeps & OutputTestDeps>;
+type Scope = "announce" | "output";
 const scopes = new Map<Scope, Overrides>();
 const restoreOverrides: Array<() => void> = [];
 
@@ -99,44 +83,6 @@ function replaceOverrides(scope: Scope, overrides?: Overrides) {
     sessionHistory,
     "findSessionTranscriptArchiveEventReadOnly",
   )(current.findSessionTranscriptArchiveEventReadOnly);
-  if (current.loadSessionEntry) {
-    install(sessionAccessor, "loadSessionEntryReadOnly")(current.loadSessionEntry);
-    install(
-      sessionEntryWorker,
-      "readSessionEntryReadOnlyInWorker",
-    )(async (readScope, assertCurrent) => {
-      assertCurrent?.();
-      return current.loadSessionEntry!(readScope);
-    });
-    install(
-      sessionEntryWorker,
-      "withSessionEntryReadOnlyInWorker",
-    )(async (readScope, assertCurrent, consume) => {
-      assertCurrent();
-      const result = await consume(
-        { ok: true, value: current.loadSessionEntry!(readScope) },
-        { kind: "file", assertCurrent },
-      );
-      assertCurrent();
-      return result;
-    });
-  }
-  if (current.loadRequesterSessionEntry) {
-    install(
-      deliveryRuntime,
-      "loadRequesterSessionEntry",
-    )(async (...args) => current.loadRequesterSessionEntry!(...args));
-    install(
-      deliveryRuntime,
-      "captureRequesterSessionEntryCurrent",
-    )(async (...args) => ({
-      readCurrent: () => current.loadRequesterSessionEntry!(...args).entry,
-      release() {},
-    }));
-  }
-  install(deliveryRuntime, "loadSessionEntryByKey")(current.loadSessionEntryByKey);
-  install(sessionQueries, "isSessionRunActive")(current.isSessionRunActive);
-  install(outboundMessage, "sendMessage")(current.sendMessage);
 }
 
 export const announceTesting = {
@@ -147,7 +93,3 @@ export const announceTesting = {
 export const outputTesting = {
   setDepsForTest: (overrides?: Partial<OutputTestDeps>) => replaceOverrides("output", overrides),
 };
-
-export function setSubagentAnnounceDeliveryDepsForTest(overrides?: DeliveryTestOverrides) {
-  replaceOverrides("delivery", overrides);
-}

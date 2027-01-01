@@ -1564,7 +1564,7 @@ describe("subagent registry lifecycle hardening", () => {
       });
       const runs = new Map([[entry.runId, entry]]);
       const announceEntered = createDeferredCore();
-      const finishAnnounce = createDeferredCore<void>();
+      const finishAnnounce = createDeferredCore();
       const deliverSubagentResult = vi.fn(() => {
         announceEntered.resolve();
         return finishAnnounce.promise;

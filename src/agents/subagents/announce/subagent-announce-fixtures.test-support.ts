@@ -10,11 +10,3 @@ export function privateRequesterRouteCases() {
     { name: "WebChat", origin: { channel: "webchat" }, canDeliver: true },
   ];
 }
-
-export function visibleCompletion(text: string) {
-  return {
-    required: true,
-    resultText: text,
-    terminalReply: { disposition: "visible" as const, text },
-  };
-}

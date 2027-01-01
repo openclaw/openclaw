@@ -236,7 +236,7 @@ describe("subagent registry steer restarts", () => {
 
   const createDeferredAnnounce = () => {
     const entered = createDeferred();
-    const delivery = createDeferred<void>();
+    const delivery = createDeferred();
     announceSpy.mockImplementationOnce(() => {
       entered.resolve();
       return delivery.promise;

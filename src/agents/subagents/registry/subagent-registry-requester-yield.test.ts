@@ -323,11 +323,11 @@ describe("claimSteeredHelper", () => {
 describe("settleRequesterTurnAfterSessionSpawns", () => {
   it.each(["running", "complete"] as const)(
     "waits for a %s child that registered after the yield mark",
-    async (state) => {
+    async (lateState) => {
       const earlier = runningRun("earlier-child", { requesterTurnRunId: "earlier-turn" });
       const late = {
         ...makeRun("late-child", false),
-        ...(state === "running"
+        ...(lateState === "running"
           ? { execution: { status: "running" as const, startedAt: 1_000 } }
           : {}),
         delivery: { status: "pending" as const },

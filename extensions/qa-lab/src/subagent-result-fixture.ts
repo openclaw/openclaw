@@ -1,6 +1,6 @@
 import { wrapPromptDataBlock } from "openclaw/plugin-sdk/qa-runtime";
 
-export type SubagentResultFixture = {
+type SubagentResultFixture = {
   title: string;
   result: string;
   sessionKey?: string;

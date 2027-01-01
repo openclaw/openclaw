@@ -341,7 +341,7 @@ it.for([
         await withinTest(interrupted.promise, signal);
         await fixture.restart(async () => {
           restarted = true;
-          resetSubagentRegistryForTests({ persist: false });
+          await resetSubagentRegistryForTests({ persist: false });
         });
         await vi.waitFor(() => expect(resumed).toHaveLength(1), { timeout: 60_000 });
         await delivered();
