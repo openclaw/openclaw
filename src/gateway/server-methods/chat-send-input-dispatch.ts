@@ -480,8 +480,6 @@ export async function handleChatSendWithStorage(
                   sessionKey,
                   entry: recoveryEntry,
                   authority: admission.operatorAuthority,
-                  inputProvenance: systemInputProvenance,
-                  originatingChannel: ctx.OriginatingChannel,
                   sourcePolicy: captureSourcePolicy(
                     {
                       settings: {
