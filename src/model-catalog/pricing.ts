@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { MODEL_PRICING_SOURCES } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ModelCatalogCost } from "@openclaw/model-catalog-core/model-catalog-types";
+import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeProviderId } from "../agents/model-ref-shared.js";
 import { createStaticProviderModelIdNormalizer } from "../agents/model-selection-normalize.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
@@ -340,7 +341,8 @@ function hasPrivatePricingEndpoint(
   provider: string,
   key: string,
 ): boolean {
-  const providerConfig = context.config.models?.providers?.[provider];
+  const providers = context.config.models?.providers;
+  const providerConfig = providers?.[provider] ?? findNormalizedProviderValue(providers, provider);
   const configuredModel = providerConfig?.models?.find(
     (entry) => context.normalizeKey(provider, entry.id) === key,
   );
@@ -396,14 +398,14 @@ function resolveProviderModelPricing(
 
 export function modelCatalogPricingFingerprint(context: PricingContext): string {
   const resolvedConfig = context.config;
-  const configuredEndpoints = Object.entries(resolvedConfig.models?.providers ?? {})
-    .toSorted(([a], [b]) => a.localeCompare(b))
-    .map(([provider, providerConfig]) => ({
+  const configuredEndpoints = Object.entries(resolvedConfig.models?.providers ?? {}).map(
+    ([provider, providerConfig]) => ({
       provider,
       baseUrl: providerConfig.baseUrl,
       models: (providerConfig.models ?? [])
         .map((model) => ({ id: model.id, baseUrl: model.baseUrl }))
         .toSorted((a, b) => a.id.localeCompare(b.id)),
-    }));
-  return JSON.stringify({ policyVersion: 3, pricing: context.fingerprint, configuredEndpoints });
+    }),
+  );
+  return JSON.stringify({ policyVersion: 4, pricing: context.fingerprint, configuredEndpoints });
 }

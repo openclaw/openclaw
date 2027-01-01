@@ -16,6 +16,12 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createUsageRollupEntry } from "../infra/session-cost-usage-fixtures.test-support.js";
+import {
+  decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollup,
+} from "../infra/session-cost-usage-rollup-codec.js";
+import { createSessionUsageRollupData } from "../infra/session-cost-usage-rollup.js";
 import * as pluginConfig from "../plugins/config-state.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveInstalledPluginIndexStorePath } from "../plugins/installed-plugin-index-store-path.js";
@@ -34,7 +40,11 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { StateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
 import { buildStatusMessageParts, statusModelRefs } from "../status/status-message.test-support.js";
 import { estimateAggregateUsageCost } from "../utils/usage-format.js";
-import { prepareModelPricingContext, resolveModelPricing } from "./pricing.js";
+import {
+  modelCatalogPricingFingerprint,
+  prepareModelPricingContext,
+  resolveModelPricing,
+} from "./pricing.js";
 import {
   prepareRemoteModelCatalogStartupSnapshot,
   getRemoteModelCatalogProviderOverlay,
@@ -585,6 +595,78 @@ describe("hosted model pricing", () => {
       catalogRefresh: { enabled: false },
     };
     expect(await costFor(disabled, "gpt-external", agentDir)).toBeUndefined();
+  });
+
+  it.each(["openai", "OpenAI", "OPENAI", " openai "])(
+    "keeps private endpoint prices unavailable for provider spelling %j",
+    async (provider) => {
+      const agentDir = tempDirs.make("openclaw-provider-spelling-pricing-");
+      expect(
+        await costFor(configFor(privateUrl, undefined, provider), "gpt-external", agentDir),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the exact provider endpoint ahead of an alias (alias first=%s)",
+    async (aliasFirst) => {
+      const hosted = expectDefined(
+        configFor(hostedUrl).models?.providers?.openai,
+        "hosted provider",
+      );
+      const privateProvider = expectDefined(
+        configFor(privateUrl).models?.providers?.openai,
+        "private provider",
+      );
+      const entries = [
+        ["OpenAI", privateProvider],
+        ["openai", hosted],
+      ] as const;
+      const config: OpenClawConfig = {
+        models: { providers: Object.fromEntries(aliasFirst ? entries : entries.toReversed()) },
+      };
+      expect(await costFor(config, "gpt-external")).toEqual(tokenRates(2.5, 10, 1.25));
+    },
+  );
+
+  it("invalidates pricing when normalized provider priority changes the endpoint", async () => {
+    const hosted = expectDefined(
+      configFor("https://proxy.example.com/v1").models?.providers?.openai,
+      "hosted provider",
+    );
+    const privateProvider = expectDefined(
+      configFor(privateUrl).models?.providers?.openai,
+      "private provider",
+    );
+    const entries = [
+      ["OpenAI", hosted],
+      [" openai ", privateProvider],
+    ] as const;
+    const before: OpenClawConfig = { models: { providers: Object.fromEntries(entries) } };
+    const after: OpenClawConfig = {
+      models: { providers: Object.fromEntries(entries.toReversed()) },
+    };
+    expect(await costFor(before, "gpt-external")).toEqual(tokenRates(2.5, 10, 1.25));
+    expect(await costFor(after, "gpt-external")).toBeUndefined();
+    expect(await resolveModelCostConfigFingerprint(before)).not.toBe(
+      await resolveModelCostConfigFingerprint(after),
+    );
+  });
+
+  it("invalidates stored estimates from the previous pricing rule", async () => {
+    const context = await prepareModelPricingContext(configFor(privateUrl, undefined, "OpenAI"));
+    const fingerprint = modelCatalogPricingFingerprint(context);
+    const previousPolicy = JSON.stringify({ ...JSON.parse(fingerprint), policyVersion: 3 });
+    const stored = encodeUsageCostRollup(
+      createUsageRollupEntry(createSessionUsageRollupData(), {
+        pricingFingerprint: previousPolicy,
+      }),
+    );
+    expect(
+      resolveModelPricing(context, context.normalizeKey("openai", "gpt-external")),
+    ).toBeUndefined();
+    expect(decodeUsageCostRollupEnvelope(stored.valueJson, previousPolicy)).toBeDefined();
+    expect(decodeUsageCostRollupEnvelope(stored.valueJson, fingerprint)).toBeUndefined();
   });
 
   it("fingerprints vendor ownership of unpriced rows", async () => {
