@@ -37,7 +37,7 @@ export type ChatSessionAbortParams = {
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
   keepQueued?: true;
-  onStopAuthorized?: (queued: readonly SessionControllerInput[]) => void;
+  onStopAuthorized?: (queued: readonly SessionControllerInput[], canStopSession: boolean) => void;
   yieldedRequesterRunId?: string;
   includeProtectedRuns?: boolean;
   onSessionQueueClearApplied?: () => void;
@@ -62,7 +62,7 @@ export type ChatAbortLifecycle = {
   ) => void;
   cascadeDescendants?: true;
   keepQueued?: true;
-  onStopAuthorized?: (queued: readonly SessionControllerInput[]) => void;
+  onStopAuthorized?: (queued: readonly SessionControllerInput[], canStopSession: boolean) => void;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
   markPhase?: (phase: ChatAbortPhase) => void;

@@ -104,6 +104,7 @@ describe("shared memory idle gateway (400k)", () => {
         expect(body).toContain("[m:1 User] First question");
         expect(body?.split("First question")).toHaveLength(2);
       }
+      expect(notesBodies.at(-1)).toContain("lasting-fact-from-history");
       expect(compactions(key)).toBe(1);
       expect(stored(key)?.idleSummary).toBeUndefined();
       requests.length = 0;
