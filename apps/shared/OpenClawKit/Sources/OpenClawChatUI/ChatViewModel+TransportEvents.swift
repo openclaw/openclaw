@@ -1746,7 +1746,9 @@ extension OpenClawChatViewModel {
         let held = payload.heldInputRunIDs.intersection(asked)
         self.gatewayHeldInputRunIDs.subtract(asked)
         self.gatewayHeldInputRunIDs.formUnion(held)
-        if self.healthOK { self.answeredOutboxCommandIDs.formUnion(Set(asked).subtracting(held)) }
+        if self.healthOK, payload.answersInputReceipts {
+            self.answeredOutboxCommandIDs.formUnion(Set(asked).subtracting(held))
+        }
     }
 
     func canRefreshInvalidatedHistory(_ request: HistoryRequest) -> Bool {

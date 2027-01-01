@@ -242,12 +242,16 @@ extension ChatViewModelOutboxTests {
         try await waitForOutboxState { model.healthOK && model.hasRestoredOutboxMessages }
         await transport.state.waitForState { $0.requestedInputIDs.contains(stuck.id) }
         _ = await flush()
-        model.answeredOutboxCommandIDs.removeAll()
+        // An older Gateway sends the page without saying whether it has the message.
+        #expect(await flush() == 1)
         await transport.state.update { $0.failsRequestedInput = true }
         #expect(await flush() == 1)
         #expect(await flush() == 1)
 
-        await transport.state.update { $0.failsRequestedInput = false }
+        await transport.state.update {
+            $0.failsRequestedInput = false
+            $0.answersRequestedInput = true
+        }
         #expect(await flush() == 1)
         #expect(await flush() == 0)
 

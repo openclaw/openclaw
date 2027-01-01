@@ -1630,6 +1630,7 @@ extension OpenClawChatViewModel {
         for command in commands
             where command.newChatSettings != nil && Self.needsOutboxDeliveryReconciliation(command)
         {
+            guard command.status != .failed || !self.answeredOutboxCommandIDs.contains(command.id) else { continue }
             let scope = Self.outboxBranchScope(for: command)
             guard self.heldOutboxScopes[scope] == nil else { continue }
             self.startingChatChecks[scope, default: 0] += 0
