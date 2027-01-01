@@ -849,8 +849,7 @@ function installControlUiMockGateway(
     }
     return (
       hash === configHash(file) &&
-      (hasOwn(view, "raw") ||
-        hasOwn(file, "raw") ||
+      ((hasOwn(view, "raw") && hasOwn(file, "raw")) ||
         ["config", "sourceConfig", "resolved", "parsed"].every((key) =>
           preferenceFixtures.sameValue(view[key], file[key]),
         ))

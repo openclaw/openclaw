@@ -615,8 +615,15 @@ it.for(["config.set", "config.apply", "config.patch"] as const)(
       await reloaded.request("next", "config.set", { raw: "{}", baseHash: saved.hash }),
     ).toMatchObject({ ok: true, hash: "mock-config-hash-2" });
     const replacement = { ...seed, config: { logging: { level: "warn" } } };
-    getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
+    const restored = getGateway(gatewayPage.window);
+    restored.setMethodResponse("config.get", replacement);
     expect(await reloaded.request("changed", "config.get", {})).toEqual(replacement);
+    const edited = await reloaded.request("edit", "config.set", { raw: "{}", baseHash: seed.hash });
+    expect(edited.ok).toBe(true);
+    const other = { ...seed, config: { logging: { level: "info" } } };
+    const withRaw = { ...other, raw: JSON.stringify(other.config) };
+    restored.setMethodResponse("config.get", withRaw);
+    expect(await reloaded.request("raw", "config.get", {})).toMatchObject(withRaw);
   },
 );
 
