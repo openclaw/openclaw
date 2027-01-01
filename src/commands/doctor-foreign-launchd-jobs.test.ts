@@ -77,6 +77,30 @@ describe("Doctor foreign launchd jobs", () => {
     expect(mocks.repair).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: "unselected profile", env: {}, hint: "Run openclaw doctor --fix to remove" },
+    {
+      name: "selected default profile",
+      env: { OPENCLAW_PROFILE: "default" },
+      hint: "Run openclaw --profile default doctor --fix to remove",
+    },
+    {
+      name: "selected non-default profile",
+      env: { OPENCLAW_PROFILE: "work" },
+      hint: "Run openclaw --profile work doctor --fix to remove",
+    },
+    {
+      name: "container hint",
+      env: { OPENCLAW_CONTAINER_HINT: "my-box" },
+      hint: "Run openclaw --container my-box doctor --fix to remove",
+    },
+  ])("preserves invocation context in the repair hint with $name", async ({ env, hint }) => {
+    await run({}, env);
+
+    expect(mocks.note.mock.calls[0]?.[0]).toContain(hint);
+    expect(mocks.repair).not.toHaveBeenCalled();
+  });
+
   it("reports owner rejection without claiming removal", async () => {
     mocks.repair.mockResolvedValue({ removed: false, detail: "Lifecycle command changed." });
     await run({ repair: true, nonInteractive: true });

@@ -1,6 +1,6 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import {
   findForeignLaunchdJobs,
@@ -63,7 +63,7 @@ export async function noteMacForeignLaunchdJobs(
   const candidates = selectRemovableJobs(jobs);
   if (candidates.length > 0) {
     lines.push(
-      `Run ${formatCliCommand("openclaw doctor --fix", env)} to remove confirmed stray Gateway lifecycle jobs.`,
+      `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to remove confirmed stray Gateway lifecycle jobs.`,
     );
   }
   note(lines.join("\n"), "Foreign launchd jobs (macOS)");
