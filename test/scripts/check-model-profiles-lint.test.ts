@@ -166,6 +166,45 @@ it("isolates staged sources and requires pruning without allowing a provider tra
   expect(check(1)).toContain("[profile-leaf-count-ratchet]");
 });
 
+it("counts inherited chat scope across the staged chain and respects narrower tasks", () => {
+  const { write, git, check, commit } = repo();
+  const dir = "extensions/demo/model-profiles";
+  write(
+    family,
+    `metadata: { namespace: openclaw, name: demo }\nappliesTo: { tasks: [chat, realtime] }\n${behavior}`,
+  );
+  write(
+    `${dir}/route.yml`,
+    `metadata: { namespace: openclaw, name: route }\nextends: openclaw/demo\n${behavior}`,
+  );
+  write(baseline, `profile-leaf-count-ratchet ${dir}\t2\n`);
+  commit();
+  const child = `${dir}/child.yml`;
+  const inherited = "extends: openclaw/route\nspec: { defaultMaxOutputTokens: 1024 }";
+  write(child, inherited);
+  git("add", child);
+  write(child, `${inherited}\nappliesTo: { tasks: [realtime] }`);
+  check(0);
+  const output = check(1, "--staged");
+  expect(output).toContain(`[profile-leaf-count-ratchet]`);
+  expect(output).toContain(`${dir}: 3 > 2`);
+  expect(output).toContain(`[no-scalar-leaf-wrapper]`);
+  expect(output).toContain(`${child}: 1 > 0`);
+});
+
+it("accepts assertions that production code preserves its inputs", () => {
+  const { write, check } = repo();
+  write(
+    "test/scripts/preservation-profile.test.ts",
+    `it('preserves the caller list', () => {
+      const classes = ['openclaw:gpt-5-prompt'];
+      resolveModelProfileClasses('gpt-5.8-preview', classes);
+      expect(classes).toEqual(['openclaw:gpt-5-prompt']);
+    });`,
+  );
+  check(0);
+});
+
 it("distinguishes frozen class literals from resolver members and aliases", () => {
   const { write, check } = repo();
   const file = "test/scripts/selection-profile.test.ts";

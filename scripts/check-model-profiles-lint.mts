@@ -122,6 +122,14 @@ function mirrorTests(file: string, source: string) {
       const name = text(call.callee);
       if (parsesProfile(name, call)) {
         mirror = true;
+      } else if (
+        name !== "expect" &&
+        !name.startsWith("expect(") &&
+        name !== "Object.freeze" &&
+        !/^(?:(?:nodePath|path)\.)?(?:join|resolve)$/u.test(name) &&
+        !/^(?:\w+\.)?readFile(?:Sync)?$/u.test(name)
+      ) {
+        behavior = true;
       }
       if (
         call.callee.type === "MemberExpression" &&
@@ -218,7 +226,48 @@ function generatedSourceLists(source: string) {
   return count;
 }
 
+type Profile = Record<string, unknown>;
+
+function hasChatScope(profile: Profile, registry: Map<string, Profile>) {
+  const visited = new Set<Profile>();
+  let scoped = false;
+  let layer: Profile | undefined = profile;
+  while (layer) {
+    if (visited.has(layer)) {
+      throw new Error(`Cyclic profile ancestry at ${String(layer.extends)}`);
+    }
+    visited.add(layer);
+    const tasks = record(layer.appliesTo) ? layer.appliesTo.tasks : undefined;
+    if (Array.isArray(tasks)) {
+      if (!tasks.includes("chat")) {
+        return false;
+      }
+      scoped = true;
+    }
+    layer = typeof layer.extends === "string" ? registry.get(layer.extends) : undefined;
+  }
+  return scoped;
+}
+
 function collect(sources: Map<string, string>) {
+  const profiles = new Map<string, Profile>();
+  const registry = new Map<string, Profile>();
+  for (const [file, source] of sources) {
+    if (!file.endsWith(".yml")) {
+      continue;
+    }
+    const profile: unknown = parseYaml(source);
+    if (!record(profile)) {
+      throw new Error(`${file}: expected a profile mapping`);
+    }
+    profiles.set(file, profile);
+    if (record(profile.metadata)) {
+      const { namespace, name } = profile.metadata;
+      if (typeof namespace === "string" && typeof name === "string") {
+        registry.set(`${namespace}/${name}`, profile);
+      }
+    }
+  }
   const counts = new Map<string, number>();
   for (const [file, source] of sources) {
     const add = (rule: Rule, count = 1, owner = file) => {
@@ -236,9 +285,9 @@ function collect(sources: Map<string, string>) {
       add("no-sources-in-generated-runtime", generatedSourceLists(source) + blobs);
       continue;
     }
-    const profile: unknown = parseYaml(source);
-    if (!record(profile)) {
-      throw new Error(`${file}: expected a profile mapping`);
+    const profile = profiles.get(file);
+    if (!profile) {
+      throw new Error(`${file}: missing profile`);
     }
     const citations = record(profile.metadata) ? profile.metadata.sources : undefined;
     const revisions = Array.isArray(citations)
@@ -254,8 +303,7 @@ function collect(sources: Map<string, string>) {
     if (!size) {
       add("no-empty-profile-spec");
     }
-    const tasks = record(profile.appliesTo) ? profile.appliesTo.tasks : undefined;
-    const chat = Array.isArray(tasks) && tasks.includes("chat");
+    const chat = hasChatScope(profile, registry);
     if (chat) {
       add("profile-leaf-count-ratchet", 1, path.posix.dirname(file));
     }
