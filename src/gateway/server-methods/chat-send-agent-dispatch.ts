@@ -291,7 +291,7 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
         key: sessionKey,
       })?.entry ?? waitingEntry);
   runWithoutSessionActorStorage(() => {
-    if (isRestoredInputPaused(session.clientRunId, readWaitingEntry()?.queuePausedAt)) {
+    if (isRestoredInputPaused(session.clientRunId, readWaitingEntry())) {
       admission.sourceRef.input.paused = true;
     }
   });
