@@ -209,7 +209,7 @@ async function verifyMainWrittenLegacy() {
 }
 
 function restartParams(fixture: HistoryFixture & NativeFixture, missing: boolean) {
-  const binding = { sessionId: fixture.nativeId, resumeCheckpointId: "prior" };
+  const binding = { sessionId: fixture.sessionId, resumeCheckpointId: "prior" };
   return {
     ...fixture.scope,
     provider: "claude-cli",
