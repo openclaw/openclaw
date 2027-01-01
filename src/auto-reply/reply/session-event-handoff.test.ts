@@ -79,6 +79,7 @@ import {
   resolveExecExitDelivery,
 } from "./exec-exit-delivery.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
 import {
@@ -239,23 +240,39 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
-  it.for(["queued", "direct", "queued-write"] as const)(
+  it.for(["queued", "direct", "queued-write", "direct-preparation", "queued-preparation"] as const)(
     "retains a steered task failure through the %s event boundary",
     async (mode, { receiptState: { env }, signal }) => {
       const target = await captureTarget("main", sessionKey, { env });
       const cause = new Error("task delivery failed after model completion");
+      const preparation = mode.endsWith("-preparation");
+      using transform = preparation
+        ? vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue({
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            messaging: {
+              transformReplyPayload: ({ payload }) => {
+                if (payload.text === "failed answer") throw cause;
+                return payload;
+              },
+            },
+          })
+        : undefined;
+      void transform;
       const siblingStarted = createDeferred();
       const siblingRelease = createDeferred();
       let hookSettled = false;
       const deliver = Object.assign(
         vi.fn(async (_batch: QueuedFollowupReplyBatch) => {
-          if (mode !== "queued") {
+          if (preparation) {
+            siblingStarted.resolve();
+            await siblingRelease.promise;
+          } else if (mode !== "queued") {
             throw cause;
           }
         }),
         { ownsCompletion: (channel: string | undefined) => channel === route.channel },
       );
-      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      dispatch.mockImplementationOnce(async ({ replyOptions, dispatcherOptions }) => {
         const operation = createReplyOperation({
           sessionKey,
           sessionId: target.sessionId,
@@ -290,7 +307,7 @@ describe("session event target custody", () => {
             Provider: route.channel,
             From: route.to,
           });
-          if (mode !== "queued") {
+          if (mode !== "queued" && !preparation) {
             const sibling = {
               ...incoming,
               queuedFollowupReplyDisposition: {
@@ -322,21 +339,35 @@ describe("session event target custody", () => {
               completion: { kind: "failed", error: cause.message },
             });
           } else {
-            const finished =
-              mode === "direct"
-                ? execution.onDelivered!()
-                : replyOptions!.onQueuedFollowupReplyBatch!({
-                    kind: "queued-followup",
-                    runId: "event-run",
-                    originatingChannel: route.channel,
-                    payloads: [],
-                    completion: { kind: "completed" },
-                  });
-            await expect(
-              Promise.resolve(finished).finally(() => {
-                hookSettled = true;
-              }),
-            ).rejects.toBe(cause);
+            const payloads = preparation
+              ? [{ text: "retained answer" }, { text: "failed answer" }]
+              : [];
+            const direct =
+              mode === "direct-preparation" ? createReplyDispatcher(dispatcherOptions) : undefined;
+            if (direct) {
+              for (const payload of payloads) direct.sendFinalReply(payload);
+              direct.markComplete();
+              await direct.waitForDelivery?.();
+            }
+            const finished = mode.startsWith("direct")
+              ? execution.onDelivered!()
+              : replyOptions!.onQueuedFollowupReplyBatch!({
+                  kind: "queued-followup",
+                  runId: "event-run",
+                  originatingChannel: route.channel,
+                  payloads,
+                  completion: { kind: "completed" },
+                });
+            const observed = Promise.resolve(finished).finally(() => {
+              hookSettled = true;
+            });
+            if (mode === "direct-preparation") {
+              await observed;
+            } else {
+              await expect(observed).rejects.toBe(cause);
+            }
+            if (mode === "queued-preparation") operation.fail("run_failed", cause);
+            await direct?.waitForIdle();
           }
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         } finally {
@@ -360,7 +391,7 @@ describe("session event target custody", () => {
         executionStarted: true,
         error: expect.stringContaining(cause.message),
       });
-      if (mode === "queued") {
+      if (mode === "queued" || preparation) {
         expect(deliver).toHaveBeenCalledTimes(1);
         expect(deliver.mock.calls[0]?.[0]).toMatchObject({
           completion: { kind: "failed", error: cause.message },

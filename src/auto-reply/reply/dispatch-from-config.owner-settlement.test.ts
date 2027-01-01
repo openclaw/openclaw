@@ -15,6 +15,7 @@ import { createEnteredGate as createGate } from "../../agents/entered-gate.test-
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
   interruptSessionControllerEffects,
   isSessionControllerWorkActive,
@@ -124,6 +125,46 @@ describe("dispatchReplyFromConfig owner settlement", () => {
     resetSessionControllerForTest();
     resetInboundDedupe();
     clearAgentHarnesses();
+  });
+
+  it("keeps an event owner active through missing-reply fallback delivery", async ({ signal }) => {
+    const sessionKey = "agent:main:event-fallback";
+    let operation: Operation | undefined;
+    const delivered: Array<{ text?: string; isError?: boolean }> = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        if (payload.text === "primary answer") {
+          throw new Error("primary delivery failed");
+        }
+        await nextTurn();
+        if (!operation || getSessionControllerOperation(sessionKey) !== operation) {
+          throw new Error("event owner cleared before fallback delivery");
+        }
+        delivered.push(payload);
+      },
+    });
+    await withinTest(
+      withReplyDispatcher({
+        dispatcher,
+        run: () =>
+          dispatchOwned({
+            sessionKey,
+            context: { Body: "answer the joined request", InternalTurnSource: "event" },
+            dispatcher,
+            replyOptions: { internalEventExecution: { onStarted() {}, onTerminal() {} } },
+            replyResolver: async (_ctx, options) => {
+              operation = options?.replyOperation;
+              expect(operation).toBeDefined();
+              markReplyOperationUserReplyAccepted(operation!, "required");
+              return { text: "primary answer" };
+            },
+          }),
+      }),
+      signal,
+    );
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.isError).toBe(true);
+    expect(delivered[0]?.text?.trim()).toBeTruthy();
   });
 
   it.each([
