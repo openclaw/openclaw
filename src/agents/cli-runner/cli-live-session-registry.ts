@@ -336,7 +336,7 @@ async function waitForAdmission(
       return racePromiseWithAbortSignal(operation, signal);
     }
     const expire = () => {
-      if (!foreground || remaining === queueBudget) {
+      if (!foreground || queueBudget <= 0 || remaining === queueBudget) {
         slotDeadlines.set(instance, 0);
       }
       throw createSessionLimitError(context, signal, entry.cleanupScope);

@@ -699,9 +699,13 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
-  it.each([undefined, 3_500])(
-    "keeps an exhausted fallback window from replacing a live process (user limit=%s)",
-    async (bound) => {
+  it.each([
+    { bound: undefined, firstWait: 100 },
+    { bound: 3_500, firstWait: 100 },
+    { bound: 50, firstWait: 50 },
+  ])(
+    "keeps an exhausted fallback window from replacing a live process (user limit=$bound)",
+    async ({ bound, firstWait }) => {
       const { context, first } = await queueBehindTwoBusySessions(bound);
       const queueDeadline = performance.now() + 200;
       context.params.getFallbackQueueDeadlineAtMs = () => queueDeadline;
@@ -710,8 +714,14 @@ describe("plugin-owned CLI execution host boundary", () => {
       const pending = expect(runTurn(context, launch, { liveSession: true })).rejects.toMatchObject(
         refusal,
       );
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(firstWait);
       await pending;
+      if (firstWait === 50) {
+        await vi.advanceTimersByTimeAsync(151);
+        await expect(runTurn(context, launch, { liveSession: true })).rejects.toMatchObject(
+          refusal,
+        );
+      }
       first.handle.close("abort");
       await vi.advanceTimersByTimeAsync(0);
       const owner = await registerOwnerSession(context, "fallback");
