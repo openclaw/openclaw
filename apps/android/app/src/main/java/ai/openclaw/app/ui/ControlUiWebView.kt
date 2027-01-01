@@ -8,6 +8,7 @@ import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.ClawTopBar
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -34,18 +35,16 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,7 +63,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -89,80 +88,47 @@ import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.FileOutputStream
 
+/** Names the hosted page above the web content. */
 @Composable
 internal fun ControlUiScreenFrame(
   title: String,
-  icon: ImageVector,
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
-  headerActions: @Composable () -> Unit = {},
+  headerActions: @Composable RowScope.() -> Unit = {},
   compact: Boolean = false,
   headerVisible: Boolean = true,
+  fullWidthContent: Boolean = false,
   content: @Composable BoxScope.() -> Unit,
 ) {
-  val contentPadding =
-    if (headerVisible) {
-      PaddingValues(start = ClawTheme.spacing.lg, top = if (compact) 4.dp else 14.dp, end = ClawTheme.spacing.lg, bottom = if (compact) 4.dp else 6.dp)
-    } else {
-      PaddingValues(0.dp)
-    }
-  ClawScaffold(contentPadding = contentPadding) {
-    val touchTarget = ClawTheme.spacing.touchTarget
+  ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     // Keep the content at one composition site when the header moves beside it.
     Layout(
       modifier = Modifier.fillMaxSize().then(modifier),
       content = {
         Box {
-          if (headerVisible) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-              ClawPlainIconButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = nativeString("Back"),
-                onClick = onBack,
-              )
-              if (!compact) {
-                Text(
-                  text = title,
-                  style = ClawTheme.type.title,
-                  color = ClawTheme.colors.text,
-                  modifier = Modifier.weight(1f),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                headerActions()
-                Icon(imageVector = icon, contentDescription = null, tint = ClawTheme.colors.textMuted)
-              }
-            }
+          if (headerVisible && compact) {
+            ClawPlainIconButton(
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back),
+              contentDescription = nativeString("Back"),
+              onClick = onBack,
+              modifier = Modifier.padding(4.dp),
+            )
+          } else if (headerVisible) {
+            ClawTopBar(title = title, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = headerActions)
           }
         }
-        Box(content = content)
+        Box(modifier = Modifier.padding(horizontal = if (fullWidthContent) 0.dp else ClawTheme.spacing.lg).background(ClawTheme.colors.surfaceRaised), content = content)
       },
     ) { measurables, constraints ->
       val width = constraints.maxWidth
       val height = constraints.maxHeight
-      val gap =
-        when {
-          !headerVisible -> 0
-          compact -> 8.dp.roundToPx()
-          else -> 10.dp.roundToPx()
-        }
-      val headerWidth =
-        when {
-          !headerVisible -> 0
-          compact -> touchTarget.roundToPx().coerceAtMost(width)
-          else -> width
-        }
-      val header = measurables[0].measure(Constraints(minWidth = headerWidth, maxWidth = headerWidth, maxHeight = height))
-      val contentWidth = if (compact) (width - header.width - gap).coerceAtLeast(0) else width
-      val contentHeight = if (compact) height else (height - header.height - gap).coerceAtLeast(0)
-      val body = measurables[1].measure(Constraints.fixed(contentWidth, contentHeight))
+      val header = measurables[0].measure(Constraints(minWidth = if (compact) 0 else width, maxWidth = width, maxHeight = height))
+      val contentLeft = if (compact) header.width else 0
+      val contentTop = if (compact) 0 else header.height
+      val body = measurables[1].measure(Constraints.fixed((width - contentLeft).coerceAtLeast(0), (height - contentTop).coerceAtLeast(0)))
       layout(width, height) {
         header.placeRelative(0, 0)
-        body.placeRelative(if (compact) header.width + gap else 0, if (compact) 0 else header.height + gap)
+        body.placeRelative(contentLeft, contentTop)
       }
     }
   }
@@ -174,12 +140,12 @@ internal fun ControlUiUnavailable(
   detail: String,
 ) {
   Column(
-    modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
+    modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 48.dp, end = 24.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
-    Text(text = detail, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+    Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text, textAlign = TextAlign.Center)
+    Text(text = detail, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted, textAlign = TextAlign.Center)
   }
 }
 
@@ -196,6 +162,7 @@ internal fun ControlUiWebView(
   onUnhandledBack: (() -> Unit)? = null,
   onLeaveRoute: (() -> Unit)? = null,
   onExternalLink: ((String) -> Unit)? = null,
+  onDocumentTitle: ((String?) -> Unit)? = null,
   terminalToolbar: TerminalToolbarBridge? = null,
 ) {
   val context = LocalContext.current
@@ -204,6 +171,7 @@ internal fun ControlUiWebView(
   var rendererGeneration by remember { mutableIntStateOf(0) }
   val currentExternalLink by rememberUpdatedState(onExternalLink)
   val currentLeaveRoute by rememberUpdatedState(onLeaveRoute)
+  val currentDocumentTitle by rememberUpdatedState(onDocumentTitle)
   var currentUrl by remember(page, url) { mutableStateOf(url) }
   val download =
     if (currentUrl.startsWith("${page.baseUrl.trimEnd('/')}/dashboard/")) {
@@ -281,16 +249,23 @@ internal fun ControlUiWebView(
               terminalToolbar = terminalToolbar,
             )
           webView.webViewClient = client
-          if (terminalToolbar != null) {
+          if (onDocumentTitle != null || terminalToolbar != null) {
             webView.webChromeClient =
               object : WebChromeClient() {
+                override fun onReceivedTitle(
+                  view: WebView,
+                  title: String?,
+                ) {
+                  currentDocumentTitle?.invoke(title.takeIf { client.isGatewayPage(view.url) })
+                }
+
                 override fun onShowFileChooser(
                   view: WebView,
                   callback: ValueCallback<Array<Uri>>,
                   params: FileChooserParams,
                 ): Boolean {
-                  if (!client.isGatewayPage(view.url)) return false
-                  terminalToolbar.fileChooser.open(callback)
+                  val chooser = terminalToolbar?.fileChooser?.takeIf { client.isGatewayPage(view.url) } ?: return false
+                  chooser.open(callback)
                   return true
                 }
               }

@@ -48,10 +48,10 @@ internal fun TerminalSettingsScreen(
   SideEffect { toolbar.keyboardVisible = keyboardVisible }
   ControlUiScreenFrame(
     title = nativeString("Terminal"),
-    icon = SettingsRoute.Terminal.icon,
     onBack = onBack,
     modifier = Modifier.imePadding(),
     headerVisible = !pageHasToolbar,
+    fullWidthContent = pageHasToolbar,
   ) {
     val page = controlPage
     if (isConnected && page != null) {
