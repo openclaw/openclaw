@@ -46,10 +46,6 @@ import { createSmsTestRequest, createSmsTestResponse } from "./webhook.test-supp
 
 const sendSmsViaTwilio = vi.hoisted(() => vi.fn<typeof sendSmsViaTwilioType>());
 const getReplyFromConfig = vi.hoisted(() => vi.fn<typeof getReplyFromConfigType>());
-vi.mock("openclaw/plugin-sdk/reply-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/reply-runtime")>()),
-  getReplyFromConfig,
-}));
 vi.mock("./twilio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./twilio.js")>()),
   sendSmsViaTwilio,
@@ -294,8 +290,10 @@ describe("SMS replies with attachments", () => {
               throw new Error("expected a routed turn with a direct deliverer");
             }
             const { delivery } = turn;
+            expect(turn.replyResolver).toBeUndefined();
             return {
               ...turn,
+              replyResolver: getReplyFromConfig,
               delivery: {
                 ...delivery,
                 onDelivered: (_payload, _info, result) => void settled.push(result),

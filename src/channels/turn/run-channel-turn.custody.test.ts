@@ -142,6 +142,19 @@ it.each(["raw", "prepared"] as const)(
   },
 );
 
+it("hands deliver the abort signal of the turn's reply operation", async () => {
+  const turn = new AbortController();
+  dispatchCore.mockImplementationOnce(async (params) => {
+    params.replyOptions.onReplyOperationOwned({ abortSignal: turn.signal });
+    return await dispatchPayload({ text: "reply" })(params);
+  });
+  const deliver = vi.fn(async (_payload: ReplyPayload, _info: { abortSignal?: AbortSignal }) => ({
+    visibleReplySent: true,
+  }));
+  await dispatch({ deliver });
+  expect(deliver.mock.calls[0]?.[1].abortSignal).toBe(turn.signal);
+});
+
 it("retains custody across posts but rejects a replaced writer", async () => {
   currentEntry = currentWriter;
   const custody = await createDirectPendingFinalCustody(createPayload(true, true));
