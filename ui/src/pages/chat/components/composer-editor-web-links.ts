@@ -125,7 +125,7 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       tr.isUserEvent("input.type") ||
       tr.isUserEvent("delete") ||
       !tr.docChanged ||
-      (paste && active && selection.from >= active.from && selection.to <= active.to);
+      (paste && active && selection.from > active.from && selection.to <= active.to);
     const interiorOnly = tr.isUserEvent("undo") || tr.isUserEvent("redo") || (paste && !editing);
     return webLinkDecorations(
       tr.newDoc.toString(),
