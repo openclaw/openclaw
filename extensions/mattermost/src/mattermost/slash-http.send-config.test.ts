@@ -543,20 +543,25 @@ describe("slash-http cfg threading", () => {
 
     it("suppresses an in-flight duplicate trigger id", async () => {
       setTriggerId(nextTriggerId("inflight"));
-      let releaseCatalog!: () => void;
-      const catalogGate = new Promise<void>((resolve) => {
-        releaseCatalog = resolve;
-      });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
       mockState.buildPreparedModelsProviderData.mockImplementationOnce(async () => {
-        await catalogGate;
+        entered.resolve();
+        await release.promise;
         return fixtures.catalog();
       });
       const handler = createHandler({});
 
       const first = expectProcessing(handler);
-      const second = expectProcessing(handler);
-      releaseCatalog();
-      await Promise.all([first, second]);
+      try {
+        await entered.promise;
+        await expectProcessing(handler);
+        expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+        expect(mockState.sendMessageMattermost).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await first;
+      }
 
       expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
       expect(await visibleNoModelsPosts()).toHaveLength(1);
