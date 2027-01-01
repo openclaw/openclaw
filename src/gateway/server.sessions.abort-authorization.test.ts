@@ -20,11 +20,14 @@ import { getExistingFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import {
   loadExactSessionEntryReadOnly,
   patchSessionEntryCore,
+  upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/session-pending-input-receipts.js";
 import {
   historyLane,
   sessionStoreLane,
 } from "../config/sessions/session-transcript-worker-resources.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { getRpcSourceIdentity } from "../sessions/session-controller.rpc-sources.js";
@@ -290,6 +293,18 @@ test("rejects a foreign write-only device without cancellation effects", async (
   }
 });
 
+async function drainSetupReads(...spies: MockInstance<typeof sessionStoreLane.pool.run>[]) {
+  await flushPendingSessionsChangedEvents();
+  for (const reads of spies) {
+    for (const read of reads.mock.results) {
+      if (read.type === "return") {
+        await read.value;
+      }
+    }
+    reads.mockRestore();
+  }
+}
+
 test("confirms Stop while ordinary session reads are still pending", async () => {
   using storeReads = vi.spyOn(sessionStoreLane.pool, "run");
   using historyReads = vi.spyOn(historyLane.pool, "run");
@@ -300,15 +315,7 @@ test("confirms Stop while ordinary session reads are still pending", async () =>
     const scope = { sessionKey: run.sessionKey, agentId: "main" };
     await patchSessionEntryCore(scope, () => ({ queueOrder: [run.runId] }));
     expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([run.runId]);
-    await flushPendingSessionsChangedEvents();
-    for (const reads of [storeReads, historyReads]) {
-      for (const read of reads.mock.results) {
-        if (read.type === "return") {
-          await read.value;
-        }
-      }
-      reads.mockRestore();
-    }
+    await drainSetupReads(storeReads, historyReads);
     await using store = fillSessionStoreQueue();
     await using history = fillSessionStoreQueue(historyLane);
     const pools = [store.pool, history.pool];
@@ -398,6 +405,109 @@ test.each(["chat.abort", "sessions.abort"])(
     }
   },
 );
+
+test("keeps a tracked automatic timeout waiting for ordinary read capacity", async () => {
+  using reads = vi.spyOn(sessionStoreLane.pool, "run");
+  const owner = await openOperator("timeout-owner");
+  const run = await startNativeRun(owner, "automatic-timeout");
+  try {
+    const scope = { sessionKey: run.sessionKey, agentId: "main" };
+    const sessionId = getRpcSourceIdentity(run.entry).sessionId!;
+    const queueOrder = ["previously-settled", run.runId];
+    await patchSessionEntryCore(scope, () => ({ queueOrder }));
+    expect(
+      await readSessionPendingInputReceiptsInWorker(
+        { ...scope, sessionId },
+        { runIds: queueOrder },
+      ),
+    ).toEqual([{ runId: run.runId, state: "pending" }]);
+    await drainSetupReads(reads);
+    await using queue = fillSessionStoreQueue();
+    emitAgentEvent({
+      ...scope,
+      sessionId,
+      runId: run.runId,
+      stream: "lifecycle",
+      data: { phase: "end", aborted: true, stopReason: "timeout", endedAt: Date.now() },
+    });
+    const saved = run.entry.adapter.projectSessionTerminalPersistence;
+    expect(saved).toBeDefined();
+    expect(
+      await Promise.race([queue.blocked.then(() => "waiting"), saved?.then(() => "saved")]),
+    ).toBe("waiting");
+    expect(loadExactSessionEntryReadOnly(scope)?.entry.lastRunId).not.toBe(run.runId);
+    expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([
+      "previously-settled",
+      run.runId,
+    ]);
+    queue.release();
+    await saved;
+    expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject({
+      lastRunId: run.runId,
+      status: "timeout",
+      queueOrder: [run.runId],
+    });
+    expect(run.nativeAbort).not.toHaveBeenCalled();
+  } finally {
+    await finishRun(run, owner);
+  }
+});
+
+test("confirms embedded Stop after a blocked predecessor and start have committed", async () => {
+  using reads = vi.spyOn(sessionStoreLane.pool, "run");
+  const owner = await openOperator("embedded-owner", ["operator.admin"]);
+  const scope = { sessionKey: "agent:main:busy-embedded", agentId: "main" };
+  const sessionId = "busy-embedded-session";
+  const runId = "busy-embedded-run";
+  const previous = "earlier-embedded-run";
+  const handle = createEmbeddedRunHandle({
+    runId,
+    abort: () => clearActiveEmbeddedRun(sessionId, handle, scope.sessionKey),
+  });
+  try {
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: 1,
+      startedAt: 1,
+      lifecycleRunId: previous,
+    });
+    await drainSetupReads(reads);
+    await using queue = fillSessionStoreQueue();
+    emitAgentEvent({
+      ...scope,
+      sessionId,
+      runId: previous,
+      stream: "lifecycle",
+      data: { phase: "end", startedAt: 1, endedAt: 2 },
+    });
+    await queue.blocked;
+    setActiveEmbeddedRun(sessionId, handle, scope.sessionKey, undefined, scope.agentId);
+    emitAgentEvent({
+      ...scope,
+      sessionId,
+      runId,
+      stream: "lifecycle",
+      data: { phase: "start", startedAt: 3 },
+    });
+    expect(loadExactSessionEntryReadOnly(scope)?.entry.lifecycleRunId).toBe(previous);
+    expect(
+      await rpcReq(owner.ws, "sessions.abort", { key: scope.sessionKey, runId }),
+    ).toMatchObject({
+      ok: true,
+      payload: { status: "aborted", abortedRunId: runId },
+    });
+    expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject({
+      sessionId,
+      lastRunId: runId,
+      status: "killed",
+      abortedLastRun: true,
+    });
+    expect(queue.pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
+  } finally {
+    clearActiveEmbeddedRun(sessionId, handle, scope.sessionKey);
+    owner.ws.close();
+  }
+});
 
 test("preserves controller-less native Stop", async () => {
   const owner = await openOperator("recovered-owner");

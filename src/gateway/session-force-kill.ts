@@ -470,6 +470,7 @@ function forceKillAdmittedSession(params: {
         ))
     ) {
       const persist = createSessionAbortPersistence({
+        persist: context.chatRunState.persistSessionAbort,
         sessionKey,
         agentId,
         lifecycleGeneration,

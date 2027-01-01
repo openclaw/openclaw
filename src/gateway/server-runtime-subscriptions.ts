@@ -211,6 +211,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const unsubscribePrivateAuditEvents = onAgentAuditEvent(auditRecorder.record);
   const unsubscribeToolAuditEvents = onTrustedToolExecutionEvent(auditRecorder.recordTool);
   const sessionLifecyclePersistence = createSessionLifecyclePersistenceOwner();
+  params.chatRunState.persistSessionAbort = sessionLifecyclePersistence.persistAbort;
   const agentEventDispatches = new Set<Promise<void>>();
   const eventRowOwners = new WeakMap<
     AgentEventRuntimePayload,

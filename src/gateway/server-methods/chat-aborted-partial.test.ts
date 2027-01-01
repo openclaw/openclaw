@@ -17,6 +17,7 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { createSessionTurnHistory } from "../../config/sessions/session-turn-history.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { bindAgentAssistantSource } from "../../infra/agent-events.js";
@@ -26,6 +27,7 @@ import { describeWatchdogStop } from "../../sessions/session-controller.watchdog
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { fillSessionStoreQueue } from "../session-read-capacity.test-support.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import * as partial from "./chat-aborted-partial.js";
 import { createAbortTestRunState } from "./chat.abort.test-helpers.js";
@@ -117,6 +119,8 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
       await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
       const beforeParent = await loadTranscriptEvents(parent);
       try {
+        await using queue = cause === "rpc" ? fillSessionStoreQueue() : undefined;
+        using reads = queue ? undefined : vi.spyOn(sessionStoreLane.pool, "run");
         await withOwnedSessionTranscriptWrites(
           {
             sessionTarget: parent,
@@ -127,6 +131,14 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
         );
         producer.resolve(undefined);
         await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+        if (queue) {
+          expect(queue.refusals).toHaveLength(0);
+          expect(queue.pool.getSnapshot().pendingTasks).toBeGreaterThan(0);
+          queue.release();
+        } else {
+          expect(reads).toHaveBeenCalled();
+          expect(reads?.mock.calls.some(([, options]) => options.pointRead)).toBe(false);
+        }
         const saved = (await loadTranscriptEvents(run.scope)).filter(
           (event) => (event as { type?: string }).type === "message",
         );

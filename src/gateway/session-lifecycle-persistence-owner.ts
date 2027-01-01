@@ -148,6 +148,7 @@ export function createSessionLifecyclePersistenceOwner() {
 
   return {
     observe,
+    persistAbort: (params: LifecyclePersistenceParams) => track(() => enqueue(params)),
     persist: (params: LifecyclePersistenceParams) => {
       const preparedPersistence = prepared.get(params.event);
       if (preparedPersistence) {

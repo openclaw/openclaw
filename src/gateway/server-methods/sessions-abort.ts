@@ -349,6 +349,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       () => assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration),
     ]);
     const persistSessionAbort = createSessionAbortPersistence({
+      persist: context.chatRunState.persistSessionAbort,
       stopRequested: true,
       sessionKey: canonicalKey,
       agentId: targetAgentId,

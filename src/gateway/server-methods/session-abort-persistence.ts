@@ -10,6 +10,7 @@ import { recordYieldedAgentJobStop } from "../agent-turn/agent-job.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 
 export function createSessionAbortPersistence(params: {
+  persist: typeof persistGatewaySessionLifecycleEvent | undefined;
   sessionKey: string;
   stopRequested: boolean;
   agentId?: string;
@@ -58,7 +59,8 @@ export function createSessionAbortPersistence(params: {
         lease?.release();
       }
     }
-    await persistGatewaySessionLifecycleEvent({
+    const persist = params.persist ?? persistGatewaySessionLifecycleEvent;
+    await persist({
       stopRequested: params.stopRequested,
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
       agentId: yielded?.chat.agentId ?? params.agentId,
