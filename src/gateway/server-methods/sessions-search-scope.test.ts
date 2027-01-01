@@ -740,7 +740,8 @@ test("a new search stops only the older one from the same window and scope", asy
       from("one", { query: "needle", recall }),
     ];
     await vi.waitFor(() => expect(started).toHaveLength(4));
-    kept.push(from("one", { query: "needles", scope }));
+    const reordered = Object.fromEntries(Object.entries(scope).toReversed());
+    kept.push(from("one", { query: "needles", scope: reordered }));
     await vi.waitFor(() => expect(started).toHaveLength(5));
     release.resolve();
     expect((await outdated).ok).toBe(false);

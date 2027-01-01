@@ -51,7 +51,6 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
             return (
               <div class="chat-inter-session-message">
                 {entry.content}
-                <Show when={sent()?.reason}>{(reason) => <div class="muted">{reason()}</div>}</Show>
                 <div class="chat-session-activity__meta">
                   <ChatTimestamp
                     timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}
