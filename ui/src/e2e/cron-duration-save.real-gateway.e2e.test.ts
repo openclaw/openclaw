@@ -657,10 +657,12 @@ suite.define(() => {
         });
         held.get(a)!();
         const error = page.locator(".cron-page .callout.danger");
-        await expect.poll(() => error.textContent()).toContain("Morning brief:");
+        await error.filter({ hasText: /Morning brief:/ }).waitFor({ state: "visible" });
         expect(await toggle.isChecked()).toBe(true);
         held.get(b)!();
-        await expect.poll(() => toggle.getAttribute("aria-label")).toBe("Paused");
+        await toggle
+          .and(page.locator('[aria-label="Paused"]:not([aria-disabled="true"])'))
+          .waitFor({ state: "visible" });
         expect(await error.isVisible()).toBe(true);
         expect(await error.textContent()).toContain("Morning brief:");
         expect(await readStoredJob(a)).toMatchObject({ enabled: true, description: "Revised" });
