@@ -113,7 +113,9 @@ const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
 const skipped = new Set(
   process.env.SKIP?.split(",")
-    .map((value) => value.trim())
+    .map((value) =>
+      value.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, ""),
+    )
     .filter(Boolean),
 );
 const hookSettings = z.looseObject({
@@ -144,10 +146,10 @@ const runnerTags = new Schema({ schema: "yaml-1.1" }).tags;
 const stringTag = "tag:yaml.org,2002:str";
 
 function scalarTag(node: Scalar) {
-  if (node.tag) {
+  if (node.tag && node.tag !== "!") {
     return node.tag;
   }
-  if (node.type === Scalar.PLAIN) {
+  if (node.type === Scalar.PLAIN || node.tag === "!") {
     const text = node.source ?? String(node.value);
     return runnerTags.find((tag) => tag.test?.test(text))?.tag ?? stringTag;
   }

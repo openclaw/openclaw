@@ -365,7 +365,7 @@ describe("check-workflows", () => {
           .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
           .replace(
             "- id: zizmor",
-            '- id: zizmor\n        <<: {files: *selector, always_run: !!bool "yes"}\n        pass_filenames: !!bool NO\n        alias: *digits\n        name: *label\n        description: "<<"',
+            '- id: zizmor\n        name: *label\n        <<: {files: *selector, always_run: !!bool "yes", ! name: inherited}\n        pass_filenames: !!bool NO\n        alias: *digits\n        description: "<<"',
           ),
       );
       writeCommand(temp, "node", ["exit 0"]);
@@ -1204,6 +1204,7 @@ describe("check-workflows", () => {
         version = language,
         extra?: Record<string, unknown>,
         cache?: string,
+        skip = go ? "zizmor" : "actionlint, skipped-alias ",
       ) => {
         repo.hooks = extra ? [hook, { id: tool, ...extra }] : [hook];
         const rootVersion = go ? { golang: "system" } : { python: "python3" };
@@ -1226,7 +1227,7 @@ describe("check-workflows", () => {
             WARM_HOME: realpathSync(home),
             XDG_CACHE_HOME: cache,
             PATH: caller,
-            SKIP: go ? "zizmor" : "actionlint, skipped-alias ",
+            SKIP: skip,
           },
         });
         expect(result.status, result.stderr).toBe(0);
@@ -1278,6 +1279,18 @@ describe("check-workflows", () => {
             try {
               expect(repeat(command)).toMatch(/^private /u);
               expect(repeat({ ...command, stages: ["manual"] })).toBe(warmed);
+              if (target === script && hookLanguage === "script") {
+                const byAlias = (skip: string) =>
+                  run(
+                    dependencies,
+                    language,
+                    { ...command, alias: "alias" },
+                    undefined,
+                    "actionlint," + skip,
+                  );
+                expect(byAlias("\uFEFFalias")).toMatch(/^private /u);
+                expect(byAlias("\x1Calias\u0085")).toBe(warmed);
+              }
             } finally {
               chmodSync(target, 0o700);
             }
