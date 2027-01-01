@@ -320,6 +320,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
               ...jobs,
               {
                 id: run_id * 1000,
+                name: "unrelated",
                 run_id,
                 run_attempt: attempt_number,
                 head_sha: run.head_sha,
@@ -5001,6 +5002,86 @@ describe("protected contributor capacity", () => {
         check.conclusion = "failure";
         assert.equal((await h.read()).status, "restrict");
         run.conclusion = "success";
+        check.conclusion = "success";
+        assert.equal((await h.read()).status, "admit");
+        await h.run();
+        assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
+      });
+    }
+  }
+
+  for (const merge of [false, true]) {
+    for (const conclusion of ["success", "failure"]) {
+      it(`retains a verified ${merge ? "merge" : "head"} check after a completed partial rerun with ${conclusion}`, async () => {
+        const h = harness(inventory(21, 1));
+        const s = h.state.get(1);
+        const check = workflowCheck(s, { merge });
+        (merge ? s.mergeResults.runs : s.runs).push(check);
+        const run = s.workflowRuns.at(-1);
+        run.run_attempt = 3;
+        run.status = "queued";
+        run.conclusion = null;
+        h.github.request = async () => ({
+          data: [
+            {
+              type: "required_status_checks",
+              parameters: {
+                strict_required_status_checks_policy: false,
+                required_status_checks: [{ context: "extra", integration_id: 15368 }],
+              },
+            },
+          ],
+        });
+        const read = h.github.rest.actions.listJobsForWorkflowRunAttempt;
+        const attempts = [];
+        let retained = false;
+        let replaced = false;
+        let incomplete = false;
+        h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
+          const response = await read(params);
+          if (params.run_id !== run.id) {
+            return response;
+          }
+          attempts.push(params.attempt_number);
+          if (params.attempt_number === 1 || (replaced && params.attempt_number === 3)) {
+            for (const job of response.data.jobs) {
+              if (job.name === "extra") {
+                job.check_run_url = replaced
+                  ? "https://api.github.com/repos/openclaw/openclaw/check-runs/1900"
+                  : retained
+                    ? check.url
+                    : "https://api.github.com/repos/openclaw/openclaw/check-runs/9999";
+              }
+            }
+          } else {
+            response.data.jobs = response.data.jobs.filter((job) => job.name !== "extra");
+            if (incomplete) {
+              delete response.data.jobs[0].name;
+            }
+          }
+          response.data.total_count = response.data.jobs.length;
+          return response;
+        };
+        assert.equal((await h.read()).status, "reconcile");
+        assert.deepEqual([...new Set(attempts)], [3]);
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+        run.status = "completed";
+        run.conclusion = conclusion;
+        assert.equal((await h.read()).status, "reconcile");
+        retained = true;
+        incomplete = true;
+        assert.equal((await h.read()).status, "reconcile");
+        incomplete = false;
+        assert.equal((await h.read()).status, "admit");
+        assert.ok(attempts.includes(2) && attempts.includes(1));
+        replaced = true;
+        assert.equal((await h.read()).status, "reconcile");
+        check.id = 1900;
+        check.url = "https://api.github.com/repos/openclaw/openclaw/check-runs/1900";
+        check.conclusion = "failure";
+        assert.equal((await h.read()).status, "restrict");
         check.conclusion = "success";
         assert.equal((await h.read()).status, "admit");
         await h.run();

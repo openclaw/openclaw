@@ -782,8 +782,31 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
       return unknown(`incomplete-required-check:${requirement.context}`);
     }
     if (!primary && check.app?.slug === "github-actions") {
-      const run = currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt);
-      const jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+      const run = { ...currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt) };
+      let jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+      while (
+        Array.isArray(jobs) &&
+        !jobs.some((job) => job.name === check.name) &&
+        run.status === "completed" &&
+        run.conclusion &&
+        run.run_attempt > 1
+      ) {
+        if (
+          !jobs.every(
+            (job) =>
+              typeof job.name === "string" &&
+              job.name &&
+              job.run_id === run.id &&
+              job.head_sha === run.head_sha &&
+              (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
+              job.status === "completed",
+          )
+        ) {
+          return unknown(`unverified-required-check-attempt:${requirement.context}`);
+        }
+        run.run_attempt -= 1;
+        jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+      }
       if (!verifiedActionsAttempt(check, run, jobs)) {
         return {
           ...unknown(`unverified-required-check-attempt:${requirement.context}`),
