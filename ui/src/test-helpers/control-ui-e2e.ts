@@ -673,6 +673,7 @@ function installControlUiMockGateway(
   } catch {}
   (window as MockGatewayWindow)["__OPENCLAW_CONTROL_UI_BASE_PATH__"] = scenario.basePath;
   const protocolVersion = input.protocolVersion;
+  const hasStartupConfig = hasOwn(scenario.methodResponses, "config.get");
   const methodResponseOverridesStorageKey = "openclaw.control-ui-e2e.method-responses.v1";
   const canonicalSessionsStorageKey = "openclaw.control-ui-e2e.canonical-sessions.v1";
   const methodResponseOverrides: Record<string, unknown> = {};
@@ -814,9 +815,9 @@ function installControlUiMockGateway(
       if (
         configScriptOnLoad ||
         fixtureRejected(configFixture) ||
-        (configState &&
-          configHash(configFixture) &&
-          hasOwn(methodResponseOverrides, "config.get")) ||
+        (configHash(configFixture) &&
+          hasOwn(methodResponseOverrides, "config.get") &&
+          (configState || (hasStartupConfig && sameConfigFile(configFixture, stored.fixture)))) ||
         projectsConfigFile(configFixture, stored.fixture)
       ) {
         if (
@@ -1358,6 +1359,8 @@ function installControlUiMockGateway(
     isRecord,
   );
 
+  const defaultRejection = { code: "INVALID_REQUEST", message: "mock Gateway rejected request" };
+
   function fixtureRejected(response: unknown) {
     return isRecord(response) && (Boolean(response["__mockError"]) || response.ok === false);
   }
@@ -1370,6 +1373,16 @@ function installControlUiMockGateway(
     preferenceScope: ControlUiMockPreferenceScope | null = socket?.preferenceScope ?? null,
   ): unknown {
     if (fixtureRejected(inputResponse)) {
+      if (
+        isRecord(inputResponse) &&
+        inputResponse.ok === false &&
+        !isRecord(inputResponse["__mockError"]) &&
+        ["config.get", "config.set", "config.apply", "config.patch"].includes(method)
+      ) {
+        return {
+          __mockError: isRecord(inputResponse.error) ? inputResponse.error : defaultRejection,
+        };
+      }
       return inputResponse;
     }
     const response = socket
@@ -2633,8 +2646,8 @@ function installControlUiMockGateway(
       for (const response of deferredRequests.take(method, options)) {
         response.respond({
           __mockError: {
-            code: error?.code ?? "INVALID_REQUEST",
-            message: error?.message ?? "mock Gateway rejected request",
+            code: error?.code ?? defaultRejection.code,
+            message: error?.message ?? defaultRejection.message,
             ...(error?.details ? { details: error.details } : {}),
             ...(error?.retryable ? { retryable: true } : {}),
           },

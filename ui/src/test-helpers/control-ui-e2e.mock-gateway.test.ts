@@ -1531,38 +1531,51 @@ it.for(["config.set", "config.apply"] as const)(
 
 it.for(
   ["config.set", "config.apply"].flatMap((method) =>
-    ["sequence", "parsed", "absent"].map((start) => ({ method, start })),
+    ["sequence", "parsed", "absent", "direct"].map((start) => ({ method, start })),
   ),
 )(
-  "keeps scripted $method replies when a read sequence selects a raw file ($start fixture)",
+  "keeps scripted $method replies when a read selects a raw file ($start fixture)",
   async ({ method, start }, { gatewayPage }) => {
     const initial = { raw: "{}", hash: "initial", config: {} };
     const reads = { sequence: [initial] };
     const seed = start === "sequence" ? reads : { config: {}, hash: "previous" };
     const first = { ok: true, hash: "scripted" };
     const second = { ok: true, hash: "next" };
-    gatewayPage.execute(
-      createControlUiMockGatewayInitScript({
-        methodResponses: {
-          ...(start === "absent" ? {} : { "config.get": seed }),
-          [method]: {
-            cases: [
-              { match: { baseHash: initial.hash }, response: first },
-              { match: { baseHash: first.hash }, response: second },
-            ],
-          },
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: {
+        ...(start === "absent" ? {} : { "config.get": seed }),
+        [method]: {
+          cases: [
+            { match: { baseHash: initial.hash }, response: first },
+            { match: { baseHash: first.hash }, response: second },
+          ],
         },
-      }),
-    );
+      },
+    });
+    gatewayPage.execute(script);
     const { request } = gatewayPage.connect();
     await flushMockTimers();
     if (start !== "sequence") {
-      getGateway(gatewayPage.window).setMethodResponse("config.get", reads);
+      getGateway(gatewayPage.window).setMethodResponse(
+        "config.get",
+        start === "direct" ? initial : reads,
+      );
     }
-    expect(await request("before", "config.get", {})).toEqual(initial);
+    const expected =
+      start === "direct"
+        ? { ...initial, configRevisionHash: initial.hash, appliedConfigHash: initial.hash }
+        : initial;
+    expect(await request("before", "config.get", {})).toEqual(expected);
     expect(await request("one", method, { baseHash: initial.hash, raw: "{}" })).toEqual(first);
     expect(await request("two", method, { baseHash: first.hash, raw: "{}" })).toEqual(second);
-    expect(await request("after", "config.get", {})).toEqual(initial);
+    expect(await request("after", "config.get", {})).toEqual(expected);
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await reloaded.request("again", method, { baseHash: first.hash, raw: "{}" })).toEqual(
+      second,
+    );
+    expect(await reloaded.request("read", "config.get", {})).toEqual(expected);
   },
 );
 
@@ -2174,9 +2187,12 @@ it.for(
     expect(frames.find((frame) => frame.id === "rejected")).toMatchObject({ ok: false, error });
     const declined = { ok: false, error };
     getGateway(gatewayPage.window).setMethodResponse(method, declined);
-    expect(await request("declined", method, { baseHash: saved.hash, raw: "{}" })).toEqual(
-      declined,
-    );
+    await request("declined", method, { baseHash: saved.hash, raw: "{}" });
+    expect(frames.find((frame) => frame.id === "declined")).toEqual({
+      type: "res",
+      id: "declined",
+      ...declined,
+    });
     const expected = { config, hash: saved.hash, appliedConfigHash: saved.hash };
     expect(await request("read", "config.get", {})).toMatchObject(expected);
     gatewayPage.execute(script);
@@ -2190,6 +2206,31 @@ it.for(
       ok: true,
       hash: "mock-config-hash-2",
     });
+  },
+);
+
+it.for(["config.get", "config.patch", "config.set", "config.apply"])(
+  "delivers a deferred %s refusal as an RPC error",
+  async (method, { gatewayPage }) => {
+    const file = { hash: "file", raw: "{}", config: {} };
+    gatewayPage.execute(
+      createControlUiMockGatewayInitScript({ methodResponses: { "config.get": file } }),
+    );
+    const gateway = getGateway(gatewayPage.window);
+    const { send, request, frames } = gatewayPage.connect();
+    await flushMockTimers();
+    const error = { code: "UNAVAILABLE", message: "Try later", retryable: true };
+    gateway.deferNext(method);
+    send("pending", method, { baseHash: file.hash, raw: "{}" });
+    await flushMockTimers();
+    gateway.resolveDeferred(method, { ok: false, error });
+    expect(frames.find((frame) => frame.id === "pending")).toEqual({
+      type: "res",
+      id: "pending",
+      ok: false,
+      error,
+    });
+    expect(await request("read", "config.get", {})).toMatchObject(file);
   },
 );
 
