@@ -194,7 +194,8 @@ it("checks full recording identities and stops discovery after the selected sess
       (await fs.readdir(chats, { withFileTypes: true })).map((entry) => [entry.name, entry]),
     );
     const opendir = fs.opendir.bind(fs);
-    using _discovery = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
+    using discovery = vi.spyOn(fs, "opendir");
+    discovery.mockImplementation(async (...args) => {
       const directory = await opendir(...args);
       if (args[0] === chats) {
         Object.defineProperty(directory, Symbol.asyncIterator, {
