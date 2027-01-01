@@ -1571,3 +1571,39 @@ it("does not replay a cleared speed after a failed refresh", async () => {
   await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
   expect(control.fastMode).toBeUndefined();
 });
+
+it.each([
+  { name: "a level the recovered catalog omits", saved: "off", offered: recoveredSol },
+  {
+    name: "any level when the catalog has none",
+    saved: "high",
+    offered: { ...recoveredSol, thinkingLevels: [] },
+  },
+])("keeps $name cleared in a configured draft after a failed refresh", async (scenario) => {
+  const state = contextWith([]);
+  state.context.config.current.newSessionModelDefaults = "configured";
+  state.request.mockResolvedValueOnce({ models: [scenario.offered] });
+  state.request.mockRejectedValue(new Error("refresh failed"));
+  const changed = vi.fn<ModelSelectionChange>();
+  const control = managed.make(() => undefined, changed);
+  control.restoreDraftSelection({ agentId: "main", model: "", thinkingLevel: scenario.saved });
+  control.load(state.context, "main", true, { agent: startupRoster, preference: undefined });
+  expect(control.thinkingLevel).toBe(scenario.saved);
+  await control.metadataRead;
+  expect(control.thinkingLevel).toBe("");
+  state.emitCatalogChanged();
+  await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+  await control.metadataRead?.catch(() => undefined);
+  await waitForFast(() =>
+    expect(
+      control.renderProps({
+        context: state.context,
+        agent: startupRoster,
+        agentId: "main",
+        sending: false,
+      }).modelCatalogState?.status,
+    ).toBe("error"),
+  );
+  expect(control.thinkingLevel).toBe("");
+  expect(changed).not.toHaveBeenCalled();
+});

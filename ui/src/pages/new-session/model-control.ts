@@ -534,13 +534,13 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
-    const persistRepair =
+    const confirmed =
       !linkedModel &&
       !this.metadataState.refreshFailed &&
       !this.metadataState.pendingProviders?.length &&
-      !policy?.restricted &&
-      this.modelDefaultsPolicy !== "configured" &&
-      this.modelDefaultsPolicy !== null;
+      !policy?.restricted;
+    const persistRepair =
+      confirmed && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null;
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
@@ -552,7 +552,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       },
       persistRepair,
     );
-    if (persistRepair && this.pendingPreference) {
+    if (confirmed && this.pendingPreference) {
       this.pendingPreference = {
         ...this.pendingPreference,
         model: this.selected || undefined,

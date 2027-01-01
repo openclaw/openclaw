@@ -150,6 +150,8 @@ export function resolveDraftModelControls(params: {
       sessionsResult: null,
     }).options.some((option) => !option.value);
   const keepThinkingReset =
+    (recovered?.thinkingLevels !== submissionProfile?.thinkingLevels ||
+      recovered?.thinkingDefault !== submissionProfile?.thinkingDefault) &&
     !offersReset(thinkingDefaults) &&
     offersReset({
       ...thinkingDefaults,
