@@ -1,6 +1,7 @@
 import {
   admissionKey,
   BARNACLE,
+  CLAWSWEEPER,
   cheapProtection,
   labelsOf,
   READY_FOR_MAINTAINER,
@@ -106,7 +107,7 @@ export function admittedCapacity(snapshot) {
   );
 }
 
-function unlabelledAtCapacityEpisode(snapshot, episode, now) {
+function notReadyAtCapacityEpisode(snapshot, episode, now) {
   const labelEvents = snapshot.timeline.filter((event) =>
     ["labeled", "unlabeled"].includes(event.event),
   );
@@ -145,7 +146,12 @@ function unlabelledAtCapacityEpisode(snapshot, episode, now) {
     return false;
   }
   const prior = ordered.findLast((event) => time(event.created_at) < episode.at);
-  return prior ? prior.event === "unlabeled" : ordered[0].event === "labeled";
+  return prior
+    ? prior.event === "unlabeled" ||
+        (Number.isSafeInteger(prior.actor?.id) &&
+          prior.actor.id > 0 &&
+          prior.actor.id !== CLAWSWEEPER)
+    : ordered[0].event === "labeled";
 }
 
 function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
@@ -231,7 +237,7 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
       );
     });
     const possiblyProtected = original.filter(
-      (snapshot) => !unlabelledAtCapacityEpisode(snapshot, episode, now),
+      (snapshot) => !notReadyAtCapacityEpisode(snapshot, episode, now),
     ).length;
     if (
       original.length - Math.min(possiblyProtected, ORIGINAL_PROTECTED_PR_LIMIT) <=

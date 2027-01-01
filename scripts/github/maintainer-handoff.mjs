@@ -491,8 +491,11 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
   if (typeof defaultBranch !== "string" || !defaultBranch || !snapshot.pr.base?.ref) {
     return unknown("unverified-security-status-scope");
   }
-  if (snapshot.pr.base.ref === defaultBranch) {
-    const combined = latestStatus("openclaw/ci-gate");
+  const combined = latestStatus("openclaw/ci-gate");
+  if (
+    snapshot.pr.base.ref === defaultBranch ||
+    (combined && snapshot.requiredChecks.some((check) => check.context === "openclaw/ci-gate"))
+  ) {
     if (
       !combined ||
       !time(combined.created_at) ||

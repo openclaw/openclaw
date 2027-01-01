@@ -1258,6 +1258,9 @@ describe("protected contributor capacity", () => {
     "current-mismatch",
     "missing-reapplication",
     "missing-removal",
+    "human-assigned",
+    "other-bot-assigned",
+    "unknown-actor",
   ]) {
     it(`uses a conservative original-capacity bound with ${history} ready-label history`, async () => {
       const h = harness(inventory(21));
@@ -1300,7 +1303,21 @@ describe("protected contributor capacity", () => {
       } else if (history === "missing-removal") {
         earlier.timeline.unshift({ ...assigned, id: 9, created_at: "2026-12-18T00:00:00Z" });
       }
-      const proven = ["removed-before", "added-after"].includes(history);
+      if (["human-assigned", "other-bot-assigned", "unknown-actor"].includes(history)) {
+        removed.created_at = "2026-12-22T00:00:00Z";
+        assigned.actor =
+          history === "human-assigned"
+            ? author
+            : history === "other-bot-assigned"
+              ? { id: 456, type: "Bot" }
+              : { id: 0, type: "Bot" };
+      }
+      const proven = [
+        "removed-before",
+        "added-after",
+        "human-assigned",
+        "other-bot-assigned",
+      ].includes(history);
       const result = await h.read();
       assert.equal(result.active, 21);
       assert.equal(result.protected, 0);
@@ -2972,15 +2989,23 @@ describe("protected contributor capacity", () => {
       handoff.workflowRuns[0].pull_requests[0].base.ref = "release";
       handoff.statuses = [];
       assert.equal((await h.read()).status, "admit");
-      handoff.statuses.push({
+      const status = {
         id: 501,
         context: "openclaw/ci-gate",
-        state: "failure",
+        state: "success",
         creator: { id: 41898282 },
         created_at: "2026-12-20T00:00:00Z",
-        description: "PR #1: stale default-branch result",
-      });
+        description: "PR #1: required commit status",
+      };
+      handoff.statuses.push(status);
+      for (const state of ["pending", "failure", "error"]) {
+        status.state = state;
+        assert.equal((await h.read()).protected, 0);
+      }
+      status.state = "success";
       assert.equal((await h.read()).status, "admit");
+      status.description = "PR #999: another pull request";
+      assert.equal((await h.read()).status, "reconcile");
       handoff.statuses = [];
       handoff.runs[0].conclusion = "failure";
       assert.equal((await h.read()).protected, 0);
