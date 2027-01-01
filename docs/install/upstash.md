@@ -16,7 +16,8 @@ Find the Box ID and regional SSH host in the Upstash Console. Substitute them
 below; the original guide used `us-east-1.box.upstash.com` for a US East Box.
 Use the Box API key as the SSH password when prompted, and keep it private.
 Both examples use local port `18790` so a Gateway already using `18789` on
-your computer can keep running. The Box still listens on `18789`.
+your computer can keep running. The examples assume the Box uses the default
+Gateway port, `18789`.
 
 ```bash
 ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18790:127.0.0.1:18789 '<box-id>@<box-host>'
@@ -24,8 +25,9 @@ ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax
 
 With the tunnel active, open `http://127.0.0.1:18790/` and [sign in and pair
 your browser](/web/control-ui#open-it). If you choose another free local port,
-replace `18790` in both SSH commands and the browser URL. Leave the final
-`18789` unchanged.
+replace `18790` in both SSH commands and the browser URL. The last port is the
+Gateway port on the Box. If you configured a different one, replace the final
+`18789` in both commands with that port, not the local port.
 
 <a id="install-openclaw" /><a id="run-onboarding" />
 
@@ -53,7 +55,7 @@ second Gateway while one is already running.
 ## Troubleshooting
 
 If SSH freezes, reconnect with a clean SSH configuration and keepalives. Use the
-same Box ID, regional host, and local port as above:
+same Box ID, regional host, local port, and Box Gateway port as above:
 
 ```bash
 ssh -F /dev/null -o ControlMaster=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18790:127.0.0.1:18789 '<box-id>@<box-host>'

@@ -71,20 +71,21 @@ replacement. The original template's OpenClaw release has no `backup restore`
 command: stage the archive with a newer OpenClaw CLI that supports it on a
 separate admin machine, and rehearse the restore before relying on it.
 
-Railway's [restore into a new service](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
-can copy service variables. Even without a public domain, a copy can poll live channels.
-
-Inspect the restored volume offline, including the workspace's `bootstrap.sh`.
-The wrapper can run it before the Gateway starts. Keep test copies stopped
-unless the entire container is isolated from production, live integrations
-are disabled, and service variables and restored state use only test credentials
-and endpoints.
-
 [Railway volume backups](https://docs.railway.com/volumes/backups) do not
-restore the application image or external data. Applying a volume restore
-redeploys the service. Before taking production offline, test that you can
-[stage the matching release and restored volumes together](https://docs.railway.com/deployments/staged-changes)
-with separate test data. For offline recovery, [stop the deployment](https://docs.railway.com/deployments/reference#remove),
+restore the application image or external data. Applying an in-place restore
+**redeploys the service**, even if you stopped the previous deployment. Avoid
+an in-place restore for inspection.
+
+Inspect a [separate copy](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
+with an inert start command that does not launch the wrapper. Before deploying
+the copy, isolate it from production and check for copied service variables.
+The wrapper can run the workspace's `bootstrap.sh` before starting the Gateway.
+Review that script and the restored state offline. Keep normal startup disabled
+for tests unless live integrations are disabled and all credentials and endpoints
+point to test services. Without a public domain, a copy can still poll channels.
+
+Before taking production offline, confirm you can restore matching data and
+application versions together. [Stop the deployment](https://docs.railway.com/deployments/reference#remove),
 not just the Gateway process: the wrapper can restart it on the next request.
 
 The template bundles OpenClaw in its image. Use a replacement image for
