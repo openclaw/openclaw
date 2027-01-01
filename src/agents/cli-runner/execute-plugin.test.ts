@@ -1022,13 +1022,15 @@ describe("plugin-owned CLI execution host boundary", () => {
   );
 
   it.each([
-    { state: "live", timedOut: false },
-    { state: "retiring", timedOut: false },
-    { state: "live", timedOut: true },
-    { state: "retiring", timedOut: true },
+    { state: "live", timedOut: false, cap: 2 },
+    { state: "retiring", timedOut: false, cap: 2 },
+    { state: "live", timedOut: true, cap: 2 },
+    { state: "retiring", timedOut: true, cap: 2 },
+    { state: "live", timedOut: false, cap: 1 },
+    { state: "retiring", timedOut: true, cap: 1 },
   ])(
-    "settles a $state predecessor before reporting an expired user slot wait on retry (timedOut=$timedOut)",
-    async ({ state, timedOut }) => {
+    "retries immediately if a slot opens after $state cleanup at cap $cap (timedOut=$timedOut)",
+    async ({ state, timedOut, cap }) => {
       const { context, first } = await queueBehindTwoBusySessions(100);
       const initial = runTurn(context, () => "first", { liveSession: true }).catch(
         (error: unknown) => error,
@@ -1048,19 +1050,27 @@ describe("plugin-owned CLI execution host boundary", () => {
         owner.handle.close("idle");
       }
       await vi.advanceTimersByTimeAsync(100);
-      const launch = vi.fn();
+      const launch = vi.fn(() => "answer");
       const settled = vi.fn();
       const retry = runTurn(context, launch, { liveSession: true, forceNewSession: true })
         .catch((error: unknown) => error)
         .finally(settled);
       await vi.advanceTimersByTimeAsync(1);
+      setRuntimeConfigSnapshot({ agents: { defaults: { cliLiveSessionMax: cap } } });
       exit.resolve();
       expect(owner.close).toHaveBeenCalledWith(state === "live" ? "restart" : "idle");
       expect(settled).not.toHaveBeenCalled();
-      const error = await retry;
-      expect(error).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
-      expect(hasModelFallbackStop(error)).toBe(false);
-      expect(launch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledOnce();
+      const result = await retry;
+      if (cap === 2) {
+        expect(result).toBe("answer");
+        expect(launch).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+        expect(hasModelFallbackStop(result)).toBe(false);
+        expect(launch).not.toHaveBeenCalled();
+      }
     },
   );
 

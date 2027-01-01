@@ -274,7 +274,7 @@ function scheduleRecheck(): void {
   recheckTimer.unref();
 }
 
-function admitWaitingStarts(): void {
+function admitWaitingStarts(immediateOnly?: Waiter): void {
   while (waiters.length > 0) {
     const eligible = waiters.filter(isEligibleWaiter);
     const next = eligible.find((entry) => entry.foreground) ?? eligible[0];
@@ -282,8 +282,12 @@ function admitWaitingStarts(): void {
       return;
     }
     try {
-      const result = tryReserveSlot(next.context, next.signal, next.foreground);
+      const canWait = next !== immediateOnly;
+      const result = tryReserveSlot(next.context, next.signal, next.foreground, canWait);
       if (result !== "reserved") {
+        if (!canWait) {
+          return;
+        }
         if (result === "capacity") {
           makeRoomForWaiters(eligible);
         }
@@ -338,6 +342,12 @@ async function waitForAdmission(
       throw createSessionLimitError(context, signal, entry.cleanupScope);
     };
     if (remaining <= 0) {
+      if (foreground && replace && (queueDeadline === undefined || queueDeadline > start)) {
+        admitWaitingStarts(entry);
+        if (!waiters.includes(entry)) {
+          return entry.ready.promise;
+        }
+      }
       return expire();
     }
     const pending = operation();
