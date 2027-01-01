@@ -1264,6 +1264,18 @@ describe("check-workflows", () => {
           );
         record(env, compiler);
         expect(prepare()).toEqual(first);
+        const interrupted = path.join(requested, "hooks", "interrupted");
+        mkdirSync(interrupted);
+        writeFileSync(path.join(interrupted, ".prek-hook.json"), "{");
+        expect(prepare()).toEqual(first);
+        const alias = path.join(base, "aliases", "store");
+        mkdirSync(path.dirname(alias));
+        symlinkSync(requested, alias);
+        record(path.join(alias, "hooks", path.basename(env)), compiler);
+        expect(prepare()).toEqual(first);
+        chmodSync(path.dirname(alias), 0o770);
+        expect(prepare()).toEqual(other);
+        chmodSync(path.dirname(alias), 0o700);
         const external = path.join(base, "external", "bin");
         mkdirSync(external, { recursive: true });
         const systemGo = path.join(external, "go");
@@ -1280,6 +1292,10 @@ describe("check-workflows", () => {
         symlinkSync("bin-removed", external);
         expect(prepare()).toEqual(first);
         chmodSync(external, 0o770);
+        expect(prepare()).toEqual(other);
+        renameSync(external + "-removed", external + "-gone");
+        expect(prepare()).toEqual(first);
+        chmodSync(path.dirname(external), 0o770);
         expect(prepare()).toEqual(other);
         for (const unrelated of [
           { repo: { url: "other", rev: pin.revision } },

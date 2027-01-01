@@ -820,20 +820,31 @@ function privateZizmor(file: string, bytes: Buffer) {
 
 type GoHook = Pick<HookCache, "repo" | "revision" | "dependencies">;
 
-function protectedToolchainBin(bin: string, scanner: string) {
-  let parent = nearestCacheParent(bin);
+function protectedGoDirectory(dir: string) {
+  let parent = nearestCacheParent(dir);
   if (process.platform !== "win32" && lstatSync(parent).isSymbolicLink()) {
     const folder = dirname(parent);
     if (!cachePathAllowed(folder, folder)) {
       return false;
     }
     const target = readlinkSync(parent);
-    parent = isAbsolute(target) ? target : folder + sep + target;
+    parent = nearestCacheParent(isAbsolute(target) ? target : folder + sep + target);
   }
+  return lstatSync(parent).isDirectory() && cachePathAllowed(parent, parent);
+}
+
+function sameHookDirectory(saved: unknown, dir: string) {
+  if (saved === dir) {
+    return true;
+  }
+  if (typeof saved !== "string" || !isAbsolute(saved)) {
+    return false;
+  }
+  const home = dirname(dirname(saved));
   return (
-    lstatSync(parent).isDirectory() &&
-    cachePathAllowed(parent, parent) &&
-    protectedCacheEntry(join(bin, scanner))
+    saved === join(home, "hooks", basename(dir)) &&
+    protectedGoDirectory(home) &&
+    realpathSync.native(home) === dirname(dirname(dir))
   );
 }
 
@@ -866,14 +877,15 @@ function protectedGoHook(dir: string, scanner: string, hook: GoHook) {
     }
     const toolchain = info.toolchain;
     return (
-      info.env_path === dir &&
+      sameHookDirectory(info.env_path, dir) &&
       typeof toolchain === "string" &&
       isAbsolute(toolchain) &&
       resolve(toolchain) === toolchain &&
-      protectedToolchainBin(dirname(toolchain), scanner)
+      protectedGoDirectory(dirname(toolchain)) &&
+      protectedCacheEntry(join(dirname(toolchain), scanner))
     );
-  } catch {
-    return false;
+  } catch (error) {
+    return error instanceof SyntaxError;
   }
 }
 
