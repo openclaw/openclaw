@@ -31,7 +31,9 @@ const interrupt = setInterval(() => {
   }
 }, 50);
 const deadline = setTimeout(() => terminal.kill("SIGKILL"), 8000);
-const result = await new Promise((resolve) => terminal.onExit(resolve));
+const result = await new Promise((resolve) => {
+  terminal.onExit(resolve);
+});
 clearTimeout(deadline);
 clearInterval(interrupt);
 data.dispose();
