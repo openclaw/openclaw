@@ -113,7 +113,11 @@ export function applySessionPatchLifecycleFlags(params: {
       delete next.sidebarRoot;
     }
   }
-  if (typeof patch.category === "string" && next.$sidebarParentKey) {
+  if (
+    typeof patch.category === "string" &&
+    next.$sidebarParentKey &&
+    next.$sidebarParentKey !== next.parentSessionKey
+  ) {
     return invalid("Chat placement changed. Refresh before moving it to a group.").error;
   }
   if ("archived" in patch) {
@@ -171,6 +175,14 @@ export function applySessionPatchLifecycleFlags(params: {
     } else {
       delete next.pinnedAt;
     }
+  }
+
+  if (patch.queuePausedAt === null) {
+    delete next.queuePausedAt;
+    delete next.queuePausedFor;
+  }
+  if (patch.queueOrder) {
+    next.queueOrder = [...new Set([...patch.queueOrder, ...(next.queueOrder ?? [])])].slice(0, 100);
   }
 
   if ("unread" in patch) {

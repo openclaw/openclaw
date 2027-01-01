@@ -236,7 +236,7 @@ The transcript shows who sent each message where it can. If someone adds input w
 
 <a id="restarted-command-output-without-requester-custody" />
 
-After an upgrade and restart, an unfinished command result with no known requester appears in the chat as a System message. It does not start a turn, and the model does not see it.
+After an upgrade and restart, an unfinished command result with no known requester appears in the chat as a System message. It does not start a turn, and the model does not see it. If an automation started the chat for its current owner, the model sees the result with the next message, unless it was saved by an older version that didn't record this.
 
 ## Related
 

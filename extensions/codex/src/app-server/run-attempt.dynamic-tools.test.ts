@@ -3,6 +3,7 @@ import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-
 import {
   createProcessPollDeliveryContract,
   createRequiredExecRuntimeContract,
+  createPluginReloadTurnFixture,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import {
   hasPendingInternalDiagnosticEvent,
@@ -22,6 +23,7 @@ import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import * as waitInput from "./native-wait-input.js";
 import {
   flattenCodexDynamicToolFunctions,
+  CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolCallParams,
   type CodexThreadStartParams,
 } from "./protocol.js";
@@ -464,6 +466,67 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
         .map((event) => event.type),
     ).toEqual(["tool.execution.started", "tool.execution.completed"]);
   });
+
+  it.each(["text", "tool", "read", "collector"])(
+    "settles or hands over native %s during a pending reload after unused lease yield",
+    async (kind) => {
+      await using reload = createPluginReloadTurnFixture();
+      const tool = createRuntimeDynamicTool(kind === "collector" ? "structured_output" : "report");
+      tool.execute = vi.fn(async () => ({
+        ...textToolResult("finished"),
+        terminate: kind !== "read",
+      }));
+      const { harness, run } = await startTool(tool, reload.callbacks);
+      await run.waitForTurnAccepted();
+      expect(await reload.reserve()).toEqual({ pending: true, retained: 0, calls: 1 });
+      if (kind !== "text") {
+        await harness.notify({
+          method: "rawResponseItem/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              type: "function_call",
+              call_id: "final",
+              name: tool.name,
+              arguments: "{}",
+              namespace: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+            },
+          },
+        });
+        await expect(callTool(harness, tool.name, "final")).resolves.toMatchObject({
+          success: true,
+        });
+        await harness.notify({
+          method: "rawResponse/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            responseId: "response-final",
+          },
+        });
+        await setImmediate();
+      } else {
+        await harness.notify(answerCompleted("finished"));
+      }
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      const result = await run;
+      expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
+      expect(result.pluginRuntimeRefreshMessages !== undefined).toBe(kind === "read");
+      expect(reload.continuesAfterAttempt()).toBe(kind === "read");
+      expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+      if (kind !== "text") {
+        expect(tool.execute).toHaveBeenCalledOnce();
+        expect(
+          result.messagesSnapshot.filter(
+            (message) => message.role === "toolResult" && message.toolCallId === "final",
+          ),
+        ).toHaveLength(1);
+      } else {
+        expect(result.assistantTexts).toContain("finished");
+      }
+    },
+  );
 
   it("checks a resumed wait against the call that returned a terminal tool result", async () => {
     const tool = createRuntimeDynamicTool("report");

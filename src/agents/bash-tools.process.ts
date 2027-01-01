@@ -44,6 +44,7 @@ import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.proc
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
+  prepareProcessArguments,
   PROCESS_OBSERVATION_REPEATABLE,
   processSchema,
 } from "./bash-tools.schemas.js";
@@ -195,7 +196,7 @@ function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
       ? { noOutputTimedOut: finished.noOutputTimedOut }
       : {}),
     ...(finished.finalizationFailed ? { finalizationFailed: true } : {}),
-    name: deriveSessionName(finished.command),
+    name: deriveSessionName(finished.command, finished),
   };
 }
 
@@ -378,7 +379,7 @@ async function findProcessesByShortId(
 function shortProcessIdMessage(shortId: string, matches: readonly ProcessSession[]): string {
   const commands = matches.map(
     (record) =>
-      `${record.id} (${deriveSessionName(record.command) ?? "unnamed command"}), ${processStatus(record)}`,
+      `${record.id} (${deriveSessionName(record.command, record) || "unnamed command"}), ${processStatus(record)}`,
   );
   return `${shortId} is not a full session ID. Matching command${matches.length > 1 ? "s" : ""}: ${commands.join("; ")}. Check that it is the one you mean, then retry with the full ID.`;
 }
@@ -419,6 +420,7 @@ export function createProcessTool(
     interruptible: isProcessObservationAction,
     repeatable: PROCESS_OBSERVATION_REPEATABLE,
     outputSchema: ProcessToolOutputSchema,
+    prepareArguments: prepareProcessArguments,
     execute: async (toolCallId, args, signal, _onUpdate): Promise<AgentToolResult<unknown>> => {
       const assertCallerCurrent = () => {
         signal?.throwIfAborted();
@@ -448,33 +450,33 @@ export function createProcessTool(
         for (const session of listRunningSessions().filter((record) => isInScope(record))) {
           await session.durable?.observe();
         }
-        const sessions = [...listRunningSessions(), ...listFinishedSessions()]
+        const records = [...listRunningSessions(), ...listFinishedSessions()]
           .filter((s) => isInScope(s))
-          .toSorted(compareProcessSessionStartOrder)
-          .map((s) =>
-            Object.assign(
-              {
-                sessionId: s.id,
-                status: processStatus(s),
-                startedAt: s.startedAt,
-                runtimeMs: (s.endedAt ?? Date.now()) - s.startedAt,
-                cwd: s.cwd,
-                command: s.command,
-                name: deriveSessionName(s.command),
-                tail: s.tail,
-                truncated: s.truncated,
-              },
-              s.endedAt !== undefined
-                ? {
-                    ...finishedSessionDetails(s.id, s),
-                    status: processStatus(s),
-                    endedAt: s.endedAt,
-                  }
-                : Object.assign({ pid: s.pid ?? undefined }, describeRunningSession(s)),
-            ),
-          );
-        const lines = sessions.map((s) => {
-          const label = formatProcessListLabel(s.command);
+          .toSorted(compareProcessSessionStartOrder);
+        const sessions = records.map((s) =>
+          Object.assign(
+            {
+              sessionId: s.id,
+              status: processStatus(s),
+              startedAt: s.startedAt,
+              runtimeMs: (s.endedAt ?? Date.now()) - s.startedAt,
+              cwd: s.cwd,
+              command: s.command,
+              name: deriveSessionName(s.command, s),
+              tail: s.tail,
+              truncated: s.truncated,
+            },
+            s.endedAt !== undefined
+              ? {
+                  ...finishedSessionDetails(s.id, s),
+                  status: processStatus(s),
+                  endedAt: s.endedAt,
+                }
+              : Object.assign({ pid: s.pid ?? undefined }, describeRunningSession(s)),
+          ),
+        );
+        const lines = sessions.map((s, index) => {
+          const label = formatProcessListLabel(s.command, records[index]);
           const timeoutReason =
             "exitReason" in s &&
             (s.exitReason === "overall-timeout" || s.exitReason === "no-output-timeout")
@@ -495,16 +497,18 @@ export function createProcessTool(
           ? `\n\n${EXEC_MANUAL_COLLECTION_FOLLOW_UP}`
           : "";
         return processOutputResult(
-          [...listRunningSessions(), ...listFinishedSessions()].find(
-            (record) => record.mcpTask && isInScope(record),
-          ),
+          records.find((record) => record.mcpTask),
           (lines.join("\n") || "No running or recent sessions.") + followUp,
           { status: "completed", sessions },
         );
       }
 
       if (!params.sessionId) {
-        return failText("sessionId is required for this action.");
+        return failText(
+          Object.hasOwn(params, "session")
+            ? "Use sessionId instead of session. Pass the full ID returned by exec or process list."
+            : "sessionId is required for this action.",
+        );
       }
 
       const sessionId = params.sessionId;
@@ -563,7 +567,7 @@ export function createProcessTool(
         textResult(text, {
           status: "running",
           sessionId,
-          name: deriveSessionName(sessionLocal.command),
+          name: deriveSessionName(sessionLocal.command, sessionLocal),
         });
 
       switch (params.action) {
@@ -632,7 +636,7 @@ export function createProcessTool(
               sessionId,
               output: text,
               aggregated: scopedSession.aggregated,
-              name: deriveSessionName(scopedSession.command),
+              name: deriveSessionName(scopedSession.command, scopedSession),
               stdinWritable: runtime.stdinWritable,
               waitingForInput: runtime.waitingForInput,
               ...(poll ? { retryInMs: poll.retryInMs } : {}),
@@ -674,7 +678,7 @@ export function createProcessTool(
               ? {
                   status: record.exited ? "completed" : "running",
                   sessionId,
-                  name: deriveSessionName(record.command),
+                  name: deriveSessionName(record.command, record),
                   stdinWritable: runtime.stdinWritable,
                   waitingForInput: runtime.waitingForInput,
                 }
@@ -743,6 +747,7 @@ export function createProcessTool(
               request,
               cursorKeyMode,
               stdin.terminalName,
+              stdin.terminalName === undefined ? "\n" : "\r",
             );
             if (data.length === 0) {
               return failText("No key data provided.");
@@ -810,7 +815,7 @@ export function createProcessTool(
               {
                 status: "completed",
                 sessionId,
-                name: deriveSessionName(scopedSession.command),
+                name: deriveSessionName(scopedSession.command, scopedSession),
                 cancellationRequested: true,
                 terminationConfirmed: false,
                 followUp: { action: "poll", sessionId },

@@ -13,6 +13,7 @@ import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import type { ImageCompressionModelPolicy } from "../media/web-media.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import { MediaAttachmentCache } from "./attachments.cache.js";
 import { mediaModels } from "./media-config.test-support.js";
 import type { ImageDescriptionRequest, MediaUnderstandingProvider } from "./provider-types.js";
@@ -20,6 +21,7 @@ import { runMediaFixture } from "./runner-case.test-support.js";
 import { runProviderEntry } from "./runner.entries.js";
 import { resolveAutoImageModel } from "./runner.js";
 import { withMediaFixture } from "./runner.test-utils.js";
+import { describeImageFile } from "./runtime.js";
 
 type TestCatalogEntry = Pick<ModelDefinitionConfig, "id" | "name" | "input"> & { provider: string };
 
@@ -214,6 +216,73 @@ describe("automatic media selection", () => {
   beforeEach(() => {
     catalog = [];
   });
+
+  it.each(["PNG", "PNG with an inferred provider", "PDF", "oversized PDF", "denied PNG"])(
+    "classifies an extensionless %s before calling the default image model",
+    async (kind) => {
+      await withTestDir({ prefix: "openclaw-extensionless-image-" }, async (root) => {
+        const inferred = kind === "PNG with an inferred provider";
+        const accepted = kind === "PNG" || inferred;
+        const buffer =
+          accepted || kind === "denied PNG"
+            ? createSolidPngBuffer(2, 2, { r: 24, g: 96, b: 208 })
+            : Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
+        const filePath = path.join(root, "receipt");
+        await fs.writeFile(filePath, buffer);
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { imageModel: { primary: "file-vision/vision" } } },
+        };
+        if (inferred) {
+          cfg.tools = {
+            media: {
+              image: { maxBytes: 16 },
+              models: [{ provider: "file-vision", model: "vision", maxBytes: buffer.length }],
+            },
+          };
+        } else if (kind === "oversized PDF") {
+          cfg.tools = { media: { image: { maxBytes: 16 } } };
+        } else if (kind === "denied PNG") {
+          cfg.tools = { media: { image: { scope: { default: "deny" } } } };
+        }
+        const describeImage = vi.fn(async (_request: ImageDescriptionRequest) => ({
+          text: plantedVisionSentinel,
+          model: "vision",
+        }));
+        activateProvider(cfg, imageProvider("file-vision", describeImage));
+        discover.mockClear();
+
+        const getBuffer = vi.spyOn(MediaAttachmentCache.prototype, "getBuffer");
+        try {
+          const result = await describeImageFile({ filePath, cfg, agentDir: root });
+          if (kind === "denied PNG") {
+            expect(getBuffer).not.toHaveBeenCalled();
+            expect(discover).not.toHaveBeenCalled();
+          }
+          if (!accepted) {
+            expect(result).toMatchObject({
+              text: undefined,
+              decision: { outcome: "no-attachment" },
+            });
+            expect(describeImage).not.toHaveBeenCalled();
+            return;
+          }
+          expect(result).toMatchObject({
+            text: plantedVisionSentinel,
+            provider: "file-vision",
+            model: "vision",
+          });
+          expect(describeImage).toHaveBeenCalledWith(
+            expect.objectContaining({ buffer, fileName: "receipt", mime: "image/png" }),
+          );
+          expect(discover).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ key: "mediaUnderstandingProviders" }),
+          );
+        } finally {
+          getBuffer.mockRestore();
+        }
+      });
+    },
+  );
 
   it("resolves explicit image defaults when fallback discovery is unavailable", async () => {
     discover.mockImplementation(() => {
@@ -787,7 +856,6 @@ describe("media provider registry lifetime", () => {
   );
 
   it("hands local images to native vision without discovering providers", async () => {
-    const { describeImageFile } = await import("./runtime.js");
     const result = await describeImageFile({
       filePath: "/tmp/screenshot.png",
       mime: "image/png",
