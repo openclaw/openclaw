@@ -58,6 +58,11 @@ If the runtime still exists, back up its files and verify the backup. Have its o
 the SSH runtime directory aside or archive the OpenShell sandbox before retrying. Leave
 unrelated remote files and private folders in place.
 
+If OpenClaw reports a retired OpenShell name, select the original gateway and workspace.
+After archiving the sandbox, run `openclaw sandbox recreate --session shared --runtime "<name>"`
+with that exact name. OpenClaw checks that the old sandbox is gone before retiring its
+record. The next shared chat creates a sandbox with a current name.
+
 A saved Docker stream still refers to the workspace its creator approved. If it stops after
 the switch, open the original conversation. Ask the agent to disable the watcher, then
 re-enable that same watcher. Review its command, working directory and new sandbox before

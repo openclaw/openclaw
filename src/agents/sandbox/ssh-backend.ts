@@ -35,7 +35,9 @@ async function sharedSshIdentity({
       cfg.ssh.target,
       cfg.ssh.workspaceRoot,
       cfg.workspaceAccess,
-      await resolveIdentityPathViaExistingAncestor(workspaceDir),
+      cfg.workspaceAccess === "rw"
+        ? undefined
+        : await resolveIdentityPathViaExistingAncestor(workspaceDir),
       cfg.workspaceAccess === "ro"
         ? await resolveIdentityPathViaExistingAncestor(agentWorkspaceDir)
         : undefined,
@@ -69,7 +71,7 @@ async function verifiedSharedConfig({ entry, config, agentId }: ManagementParams
       (await sharedSshIdentity({ cfg, ...layout })) === entry.configHash &&
       (await resolveIdentityPathViaExistingAncestor(layout.workspaceDir)) === entry.workspaceDir
     ) {
-      return cfg;
+      return { cfg, agentId: id };
     }
   }
   return undefined;
@@ -81,24 +83,23 @@ async function runSshRuntimeManagement(
 ) {
   const effectiveAgentId = agentId ?? resolveSandboxAgentId(entry.sessionKey);
   const selected = resolveSandboxConfigForAgent(config, effectiveAgentId);
-  if (selected.backend === "ssh") {
+  const shared = entry.sessionKey === "shared";
+  const matched = shared ? await verifiedSharedConfig({ entry, config, agentId }) : undefined;
+  const cfg = matched?.cfg ?? selected;
+  if (cfg.backend === "ssh") {
     assertSshSandboxSecretOwnerAvailable({
       config,
-      scope: selected.scope,
-      agentId: effectiveAgentId,
+      scope: cfg.scope,
+      agentId: matched?.agentId ?? effectiveAgentId,
     });
   }
-  const cfg =
-    entry.sessionKey === "shared"
-      ? await verifiedSharedConfig({ entry, config, agentId })
-      : selected;
-  if (!cfg || cfg.backend !== "ssh" || !cfg.ssh.target) {
-    if (action === "remove" && entry.sessionKey === "shared") {
-      throw new Error(
-        "Cannot verify shared SSH runtime ownership. Restore the original destination, workspace and access settings or have its owner back up and move the remote directory aside.",
-      );
-    }
-    return { cfg: selected, result: undefined };
+  if (shared && !matched) {
+    throw new Error(
+      `Cannot verify shared SSH runtime ownership for "${entry.containerName}". Restore the original destination, workspace and access settings or have its owner back up and move the remote directory aside.`,
+    );
+  }
+  if (cfg.backend !== "ssh" || !cfg.ssh.target) {
+    return { cfg, result: undefined };
   }
   const runtimePaths = resolveSshRuntimePaths(cfg.ssh.workspaceRoot, entry.sessionKey);
   const session = await createSshSandboxSessionFromSettings({ ...cfg.ssh, target: cfg.ssh.target });

@@ -328,8 +328,9 @@ describe("ssh sandbox backend", () => {
     const config = createConfig();
     config.agents!.defaults!.sandbox!.scope = "shared";
     const entry = runtimeEntry("shared");
-    const preview = await sshSandboxBackendManager.describeRuntime({ entry, config });
-    expect(preview.configLabelMatch).toBe(false);
+    await expect(sshSandboxBackendManager.describeRuntime({ entry, config })).rejects.toThrow(
+      /shared SSH.*openclaw-ssh|openclaw-ssh.*shared SSH/i,
+    );
     await expect(sshSandboxBackendManager.removeRuntime({ entry, config })).rejects.toThrow(
       /shared.*SSH/i,
     );
@@ -372,6 +373,21 @@ describe("ssh sandbox backend", () => {
         return true;
       },
     });
+    const inherited = structuredClone(config);
+    inherited.agents!.defaults!.sandbox!.backend = "docker";
+    inherited.agents!.entries = { worker: { sandbox: { backend: "ssh" } } };
+    const inheritedSsh = inherited.agents!.defaults!.sandbox!.ssh!;
+    inheritedSsh.identityData = secretRef("UNAVAILABLE");
+    await expect(
+      sshSandboxBackendManager.removeRuntime({ entry, config: inherited }),
+    ).rejects.toMatchObject(unavailable("worker"));
+    delete inheritedSsh.identityData;
+    markCold("worker", "agents.defaults.sandbox.ssh.identityData", "UNAVAILABLE");
+    await expect(
+      sshSandboxBackendManager.describeRuntime({ entry, config: inherited }),
+    ).rejects.toMatchObject(unavailable("worker"));
+    expect(sshMocks.createSshSandboxSessionFromSettings).not.toHaveBeenCalled();
+    markCold("cold", "agents.entries.cold.sandbox.ssh.identityData", "MISSING_AGENT_SSH_IDENTITY");
     for (const changed of [
       { workspaceAccess: "none" as const },
       { ssh: { ...sandbox.ssh, workspaceRoot: "/remote/other" } },
@@ -379,9 +395,9 @@ describe("ssh sandbox backend", () => {
     ]) {
       const other = structuredClone(config);
       Object.assign(other.agents!.defaults!.sandbox!, changed);
-      expect(
-        (await sshSandboxBackendManager.describeRuntime({ entry, config: other })).configLabelMatch,
-      ).toBe(false);
+      await expect(
+        sshSandboxBackendManager.describeRuntime({ entry, config: other }),
+      ).rejects.toThrow(/shared SSH/i);
       await expect(
         sshSandboxBackendManager.removeRuntime({ entry, config: other }),
       ).rejects.toThrow(/shared SSH/);

@@ -1,10 +1,13 @@
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backend from "./backend.js";
 import type { ReservedSandboxBackendFactoryV1 } from "./backend.types.js";
 import { resolveSandboxConfigForAgent as resolveTestSandboxConfig } from "./config.js";
 import * as registry from "./registry.js";
 const { getSandboxBackendCapabilities, getSandboxBackendFactory } = backend;
+const workspaces = useAutoCleanupTempDirTracker(afterEach);
 const restorers: Array<() => void> = [];
 afterEach(() => {
   vi.restoreAllMocks();
@@ -100,6 +103,89 @@ describe("sandbox backend registry", () => {
     }
     expect(read).toHaveBeenCalledOnce();
   });
+
+  it.each(["none", "rw"] as const)(
+    "reopens the registered OpenShell spelling for %s",
+    async (workspaceAccess) => {
+      const cfg = { ...resolveTestSandboxConfig(), backend: "OpenShell", workspaceAccess };
+      const registered = vi
+        .spyOn(registry, "readRegisteredSandboxRuntimeIds")
+        .mockResolvedValue(["oc-known"]);
+      vi.spyOn(registry, "readRegistryEntry").mockResolvedValue({
+        containerName: "oc-known",
+        backendId: "openshell",
+        image: "test",
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        sessionKey: "shared",
+        workspaceDir: process.cwd(),
+        configHash: "known",
+      });
+      vi.spyOn(registry, "readPrivateSandboxRoots").mockResolvedValue([]);
+      registerSandboxBackend("openshell", async (params) => {
+        expect(params.bindSharedWorkspace?.("oc-known", "known")).toBe(true);
+        throw new Error("verified provider");
+      });
+      await expect(
+        backend.createSandboxBackend({
+          ...paramsFor(cfg, "shared"),
+          workspaceDir: process.cwd(),
+          agentWorkspaceDir: process.cwd(),
+        }),
+      ).rejects.toThrow("verified provider");
+      expect(registered).toHaveBeenCalledWith({ backendId: "openshell", scopeKey: "shared" });
+    },
+  );
+
+  it.each(["agent", "workspace", "recorded", "skills"])(
+    "checks the %s upload against private roots before shared remote setup",
+    async (source) => {
+      const workspace = workspaces.make("team-");
+      const root = path.dirname(workspace);
+      const agent = workspaces.make("agent-");
+      const skills = workspaces.make("skills-");
+      const nested = path.join(
+        source === "workspace" ? workspace : source === "skills" ? skills : agent,
+        "private",
+      );
+      const recorded = source === "recorded";
+      const cfg = resolveTestSandboxConfig({
+        agents: {
+          defaults: {
+            sandbox: {
+              scope: "shared",
+              backend: "openshell",
+              workspaceRoot: root,
+              workspaceAccess: source === "skills" ? "rw" : "ro",
+            },
+          },
+          entries: {
+            private: {
+              sandbox: { scope: "agent", workspaceRoot: recorded ? root + "/other" : nested },
+            },
+          },
+        },
+      });
+      const roots = vi
+        .spyOn(registry, "readPrivateSandboxRoots")
+        .mockImplementation(async (configured = []) => (recorded ? [nested] : [...configured]));
+      const factory = vi.fn(async () => {
+        throw new Error("provider called");
+      });
+      registerSandboxBackend("openshell", factory);
+      await expect(
+        backend.createSandboxBackend({
+          ...paramsFor(cfg, "shared"),
+          registeredRuntimeIds: [],
+          workspaceDir: workspace,
+          agentWorkspaceDir: source === "skills" ? workspace : agent,
+          skillsWorkspaceDir: skills,
+        }),
+      ).rejects.toThrow(/private workspace/i);
+      expect(roots).toHaveBeenCalled();
+      expect(factory).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([undefined, "/previous"])(
     "checks the retained source %s before a shared factory runs",

@@ -791,6 +791,7 @@ it("binds managed roots and destination before reusing a named shared sandbox", 
     mode: "remote",
     workspaceAccess: "none",
     gateway: "primary",
+    gatewayEndpoint: "http://primary.test",
     bindSharedWorkspace,
   } as const;
   sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
@@ -807,6 +808,64 @@ it("binds managed roots and destination before reusing a named shared sandbox", 
       "changed destination",
     );
   }
+});
+
+it("pins the selected gateway across initialization, SSH, reopen and removal", async () => {
+  const workspace = await createWorkspace();
+  const config = resolveOpenShellPluginConfig({ mode: "remote" });
+  const manager = createManager({ pluginConfig: config });
+  let active = "first";
+  let saved = "";
+  const bindSharedWorkspace = (_id: string, identity: string) => {
+    if (saved && saved !== identity) {
+      throw new Error("changed gateway");
+    }
+    saved = identity;
+    return false;
+  };
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args, context }) => {
+    if (args[0] === "gateway") {
+      const selected = active;
+      active = "second";
+      return cliResult(
+        JSON.stringify([
+          { active: true, name: selected, endpoint: "http://" + selected + ".test" },
+        ]),
+      );
+    }
+    expect(context.config).toMatchObject({
+      gateway: "first",
+      gatewayEndpoint: "http://first.test",
+    });
+    return cliResult();
+  });
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
+  const opts = { mode: "remote", workspaceAccess: "none", bindSharedWorkspace } as const;
+  const first = await createBackend("shared", workspace, opts);
+  expect(cliMocks.createOpenShellSshSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      context: expect.objectContaining({
+        config: expect.objectContaining({ gatewayEndpoint: "http://first.test" }),
+      }),
+    }),
+  );
+  await expect(
+    createBackend("shared", workspace, { ...opts, registeredRuntimeIds: [first.runtimeId] }),
+  ).rejects.toThrow("changed gateway");
+  const request = {
+    config: {},
+    entry: {
+      ...createOpenShellRuntimeEntryFixture(first.runtimeId),
+      sessionKey: "shared",
+      configHash: saved,
+    },
+  };
+  await expect(manager.describeRuntime(request)).rejects.toThrow(/shared OpenShell/);
+  await expect(manager.removeRuntime(request)).rejects.toThrow(/shared OpenShell/);
+  expect(cliActions()).not.toContain("delete");
+  active = "first";
+  await manager.removeRuntime(request);
+  expect(cliActions()).toContain("delete");
 });
 
 it("checks the current shared owner again after inspecting a remote sandbox", async () => {

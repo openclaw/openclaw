@@ -419,6 +419,44 @@ describe("openshell backend manager", () => {
     });
   });
 
+  it("keeps a retired shared name until its absence is confirmed without a delete", async () => {
+    const manager = createOpenShellSandboxBackendManager({
+      pluginConfig: resolveOpenShellPluginConfig({ gatewayEndpoint: "http://local.test" }),
+    });
+    const request = {
+      config: {},
+      entry: {
+        ...createOpenShellRuntimeEntryFixture("openclaw-shared-8198076c"),
+        sessionKey: "shared",
+      },
+    };
+    for (const result of [
+      { code: 0, stdout: trustedOpenShellRuntimeOutput("Ready"), stderr: "" },
+      { code: 1, stdout: "", stderr: "gateway unavailable" },
+      { code: 1, stdout: "", stderr: "cannot determine whether sandbox not found or offline" },
+    ]) {
+      cliMocks.runOpenShellCli.mockResolvedValue(result);
+      await expect(manager.describeRuntime(request)).rejects.toThrow(/openclaw-shared-8198076c/);
+      await expect(manager.removeRuntime(request)).rejects.toThrow(/openclaw-shared-8198076c/);
+    }
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 1,
+      stdout: "",
+      stderr: "sandbox not found",
+    });
+    await expect(manager.describeRuntime(request)).resolves.toMatchObject({ running: false });
+    await manager.removeRuntime(request);
+    for (const [call] of cliMocks.runOpenShellCli.mock.calls) {
+      expect(call.args).toEqual([
+        "sandbox",
+        "get",
+        request.entry.containerName,
+        "--output",
+        "json",
+      ]);
+    }
+  });
+
   it("does not report a provisioning OpenShell runtime as running", async () => {
     cliMocks.runOpenShellCli.mockResolvedValue({
       code: 0,

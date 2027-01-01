@@ -27,6 +27,7 @@ import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import {
   assertSandboxRegistryEntryCurrent,
   completeSandboxRegistryReservation,
+  readPrivateSandboxRoots,
   readRegisteredSandboxRuntimeIds,
   readRegistryEntry,
   reserveSandboxRegistryEntry,
@@ -34,7 +35,7 @@ import {
   withSandboxRegistryEntryLock,
   type SandboxRegistryEntry,
 } from "./registry.js";
-import { sharedSandboxRecovery } from "./shared.js";
+import { resolveSandboxWorkspaceDir, sharedSandboxRecovery } from "./shared.js";
 import {
   createSshSandboxBackend,
   resolveSshRuntimePaths,
@@ -157,12 +158,16 @@ export function requireSandboxBackendFactory(id: string): SandboxBackendFactory 
 }
 
 export async function createSandboxBackend(
-  params: CreateSandboxBackendParams,
+  input: CreateSandboxBackendParams,
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   guard?: WorkspaceStateGuard,
 ): Promise<SandboxBackendHandle> {
-  params.assertRuntimeCurrent?.();
+  input.assertRuntimeCurrent?.();
+  const params =
+    normalizeSandboxBackendId(input.cfg.backend) === "openshell"
+      ? { ...input, cfg: { ...input.cfg, backend: "openshell" } }
+      : input;
   let factory = requireSandboxBackendFactory(params.cfg.backend);
   if (
     githubIdentity &&
@@ -229,7 +234,32 @@ export async function createSandboxBackend(
   };
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.factory");
   const shared = params.scopeKey === "shared" && params.cfg.workspaceAccess !== "rw";
-  if (
+  const remote =
+    params.scopeKey === "shared" &&
+    (factory === createSshSandboxBackend || params.cfg.backend === "openshell");
+  if (remote) {
+    const { workspaceAccess, workspaceRoot, additionalWorkspaceRoots } = params.cfg;
+    const sources = new Set([params.workspaceDir]);
+    if (workspaceAccess !== "none") {
+      sources.add(params.agentWorkspaceDir);
+    }
+    if (workspaceAccess === "rw" && params.skillsWorkspaceDir) {
+      sources.add(params.skillsWorkspaceDir);
+    }
+    if (
+      await sharedSourcesOverlapWorkspace(
+        [...sources],
+        resolveSandboxWorkspaceDir(workspaceRoot, params.scopeKey),
+        true,
+        undefined,
+        await readPrivateSandboxRoots(additionalWorkspaceRoots),
+      )
+    ) {
+      throw new Error(
+        "Keep shared sandbox uploads separate from private workspace roots. Move the overlapping source or workspaceRoot before retrying.",
+      );
+    }
+  } else if (
     shared &&
     params.cfg.workspaceAccess === "ro" &&
     (await sharedSourcesOverlapWorkspace([params.agentWorkspaceDir], params.workspaceDir, true))
@@ -273,9 +303,6 @@ export async function createSandboxBackend(
     configLabelKind: backend.configLabelKind ?? "Image",
   });
   if (!reserveRuntimeId) {
-    const remote =
-      params.scopeKey === "shared" &&
-      (factory === createSshSandboxBackend || params.cfg.backend === "openshell");
     let binding: { runtimeId: string; identity: string } | undefined;
     let workspaceDir: string | undefined;
     if (shared || remote) {

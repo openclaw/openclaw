@@ -162,14 +162,44 @@ function openShellRuntimeIdentityKey(execContext: OpenShellExecContext): string 
 }
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
 
+async function resolveSharedContext(context: OpenShellExecContext): Promise<OpenShellExecContext> {
+  const { config, sandboxName } = context;
+  const workspace = config.workspace ?? process.env.OPENSHELL_WORKSPACE ?? "default";
+  const endpoint = config.gatewayEndpoint ?? process.env.OPENSHELL_GATEWAY_ENDPOINT?.trim();
+  if (endpoint) {
+    return { sandboxName, config: { ...config, workspace, gatewayEndpoint: endpoint } };
+  }
+  const name = config.gateway ?? process.env.OPENSHELL_GATEWAY?.trim();
+  const result = await runOpenShellCli({ context, args: ["gateway", "list", "--output", "json"] });
+  const list = result.code === 0 ? safeParseJson<unknown>(result.stdout) : undefined;
+  const matches = Array.isArray(list)
+    ? list
+        .map((value) => asOptionalRecord(value))
+        .filter((item) => (name ? item?.name === name : item?.active === true))
+    : [];
+  const selected = matches.length === 1 ? matches[0] : undefined;
+  if (
+    typeof selected?.name !== "string" ||
+    !selected.name.trim() ||
+    typeof selected.endpoint !== "string" ||
+    !selected.endpoint.trim()
+  ) {
+    throw new Error(
+      `Cannot identify the gateway for shared OpenShell sandbox "${sandboxName}". Check openshell gateway list and select the original gateway.`,
+    );
+  }
+  return {
+    sandboxName,
+    config: { ...config, workspace, gateway: selected.name, gatewayEndpoint: selected.endpoint },
+  };
+}
+
 function sharedDestination(context: OpenShellExecContext) {
   const { mode, from, remoteWorkspaceDir, remoteAgentWorkspaceDir } = context.config;
   return createHash("sha256")
     .update(
       JSON.stringify([
         openShellRuntimeIdentityKey(context),
-        context.config.gatewayEndpoint ?? process.env.OPENSHELL_GATEWAY_ENDPOINT,
-        context.config.gateway ?? process.env.OPENSHELL_GATEWAY,
         mode,
         from,
         remoteWorkspaceDir,
@@ -345,17 +375,18 @@ export function createOpenShellSandboxBackendFactory(
       scopeKey: createParams.scopeKey,
       registeredRuntimeIds: createParams.registeredRuntimeIds,
     });
-    const execContext: OpenShellExecContext = { config: params.pluginConfig, sandboxName };
+    let execContext: OpenShellExecContext = { config: params.pluginConfig, sandboxName };
     const shared = createParams.scopeKey === "shared";
     const recorded = createParams.registeredRuntimeIds?.includes(sandboxName) ?? false;
     let registeredRuntime = recorded;
     if (shared && createParams.bindSharedWorkspace) {
+      execContext = await resolveSharedContext(execContext);
       const access = createParams.cfg.workspaceAccess;
       const source = createHash("sha256")
         .update(
           JSON.stringify([
             access,
-            await fs.realpath(createParams.workspaceDir),
+            access === "rw" ? undefined : await fs.realpath(createParams.workspaceDir),
             access === "ro" ? await fs.realpath(createParams.agentWorkspaceDir) : undefined,
           ]),
         )
@@ -466,26 +497,57 @@ export function createOpenShellSandboxBackendFactory(
   };
 }
 
+function confirmedSandboxAbsence(result: { code: number; stderr: string }) {
+  return result.code === 1 && /(?:^|message:\s*")sandbox not found"?$/iu.test(result.stderr.trim());
+}
+
 export function createOpenShellSandboxBackendManager(params: {
   pluginConfig: ResolvedOpenShellPluginConfig;
   getPublicationStore?: () => OpenShellSkillsPublicationStore;
 }): SandboxBackendManager {
-  return {
-    async describeRuntime({ entry, config }) {
-      const execContext: OpenShellExecContext = {
-        config: resolveOpenShellPluginConfigFromConfig(config, params.pluginConfig),
-        sandboxName: entry.containerName,
-      };
-      if (
-        entry.sessionKey === "shared" &&
-        !entry.configHash?.startsWith(sharedDestination(execContext) + ".")
-      ) {
-        return { running: false, configLabelMatch: false };
+  const inspect = (context: OpenShellExecContext) =>
+    runOpenShellCli({
+      context,
+      args: ["sandbox", "get", context.sandboxName, "--output", "json"],
+    });
+  async function verifiedContext({
+    entry,
+    config,
+  }: Parameters<SandboxBackendManager["describeRuntime"]>[0]) {
+    const context = {
+      config: resolveOpenShellPluginConfigFromConfig(config, params.pluginConfig),
+      sandboxName: entry.containerName,
+    };
+    if (entry.sessionKey !== "shared") {
+      return context;
+    }
+    const shared = await resolveSharedContext(context);
+    if (entry.configHash?.startsWith(sharedDestination(shared) + ".")) {
+      return shared;
+    }
+    if (!entry.configHash && entry.containerName === buildLegacyOpenShellSandboxName("shared")) {
+      const result = await inspect(shared);
+      if (confirmedSandboxAbsence(result)) {
+        return undefined;
       }
-      const result = await runOpenShellCli({
-        context: execContext,
-        args: ["sandbox", "get", entry.containerName, "--output", "json"],
-      });
+    }
+    throw new Error(
+      `Cannot verify shared OpenShell ownership for "${entry.containerName}". Restore the original gateway, workspace and managed roots. Back up remote files before retiring the sandbox.`,
+    );
+  }
+  return {
+    async describeRuntime(request) {
+      const execContext = await verifiedContext(request);
+      if (!execContext) {
+        return { running: false, configLabelMatch: true };
+      }
+      const { entry } = request;
+      const result = await inspect(execContext);
+      if (entry.sessionKey === "shared" && result.code !== 0 && !confirmedSandboxAbsence(result)) {
+        throw new Error(
+          `Cannot inspect shared OpenShell sandbox "${entry.containerName}". Check access to the original gateway and workspace.`,
+        );
+      }
       const configuredSource = execContext.config.from;
       return {
         running: result.code === 0 && parseOpenShellSandboxPhase(result.stdout) === "Ready",
@@ -494,19 +556,12 @@ export function createOpenShellSandboxBackendManager(params: {
           entry.image === configuredSource && hasTrustedOpenShellCreationSource(result.stdout),
       };
     },
-    async removeRuntime({ entry, config }) {
-      const execContext: OpenShellExecContext = {
-        config: resolveOpenShellPluginConfigFromConfig(config, params.pluginConfig),
-        sandboxName: entry.containerName,
-      };
-      if (
-        entry.sessionKey === "shared" &&
-        !entry.configHash?.startsWith(sharedDestination(execContext) + ".")
-      ) {
-        throw new Error(
-          "Cannot verify shared OpenShell ownership. Restore the original gateway, workspace and managed roots before removal.",
-        );
+    async removeRuntime(request) {
+      const execContext = await verifiedContext(request);
+      if (!execContext) {
+        return;
       }
+      const { entry } = request;
       const result = await runOpenShellCli({
         context: execContext,
         args: ["sandbox", "delete", entry.containerName],
@@ -1421,7 +1476,10 @@ class OpenShellSandboxBackendImpl {
   }
 
   private buildLegacyRuntimeUnavailableError(detail: string): Error {
-    const recreateCommand = `openclaw sandbox recreate --session ${shellEscape(this.params.createParams.scopeKey)}`;
+    const { scopeKey } = this.params.createParams;
+    const runtime =
+      scopeKey === "shared" ? ` --runtime ${shellEscape(this.params.execContext.sandboxName)}` : "";
+    const recreateCommand = `openclaw sandbox recreate --session ${shellEscape(scopeKey)}${runtime}`;
     return new Error(
       [
         `Registered legacy OpenShell sandbox "${this.params.execContext.sandboxName}" is not usable.`,
