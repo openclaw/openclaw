@@ -521,6 +521,7 @@ export async function prepareConfigRecoveryFromContext(
       }
       return snapshot.valid
         ? {
+            backupPath: plan.backupPath,
             snapshot,
             pluginMetadataSnapshot,
             assertBackupUnchanged: plan.assertBackupUnchanged,
