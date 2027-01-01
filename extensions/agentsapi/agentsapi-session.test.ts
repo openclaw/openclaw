@@ -631,6 +631,83 @@ describe("Agents API native session receipts", () => {
     },
   );
 
+  it.each(["later status", "blocked turn lookup"])(
+    "recognizes new input during a pending activity check with a %s",
+    async (mode) => {
+      const previous = createTurn({ id: "prior" });
+      savedTurns = [previous];
+      const posted = deferred<void>();
+      const receipt = deferred<Response>();
+      post = (type) => {
+        if (type === "agent.session.input.message") {
+          posted.resolve();
+          return receipt.promise;
+        }
+        return Response.json({});
+      };
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const blocked = deferred<void>();
+      const resume = deferred<void>();
+      const onFirstEvent = vi.fn();
+      const onEvent = vi.fn();
+      const { session, result } = startSession(createSession({ onFirstEvent }, onEvent));
+      try {
+        await posted.promise;
+        let checks = 0;
+        read = async (url) => {
+          const reply = savedStateResponse(url);
+          if (new URL(url).pathname.endsWith("/turns")) {
+            if (++checks === 1) {
+              started.resolve();
+              await release.promise;
+            } else if (mode === "blocked turn lookup") {
+              blocked.resolve();
+              await resume.promise;
+            }
+          }
+          return reply;
+        };
+        const turn = createTurn({ status: "in_progress", completed_at: null });
+        if (mode === "blocked turn lookup") {
+          savedTurns.push(turn);
+        }
+        void stream.send({ type: "agent.session.requires_action" });
+        await started.promise;
+        if (mode === "later status") {
+          savedTurns.push(turn);
+          void stream.send({ type: "agent.session.in_progress" });
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+        } else {
+          void stream.send({ type: "agent.session.turn.in_progress", turn_id: turn.id });
+          await blocked.promise;
+        }
+        release.resolve();
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(checks).toBe(2);
+        expect(onEvent).not.toHaveBeenCalled();
+        read = savedStateResponse;
+        completeSavedState();
+        savedTurns.unshift(previous);
+        resume.resolve();
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: turn.id } });
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+      } finally {
+        read = savedStateResponse;
+        release.resolve();
+        resume.resolve();
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
   it("preserves a pending message acknowledgement before cancellation and waits for native idle", async () => {
     const messageRequested = deferred<void>();
     const messageAcknowledgement = deferred<Response>();

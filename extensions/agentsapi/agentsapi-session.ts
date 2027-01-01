@@ -389,24 +389,34 @@ export function createAgentsApiSession(options: {
           () => ({ kind: "acknowledged" as const }),
           (error: unknown) => ({ kind: "failed" as const, error }),
         );
-        let probe: { controller: AbortController; result: Promise<boolean> } | undefined;
+        let probe: AbortController | undefined;
+        let checking: Promise<void> | undefined;
+        let recheck = false;
+        const checkActivity = async (readSignal: AbortSignal) => {
+          do {
+            recheck = false;
+            const confirmed = await racePromiseWithAbortSignal(
+              () => hasNewSessionInput(readSignal),
+              readSignal,
+            ).catch(() => false);
+            if (readSignal.aborted || !onFirstEvent) {
+              return;
+            }
+            if (confirmed) {
+              markFirstEvent();
+              return;
+            }
+          } while (recheck);
+          checking = undefined;
+        };
         try {
           while (true) {
             signal.throwIfAborted();
-            let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof acknowledged> | boolean;
+            let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof acknowledged>;
             try {
-              chunk = await Promise.race(
-                probe ? [acknowledged, probe.result, nextEvent] : [acknowledged, nextEvent],
-              );
+              chunk = await Promise.race([acknowledged, nextEvent]);
             } catch (error) {
               chunk = disconnectedEvent(error);
-            }
-            if (typeof chunk === "boolean") {
-              probe = undefined;
-              if (chunk) {
-                markFirstEvent();
-              }
-              continue;
             }
             if ("kind" in chunk) {
               if (chunk.kind === "failed") {
@@ -434,29 +444,28 @@ export function createAgentsApiSession(options: {
                 admission.then(Boolean, () => false),
               ]);
               if (beforeReceipt) {
-                probe?.controller.abort();
-                probe = undefined;
+                probe?.abort();
                 markFirstEvent();
               }
             } else if (
               pending &&
-              !probe &&
               (event.type === "agent.session.in_progress" ||
                 event.type === "agent.session.requires_action")
             ) {
-              const controller = new AbortController();
-              probe = {
-                controller,
-                result: hasNewSessionInput(AbortSignal.any([signal, controller.signal])).catch(
-                  () => false,
-                ),
-              };
+              if (checking) {
+                recheck = true;
+              } else {
+                probe ??= new AbortController();
+                checking = checkActivity(AbortSignal.any([signal, probe.signal]));
+                void checking.catch(() => {});
+              }
             }
             nextEvent = events.next();
             void nextEvent.catch(() => {});
           }
         } finally {
-          probe?.controller.abort();
+          probe?.abort();
+          await checking;
         }
       };
       const settleFromSavedState = async (recover = false): Promise<void> => {
