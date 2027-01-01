@@ -197,9 +197,10 @@ it("names only Crabbox profiles that keep a paid spare by default", async () => 
   };
   const cloud = { provider: "crabbox", settings };
   const check = captureCrabboxDoctorCheck("crabbox/paid-spare");
-  const detect = (maxTotal?: number) =>
+  const detect = (maxTotal?: number, mode: "doctor" | "lint" = "doctor") =>
     check.detect({
       ...context(),
+      mode,
       cfg: {
         cloudWorkers: {
           ...(maxTotal === undefined ? {} : { preparedPool: { maxTotal } }),
@@ -207,7 +208,7 @@ it("names only Crabbox profiles that keep a paid spare by default", async () => 
             cloud,
             none: { ...cloud, readyWorkers: 0 },
             chosen: { ...cloud, readyWorkers: 1 },
-            windows: { ...cloud, settings: { ...settings, target: "windows" } },
+            windows: { ...cloud, settings: { ...settings, target: "windows/wsl2" } },
             cold: { ...cloud, settings: { ...settings, warmImage: false } },
             other: { ...cloud, provider: "another" },
           },
@@ -215,6 +216,7 @@ it("names only Crabbox profiles that keep a paid spare by default", async () => 
       },
     });
   expect(await detect(0)).toEqual([]);
+  expect(await detect(undefined, "lint")).toEqual([expect.objectContaining({ severity: "info" })]);
   expect(await detect()).toEqual([
     expect.objectContaining({
       severity: "warning",

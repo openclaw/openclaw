@@ -318,7 +318,7 @@ export function registerCrabboxWorkerProviderDoctorChecks(
             const path = `cloudWorkers.profiles.${profileId}.readyWorkers`;
             return {
               checkId: CRABBOX_PAID_SPARE_CHECK_ID,
-              severity: "warning",
+              severity: ctx.mode === "lint" ? "info" : "warning",
               path,
               message: `Cloud worker profile "${profileId}" can keep one paid spare machine per project, because readyWorkers isn't set.`,
               fixHint: `Set ${path} to 0 to keep none, or to 1 to keep the spare and hide this note.`,
