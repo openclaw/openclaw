@@ -71,6 +71,11 @@ const sqliteRemovalFamilies = new Set([
   "web-search-providers",
 ]);
 
+export function isPluginSdkRemovalPending(apiId: string): boolean {
+  const separator = apiId.indexOf(":");
+  return separator > 0 && sqliteRemovalFamilies.has(apiId.slice(0, separator));
+}
+
 export function warnPluginSdkDeprecation(params: {
   family: string;
   method: string;

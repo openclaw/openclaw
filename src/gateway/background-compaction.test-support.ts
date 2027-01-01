@@ -61,6 +61,7 @@ type GatewayConfig = {
 
 const createDefaultFx = () => ({
   memoryNotes: true,
+  keepWarm: true,
   helpers: 0,
   measured: 1_000,
   answerText: "Short answer.",
@@ -200,6 +201,7 @@ export function createBackgroundCompactionHarness() {
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
             ...(fx.memoryNotes ? {} : { compaction: { memoryFlush: { enabled: false } } }),
+            ...(fx.keepWarm ? {} : { promptCacheKeepWarm: false }),
             ...(fx.utility
               ? {
                   utilityModel: {
@@ -478,7 +480,7 @@ export function createBackgroundCompactionHarness() {
   };
 
   const wantedKey = () =>
-    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}/${fx.memoryNotes}`;
+    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}/${fx.memoryNotes}/${fx.keepWarm}`;
 
   const writeDefaultSettings = async () => {
     const agentDir = resolveAgentDir({}, "main");
