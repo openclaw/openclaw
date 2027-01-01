@@ -14,7 +14,7 @@ import {
   prepareAgentHarnessNativeToolPolicies,
   resolvePluginHarnessToolPolicies,
 } from "./harness/execution-environment.js";
-import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import { isOwnerWebChatTurn, resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
@@ -25,6 +25,8 @@ const codex = await loadBundledPluginFacade<{
   CODEX_NATIVE_TOOL_REQUIREMENTS: readonly string[];
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
+
+const ownerOrigin = { sessionKey: "agent:main:subagent:older", messageProvider: "webchat" };
 
 describe("resolveRequesterToolPolicies", () => {
   const parentRoom = "agent:main:telegram:group:-100123";
@@ -352,6 +354,19 @@ describe("resolveRequesterToolPolicies", () => {
       saved: ["exec"],
     },
     {
+      chat: "a group's helper with saved limits, by the owner",
+      entry: {
+        spawnedBy: parentRoom,
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: ["exec"],
+      },
+      person: "bob",
+      requesterIsOwner: true,
+      denied: false,
+      saved: ["exec"],
+    },
+    {
       chat: "a direct chat's helper",
       entry: { spawnedBy: "agent:main:telegram:direct:42" },
       person: "bob",
@@ -360,7 +375,7 @@ describe("resolveRequesterToolPolicies", () => {
     { chat: "a chat without a parent", entry: {}, person: "bob", denied: false },
   ])(
     "applies the parent room's tool rules to web chat in $chat (person=$person)",
-    async ({ entry, person, denied, saved }) => {
+    async ({ entry, person, requesterIsOwner, denied, saved }) => {
       const sessionKey = "agent:main:subagent:older";
       const policies = await resolvePolicy({
         config: config({
@@ -369,6 +384,8 @@ describe("resolveRequesterToolPolicies", () => {
         agentId: "main",
         sessionKey,
         preparedSessionCapabilityStore: { [sessionKey]: entry },
+        requesterIsOwner,
+        spawnedBy: requesterIsOwner ? parentRoom : undefined,
         requesterOrigin: {
           sessionKey,
           operatorProfileId: person,
@@ -380,6 +397,27 @@ describe("resolveRequesterToolPolicies", () => {
       expect(policies.inheritedToolPolicy?.deny).toEqual(saved);
     },
   );
+
+  it.each([
+    { run: "the owner's web chat", expected: true },
+    { run: "another person's web chat", senderIsOwner: false, expected: false },
+    { run: "a run without a recorded sender", requesterOrigin: undefined, expected: false },
+    { run: "a scheduled run", scheduledToolPolicy: { mode: "account" }, expected: false },
+    {
+      run: "a follow-up for someone else",
+      requesterOrigin: { ...ownerOrigin, asker: { ...ownerOrigin, senderId: "bob" } },
+      expected: false,
+    },
+  ])("only counts a verified owner's own web chat as the owner's: $run", (row) => {
+    expect(
+      isOwnerWebChatTurn({
+        messageProvider: "webchat",
+        senderIsOwner: true,
+        requesterOrigin: ownerOrigin,
+        ...row,
+      }),
+    ).toBe(row.expected);
+  });
 
   it("limits a script without a scheduled policy to its owner's tools", () => {
     const owner = { messageProvider: "webchat", senderId: "bob" };

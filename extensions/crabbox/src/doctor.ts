@@ -29,6 +29,7 @@ import {
 export const CRABBOX_CLOUD_WORKER_PROFILE_CHECK_ID = "crabbox/cloud-worker-profiles";
 const CRABBOX_SETUP_SECRETS_CHECK_ID = "crabbox/setup-secrets";
 const CRABBOX_WARM_IMAGES_CHECK_ID = "crabbox/warm-images";
+const CRABBOX_PAID_SPARE_CHECK_ID = "crabbox/paid-spare";
 
 export type CrabboxDoctorRegistrationHost = {
   readonly openclawRoot: string;
@@ -291,6 +292,40 @@ export function registerCrabboxWorkerProviderDoctorChecks(
   }
   if (!host.getHealthCheck(CRABBOX_CLOUD_WORKER_PROFILE_CHECK_ID)) {
     host.registerHealthCheck(createCrabboxCloudWorkerProfileCheck(host.openclawRoot));
+  }
+  if (!host.getHealthCheck(CRABBOX_PAID_SPARE_CHECK_ID)) {
+    host.registerHealthCheck({
+      id: CRABBOX_PAID_SPARE_CHECK_ID,
+      kind: "plugin",
+      description: "Report Crabbox profiles that keep a paid spare machine by default.",
+      source: "crabbox",
+      async detect(ctx) {
+        if (ctx.cfg.cloudWorkers?.preparedPool?.maxTotal === 0) {
+          return [];
+        }
+        return Object.entries(ctx.cfg.cloudWorkers?.profiles ?? {})
+          .filter(([, profile]) => {
+            const settings = readRecord(profile.settings);
+            return (
+              profile.provider.trim().toLowerCase() === CRABBOX_WORKER_PROVIDER_ID &&
+              profile.readyWorkers === undefined &&
+              profile.workspaceDurability?.mode !== "retained-disk" &&
+              settings?.target === "linux" &&
+              settings.warmImage === true
+            );
+          })
+          .map(([profileId]) => {
+            const path = `cloudWorkers.profiles.${profileId}.readyWorkers`;
+            return {
+              checkId: CRABBOX_PAID_SPARE_CHECK_ID,
+              severity: ctx.mode === "lint" ? "info" : "warning",
+              path,
+              message: `Cloud worker profile "${profileId}" can keep one paid spare machine per project, because readyWorkers isn't set.`,
+              fixHint: `Set ${path} to 0 to keep none, or to 1 to keep the spare and hide this note.`,
+            };
+          });
+      },
+    });
   }
   if (!host.getHealthCheck(CRABBOX_WARM_IMAGES_CHECK_ID)) {
     host.registerHealthCheck({

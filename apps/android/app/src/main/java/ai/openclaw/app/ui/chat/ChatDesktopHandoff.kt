@@ -9,7 +9,6 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppDialog
 import ai.openclaw.app.ui.ControlUiScreenFrame
 import ai.openclaw.app.ui.DesktopViewer
-import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -60,10 +59,10 @@ internal fun ChatDesktopHandoff(
       val compact = maxHeight < 240.dp
       ControlUiScreenFrame(
         title = nativeString("Desktop"),
-        icon = SettingsRoute.Desktop.icon,
         onBack = onDismiss,
         modifier = Modifier.imePadding(),
         compact = compact,
+        fullWidthContent = true,
       ) {
         // Measure the same viewer/card children in either arrangement: resizing must not
         // replace the WebView, lose keyboard focus, or create a new desktop observation.
@@ -128,10 +127,10 @@ internal fun ChatDesktopCommand(
     ) {
       ControlUiScreenFrame(
         title = nativeString("Desktop"),
-        icon = SettingsRoute.Desktop.icon,
         onBack = onDismiss,
         modifier = Modifier.imePadding(),
         compact = maxHeight < 240.dp,
+        fullWidthContent = true,
       ) {
         DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground, onBack = onDismiss)
       }
