@@ -111,7 +111,7 @@ describe("cron stream watchers", () => {
       const owner = ensureProfileForEmail("stream-owner@example.test");
       const assigned = { ...missing, ownerProfileId: owner.id };
       let current = assigned;
-      const { fake, updateState, watchers } = createCronStreamWatcherFixture({
+      const { fake, recordFailure, watchers } = createCronStreamWatcherFixture({
         getJob: () => current,
       });
       const spawn = fake.spawn.getMockImplementation()!;
@@ -122,8 +122,9 @@ describe("cron stream watchers", () => {
       try {
         await watchers.start(assigned);
         expect(fake.runs).toHaveLength(0);
-        expect(updateState).toHaveBeenLastCalledWith(
+        expect(recordFailure).toHaveBeenCalledExactlyOnceWith(
           missing.id,
+          expect.stringContaining("human owner no longer exists"),
           expect.objectContaining({
             streamStatus: "error",
             streamError: expect.stringContaining("human owner no longer exists"),
