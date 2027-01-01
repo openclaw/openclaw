@@ -32,14 +32,18 @@ export type NewSessionModelLoadOptions = {
   configuredDefaults?: boolean;
 };
 
-export type SavedModelMatch = (saved: NewSessionPreference | null | undefined) => boolean;
+type ModelPreferencePatch = Pick<
+  NewSessionPreference,
+  "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
+>;
+
+export type SavedModelPatch = (
+  saved: NewSessionPreference | null | undefined,
+) => ModelPreferencePatch | undefined;
 
 export type ModelSelectionChange = (
-  selection: Pick<
-    NewSessionPreference,
-    "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
-  >,
-  matches?: SavedModelMatch,
+  selection: ModelPreferencePatch,
+  patchSaved?: SavedModelPatch,
 ) => void;
 
 function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
@@ -159,14 +163,14 @@ export abstract class NewSessionModelSelection {
     }
   }
 
-  protected abstract matchSavedModel(thinkingLevel: string): SavedModelMatch;
+  protected abstract patchSavedEffort(thinkingLevel: string): SavedModelPatch;
 
   protected readonly selectThinkingLevel = (value: string) => {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    this.onSelectionChange({ thinkingLevel: value }, this.matchSavedModel(value));
+    this.onSelectionChange({ thinkingLevel: value }, this.patchSavedEffort(value));
     this.onDraftSelectionChange?.();
     this.notify();
   };
@@ -308,7 +312,7 @@ export abstract class NewSessionModelSelection {
   protected restoreModelPreference(
     preference: NewSessionPreference | null | undefined,
     options: Parameters<typeof reconcilePreference>[1],
-    persistRepair: boolean,
+    repairOptions: (() => typeof options | undefined) | undefined,
   ) {
     if (!preference) {
       return false;
@@ -317,14 +321,30 @@ export abstract class NewSessionModelSelection {
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
-    if (selection.repaired && persistRepair) {
-      this.persistSelection(
-        preference.agentRuntime ? (this.agentRuntime ?? "") : undefined,
-        (saved) =>
-          (saved?.model ?? "") === (preference.model ?? "") &&
-          (saved?.agentRuntime ?? "") === (preference.agentRuntime ?? "") &&
-          (saved?.thinkingLevel ?? "") === (preference.thinkingLevel ?? ""),
-      );
+    if (selection.repaired && repairOptions) {
+      const patchSaved: SavedModelPatch = (saved) => {
+        const current = repairOptions();
+        if (
+          !current ||
+          (saved?.model ?? "") !== (preference.model ?? "") ||
+          (saved?.agentRuntime ?? "") !== (preference.agentRuntime ?? "")
+        ) {
+          return undefined;
+        }
+        const { repaired, ...repair } = reconcilePreference(saved ?? {}, current);
+        return repaired
+          ? {
+              model: repair.model,
+              ...(preference.agentRuntime ? { agentRuntime: repair.agentRuntime ?? "" } : {}),
+              thinkingLevel: repair.thinkingLevel,
+              fastMode: repair.fastMode,
+            }
+          : undefined;
+      };
+      const patch = patchSaved(preference);
+      if (patch) {
+        this.onSelectionChange(patch, patchSaved);
+      }
     }
     return changed;
   }
@@ -386,11 +406,8 @@ export abstract class NewSessionModelSelection {
     return { target, runtimeChanged };
   }
 
-  protected persistSelection(
-    agentRuntime = this.agentRuntime,
-    ...matches: [matches?: SavedModelMatch]
-  ) {
-    const selection = {
+  protected persistSelection(agentRuntime = this.agentRuntime) {
+    this.onSelectionChange({
       model: this.selected,
       ...(agentRuntime !== undefined ? { agentRuntime } : {}),
       thinkingLevel: this.thinkingLevel,
@@ -398,7 +415,6 @@ export abstract class NewSessionModelSelection {
       ...(this.cyberAccessProgram === undefined
         ? {}
         : { cyberAccessProgram: this.cyberAccessProgram }),
-    };
-    this.onSelectionChange(selection, ...matches);
+    });
   }
 }

@@ -303,6 +303,8 @@ describe("a preference write that waits while the catalog changes", () => {
       control,
       prefs,
       read,
+      saveElsewhere: (change: Record<string, unknown>) =>
+        setEntries(draft, { [mainKey]: { ...(prefs.stored() as object), ...change } }),
       effort: (level: string) => props().onThinkingSelect?.(level, props().sessionKey),
       speed: () => props().onFastModeSelect?.("on", props().sessionKey),
       adopt: async () => {
@@ -354,6 +356,59 @@ describe("a preference write that waits while the catalog changes", () => {
       }
       expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
     }
+  });
+
+  const listed = [model(fallback, "low", "high")];
+  const remembered = (ref = "remembered/a", ...efforts: string[]) => ({
+    models: [...listed, model(ref, ...(efforts.length ? efforts : ["low", "high"]))],
+  });
+  const savedHigh = { model: "remembered/a", thinkingLevel: "high" };
+
+  it.each([
+    { name: "still means the same model", reply: remembered(), effort: "low" },
+    { name: "means another model", reply: remembered("other/a"), effort: "high" },
+    {
+      name: "fits two models",
+      reply: { models: [...remembered().models, ...remembered("other/a").models.slice(1)] },
+      effort: "high",
+    },
+  ])("checks a queued Effort edit when a short model ID $name", async ({ reply, effort }) => {
+    const draft = await open({ model: "a", thinkingLevel: "high" }, remembered());
+    draft.speed();
+    await draft.adopt();
+    draft.effort("low");
+    await draft.publish(reply);
+    expect(await draft.settle()).toMatchObject({ thinkingLevel: effort });
+  });
+
+  it.each([
+    { name: "clears a removed model", elsewhere: {}, expected: {} },
+    {
+      name: "clears a removed model whose Effort changed elsewhere",
+      elsewhere: { thinkingLevel: "low" },
+      expected: {},
+    },
+    {
+      name: "keeps another model picked elsewhere",
+      elsewhere: { model: fallback, thinkingLevel: "low" },
+      expected: { model: fallback, thinkingLevel: "low", fastMode: true },
+    },
+    {
+      name: "keeps a model that returned",
+      elsewhere: {},
+      returned: true,
+      expected: { ...savedHigh, fastMode: true },
+    },
+  ])("$name while the repair waits", async ({ elsewhere, returned, expected }) => {
+    const draft = await open(savedHigh, { models: listed, pendingProviders: ["remembered"] });
+    draft.speed();
+    await draft.adopt();
+    await draft.publish({ models: listed });
+    await draft.saveElsewhere(elsewhere);
+    if (returned) {
+      await draft.publish(remembered());
+    }
+    expect(await draft.settle()).toEqual(expected);
   });
 
   it("saves a queued Effort level that is still offered", async () => {

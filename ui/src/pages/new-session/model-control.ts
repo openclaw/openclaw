@@ -34,7 +34,7 @@ import {
   reconcilePreference,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
-  type SavedModelMatch,
+  type SavedModelPatch,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
@@ -530,6 +530,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private restorePreference() {
+    const { agentId } = this;
     const policy = this.metadataState.modelSelectionPolicy;
     const linkedModel =
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
@@ -541,7 +542,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !linkedModel &&
         this.catalogConfirmed() &&
         this.modelDefaultsPolicy !== "configured" &&
-        this.modelDefaultsPolicy !== null,
+        this.modelDefaultsPolicy !== null
+        ? () => (this.catalogConfirmed() ? this.currentOptions(agentId) : undefined)
+        : undefined,
     );
     if (changed) {
       this.notify();
@@ -562,27 +565,31 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return !refreshFailed && !pendingProviders?.length && !modelSelectionPolicy?.restricted;
   }
 
-  protected matchSavedModel(thinkingLevel: string): SavedModelMatch {
+  private currentOptions(agentId: string) {
+    return this.agentId === agentId && this.metadataState.hasSnapshot && !this.draftAccount
+      ? this.reconcileOptions()
+      : undefined;
+  }
+
+  protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
     const { agentId, selected, agentRuntime, catalog } = this;
     const confirmed = this.metadataState.status === "ready" && this.catalogConfirmed();
     return (saved) => {
-      if (this.agentId === agentId && this.metadataState.hasSnapshot && !this.draftAccount) {
-        const offered = reconcilePreference(
-          { model: selected, agentRuntime, thinkingLevel },
-          this.reconcileOptions(),
-        );
-        if (offered.model === selected && offered.thinkingLevel !== thinkingLevel) {
-          return false;
-        }
+      const current = this.currentOptions(agentId);
+      const offered =
+        current && reconcilePreference({ model: selected, agentRuntime, thinkingLevel }, current);
+      if (offered?.model === selected && offered.thinkingLevel !== thinkingLevel) {
+        return undefined;
       }
-      if (!saved?.model || !selected) {
-        return (saved?.model ?? "") === selected;
-      }
-      return (
-        (saved.agentRuntime ?? "") === (agentRuntime ?? "") &&
-        (saved.model === selected ||
-          (confirmed && reconcilePreference(saved, { catalog }).model === selected))
-      );
+      const sameModel =
+        saved?.model && selected
+          ? (saved.agentRuntime ?? "") === (agentRuntime ?? "") &&
+            (saved.model === selected ||
+              (confirmed &&
+                reconcilePreference(saved, { catalog: current?.catalog ?? catalog }).model ===
+                  selected))
+          : (saved?.model ?? "") === selected;
+      return sameModel ? { thinkingLevel } : undefined;
     };
   }
 

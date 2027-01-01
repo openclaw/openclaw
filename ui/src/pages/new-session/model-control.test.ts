@@ -1285,10 +1285,9 @@ describe("Effort edits and the remembered model", () => {
     let agentId = "main";
     const control = managed.make(
       () => undefined,
-      (patch, matches) => {
-        if (!matches || matches(store[agentId])) {
-          store[agentId] = { ...store[agentId], ...patch };
-        }
+      (patch, patchSaved) => {
+        const change = patchSaved ? patchSaved(store[agentId]) : patch;
+        store[agentId] = { ...store[agentId], ...change };
       },
     );
     const load = (id = agentId) => {
