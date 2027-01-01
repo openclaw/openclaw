@@ -215,7 +215,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32").for([false, true])(
-  "runs a queued CLI agent message once across two Gateway restarts, sends denied: %s",
+  "runs a queued CLI agent message once across two Gateway restarts and returns its reply to a resend, sends denied: %s",
   { timeout: 300_000 },
   async (denySends, { signal }) => {
     const sessionKey = "agent:main:dashboard:queued-agent";
@@ -228,13 +228,14 @@ it.skipIf(process.platform === "win32").for([false, true])(
         const body = await readRequestText(request);
         const turn =
           !isCompletionCheckRequest(body) && restartToolNames(JSON.parse(body)).length > 0;
+        const reply = `Done ${requests.length + 1}.`;
         if (turn) {
           requests.push(body);
           await hold.promise;
         }
         if (!response.destroyed) {
           writeOpenAiResponsesText(response, {
-            text: turn ? "Done." : "Title",
+            text: turn ? reply : "Title",
             messageId: `msg_${randomUUID()}`,
             responseId: `resp_${randomUUID()}`,
           });
@@ -328,6 +329,16 @@ it.skipIf(process.platform === "win32").for([false, true])(
       ).toHaveLength(1);
       expect(row()).toBeUndefined();
       const encoded = JSON.stringify(message).slice(1, -1);
+      await again.request("chat.inject", { sessionKey, message: "Maintenance tonight" });
+      const resent = await again.request(
+        "agent",
+        { sessionKey, message, deliver: false, thinking: "off", idempotencyKey: runId },
+        { expectFinal: true, timeoutMs: 60_000 },
+      );
+      expect(resent).toMatchObject({
+        status: "ok",
+        result: { payloads: [{ text: "Done 3." }] },
+      });
       expect(requests.map((body) => body.split(encoded).length - 1)).toEqual([0, 0, 1]);
       expect(requests[1]).toContain("The Gateway restarted while you were working.");
     } finally {

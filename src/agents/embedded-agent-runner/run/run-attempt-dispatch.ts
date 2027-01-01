@@ -11,6 +11,7 @@ import { createAgentHarnessCompletionScope } from "../../agent-harness-completio
 import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-approval-output.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { prepareDelegationCapability } from "../../delegation-capability.js";
+import { fingerprintResolvedProviderAuth } from "../../execution-auth-binding.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../../model-auth.js";
 import {
@@ -21,7 +22,10 @@ import {
 import { recordAdmittedModelRoutingDecision } from "../../model-routing-decision.js";
 import { resolvePermittedOperatorCyberAccessPrograms } from "../../operator-access-program.js";
 import { assertParticipationRuntime } from "../../participation-ceiling.js";
-import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
+import {
+  bindPluginRuntimeRefreshPending,
+  captureAgentPluginRuntimeRefresh,
+} from "../../plugin-runtime-refresh.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
@@ -461,7 +465,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
     awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
-    pluginRuntimeRefreshPending: pluginRefresh.stopAtStep,
+    pluginRuntimeRefreshPending: bindPluginRuntimeRefreshPending(pluginRefresh),
     registerPluginRuntimeRefreshConsumer: (isCurrent) => {
       if (attemptControls.isCurrent()) {
         pluginRefresh.bindConsumer(() => attemptControls.isCurrent() && isCurrent());
@@ -626,6 +630,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       runtime.transportConfig,
     ),
     resolvedApiKey: resolvedAttemptApiKey,
+    exchangedKeyHash: fingerprintResolvedProviderAuth(
+      runtime.runtimeAuthState && {
+        apiKey: runtime.runtimeAuthState.sourceApiKey,
+        mode: "api-key",
+        source: "attempt",
+      },
+    ),
     authProfileId: runtime.lastProfileId,
     authProfileIdSource: explicitAuthProfile ? "user" : "auto",
     initialReplayState: input.replayState,
@@ -732,6 +743,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionPersistence: params.sessionPersistence,
     providerStateScope: params.providerStateScope,
     compactionCountOwner: "caller",
+    toolRepeatRecovery: runInput.toolRepeatRecovery,
     onContextAccountingEvent: params.onContextAccountingEvent,
     onCompactionRequestBudget: params.onCompactionRequestBudget,
     ...(params.beforeRecoveryCompaction

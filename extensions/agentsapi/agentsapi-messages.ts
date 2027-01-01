@@ -54,7 +54,7 @@ export class AgentsApiMessageProjection {
   readonly reply: AgentsApiReply = { assistantUsage: makeAgentsApiZeroUsage() };
   private readonly items = new Map<string, NativeTextState>();
   private readonly turnByItem = new Map<string, string>();
-  private readonly usageByTurn = new Map<string, NormalizedUsage>();
+  private usageByTurn = new Map<string, NormalizedUsage>();
   private environmentLost = false;
   private canonicalUsageRecorded = false;
   private readonly nativeTools: AgentsApiNativeToolProjection;
@@ -111,15 +111,20 @@ export class AgentsApiMessageProjection {
   recordUsage(model: AgentHarnessAttemptParamsV2["model"], turns: SDKTurn[]): void {
     this.canonicalUsageRecorded = true;
     const aggregated = aggregateAgentsApiUsage(model, turns, this.usageByTurn);
+    this.usageByTurn = aggregated.contributions;
     this.reply.usage = aggregated.usage;
     this.reply.assistantUsage = aggregated.assistantUsage;
   }
 
-  get tokenUsage(): NormalizedUsage | undefined {
-    if (this.canonicalUsageRecorded) {
-      return this.reply.usage;
+  takeUsage(countedTurns = new Set<string>()): NormalizedUsage {
+    const uncounted = new Map([...this.usageByTurn].filter(([id]) => !countedTurns.has(id)));
+    if (this.usageByTurn.size && !uncounted.size) {
+      return {};
     }
-    return aggregateAgentsApiUsage(this.params.model, [], this.usageByTurn).usage;
+    for (const id of uncounted.keys()) {
+      countedTurns.add(id);
+    }
+    return aggregateAgentsApiUsage(this.params.model, [], uncounted).usage;
   }
 
   async observe(event: AgentsApiEvent): Promise<void> {
@@ -246,7 +251,7 @@ export class AgentsApiMessageProjection {
     }
   }
 
-  async commit(turn: NativeTurn, items: AgentsApiItem[]): Promise<void> {
+  async commit(turn: NativeTurn, items: AgentsApiItem[], { close = true } = {}): Promise<void> {
     this.assertCurrent();
     if (this.finalTurnId) {
       if (this.finalTurnId !== turn.id) {
@@ -280,19 +285,21 @@ export class AgentsApiMessageProjection {
     const remainder = readAgentsApiFinalText(unsaved);
     const replyItemId = `agentsapi:${this.remoteSessionId}:${turn.id}:reply`;
     if (text) {
-      const saved = await this.append(
-        {
-          ...assistant,
-          ...(unsaved.length < finals.length
-            ? remainder
-              ? { content: [{ type: "text", text: remainder }] }
-              : { openclawDisplayContent: [], excludeFromContext: true }
-            : {}),
-          idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
-        },
-        [...finals.map(({ item }) => this.identity(turn.id, item.id)), replyItemId],
-      );
-      this.reply.lastAssistant = { ...saved, content: assistant.content };
+      const saved =
+        close &&
+        (await this.append(
+          {
+            ...assistant,
+            ...(unsaved.length < finals.length
+              ? remainder
+                ? { content: [{ type: "text", text: remainder }] }
+                : { openclawDisplayContent: [], excludeFromContext: true }
+              : {}),
+            idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
+          },
+          [...finals.map(({ item }) => this.identity(turn.id, item.id)), replyItemId],
+        ));
+      this.reply.lastAssistant = { ...(saved || assistant), content: assistant.content };
       this.assertCurrent();
       await this.params.onAssistantMessageStart?.();
       this.assertCurrent();

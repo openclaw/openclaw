@@ -69,7 +69,6 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
@@ -79,6 +78,14 @@ import {
   isNativeAgyLaunch,
   prepareAgyContainedLaunch,
 } from "./agy-contained.js";
+import {
+  agyGenerationFailureMessage,
+  agyVerificationMessage,
+  findAgyGenerationFailure,
+  findAgyNotice,
+  findAgyNoticeStart,
+  stripAgyCompletionMarker,
+} from "./antigravity-notice.js";
 import {
   compactedSinceLastRequest,
   lastRecordedRequestId,
@@ -141,62 +148,6 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
-const AGY_GENERATION_FAILURE_PREFIX =
-  "⚠ agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after ";
-const AGY_GENERATION_FAILURE_SUFFIX = " attempts";
-const AGY_UNRESOLVED_MODEL =
-  /^⚠ agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M\d+: model not found$/u;
-const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
-
-function findAgyGenerationFailure(text: string, streaming = false) {
-  const start = text.lastIndexOf("\n⚠") + 1;
-  if (text[start] !== "⚠") {
-    return undefined;
-  }
-  const notice = text.slice(start).replaceAll("\r\n", "\n").trimEnd();
-  const modelUnavailable = AGY_UNRESOLVED_MODEL.test(notice);
-  const [, attempts, suffix] =
-    (notice.startsWith(AGY_GENERATION_FAILURE_PREFIX)
-      ? /^(\d+)(.*)$/.exec(notice.slice(AGY_GENERATION_FAILURE_PREFIX.length))
-      : undefined) ?? [];
-  const complete = suffix === AGY_GENERATION_FAILURE_SUFFIX;
-  const partial =
-    streaming &&
-    (AGY_GENERATION_FAILURE_PREFIX.startsWith(notice) ||
-      (suffix !== undefined && AGY_GENERATION_FAILURE_SUFFIX.startsWith(suffix)));
-  if ((!complete && !partial && !modelUnavailable) || isInsideCode(start, findCodeRegions(text))) {
-    return undefined;
-  }
-  return { start, modelUnavailable, attempts: complete ? attempts : undefined };
-}
-
-function stripAgyCompletionMarker(text: string, streaming = false): string {
-  const lastLineStart = text.lastIndexOf("\n") + 1;
-  if (
-    !text.includes(AGY_COMPLETION_MARKER) &&
-    !(streaming && text.slice(lastLineStart).trimStart().startsWith("<"))
-  ) {
-    return text;
-  }
-  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
-  const visible = text.replace(/^[ \t]*<[^\r\n]*(?:\r?\n|$)/gmu, (raw: string, offset: number) => {
-    const line = raw.trim();
-    if (
-      line !== AGY_COMPLETION_MARKER &&
-      !(streaming && offset === lastLineStart && AGY_COMPLETION_MARKER.startsWith(line))
-    ) {
-      return raw;
-    }
-    codeRegions ??= findCodeRegions(text);
-    return isInsideCode(offset + raw.indexOf("<"), codeRegions) ? raw : "";
-  });
-  return visible === text ? text : visible.trimEnd();
-}
-const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
-const AGY_VERIFICATION_REQUIRED = "Verification Required";
-const AGY_INDIVIDUAL_QUOTA =
-  /^Individual quota reached\.(?: Please upgrade your subscription to increase your limits\.)?(?: Resets in ((?=\d)(?:(\d{1,4})d)?(?:(\d{1,4})h)?(?:(\d{1,4})m)?(?:(\d{1,4})s)?)\.)?$/;
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
 
@@ -762,8 +713,7 @@ export async function runAcpHarnessAttempt(params: {
       return joinedText();
     }
     const joined = stripAgyCompletionMarker(joinedText(), true).trimEnd();
-    const noticeStart =
-      readGenerationFailure(joined, true)?.start ?? AGY_NOTICE.exec(joined)?.index;
+    const noticeStart = readGenerationFailure(joined, true)?.start ?? findAgyNoticeStart(joined);
     if (noticeStart === undefined) {
       return joined;
     }
@@ -850,14 +800,15 @@ export async function runAcpHarnessAttempt(params: {
   const steerGateDecided = new Promise<void>((resolve) => {
     resolveSteerGate = resolve;
   });
+  const closeSteerGate = () => decideSteerGate("closed");
   const decideSteerGate = (next: "ready" | "closed") => {
     if (steerGate === "closed" || steerGate === next) {
       return;
     }
     steerGate = next;
+    signal.removeEventListener("abort", closeSteerGate);
     resolveSteerGate();
   };
-  signal.addEventListener("abort", () => decideSteerGate("closed"), { once: true });
   const waitForSteerGate = async (
     options: Parameters<ActiveRunInjection["queueMessage"]>[1],
     deadline: AbortSignal | undefined,
@@ -1233,6 +1184,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   try {
     assertActive();
+    signal.addEventListener("abort", closeSteerGate, { once: true });
     const binding = await params.bindings?.read(bindingKey);
     assertActive();
     refresh = binding?.pending;
@@ -2199,31 +2151,20 @@ export async function runAcpHarnessAttempt(params: {
         return undefined;
       }
       text = stripAgyCompletionMarker(text);
-      const notice = AGY_NOTICE.exec(text);
-      const body = notice?.[1] ?? "";
-      const backend = AGY_BACKEND_ERROR.exec(body);
-      const quota = AGY_INDIVIDUAL_QUOTA.exec(body);
-      const verification =
-        body === AGY_VERIFICATION_REQUIRED && toolUpdates.size === requestToolStart;
-      if (
-        !notice ||
-        (!backend &&
-          ((!quota && !verification) || text.slice(requestTextStart, notice.index).trim()))
-      ) {
+      const notice = findAgyNotice(text, {
+        textStart: requestTextStart,
+        usedTools: toolUpdates.size !== requestToolStart,
+      });
+      if (!notice || notice.kind === "executor") {
         return undefined;
       }
-      text = text.slice(0, notice.index).trimEnd();
+      text = text.slice(0, notice.start).trimEnd();
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
       }
-      if (quota) {
-        const [, countdown, days, hours, minutes, seconds] = quota;
-        const retryAfterSeconds =
-          Number(days ?? 0) * 86_400 +
-          Number(hours ?? 0) * 3_600 +
-          Number(minutes ?? 0) * 60 +
-          Number(seconds ?? 0);
+      if (notice.kind === "quota") {
+        const { countdown, retryAfterSeconds } = notice;
         return {
           retry: false,
           recordFailure: toolUpdates.size > 0,
@@ -2242,22 +2183,18 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      if (!backend) {
+      if (notice.kind === "verification") {
         return {
           retry: false,
-          error: new Error(
-            `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${contained?.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
-            {
-              cause: new ProviderAuthFailure("provider_unavailable", {
-                providerDetail:
-                  "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
-              }),
-            },
-          ),
+          error: new Error(agyVerificationMessage(params.label, contained?.geminiDir), {
+            cause: new ProviderAuthFailure("provider_unavailable", {
+              providerDetail:
+                "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
+            }),
+          }),
         };
       }
-      const [, code, httpStatus, message] = backend;
-      const status = Number(httpStatus);
+      const { code, status, message } = notice;
       return {
         retry:
           mayRetry &&
@@ -2268,7 +2205,7 @@ export async function runAcpHarnessAttempt(params: {
                 text || preToolFallbackText || sawSilentSegment || reasoning || toolUpdates.size,
               ))),
         error: Object.assign(
-          new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
+          new Error(`${params.label} backend error: ${code} (code ${status}): ${message}`),
           { status, code },
         ),
       };
@@ -2302,17 +2239,8 @@ export async function runAcpHarnessAttempt(params: {
         return undefined;
       }
       const notice = readGenerationFailure(stripAgyCompletionMarker(joinedText()));
-      if (notice?.modelUnavailable) {
-        return new Error(
-          `${params.label} could not resolve the selected model. Check the model selection before continuing.`,
-        );
-      }
-      if (notice?.attempts) {
-        return new Error(
-          `${params.label} could not finish generating a response after ${notice.attempts} attempts.`,
-        );
-      }
-      return undefined;
+      const message = notice && agyGenerationFailureMessage(params.label, notice);
+      return message ? new Error(message) : undefined;
     };
     let generationError = readGenerationError();
     finishSegment();
