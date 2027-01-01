@@ -102,8 +102,6 @@ const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
 const MAX_CLI_SESSION_RESEED_HISTORY_CHARS = 12 * 1024;
 const fitsCliContextEntry = (text: string) =>
   neutralizeMarkdownFences(text).length <= MAX_CONTEXT_JSON_STRING_CHARS;
-const fitsCliReseedEntry = (text: string) =>
-  text.length <= MAX_CLI_SESSION_RESEED_HISTORY_CHARS / 2;
 const MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS = 256 * 1024;
 const CLI_SESSION_RESEED_HISTORY_CONTEXT_SHARE = 0.08;
 const CHARS_PER_TOKEN_ESTIMATE = 4;
@@ -132,6 +130,7 @@ export type CliSessionReseedMessage =
       toolName?: string;
       isError?: boolean;
       synthetic?: true;
+      automationRecord?: AgentMessage;
     };
 type RawTranscriptReseedReason =
   | Extract<CliReusableSession, { mode: "invalidate" }>["invalidatedReason"]
@@ -217,23 +216,34 @@ export async function prepareCliSessionHistoryInput(
   const summaryRendered = firstIsCompaction ? render(firstEntry) : undefined;
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
-  let tailRaw = "";
-  const wholeSpans: Array<[start: number, end: number]> = [];
-  for (const entry of tailMessages) {
+  const lines = tailMessages.flatMap((entry) => {
     const media = entry.role === "user" ? entry.images : undefined;
     const line = render(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
-    if (line) {
+    return line ? [{ entry, line, media }] : [];
+  });
+  let tailRaw = "";
+  const wholeSpans: Array<[start: number, end: number]> = [];
+  const spans: Array<[start: number, end: number]> = [];
+  const assembleTail = () => {
+    tailRaw = "";
+    wholeSpans.length = 0;
+    spans.length = 0;
+    images.length = 0;
+    for (const { entry, line, media } of lines) {
       tailRaw += tailRaw ? "\n\n" : "";
+      const start = tailRaw.length;
       if (isSchedulerNoticeContextMessage(entry) || findExternalContentFrames(line).length > 0) {
-        wholeSpans.push([tailRaw.length, tailRaw.length + line.length]);
+        wholeSpans.push([start, start + line.length]);
       }
       tailRaw += line;
       for (const { url } of media ?? []) {
         images.push({ kind: "image", url, start: tailRaw.length + 1 });
         tailRaw += `\n[Screenshot ${images.length}]`;
       }
+      spans.push([start, tailRaw.length]);
     }
-  }
+  };
+  assembleTail();
   let kept = tailRaw;
   const keepTail = (budget: number) => {
     const cut = tailRaw.length - budget;
@@ -271,13 +281,45 @@ export async function prepareCliSessionHistoryInput(
 
   const prefix = summaryRendered && tailRaw ? summaryRendered + "\n\n" : (summaryRendered ?? "");
   const tailBudget = historyBudget - prefix.length;
-  let renderedHistory = prefix + tailRaw;
-  if (
-    summaryRendered &&
+  const truncatesSummary = () =>
+    summaryRendered !== undefined &&
     (summaryRendered.length >= historyBudget ||
-      (renderedHistory.length > historyBudget && tailBudget <= truncationMarker.length + 1))
-  ) {
-    renderedHistory = renderTruncatedSummaryWithTail(summaryRendered);
+      (prefix.length + tailRaw.length > historyBudget &&
+        tailBudget <= truncationMarker.length + 1));
+  const keptTailBudget = (): number | undefined => {
+    if (truncatesSummary()) {
+      return historyBudget <= truncationMarker.length + "\n".length
+        ? historyBudget
+        : Math.min(tailRaw.length, Math.floor(historyBudget / 2));
+    }
+    if (tailRaw.length <= tailBudget) {
+      return undefined;
+    }
+    return tailBudget <= truncationMarker.length + "\n".length
+      ? tailBudget
+      : tailBudget - truncationMarker.length - "\n".length;
+  };
+  const keptBudget = keptTailBudget();
+  const tailCut = keptBudget === undefined ? 0 : tailRaw.length - keptBudget;
+  const straddling = spans.findIndex(([start, end]) => tailCut > start && tailCut < end);
+  const straddled = lines[straddling];
+  const reportEntry = straddled?.entry;
+  if (straddled && reportEntry?.role !== "compactionSummary" && reportEntry?.automationRecord) {
+    const room = (spans[straddling]?.[1] ?? 0) - tailCut;
+    const renderRecord = (text: string) => render({ ...reportEntry, content: text }) ?? "";
+    const fitted = projectAutomationRecordMessage(
+      reportEntry.automationRecord,
+      (text) => renderRecord(text).length <= room,
+    );
+    const fittedLine = fitted ? renderRecord(coerceHistoryText(fitted.content)) : "";
+    if (fittedLine && fittedLine.length <= room) {
+      straddled.line = fittedLine;
+      assembleTail();
+    }
+  }
+  let renderedHistory = prefix + tailRaw;
+  if (truncatesSummary()) {
+    renderedHistory = renderTruncatedSummaryWithTail(summaryRendered ?? "");
   } else if (tailRaw.length > tailBudget) {
     renderedHistory = prefix + renderTruncatedTail(tailBudget);
   }
@@ -1210,11 +1252,7 @@ function projectCliReseedMessages(
   currentTurn: unknown,
   summary?: Extract<AgentMessage, { role: "compactionSummary" }>,
 ) {
-  const history = projectTranscriptForModel(transcriptHistory, currentTurn).map((message) =>
-    message.role === "assistant"
-      ? (projectAutomationRecordMessage(message, fitsCliReseedEntry) ?? message)
-      : message,
-  );
+  const history = projectTranscriptForModel(transcriptHistory, currentTurn);
   const admittedKey = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey;
   const switched =
     params.switchRoute && params.sessionKey
@@ -1238,7 +1276,9 @@ function projectCliReseedMessages(
         message.role === "assistant" ||
         message.role === "toolResult",
     ) ?? (summary ? [summary, ...history] : history);
-  const reseedMessages = selected.map((message): CliSessionReseedMessage => {
+  const reseedMessages = selected.map((stored): CliSessionReseedMessage => {
+    const record = stored.role === "assistant" ? projectAutomationRecordMessage(stored) : undefined;
+    const message = record ?? stored;
     const timestamp = timestampMsToIsoString(message.timestamp);
     return message.role === "compactionSummary"
       ? { role: message.role, summary: message.summary.trim(), timestamp }
@@ -1257,6 +1297,7 @@ function projectCliReseedMessages(
           toolName: message.role === "toolResult" ? message.toolName : undefined,
           isError: message.role === "toolResult" ? message.isError : undefined,
           synthetic: isSchedulerNoticeContextMessage(message) ? true : undefined,
+          automationRecord: record ? stored : undefined,
         };
   });
   return {
