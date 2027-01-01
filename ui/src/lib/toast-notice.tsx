@@ -45,6 +45,10 @@ export function ToastNotice(props: {
   const dismiss = (reason: "action" | "dismiss") => props.onDismiss?.(reason);
   const content = createMemo(() => toast().message);
   const hasAction = () => Boolean(toast().actionLabel && toast().onAction);
+  const actionName = () => {
+    const targets = toast().actionTargets?.map((target) => formatUiExternalText(target));
+    return targets?.length ? `${toast().actionLabel}: ${targets.join(", ")}` : undefined;
+  };
   const [singleRow, setSingleRow] = createSignal(false);
   let swipeStart: Touch | undefined;
   let contentElement!: HTMLDivElement;
@@ -240,7 +244,7 @@ export function ToastNotice(props: {
                   "app-toast__action",
                   { "app-toast__action--primary": toast().actionPrimary },
                 ]}
-                aria-label={formatUiExternalText(toast().actionAccessibleName) || undefined}
+                aria-label={actionName()}
                 href={toast().actionHref}
                 onClick={(event) => {
                   const action = toast().onAction;
@@ -258,7 +262,7 @@ export function ToastNotice(props: {
               <button
                 ref={(element) => (actionElement = element)}
                 type="button"
-                aria-label={formatUiExternalText(toast().actionAccessibleName) || undefined}
+                aria-label={actionName()}
                 class={[
                   "app-toast__action",
                   { "app-toast__action--primary": toast().actionPrimary },
