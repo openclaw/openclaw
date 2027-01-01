@@ -1,5 +1,6 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
+import { ToolArgumentValidationError } from "../../packages/agent-core/src/errors.js";
 import {
   isSecretEgressProxyActive,
   secretEgressProxyRestrictsTraffic,
@@ -172,6 +173,20 @@ export function isProcessObservationAction(args: unknown): boolean {
   return (
     typeof action === "string" && PROCESS_OBSERVATION_REPEATABLE.actions.some((a) => a === action)
   );
+}
+
+export function prepareProcessArguments(args: unknown): Static<typeof processSchema> {
+  const { action, command } = asNonArrayRecord(args);
+  if (action === undefined && typeof command === "string") {
+    const suggested = PROCESS_TOOL_ACTIONS.find((name) => name === command);
+    throw new ToolArgumentValidationError(
+      suggested
+        ? `Use action: "${suggested}" instead of command for process.`
+        : "process controls existing sessions. To start a shell command, use exec if available.",
+    );
+  }
+  // SAFETY: The tool runtime validates these unchanged arguments against processSchema after preparation.
+  return args as Static<typeof processSchema>;
 }
 
 export const processSchema = Type.Object({

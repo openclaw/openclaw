@@ -52,7 +52,11 @@ import { WORKSPACE_RESULT_LIMIT_ERROR_CODE } from "../worker-environments/worksp
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { broadcastChatError, broadcastChatTerminal } from "./chat-broadcast.js";
-import { resolveChatSendStorageErrorMessage } from "./chat-send-admission-errors.js";
+import { ACTIVE_LEAF_CHANGED_ERROR_REASON } from "./chat-send-active-leaf.js";
+import {
+  resolveChatSendStorageErrorMessage,
+  respondChatSendAdmissionError,
+} from "./chat-send-admission-errors.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import {
   readChatSendReplyPayload,
@@ -267,6 +271,7 @@ function captureChatFailureGuard(
 
 export async function handleChatSendSetupError(params: {
   cacheResult?: boolean;
+  recording?: boolean;
   committedInput?: {
     sessionId: string;
     lifecycleRevision?: string;
@@ -340,6 +345,18 @@ export async function handleChatSendSetupError(params: {
   cleanupAdmittedRun();
   clearAgentRunContext(clientRunId, lifecycleGeneration);
   params.context.removeChatRun(clientRunId, clientRunId, sessionKey);
+  if (params.recording && !params.committedInput) {
+    if (
+      params.error instanceof Error &&
+      params.error.message === ACTIVE_LEAF_CHANGED_ERROR_REASON
+    ) {
+      return respondChatSendAdmissionError(params.error, params.respond);
+    }
+    if (classifyGatewayStorageFailure(params.error) === "session_actor_reconciliation") {
+      params.respond(false, undefined, errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error));
+      return;
+    }
+  }
   const error =
     params.error instanceof SessionMutationAuthorizationChangedError
       ? params.error.error

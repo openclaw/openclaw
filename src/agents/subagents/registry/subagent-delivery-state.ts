@@ -209,6 +209,10 @@ export function normalizeSubagentRunState(entry: SubagentRunRecord): SubagentRun
   return entry;
 }
 
+export function isRequesterAnnouncementWithheld(entry: SubagentRunRecord): boolean {
+  return entry.expectsCompletionMessage === false && entry.completion?.required === true;
+}
+
 export function ensureCompletionState(entry: SubagentRunRecord): SubagentCompletionState {
   entry.completion ??= {
     required: entry.expectsCompletionMessage === true,

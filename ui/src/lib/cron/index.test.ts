@@ -314,9 +314,7 @@ it("keeps the draft's frozen revision when exact conflict recovery fails", async
     cronForm: { name: "Unsaved" },
     cronEditingJob: { configRevision: "stale" },
   });
-  expect(getCronFeedback(state, "cronError")).toContain(
-    "Copy your edits before reloading the page",
-  );
+  expect(getCronFeedback(state, "cronError")).toContain("Your edits are still here");
   firstList.resolve(jobsPage([current]));
   await pending;
   expect(state).toMatchObject({
@@ -343,6 +341,7 @@ it("commits authoritative toggle state and advances an open editor revision", as
   });
   const { state } = editJob(loadedJob, request);
   state.cronForm.name = "Unsaved rename";
+  state.cronFormEdited = true;
 
   const toggle = toggleCronJob(state, loadedJob, false);
   try {

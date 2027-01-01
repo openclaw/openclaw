@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../../styles.css";
 import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
@@ -15,7 +15,11 @@ import {
 import { TranscriptTestHost, renderReadyRows } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
-import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
+import {
+  type ChatSessionScrollPosition,
+  type TranscriptScrollObservation,
+  subscribeTranscriptScroll,
+} from "./chat-transcript-scroll-events.ts";
 
 const PANE = "scroll-browser";
 const SESSION = "agent:main:scroll";
@@ -116,6 +120,18 @@ async function frames(count: number) {
   }
 }
 
+function observeOffsets(thread: HTMLElement) {
+  const offsets: Extract<TranscriptScrollObservation, { type: "offset" }>[] = [];
+  onTestFinished(
+    subscribeTranscriptScroll(thread, (event) => {
+      if (event.type === "offset") {
+        offsets.push(event);
+      }
+    }),
+  );
+  return offsets;
+}
+
 let fixture: ScrollFixture | undefined;
 afterEach(() => {
   fixture?.remove();
@@ -209,6 +225,73 @@ it.each([
   expect(await largestMove(reading, () => change(host))).toBeLessThan(1);
   await frames(30);
   expect(await largestMove(reading, () => {})).toBeLessThan(1);
+});
+
+it("attributes a coalesced wheel and instant jump to the landing", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  const moved = wheel(-120);
+  expect(distance()).toBe(120);
+  host.transcript.scrollToEnd({ behavior: "auto" });
+  expect(distance()).toBe(0);
+  expect(offsets).toHaveLength(0);
+  await moved;
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toEqual([
+    expect.objectContaining({ delta: 0, programmatic: true, scrolling: true }),
+    expect.objectContaining({ delta: 0, programmatic: false, scrolling: false }),
+  ]);
+});
+
+it("does not replay a wheel step when Latest lands at the current offset", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  await wheel(-120);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  offsets.length = 0;
+  const moved = wheel(120);
+  expect(distance()).toBe(0);
+  host.transcript.scrollToEnd({ behavior: "auto" });
+  expect(offsets).toHaveLength(0);
+  await moved;
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets.map(({ delta, scrolling }) => [delta, scrolling])).toEqual([
+    [0, true],
+    [0, false],
+  ]);
+});
+
+it("reports reader movement even if layout settles before native scroll delivery", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  const moved = wheel(-200);
+  host.resize(380);
+  host.transcript.syncViewportGeometry();
+  expect(distance()).toBe(200);
+  expect(offsets).toHaveLength(0);
+  await moved;
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toEqual([
+    expect.objectContaining({ delta: -200, programmatic: false, scrolling: true }),
+    expect.objectContaining({ delta: 0, programmatic: false, scrolling: false }),
+  ]);
+});
+
+it("signals rest after moving the transcript to hold a reader in place", async () => {
+  const { host, thread, visible, wheel, top } = await mount();
+  const offsets = observeOffsets(thread);
+  await wheel(-100, 4);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  const reading = visible();
+  const before = top(reading);
+  offsets.length = 0;
+  height(host, "row-59", 900);
+  host.requestRender();
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toContainEqual(
+    expect.objectContaining({ delta: 0, programmatic: true, scrolling: true }),
+  );
+  expect(Math.abs(top(reading) - before)).toBeLessThan(1);
 });
 
 it.each([
@@ -345,12 +428,15 @@ it.each([
     expect(added).toBeGreaterThan(1000);
     const reading = visible();
     const position = top(reading);
+    const offsets = observeOffsets(thread);
     thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true, cancelable: true }));
     thread.scrollBy(0, -60 - added);
     await painted();
     expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
     await frames(30);
     expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
+    const movement = offsets.filter((event) => event.scrolling && !event.programmatic);
+    expect(movement.map((event) => event.delta)).toEqual([-60]);
   },
 );
 
@@ -443,6 +529,47 @@ it("goes straight down to the latest message while a reply grows", async () => {
   expect(thread.scrollHeight).toBeGreaterThan(thread.clientHeight);
 });
 
+it.each(["finish", "cancel", "jump to latest"])(
+  "waits for a smooth jump to finish or stop before resting (%s)",
+  async (action) => {
+    const { host, thread, wheel, distance } = await mount();
+    const rests: boolean[] = [];
+    let jumping = false;
+    let moved = false;
+    onTestFinished(
+      subscribeTranscriptScroll(thread, (event) => {
+        if (event.type !== "offset") {
+          return;
+        }
+        if (!event.scrolling) {
+          rests.push(host.transcript.isProgrammaticScroll);
+        } else if (jumping && event.programmatic && !moved) {
+          moved = true;
+          if (action === "cancel") {
+            host.transcript.cancelScroll();
+          } else if (action === "jump to latest") {
+            host.transcript.scrollToEnd({ behavior: "auto" });
+          }
+        }
+      }),
+    );
+    await wheel(action === "jump to latest" ? -80 : -1_200);
+    await expect.poll(() => rests.length).toBeGreaterThan(0);
+    rests.length = 0;
+    jumping = true;
+    host.transcript.scrollToEnd({ behavior: "smooth" });
+    await expect.poll(() => rests.length).toBeGreaterThan(0);
+    await frames(2);
+    expect(rests).toEqual([false]);
+    expect(moved).toBe(true);
+    if (action === "cancel") {
+      expect(distance()).toBeGreaterThan(0);
+    } else {
+      expect(distance()).toBe(0);
+    }
+  },
+);
+
 it("lets the reader stop the trip to the latest message", async () => {
   const { host, distance, visible, wheel, largestMove } = await mount();
   await wheel(-400, 10);
@@ -465,6 +592,61 @@ it("reaches the first message with Home and the last with End", async () => {
   expect(top("row-0")).toBeCloseTo(0, 0);
   press("End");
   await expect.poll(distance).toBe(0);
+});
+
+it("turns around at once when Latest is chosen on the way to an earlier message", async () => {
+  const { host, thread, distance } = await mount();
+  thread.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  for (let step = 0; step < 120 && thread.scrollTop >= thread.clientHeight; step++) {
+    await frame();
+  }
+  expect(thread.scrollTop).toBeGreaterThan(0);
+  const before = distance();
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  let furthest = 0;
+  for (let step = 0; step < 40; step++) {
+    await frame();
+    furthest = Math.max(furthest, distance());
+  }
+  expect(furthest).toBeLessThanOrEqual(before + 1);
+  expect(distance()).toBe(0);
+});
+
+it.each([
+  ["right after scrolling", 0],
+  ["after a pause", 15],
+])("keeps following paused when a taller window shows the whole chat %s", async (_when, wait) => {
+  const { host, thread, distance, wheel, largestMove } = await mount(undefined, 5);
+  await wheel(-32);
+  await frames(wait);
+  expect(distance()).toBeCloseTo(32, 0);
+  expect(host.policy.chatFollowLocked).toBe(true);
+  host.resize(700);
+  await frames(15);
+  expect(thread.scrollHeight).toBe(thread.clientHeight);
+  expect(host.policy.chatFollowLocked).toBe(true);
+  expect(await largestMove("row-2", () => host.add(["newest"], 900))).toBeLessThan(1);
+});
+
+it.each(["scroll", "layout"])("settles a viewport clamp when %s runs first", async (first) => {
+  const { host, thread, wheel, distance } = await mount(undefined, 5);
+  const offsets = observeOffsets(thread);
+  await wheel(-32);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  offsets.length = 0;
+  host.resize(700);
+  if (first === "layout") {
+    host.transcript.syncViewportGeometry();
+  } else {
+    thread.style.height = "700px";
+  }
+  expect(distance()).toBe(0);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toEqual([
+    expect.objectContaining({ delta: 0, programmatic: true, scrolling: true }),
+    expect.objectContaining({ delta: 0, programmatic: false, scrolling: false }),
+  ]);
+  expect(host.policy.chatFollowLocked).toBe(true);
 });
 
 it("lands on the first message when a row grows on the way up", async () => {
@@ -543,6 +725,24 @@ it("holds the message under a resting finger until it lifts and after", async ()
     }),
   ).toBeLessThan(1);
   expect(await largestMove(reading, () => send("touchend", []))).toBeLessThan(1);
+});
+
+it("finishes a jump whose final scroll lands while the chat is hidden", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  await wheel(-80);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(true);
+  scheduleCommittedChatScroll(host.policy, true, false, { source: "manual" });
+  await frame();
+  expect(distance()).toBe(0);
+  host.style.display = "none";
+  await frames(5);
+  host.resize(380);
+  host.style.display = "block";
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  await frames(2);
+  expect(distance()).toBe(0);
+  expect(offsets.filter((event) => !event.scrolling)).toHaveLength(1);
 });
 
 it("returns to the same place after the chat was hidden", async () => {
@@ -632,6 +832,77 @@ it("keeps an app running above the screen when a message arrives", async () => {
   expect(app.isConnected).toBe(true);
   release();
 });
+
+it("lets go of the messages left behind during a fast scroll and refills once it stops", async () => {
+  const { host, thread, wheel } = await mount(undefined, 600);
+  const turns = 24;
+  const passedPerTurn = 12;
+  let mostMounted = 0;
+  for (let turn = 0; turn < turns; turn++) {
+    await wheel(-100 * passedPerTurn);
+    const rows = [...host.rows.values()].filter((row) => row.isConnected);
+    mostMounted = Math.max(mostMounted, rows.length);
+    expect(
+      rows.some((row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        const view = thread.getBoundingClientRect().top;
+        return top <= view && bottom > view;
+      }),
+    ).toBe(true);
+  }
+  expect(mostMounted).toBeLessThan((turns * passedPerTurn) / 2);
+  const readyAbove = () => {
+    const first = [...host.rows.values()].find((row) => row.isConnected);
+    return (
+      thread.getBoundingClientRect().top -
+      expectDefined(first, "mounted row").getBoundingClientRect().top
+    );
+  };
+  await expect.poll(readyAbove).toBeGreaterThan(4000);
+});
+
+it.each([2400, 3000, 3600, 4200, 4800, 5400])(
+  "fills the screen in every frame when the reader turns around and jumps %i px down",
+  async (jump) => {
+    const { host, thread, wheel } = await mount(undefined, 600);
+    for (let turn = 0; turn < 12; turn++) {
+      await wheel(-1200);
+    }
+    await frames(20);
+    const readingAt = () => {
+      const view = thread.getBoundingClientRect().top;
+      const [key, row] = expectDefined(
+        [...host.rows].find(
+          ([, candidate]) =>
+            candidate.isConnected && candidate.getBoundingClientRect().bottom > view,
+        ),
+        "first visible row",
+      );
+      return Number(key.replace("row-", "")) * 100 + view - row.getBoundingClientRect().top;
+    };
+    const before = readingAt();
+    thread.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: jump, bubbles: true, cancelable: true }),
+    );
+    thread.scrollBy(0, jump);
+    const empty: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      await painted();
+      const view = thread.getBoundingClientRect();
+      const rows = [...host.rows.values()]
+        .filter((row) => row.isConnected)
+        .map((row) => row.getBoundingClientRect());
+      for (let y = view.top + 10; y < view.bottom; y += 20) {
+        if (!rows.some((row) => row.top <= y && row.bottom > y)) {
+          empty.push(`frame ${index}: nothing from ${Math.round(y - view.top)} px`);
+          break;
+        }
+      }
+    }
+    expect(empty).toEqual([]);
+    expect(Math.abs(readingAt() - before - jump)).toBeLessThanOrEqual(1);
+  },
+);
 
 it("keeps a focused row mounted while the reader scrolls away", async () => {
   const { host, thread, wheel } = await mount();

@@ -48,6 +48,11 @@ function resource(name: string) {
   };
 }
 
+function runtimeJson(profile: ReturnType<typeof parseAgentProfileV2Yaml>) {
+  const { sources: _sources, ...metadata } = profile.metadata;
+  return JSON.stringify({ ...profile, metadata });
+}
+
 function common(defaults: Record<string, unknown>) {
   return { behavior: { chat: { defaults } } };
 }
@@ -171,6 +176,31 @@ it("generates config-only cache policy without adding a selectable model profile
   );
 });
 
+it("generates a catalog-only model output limit without publishing a chat binding", async () => {
+  const path = "extensions/synthetic/model-profiles/output-limit.yml";
+  const classId = "openclaw:synthetic-output-limit";
+  const source = [
+    "OUTPUT",
+    path,
+    { provider, classId, fallback: "defaultMaxOutputTokens", pluginOnly: true },
+  ] as const satisfies ProfileSource;
+  put(path, leaf("synthetic-output-limit", classId, { generation: { maxOutputTokens: 32_000 } }));
+  const outputs = await generateModelProfileModules([source]);
+  expect(outputs.get("extensions/synthetic/model-profiles/output-limit.generated.ts")).toContain(
+    "export const OUTPUT_MAX_OUTPUT_TOKENS = 32000 as const;",
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-output-limit.generated.ts")).toBe(false);
+
+  put(path, {
+    ...leaf("synthetic-output-limit", classId, {
+      generation: { maxOutputTokens: 32_000, temperature: 1 },
+    }),
+  });
+  await expect(generateModelProfileModules([source])).rejects.toThrow(
+    "Unsupported profile fallback or non-leaf origin",
+  );
+});
+
 it("checks transport-only effort without installing a host binding", async () => {
   const source = [
     thinking[0],
@@ -241,6 +271,16 @@ it.each([
   },
 );
 
+it("omits source citations from the compiled profile inventory", async () => {
+  files.clear();
+  const outputs = await generateModelProfileModules();
+  for (const [file, text] of outputs) {
+    if (file.endsWith(".generated.ts")) {
+      expect(text, file).not.toMatch(/"sources":|github\.com\/openclaw\/openclaw\/blob\//);
+    }
+  }
+});
+
 it("requires compact Tool Search defaults on the built-in base", async () => {
   files.clear();
   const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
@@ -280,7 +320,7 @@ it("preserves authored false and an alternate verbosity on the OpenAI child", as
   put(source, updated);
   const outputs = await generateModelProfileModules();
   expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
-    JSON.stringify(updated),
+    runtimeJson(parseAgentProfileV2Yaml(JSON.stringify(updated))),
   );
 });
 
@@ -329,9 +369,9 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
   const flash = setBuiltinLevel("qwen", "qwen-3-8-flash", "high");
   const outputs = await generateModelProfileModules();
   const hostProfiles = outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts");
-  expect(hostProfiles).toContain(JSON.stringify(binary));
-  expect(hostProfiles).toContain(JSON.stringify(muse));
-  expect(hostProfiles).toContain(JSON.stringify(flash));
+  expect(hostProfiles).toContain(runtimeJson(binary));
+  expect(hostProfiles).toContain(runtimeJson(muse));
+  expect(hostProfiles).toContain(runtimeJson(flash));
 });
 
 it.each([
@@ -402,7 +442,7 @@ it.each([
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
     ).toEqual([plugin, host]);
-    expect(outputs.get(host)).toContain(JSON.stringify(updated));
+    expect(outputs.get(host)).toContain(runtimeJson(updated));
     const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
     for (const model of ids) {
       expect(fallback).toContain(`["${model}", "low"]`);

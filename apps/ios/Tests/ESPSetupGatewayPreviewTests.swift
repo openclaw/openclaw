@@ -66,7 +66,7 @@ struct ESPSetupGatewayPreviewTests {
             } else {
                 let preview = try await ESPSetupGatewayPreview.prepare(appModel: model)
                 #expect(preview.link.connectionEndpoints.compactMap(\.websocketURL).map(\.absoluteString) == [
-                    "wss://gateway.example.com:443/openclaw", "wss://fallback.example.com:18789",
+                    "wss://gateway.example.com/openclaw", "wss://fallback.example.com:18789",
                 ])
                 try await preview.authorize(appModel: model)
                 DeviceAuthStore.clearToken(deviceId: identity.deviceId, role: "operator", gatewayID: stableID)

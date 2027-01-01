@@ -610,11 +610,12 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                         distinguishPreDispatchRouteChange: true)
                 }
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
+            requestHistoryWithReceipts: { sessionKey, agentID, cursor, runIDs in
                 try await self.requireCurrentOutboxGateway()
                 return try await self.connection.chatHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
+                    cursor: cursor,
                     inputRunIDs: runIDs,
                     ifCurrentRoute: route)
             },
@@ -642,6 +643,11 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
     func loadSourceContext() async -> OpenClawChatSourceContext? {
         guard await self.currentOutboxGatewayMatchesConnection() else { return nil }
         return await self.connection.loadSourceContext()
+    }
+
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage? {
+        guard await self.currentOutboxGatewayMatchesConnection() else { return nil }
+        return await self.connection.loadProfileAvatar(id: id, revision: revision)
     }
 
     func loadSourceFavicon(host: String) async -> CGImage? {

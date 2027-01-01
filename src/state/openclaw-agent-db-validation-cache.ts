@@ -580,22 +580,26 @@ export function adoptOpenClawAgentDatabaseValidation(
   return true;
 }
 
-function isOpenClawAgentCanonicalStoreEmpty(database: { db: EngineConnection }): boolean {
+function readOpenClawAgentCanonicalStore(database: {
+  db: EngineConnection;
+}): "empty" | "settled" | "unsettled" {
   if (
     database.db.isTransaction ||
     readAgentDatabaseSchemaVersion(database.db) < CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION
   ) {
-    return false;
+    return "unsettled";
   }
   assertCanonicalSessionValidationSchema(database.db);
-  return (
-    // sqlite-allow-raw -- One admission snapshot proves an empty verified store without reading payloads.
-    database.db
-      .prepare(`SELECT
-    EXISTS(SELECT 1 FROM session_nodes) OR
-    EXISTS(SELECT 1 FROM session_canonical_validation_pending) AS populated`)
-      .get()?.populated === 0
-  );
+  // sqlite-allow-raw -- One admission snapshot proves an empty verified store without reading payloads.
+  const row = database.db
+    .prepare(`SELECT
+    EXISTS(SELECT 1 FROM session_nodes) AS populated,
+    EXISTS(SELECT 1 FROM session_canonical_validation_pending) AS pending`)
+    .get();
+  if (row?.pending !== 0) {
+    return "unsettled";
+  }
+  return row.populated === 0 ? "empty" : "settled";
 }
 
 export function setOpenClawAgentDatabaseValidation(
@@ -603,13 +607,13 @@ export function setOpenClawAgentDatabaseValidation(
 ): OpenClawAgentDatabaseValidation {
   const pathname = readOpenClawAgentDatabaseIdentity(database).canonicalPath;
   const revoked = hasRevokedOpenClawAgentDatabaseValidation(pathname);
-  let validation = createOpenClawAgentDatabaseValidationReceipt(
-    database,
-    isOpenClawAgentCanonicalStoreEmpty(database) ||
-      (!revoked &&
-        !database.db.isTransaction &&
-        loadOpenClawAgentCanonicalValidationReceipt(database)),
-  );
+  const store = readOpenClawAgentCanonicalStore(database);
+  const canonicalReady =
+    store === "empty" ||
+    (!revoked &&
+      !database.db.isTransaction &&
+      loadOpenClawAgentCanonicalValidationReceipt(database));
+  let validation = createOpenClawAgentDatabaseValidationReceipt(database, canonicalReady);
   const entry = validatedPaths.get(pathname);
   if (
     !revoked &&
@@ -621,11 +625,9 @@ export function setOpenClawAgentDatabaseValidation(
       if (validation.integrityVerifiedAt !== undefined) {
         entry.validation.integrityVerifiedAt = validation.integrityVerifiedAt;
       }
-      Atomics.store(
-        new Int32Array(entry.validation.canonicalReady),
-        0,
-        Atomics.load(new Int32Array(validation.canonicalReady), 0),
-      );
+      if (canonicalReady || store !== "settled") {
+        Atomics.store(new Int32Array(entry.validation.canonicalReady), 0, Number(canonicalReady));
+      }
       validation = entry.validation;
     }
     entry.validation = validation;

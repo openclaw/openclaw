@@ -11,7 +11,7 @@ const MAX_PAIR_CELLS = 4096;
 const PAIR_WORK_BUDGET = 262144;
 
 export function createDiffPairingBudget() {
-  return { remaining: PAIR_WORK_BUDGET };
+  return { remaining: PAIR_WORK_BUDGET, exhausted: false };
 }
 
 const MAX_LINE_CHARS = 2048;
@@ -57,12 +57,21 @@ export function pairSessionDiffLines(
     const oldChars = deletions.reduce((sum, line) => sum + line.text.length, 0);
     const newChars = additions.reduce((sum, line) => sum + line.text.length, 0);
     const work = cells + oldChars * additions.length + oldChars + newChars;
+    const overBudget = work > budget.remaining;
     if (
       !cells ||
       cells > MAX_PAIR_CELLS ||
-      work > budget.remaining ||
+      overBudget ||
       [...deletions, ...additions].some((line) => line.text.length > MAX_LINE_CHARS)
     ) {
+      if (
+        overBudget &&
+        cells > 0 &&
+        cells <= MAX_PAIR_CELLS &&
+        ![...deletions, ...additions].some((line) => line.text.length > MAX_LINE_CHARS)
+      ) {
+        budget.exhausted = true;
+      }
       for (let i = 0; i < Math.max(deletions.length, additions.length); i++) {
         rows.push({ kind: "pair", left: deletions[i], right: additions[i] });
       }

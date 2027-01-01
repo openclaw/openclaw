@@ -340,6 +340,7 @@ export const startSubagentAnnounceCleanupFlow = (
       }),
       cleanupGeneration,
       stateContext,
+      { requesterHandedOff: handedOff },
     );
   };
 
