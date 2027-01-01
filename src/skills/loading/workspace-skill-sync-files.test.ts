@@ -338,7 +338,6 @@ it.each(["previous", "published", "unexpected"])(
       options,
     ) {
       if (state === "published") {
-        // The one-shot spy has been consumed, so this call publishes with the real worker root.
         await this.writeJson(file, value, options);
       } else if (state === "unexpected") {
         await fs.writeFile(manifest, JSON.stringify({ unrelated: true }));
