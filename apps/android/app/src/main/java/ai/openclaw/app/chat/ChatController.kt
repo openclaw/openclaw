@@ -4265,7 +4265,7 @@ class ChatController internal constructor(
 
   /**
    * Commands act on the reply itself, whatever the person chose for ordinary messages.
-   * A Gateway that cannot confirm receipt refuses a message held past the reply, so there it leaves in turn.
+   * A Gateway that cannot confirm receipt gets the message right away and does the waiting itself.
    */
   private fun waitsForReply(row: ChatOutboxItem): Boolean = supportsInputCustody() && row.gatedEpoch == null && row.delivery.waitsForReply
 
