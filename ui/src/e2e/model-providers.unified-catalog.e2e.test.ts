@@ -51,9 +51,13 @@ const detection = setup.makeDetection({
 });
 
 suite.define(() => {
-  it.each([false, true])(
-    "cancels first-model verification while the local scan is held (retry: %s)",
-    async (retry) => {
+  it.each(
+    [false, true].flatMap((retry) =>
+      [false, true].map((verificationFirst) => ({ retry, verificationFirst })),
+    ),
+  )(
+    "cancels first-model verification while the local scan is held (retry: $retry, verification first: $verificationFirst)",
+    async ({ retry, verificationFirst }) => {
       await suite.withPage(
         { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
         async ({ page }) => {
@@ -105,6 +109,7 @@ suite.define(() => {
               exact: true,
             })
             .waitFor();
+          let sessionId = params.sessionId;
           if (retry) {
             await gateway.resolveDeferred(activate, {
               done: true,
@@ -135,36 +140,33 @@ suite.define(() => {
             }
             expect(next.sessionId).not.toBe(params.sessionId);
             expect(next).toMatchObject({ kind: "saved-auth:ollama-cloud%3Amanual" });
-            await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-            expect((await gateway.waitForRequest(cancel)).params).toEqual({
-              sessionId: next.sessionId,
-            });
-            await search.waitFor();
-            expect(await search.inputValue()).toBe("ollama");
-            await gateway.resolveDeferred(activate);
-            await gateway.resolveDeferred(detect);
-            await setup.expectRequestCounts(gateway, {
-              [activate]: 2,
-              [cancel]: 1,
-              "openclaw.setup.activate": 0,
-              "models.authSetApiKey": 1,
-            });
-            return;
+            sessionId = next.sessionId;
+          } else {
+            await writeFile(
+              path.join(suite.artifactDir, "cancel-check.png"),
+              await page.screenshot({ animations: "disabled", caret: "hide" }),
+            );
           }
-          await writeFile(
-            path.join(suite.artifactDir, "cancel-check.png"),
-            await page.screenshot({ animations: "disabled", caret: "hide" }),
-          );
+          await gateway.deferNext(cancel);
           await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-          expect((await gateway.waitForRequest(cancel)).params).toEqual({
-            sessionId: params.sessionId,
-          });
-          await search.waitFor();
+          expect((await gateway.waitForRequest(cancel)).params).toEqual({ sessionId });
+          await gateway.resolveDeferred(verificationFirst ? activate : cancel);
+          await expect.poll(() => search.isVisible()).toBe(true);
           expect(await search.inputValue()).toBe("ollama");
-          await gateway.resolveDeferred(activate);
+          await expect
+            .poll(() =>
+              dialog
+                .getByRole("button", { name: "Test & use: Ollama Cloud", exact: true })
+                .isEnabled(),
+            )
+            .toBe(true);
+          await gateway.resolveDeferred(verificationFirst ? cancel : activate);
           await gateway.resolveDeferred(detect);
+          await dialog.locator(".model-provider-catalog__refresh:enabled").waitFor();
+          expect(await search.inputValue()).toBe("ollama");
+          expect(await dialog.locator("[data-models-key-dialog]").count()).toBe(0);
           await setup.expectRequestCounts(gateway, {
-            [activate]: 1,
+            [activate]: retry ? 2 : 1,
             [cancel]: 1,
             "openclaw.setup.activate": 0,
             "models.authSetApiKey": 1,
