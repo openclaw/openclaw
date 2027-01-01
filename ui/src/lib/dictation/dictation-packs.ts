@@ -70,6 +70,7 @@ export function openDictationWorker(onReply: (reply: DictationWorkerReply) => vo
 
 class DictationPacks extends EventTarget {
   private stored: ReadonlySet<string> = new Set();
+  private unreadable = false;
   private readonly downloads = new Map<PackId, PackDownload>();
   private readonly failures = new Map<PackId, DictationPackFailure>();
 
@@ -119,6 +120,9 @@ class DictationPacks extends EventTarget {
       return undefined;
     }
     await this.refresh();
+    if (this.unreadable) {
+      throw new Error("Voice pack storage is unavailable");
+    }
     return this.downloaded().includes(pack)
       ? {
           pack: modelFile(manifest.packs[pack]),
@@ -132,15 +136,18 @@ class DictationPacks extends EventTarget {
 
   async refresh(): Promise<void> {
     const stored = new Set<string>();
+    let unreadable = false;
     try {
       const root = await navigator.storage.getDirectory();
       for await (const name of (await root.getDirectoryHandle(DICTATION_STORAGE)).keys()) {
         stored.add(name);
       }
-    } catch {
+    } catch (error) {
       stored.clear();
+      unreadable = !(error instanceof DOMException && error.name === "NotFoundError");
     }
     this.stored = stored;
+    this.unreadable = unreadable;
     this.notify();
   }
 

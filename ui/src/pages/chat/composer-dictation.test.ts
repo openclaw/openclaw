@@ -1247,6 +1247,37 @@ describe("on-device dictation", () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it("asks for another tap before using the Gateway when a chosen pack cannot be read", async () => {
+    vi.spyOn(dictationPacks, "supported", "get").mockReturnValue(true);
+    const storage = Object.getOwnPropertyDescriptor(navigator, "storage");
+    Object.defineProperty(navigator, "storage", {
+      configurable: true,
+      value: { getDirectory: () => Promise.reject(new DOMException("", "InvalidStateError")) },
+    });
+    patchSettings({ dictationPacks: { "en-es-it-pt": "accepted" } });
+    try {
+      const { controller, onError } = createHarness({ canDictateOnDevice: () => true });
+      expect(controller.startDirect()).toBe(true);
+      await waitForFast(() => expect(onError).toHaveBeenCalledOnce());
+      expect(controller.active).toBe(false);
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+
+      expect(controller.startDirect()).toBe(true);
+      await waitForFast(() =>
+        expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+      );
+      controller.cancel();
+    } finally {
+      patchSettings({ dictationPacks: undefined });
+      if (storage) {
+        Object.defineProperty(navigator, "storage", storage);
+      } else {
+        Reflect.deleteProperty(navigator, "storage");
+      }
+    }
+  });
+
   it("offers the voice pack once and then dictates through the Gateway", async () => {
     vi.spyOn(dictationPacks, "supported", "get").mockReturnValue(true);
     vi.spyOn(dictationPacks, "model").mockResolvedValue(undefined);

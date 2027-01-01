@@ -125,9 +125,9 @@ private class TinyAsrDictation(
       input = audio
       audio.startRecording()
       startedAt = SystemClock.elapsedRealtime()
-      emit(ChatDictationRecognitionEvent.Ready)
       TinyAsrSession(files).use { session ->
         listening = true
+        emit(ChatDictationRecognitionEvent.Ready)
         transcribe(audio, session)
       }
     } catch (error: Throwable) {

@@ -78,6 +78,7 @@ final class QuickChatDictation: @unchecked Sendable {
     #if OPENCLAW_TINYASR_NATIVE
     static let includesOnDeviceEngine = true
     private var onDevice: OnDeviceDictation?
+    private var isFinishing = false
     #else
     static let includesOnDeviceEngine = false
     #endif
@@ -112,8 +113,9 @@ final class QuickChatDictation: @unchecked Sendable {
     func finish(onUpdate: @escaping UpdateHandler) -> Bool {
         #if OPENCLAW_TINYASR_NATIVE
         self.queue.sync {
-            guard let onDevice = self.onDevice else { return false }
+            guard let onDevice = self.onDevice else { return self.isFinishing }
             self.onDevice = nil
+            self.isFinishing = true
             self.capture.stop()
             let sessionID = self.sessionID
             Task {
@@ -180,6 +182,7 @@ final class QuickChatDictation: @unchecked Sendable {
         self.capture.stop()
         #if OPENCLAW_TINYASR_NATIVE
         self.onDevice = nil
+        self.isFinishing = false
         #endif
     }
 }

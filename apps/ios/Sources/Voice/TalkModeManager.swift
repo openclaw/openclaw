@@ -2002,6 +2002,8 @@ final class TalkModeManager {
         self.onDeviceDictation = nil
         self.isListening = false
         self.isFinishingOnDeviceDictation = true
+        self.pttTimeoutTask?.cancel()
+        self.pttTimeoutTask = nil
         self.stopRecognitionInput()
         let recognitionGeneration = self.recognitionGeneration
         Task { @MainActor [weak self] in

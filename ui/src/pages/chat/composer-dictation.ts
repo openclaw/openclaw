@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
@@ -364,13 +365,27 @@ export class ComposerDictationOwner extends EventTarget {
       const allowsOnDevice = () => this.options.canDictateOnDevice?.() === true;
       const useGateway = this.onDeviceFailed;
       this.onDeviceFailed = false;
+      const failOnDevice = async (message: string) => {
+        this.onDeviceFailed = true;
+        this.options.onError(message, { kind: "capture", preservesText: false });
+        await this.stop({ commit: false });
+      };
+      const { dictationEngine, dictationPacks } = loadSettings();
+      let lookupFailed = false;
       const onDevice =
-        !useGateway && allowsOnDevice() && loadSettings().dictationEngine !== "gateway"
+        !useGateway && allowsOnDevice() && dictationEngine !== "gateway"
           ? await retryControlUiImport(() => import("./composer-dictation-on-device.ts"))
               .then((module) => module.prepareOnDeviceDictation(captureStart.signal))
-              .catch(() => undefined)
+              .catch(() => {
+                lookupFailed = Object.values(dictationPacks ?? {}).includes("accepted");
+                return undefined;
+              })
           : undefined;
       if (!canCapture()) {
+        return;
+      }
+      if (lookupFailed) {
+        await failOnDevice(t("chat.dictation.onDeviceFailed"));
         return;
       }
       if (onDevice?.start) {
@@ -378,9 +393,7 @@ export class ComposerDictationOwner extends EventTarget {
         describeStartError = describeDictationStartError;
         const failure = await onDevice.start(this.dictation, allowsOnDevice);
         if (failure && canCapture()) {
-          this.onDeviceFailed = true;
-          this.options.onError(failure, { kind: "capture", preservesText: false });
-          await this.stop({ commit: false });
+          await failOnDevice(failure);
         }
         return;
       }
