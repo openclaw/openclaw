@@ -24,6 +24,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } f
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
+import { findExecutableOnPath } from "../pnpm-runner.mts";
 import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 import { parseStrictIntegerOption } from "./strict-integer-option.ts";
 
@@ -541,7 +542,7 @@ function buildPath(tool: "actionlint" | "prek" | "zizmor", version: string) {
   );
 }
 
-function toolStage(parent: string, tool: "actionlint" | "zizmor" | "prek") {
+function toolStage(parent: string, tool: "actionlint" | "zizmor" | "prek" | "pre-commit") {
   try {
     return mkdtempSync(join(realpathSync(parent), `openclaw-${tool}-`));
   } catch (error) {
@@ -786,6 +787,70 @@ function protectedGitMetadata(checkout: string) {
     return false;
   }
   return protectedCacheTree(dir);
+}
+
+function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
+  if (command === "python3") {
+    return command;
+  }
+  const stage = tryToolInstall(() => toolStage(tmpdir(), "pre-commit"));
+  if (!stage) {
+    return undefined;
+  }
+  try {
+    if (!cachePathAllowed(stage, stage)) {
+      return undefined;
+    }
+    const template = spawnSync(command, ["init-templatedir", "-t", "pre-commit", stage], {
+      env: { ...env, PRE_COMMIT_HOME: stage },
+      stdio: "ignore",
+    });
+    const hook = join(stage, "hooks", "pre-commit");
+    if (template.status !== 0 || !cachePathAllowed(hook, stage)) {
+      return undefined;
+    }
+    const line = /^INSTALL_PYTHON=(.+)$/mu.exec(readFileSync(hook, "utf8"))?.[1];
+    const path =
+      line?.startsWith("'") && line.endsWith("'")
+        ? line.slice(1, -1).replaceAll(`'"'"'`, "'")
+        : line;
+    if (path && win32.isAbsolute(path) && /^python[\d.]*\.exe$/iu.test(win32.basename(path))) {
+      return path;
+    }
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  return undefined;
+}
+
+export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
+  const executable = windowsPreCommitInterpreter(command, env);
+  if (!executable) {
+    return undefined;
+  }
+  const version = (file: string, args: string[] = []) => {
+    const result = spawnSync(file, [...args, "-I", "-S", "--version"], { encoding: "utf8", env });
+    return result.status === 0 ? /^Python (\d+\.\d+)\./u.exec(result.stdout)?.[1] : undefined;
+  };
+  const minor = version(executable);
+  if (!minor) {
+    return undefined;
+  }
+  const path = env[resolvePathEnvKey(env)];
+  const locate = (name: string) => findExecutableOnPath(name, path, "win32", env, process.cwd());
+  const preferred = "python" + minor;
+  const named = win32
+    .basename(executable)
+    .toLowerCase()
+    .replace(/\.exe$/u, "");
+  const selected = [preferred, "python" + minor.split(".")[0], named].find(
+    (name) => name !== "python" && locate(name),
+  );
+  if (selected) {
+    return selected;
+  }
+  const launcher = locate("py");
+  return launcher && version(launcher, ["-" + minor]) === minor ? preferred : undefined;
 }
 
 const pythonLauncher = /^python(?:\d+(?:\.\d+)?)?t?$/u;
@@ -1487,22 +1552,28 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
     return undefined;
   }
   return withHookIndex({ ...first, home }, "execute", (db, root) => {
-    const base = indexedCheckout(db, root, first.repo, first.revision, "execute");
-    if (!base || (!home && base === "uncloned")) {
-      return undefined;
-    }
-    if (base !== "uncloned") {
-      const manifest = join(base.checkout, ".pre-commit-hooks.yaml");
-      if (
-        base.recordedPath !== base.checkout ||
-        !cachePathAllowed(manifest, root) ||
-        !lstatSync(manifest).isFile()
-      ) {
-        return undefined;
-      }
-    }
+    const bases = new Map<string, NonNullable<ReturnType<typeof indexedCheckout>>>();
     const checkedTrees = new Set<string>();
     for (const hook of hooks) {
+      const key = JSON.stringify([hook.repo, hook.revision]);
+      let base = bases.get(key);
+      if (!base) {
+        base = indexedCheckout(db, root, hook.repo, hook.revision, "execute");
+        if (!base || (!home && base === "uncloned")) {
+          return undefined;
+        }
+        if (base !== "uncloned") {
+          const manifest = join(base.checkout, ".pre-commit-hooks.yaml");
+          if (
+            base.recordedPath !== base.checkout ||
+            !cachePathAllowed(manifest, root) ||
+            !lstatSync(manifest).isFile()
+          ) {
+            return undefined;
+          }
+        }
+        bases.set(key, base);
+      }
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
       if (!row || (!home && row === "uncloned")) {
         return undefined;

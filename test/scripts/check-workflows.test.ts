@@ -32,6 +32,7 @@ import {
   workflowCacheAclAllowed,
   workflowHookEnv,
   windowsGoCommandSuffixes,
+  windowsPreCommitPython,
   sameWindowsVolume,
   zizmorWheel,
 } from "../../scripts/lib/workflow-lint-tools.mts";
@@ -281,6 +282,22 @@ describe("check-workflows", () => {
             "node scripts/check-no-conflict-markers.mjs",
           ],
     );
+    if (scenario.actionlint === "pinned" && !scenario.status) {
+      writeFileSync(
+        configPath,
+        config.replace(/(repo: https:\/\/github\.com\/[^\s]+)/gu, "$1.git/"),
+      );
+      writeFileSync(marker, "");
+      const equivalent = run();
+      expect(equivalent.status, equivalent.stderr).toBe(0);
+      expect(readFileSync(marker, "utf8").trimEnd().split("\n")).toEqual(commands);
+      writeFileSync(configPath, config.replace("github.com/rhysd/", "github.com/other/rhysd/"));
+      writeFileSync(marker, "");
+      const wrong = run();
+      expect(wrong.status).toBe(1);
+      expect(wrong.stderr).toContain("No hook with id actionlint");
+      expect(readFileSync(marker, "utf8")).toBe("");
+    }
     if (scenario.go === "pass") {
       expect(existsSync(readFileSync(`${marker}.binary`, "utf8").trimEnd())).toBe(false);
       renameSync(path.join(bin, "go"), path.join(bin, "disabled"));
@@ -412,7 +429,7 @@ describe("check-workflows", () => {
         repos: { repo: string; rev: string; hooks: { id: string }[] }[];
       };
       const repo = settings.repos.find((entry) => entry.hooks.some((hook) => hook.id === id))!;
-      settings.repos.push({ ...repo, rev: "unpinned" });
+      settings.repos.push({ ...repo, repo: repo.repo + ".git", rev: "unpinned" });
       writeFileSync(configPath, stringify(settings));
       const result = spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
@@ -481,6 +498,7 @@ describe("check-workflows", () => {
           args: ["--second"],
         },
       ];
+      repo.repo += ".git";
       repo.hooks = [hooks[0]!, { id: "unrelated", stages: null }, hooks[1]!];
       const inherited = stringify({ ...settings, ...selectors }).replace(
         "alias: ignored",
@@ -1261,6 +1279,24 @@ describe("check-workflows", () => {
       };
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
+      if (extras) {
+        const other = { ...repo, repo: repo.repo + ".git", hooks: [hook] };
+        settings.repos.push(other);
+        const store = new DatabaseSync(path.join(home, "db.db"));
+        try {
+          const add = store.prepare("INSERT INTO repos VALUES (?, ?, ?)");
+          expect(run()).toMatch(/^private /u);
+          add.run(other.repo + ":first,second", other.rev, checkout);
+          expect(run()).toMatch(/^private /u);
+          add.run(other.repo, other.rev, base);
+          expect(run()).toBe("warmed " + realpathSync(home));
+          store.prepare("DELETE FROM repos WHERE repo = ?").run(other.repo + ":first,second");
+          expect(run()).toMatch(/^private /u);
+        } finally {
+          store.close();
+          settings.repos.pop();
+        }
+      }
       if (!go && extras) {
         const obsolete = path.join(checkout, "py_env-python3.10", "bin");
         mkdirSync(obsolete, { recursive: true, mode: 0o700 });
@@ -1450,6 +1486,26 @@ describe("check-workflows", () => {
       expect(lint.mock.calls).toEqual(
         mode === "protected" ? [["second", undefined]] : [["private"]],
       );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "uses the runner's Python version before the Windows launcher and never guesses another minor",
+    () => {
+      const dir = tempDirs.make("hook runner ");
+      const env = { PATH: dir, PATHEXT: ".EXE" };
+      const resolve = () => windowsPreCommitPython("python3", env);
+      writeCommand(dir, "python3", ['test "$*" = "-I -S --version" && echo Python 3.14.4']);
+      writeCommand(dir, "python3.13.exe", ["exit 1"]);
+      expect(resolve()).toBeUndefined();
+      writeCommand(dir, "py.exe", ['test "$*" = "-3.14 -I -S --version" && echo Python 3.13.5']);
+      expect(resolve()).toBeUndefined();
+      writeCommand(dir, "py.exe", ['test "$*" = "-3.14 -I -S --version" && echo Python 3.14.1']);
+      expect(resolve()).toBe("python3.14");
+      writeCommand(dir, "python3.exe", ["exit 1"]);
+      expect(resolve()).toBe("python3");
+      writeCommand(dir, "python3.14.exe", ["exit 1"]);
+      expect(resolve()).toBe("python3.14");
     },
   );
 

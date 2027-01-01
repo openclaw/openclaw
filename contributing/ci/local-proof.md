@@ -405,7 +405,20 @@ a writable general cache. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the
 base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
 and each dependency checkout must match the configured revision and use their
-physical paths. For active hooks the checker verifies the files in the script
+physical paths. The pinned GitHub HTTPS URLs also accept a trailing `.git`
+or slash. The checker keeps each original spelling as a separate cache key,
+including the checkout used to read its manifest.
+
+On Windows, the checker asks the installed pre-commit command to write a
+[temporary hook template](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/install_uninstall.py#L90-L106)
+to identify its own Python interpreter. It reads the template without executing it
+or installing hooks in your checkout. It uses the interpreter's version and
+[pre-commit's search order](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/python.py#L99-L121)
+to check the selected environment. An unused environment left over after an upgrade
+does not block offline reuse when the selection is known. If selection is uncertain,
+the checker still verifies all candidate environments.
+
+For active hooks the checker verifies the files in the script
 or environment tree. A Python virtual environment can link to a protected
 interpreter or the matching interpreter installed on PATH.
 The checker resolves YAML merges before selecting hooks and preserves the runner's

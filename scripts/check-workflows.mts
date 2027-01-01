@@ -33,6 +33,7 @@ import {
   stageZizmor,
   withConfiguredHook,
   workflowHookEnv,
+  windowsPreCommitPython,
   preparePrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
@@ -255,7 +256,7 @@ const stockHooks = {
 function workflowPlan(
   { config, source }: ReturnType<typeof readWorkflowConfig>,
   tool: HookCache["tool"],
-  repo: string,
+  pinnedRepo: string,
   revision: string,
 ) {
   const { repos, ...settings } = config;
@@ -263,7 +264,7 @@ function workflowPlan(
   const sources = source.get("repos") as Map<unknown, unknown>[];
   const projected = [];
   for (const [index, entry] of repos.entries()) {
-    if (entry.repo !== repo) {
+    if (entry.repo.toLowerCase().replace(/(?:\.git)?\/?$/u, "") !== pinnedRepo) {
       continue;
     }
     const hooks = entry.hooks.flatMap((hook, i) => (hook.id === tool ? [i] : []));
@@ -285,8 +286,7 @@ function workflowPlan(
   if (matches.some((entry) => entry.rev !== revision)) {
     throw new Error(`Update the pinned ${tool} runtime to match ${configPath}`);
   }
-  const hooks = matches.flatMap((entry) => entry.hooks);
-  const first = hooks[0]!;
+  const { repo, hooks } = matches[0]!;
   if (
     isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }]) &&
     !Object.keys(settings).length
@@ -295,7 +295,7 @@ function workflowPlan(
       kind: "stock" as const,
       tool,
       configText: JSON.stringify({ ...settings, repos: matches }),
-      cache: { tool, repo, revision, args: first.args ?? undefined },
+      cache: { tool, repo, revision, args: hooks[0]!.args ?? undefined },
     };
   }
   return {
@@ -306,26 +306,28 @@ function workflowPlan(
       defaultStringType: Scalar.QUOTE_DOUBLE,
       lineWidth: 0,
     }),
-    caches: hooks.map((hook) => {
-      const stages = hook.stages?.length ? hook.stages : settings.default_stages;
-      const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
-      const skip = preCommitSkips.has(tool) || preCommitSkips.has(hook.alias ?? "");
-      const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
-      return {
-        tool,
-        repo,
-        revision,
-        selected,
-        language,
-        requirement: hookCacheRequirement(language, selected && !skip),
-        args: hook.args ?? undefined,
-        dependencies: hook.additional_dependencies ?? undefined,
-        languageVersion:
-          hook.language_version && hook.language_version !== "default"
-            ? hook.language_version
-            : settings.default_language_version?.[language],
-      };
-    }),
+    caches: matches.flatMap((entry) =>
+      entry.hooks.map((hook) => {
+        const stages = hook.stages?.length ? hook.stages : settings.default_stages;
+        const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
+        const skip = preCommitSkips.has(tool) || preCommitSkips.has(hook.alias ?? "");
+        const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
+        return {
+          tool,
+          repo: entry.repo,
+          revision,
+          selected,
+          language,
+          requirement: hookCacheRequirement(language, selected && !skip),
+          args: hook.args ?? undefined,
+          dependencies: hook.additional_dependencies ?? undefined,
+          languageVersion:
+            hook.language_version && hook.language_version !== "default"
+              ? hook.language_version
+              : settings.default_language_version?.[language],
+        };
+      }),
+    ),
   };
 }
 
@@ -476,7 +478,10 @@ function installedPreCommit(env: NodeJS.ProcessEnv) {
 }
 
 function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
-  if (process.platform === "win32" || env.PATHEXT !== undefined) {
+  if (process.platform === "win32") {
+    return windowsPreCommitPython(command, env);
+  }
+  if (env.PATHEXT !== undefined) {
     return undefined;
   }
   const locate = (name: string) =>
@@ -512,15 +517,19 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
         `Configured ${tool} hooks need installed prek ${PREK_VERSION} or pre-commit.`,
       );
     }
+    const usesDefaultPython = (hook: (typeof plan.caches)[number]) =>
+      tool === "zizmor" &&
+      hook.requirement === "environment" &&
+      hook.language === "python" &&
+      (hook.languageVersion === undefined || hook.languageVersion === "default");
+    const version =
+      runner && plan.caches.some(usesDefaultPython)
+        ? defaultPreCommitPython(runner.command, env)
+        : undefined;
     const caches =
       runner &&
       plan.caches.map((hook) =>
-        tool === "zizmor" &&
-        hook.requirement === "environment" &&
-        hook.language === "python" &&
-        (hook.languageVersion === undefined || hook.languageVersion === "default")
-          ? { ...hook, languageVersion: defaultPreCommitPython(runner.command, env) }
-          : hook,
+        usesDefaultPython(hook) ? { ...hook, languageVersion: version } : hook,
       );
     return withConfiguredHook(configText, caches, ({ home, file }) => {
       const args = ["run", "--config", file, tool];
