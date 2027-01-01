@@ -182,8 +182,12 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
     }
     if (!checks.size) {
       validateCronJobWrite(state, mutation, plan);
-      if (plan.job) {
-        await write.validateJob?.(plan.job, snapshot.scheduler?.config.configuredChannels);
+      if (plan.job && write.validateJob) {
+        const job = plan.job;
+        const previous = plan.created
+          ? undefined
+          : plan.previous.jobs.find((entry) => entry.id === job.id);
+        await write.validateJob(job, snapshot.scheduler?.config.configuredChannels, previous);
       }
     }
     return { plan, snapshot, checks };

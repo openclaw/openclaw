@@ -2149,7 +2149,7 @@ describe("cron method validation", () => {
     expectCronSuccess(respond);
   });
 
-  async function storedCronGateway() {
+  async function storedCronGateway(listConfiguredChannels = () => ["telegram", "slack"]) {
     const cfg = getRuntimeConfig();
     const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
     const { storePath } = await makeStorePath();
@@ -2163,7 +2163,7 @@ describe("cron method validation", () => {
           resolveCronReportDestination({ cfg, job, plan, defaultAgentId: "main" }),
         defaultAgentId: "main",
         log: cronLogger,
-        listConfiguredChannels: () => ["telegram", "slack"],
+        listConfiguredChannels,
         enqueueSystemEvent: vi.fn(),
         runIsolatedAgentJob: async () => ({ status: "error", error: "synthetic failure" }),
         sendCronFailureAlert: send,
@@ -2290,6 +2290,106 @@ describe("cron method validation", () => {
       expect(await resolve([])).toMatchObject({ ok: false, channel: "none" });
     } finally {
       (resumed ?? cron).stop();
+    }
+  });
+
+  it("saves a keyed Slack prompt edit without revalidating a retained Telegram alert", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+    const { cron, storePath, invoke } = await storedCronGateway(() =>
+      Object.keys(getRuntimeConfig().channels ?? {}),
+    );
+    const delivery = { mode: "announce", channel: "slack", to: "channel:C123" } as const;
+    const failureAlert = { channel: "telegram", to: "123" };
+    const params = agentTurnCronParams({
+      agentId: "main",
+      declarationKey: "retained-channel",
+      delivery,
+    });
+    const payload = { kind: "agentTurn", message: "Revised report", toolsAllow: ["*"] };
+    try {
+      expectCronReply(
+        await invoke("cron.add", { ...params, failureAlert }),
+        expect.objectContaining({ created: true }),
+      );
+      const original = expectDefined((await loadCronStore(storePath)).jobs[0], "original job");
+      setRuntimeConfig(slackConfig());
+      const edited = { ...params, payload };
+      expectCronReply(
+        await invoke("cron.add", edited),
+        expect.objectContaining({ created: false, updated: true }),
+      );
+      expectCronReply(
+        await invoke("cron.add", edited),
+        expect.objectContaining({ created: false, updated: false }),
+      );
+      expect((await loadCronStore(storePath)).jobs).toMatchObject([
+        {
+          id: original.id,
+          createdAtMs: original.createdAtMs,
+          enabled: true,
+          payload,
+          delivery,
+          failureAlert,
+        },
+      ]);
+      expectResponseError(
+        await invoke("cron.add", { ...params, declarationKey: "new-channel", failureAlert }),
+        failureAlertChannelError,
+      );
+      expectResponseError(
+        await invoke("cron.add", { ...params, failureAlert }),
+        failureAlertChannelError,
+      );
+      expectResponseError(
+        await invoke("cron.add", {
+          ...params,
+          delivery: { ...delivery, failureDestination: failureAlert },
+        }),
+        {
+          code: "INVALID_REQUEST",
+          messageIncludes: "delivery.failureDestination.channel",
+        },
+      );
+      expectCronReply(
+        await invoke("cron.add", { ...edited, enabled: false }),
+        expect.objectContaining({ updated: true }),
+      );
+      expectResponseError(
+        await invoke("cron.add", { ...params, enabled: true }),
+        failureAlertChannelError,
+      );
+      expect((await loadCronStore(storePath)).jobs).toMatchObject([
+        { id: original.id, enabled: false, payload, delivery, failureAlert },
+      ]);
+    } finally {
+      cron.stop();
+    }
+  });
+
+  it("validates an alert whose recipient changes when a keyed report moves to another channel", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+    const { cron, storePath, invoke } = await storedCronGateway(() =>
+      Object.keys(getRuntimeConfig().channels ?? {}),
+    );
+    const params = agentTurnCronParams({ agentId: "main", declarationKey: "inherited-recipient" });
+    const delivery = { mode: "announce", channel: "telegram", to: "123" };
+    const failureAlert = { channel: "telegram" };
+    try {
+      expectCronReply(
+        await invoke("cron.add", { ...params, delivery, failureAlert }),
+        expect.objectContaining({ created: true }),
+      );
+      setRuntimeConfig(slackConfig());
+      expectResponseError(
+        await invoke("cron.add", {
+          ...params,
+          delivery: { mode: "announce", channel: "slack", to: "channel:C123" },
+        }),
+        failureAlertChannelError,
+      );
+      expect((await loadCronStore(storePath)).jobs).toMatchObject([{ delivery, failureAlert }]);
+    } finally {
+      cron.stop();
     }
   });
 

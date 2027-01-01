@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listConfiguredMessageChannels } from "../infra/outbound/channel-selection.js";
 import {
@@ -219,6 +220,7 @@ export async function assertValidCronAnnounceDelivery(
 export async function assertValidCronFailureAlert(
   params: CronDeliveryValidation & {
     previousWebhookTo?: string;
+    retainedFrom?: CronStoredJob;
   },
 ) {
   if (!isFailureAlertEnabled(params.cfg.cron, params.failureAlert)) {
@@ -240,6 +242,24 @@ export async function assertValidCronFailureAlert(
     to: failureAlert.to,
     field: "failureAlert.channel",
   });
+  const previous = params.retainedFrom;
+  if (
+    previous?.failureAlert &&
+    resolveAnnounceValidationChannel(previous.failureAlert) &&
+    isDeepStrictEqual(previous.failureAlert, params.failureAlert) &&
+    isDeepStrictEqual(
+      failureAlert,
+      resolveCronFailureValidationRoute({
+        cfg: params.cfg,
+        defaultAgentId: params.defaultAgentId,
+        owner: previous,
+        delivery: previous.delivery,
+        failureAlert: previous.failureAlert,
+      }),
+    )
+  ) {
+    return;
+  }
   await assertConfiguredAnnounceChannel({
     cfg: params.cfg,
     configuredChannels: params.configuredChannels,
@@ -253,6 +273,7 @@ export async function assertValidCronCreateDelivery(
   job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation">>,
   defaultAgentId?: string,
   configuredChannels?: readonly string[],
+  previousJob?: CronStoredJob,
 ) {
   const validation = {
     cfg,
@@ -263,5 +284,8 @@ export async function assertValidCronCreateDelivery(
     defaultAgentId,
   };
   await assertValidCronAnnounceDelivery(validation);
-  await assertValidCronFailureAlert(validation);
+  await assertValidCronFailureAlert({
+    ...validation,
+    retainedFrom: job.enabled && previousJob?.enabled === false ? undefined : previousJob,
+  });
 }
