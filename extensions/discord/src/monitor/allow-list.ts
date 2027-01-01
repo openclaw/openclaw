@@ -388,18 +388,8 @@ export function resolveDiscordChannelConfigWithFallback(params: {
   if (rules.length === 0) {
     return config;
   }
-  const { users, roles, matchKey, matchSource } = config;
   const allowed = rules.every((rule) => rule.allowed);
-  return {
-    ...(matchSource === "wildcard" ? rules[0] : config),
-    users,
-    roles,
-    matchKey,
-    matchSource,
-    allowed,
-    enabled: allowed,
-    nameRules: [config, ...rules],
-  };
+  return { ...config, allowed, enabled: allowed, nameRules: [config, ...rules] };
 }
 
 type DiscordMentionPolicyParams = {

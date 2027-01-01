@@ -227,6 +227,20 @@ const alice = { users: ["111"] };
 const bob = { users: ["222"] };
 const everyone = ["alice", "bob", "carol"];
 
+function settingsOf(entry?: NonNullable<DiscordGuildEntry["channels"]>[string] | null) {
+  return JSON.stringify([
+    entry?.requireMention,
+    entry?.requireMentionInBotThreads,
+    entry?.ignoreOtherMentions,
+    entry?.skills,
+    entry?.systemPrompt,
+    entry?.includeThreadStarter,
+    entry?.autoThread,
+    entry?.autoThreadName,
+    entry?.autoArchiveDuration,
+  ]);
+}
+
 function admittedPeople(guildInfo: DiscordGuildEntry & { id: string }, name: string) {
   const slug = normalizeDiscordSlug(name);
   const thread = { channelId: "357", channelSlug: "", parentId: "246" };
@@ -247,7 +261,7 @@ function admittedPeople(guildInfo: DiscordGuildEntry & { id: string }, name: str
           sender: { id: ["111", "222", "333"][index]! },
         }).memberAllowed,
     );
-    return [scope, admitted] as const;
+    return [scope, admitted, channelConfig] as const;
   });
 }
 
@@ -337,7 +351,7 @@ it.each<{
 it.each([
   { name: "café", keys: ["caf", "#caf", "café", "#café", "*"] },
   { name: "lobby", keys: ["lobby", "#lobby", "*"] },
-])("never admits more people to $name than its first entry does", async ({ name, keys }) => {
+])("keeps access and settings of the first entry for $name", async ({ name, keys }) => {
   const choices = [undefined, {}, alice, { enabled: false }];
   let combinations: Array<Array<[string, object]>> = [[]];
   for (const key of keys) {
@@ -346,9 +360,30 @@ it.each([
     );
   }
   const wider: string[] = [];
+  const otherSettings: string[] = [];
   let admittedCount = 0;
   for (const combination of combinations.filter((entries) => entries.length > 0)) {
-    for (const entries of [combination, combination.toReversed()]) {
+    for (const reversed of [false, true]) {
+      const ordered = combination.map(([key, entry]): [string, object] => {
+        const mention = [reversed, undefined, !reversed][keys.toReversed().indexOf(key) % 3];
+        const flag = keys.indexOf(key) % 2 === 0;
+        return [
+          key,
+          {
+            ...entry,
+            ...(mention === undefined ? {} : { requireMention: mention }),
+            requireMentionInBotThreads: flag,
+            ignoreOtherMentions: !flag,
+            skills: [`skill ${key}`],
+            systemPrompt: `prompt ${key}`,
+            includeThreadStarter: flag,
+            autoThread: !flag,
+            autoThreadName: flag ? "message" : "generated",
+            autoArchiveDuration: flag ? 60 : 1440,
+          },
+        ];
+      });
+      const entries = reversed ? ordered.toReversed() : ordered;
       const configured: NonNullable<DiscordGuildEntry["channels"]> = Object.fromEntries(entries);
       const named = entries.filter(([key]) => key !== "*").map(([, entry]) => entry);
       const byName = configured[normalizeDiscordSlug(name)] ?? configured[name] ?? configured["*"];
@@ -371,8 +406,14 @@ it.each([
         const expected =
           !entry || entry.enabled === false ? [] : entry.users ? ["alice"] : everyone;
         const guildInfo = { ...guildEntries?.["145"], id: "145" };
-        for (const [scope, admitted] of admittedPeople(guildInfo, name)) {
+        for (const [scope, admitted, channelConfig] of admittedPeople(guildInfo, name)) {
           admittedCount += admitted.length;
+          const shown = settingsOf(channelConfig);
+          if (admitted.length > 0 && shown !== settingsOf(entry)) {
+            otherSettings.push(
+              `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${shown}`,
+            );
+          }
           const extra = admitted.filter((person) => !expected.includes(person));
           if (extra.length > 0) {
             wider.push(
@@ -384,5 +425,6 @@ it.each([
     }
   }
   expect(wider).toEqual([]);
+  expect(otherSettings.slice(0, 5)).toEqual([]);
   expect(admittedCount).toBeGreaterThan(0);
 });
