@@ -57,6 +57,7 @@ export function createDiagnosticsTraceRuntime(
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
   >();
   const retainedTrustedSpanContexts = new Map<string, SpanContext>();
+  const cronRunContexts = new WeakMap<DiagnosticTraceContext, SpanContext>();
   const owners = new WeakMap<
     ReturnType<typeof tracer.startSpan> | SpanContext,
     { kind: "turn" | "skill-workshop-review"; trace: DiagnosticTraceContext }
@@ -168,7 +169,8 @@ export function createDiagnosticsTraceRuntime(
       active?.spanContext() ??
       (http
         ? retainedHttpContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId))
-        : retainedTrustedSpanContext(traceContext, spanId, owner));
+        : retainedTrustedSpanContext(traceContext, spanId, owner)) ??
+      (target === "span" && !http ? cronRunContexts.get(traceContext) : undefined);
     if (!span && target === "parent" && !http) {
       const dispatch = runtimeOptions.dispatchSpans.parentContext({
         traceId: traceContext.traceId,
@@ -547,6 +549,7 @@ export function createDiagnosticsTraceRuntime(
   return {
     tracer,
     activeTrustedSpans,
+    cronRunContexts,
     activeExportedSpan,
     activeTrustedSpanAliases,
     trustedSpanAliasKey,
