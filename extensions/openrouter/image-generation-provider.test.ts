@@ -202,12 +202,11 @@ describe("openrouter image generation provider", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("offers stable Gemini models and sends Flash by default without references", async () => {
+  it("sends stable Flash by default without claiming the Google Pro shortcut", async () => {
     const release = respond({ data: [{ b64_json: "cG5nLW9uZQ==" }] });
     const provider = buildOpenRouterImageGenerationProvider();
-    expect(provider.models).toEqual(
-      expect.arrayContaining(["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"]),
-    );
+    expect(provider.models).toContain("google/gemini-3.1-flash-image");
+    expect(provider.models).not.toContain("google/gemini-3-pro-image");
 
     await generateImage();
 

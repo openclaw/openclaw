@@ -144,7 +144,7 @@ Set the OpenRouter models you want under `agents.defaults.mediaModels`:
 }
 ```
 
-- **[Image](/tools/image-generation):** a per-call `timeoutMs` wins. Hosted and custom endpoints default to `google/gemini-3.1-flash-image`. A custom `baseUrl` uses chat completions. If your endpoint only serves the preview model, pin `openrouter/google/gemini-3.1-flash-image-preview` explicitly. OpenClaw sends explicit model IDs unchanged. If you pinned a hosted Gemini preview model, remove `-preview` from `agents.defaults.mediaModels.image.primary` or the corresponding fallback.
+- **[Image](/tools/image-generation):** a per-call `timeoutMs` wins. Hosted and custom endpoints default to `google/gemini-3.1-flash-image`. A custom `baseUrl` uses chat completions. If your endpoint only serves the preview model, pin `openrouter/google/gemini-3.1-flash-image-preview` explicitly. OpenClaw sends explicit model IDs unchanged. When migrating a hosted preview pin, keep the `openrouter/` prefix in `agents.defaults.mediaModels.image.primary` or the corresponding fallback, for example `openrouter/google/gemini-3-pro-image`.
 - **[Video](/tools/video-generation):** text-to-video and image-to-video only. Reference images are used as first/last frames unless tagged `reference_image`. `google/veo-3.1-fast` supports 4/6/8 second durations, `720P`/`1080P`, and `16:9`/`9:16`.
 - **[Music](/tools/music-generation):** `google/lyria-3-pro-preview` (default) and `google/lyria-3-clip-preview` accept one reference image through `music_generate image=...`. `agents.defaults.mediaMaxMb` limits output size (default audio cap 16 MB).
 
