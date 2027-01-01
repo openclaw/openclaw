@@ -126,18 +126,21 @@ function slotLimit(context: PreparedCliRunContext, foreground: boolean): number 
   return !foreground && total > BASE_LIVE_SESSIONS ? total - 1 : total;
 }
 
-function atBusyLimit(context: PreparedCliRunContext, foreground: boolean): boolean {
+function refuseBusyStartIfConfigured(context: PreparedCliRunContext, foreground: boolean): void {
+  if (!context.params.config?.agents?.defaults?.cliLiveSessionFailFast) {
+    return;
+  }
   const limit = slotLimit(context, foreground);
   let occupied = occupiedSlots();
   if (occupied < limit) {
-    return false;
+    return;
   }
   for (const record of liveSessions.values()) {
     if (isIdleCandidate(record) && --occupied < limit) {
-      return false;
+      return;
     }
   }
-  return true;
+  throw createSessionLimitError(context);
 }
 
 function tryReserveSlot(
@@ -359,6 +362,7 @@ async function waitForAdmission(
       entry.cleanupScope ??= captureAgentCleanupScope();
       await wait(() => Promise.race([entry.ready.promise, restartCliLiveSession(context, signal)]));
       entry.cleanupScope = undefined;
+      refuseBusyStartIfConfigured(context, foreground);
     }
     await wait(() => {
       admitWaitingStarts();
@@ -405,12 +409,7 @@ export async function prepareCliLiveSessionStart(
       }
       return;
     }
-    if (
-      context.params.config?.agents?.defaults?.cliLiveSessionFailFast &&
-      atBusyLimit(context, foreground)
-    ) {
-      throw createSessionLimitError(context);
-    }
+    refuseBusyStartIfConfigured(context, foreground);
   }
   const entry: Waiter = {
     key,

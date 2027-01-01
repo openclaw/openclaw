@@ -462,6 +462,35 @@ describe("plugin-owned CLI execution host boundary", () => {
     }
   });
 
+  it("fails fast after replacement cleanup when another session fills the cap", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [other] = await fillLiveSessions(owner, 1);
+    assert(other);
+    const { context } = await createExecution();
+    const old = await registerOwnerSession(context, "replacement");
+    context.params.config = {
+      agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } },
+    };
+    const refused = vi.fn();
+    const started = vi.fn();
+    const pending = runTurn(context, started, { liveSession: true, forceNewSession: true }).catch(
+      refused,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(old.close).toHaveBeenCalledWith("restart");
+      expect(refused).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+      );
+    } finally {
+      other.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+    }
+    expect(started).not.toHaveBeenCalled();
+  });
+
   it("keeps a user slot above 16 when a fixed cap exceeds the host size", async () => {
     vi.useFakeTimers();
     setCapacity(8, 4);
