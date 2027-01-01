@@ -25,7 +25,30 @@ internal class ChatModelSearch(
     val cost: Int,
   )
 
-  private val entries = models.map(::Entry)
+  private val entries by lazy {
+    synchronized(indexCacheLock) {
+      cachedIndex?.takeIf { it.first === models }?.second
+        ?: models.map(::Entry).also {
+          indexBuildCount++
+          cachedIndex = models to it
+        }
+    }
+  }
+
+  fun prewarmIndex() {
+    entries
+  }
+
+  companion object {
+    private val indexCacheLock = Any()
+
+    @Volatile
+    private var cachedIndex: Pair<List<GatewayModelSummary>, List<Entry>>? = null
+
+    @Volatile
+    internal var indexBuildCount = 0
+      private set
+  }
 
   fun search(query: String): List<GatewayModelSummary> {
     if (query.isBlank()) return models
@@ -148,4 +171,58 @@ internal fun chatModelPickerChoices(
   val choices = catalog.filter { it.manualSelectionAllowed != false }
   val modelsByRef = choices.associateBy { it.providerQualifiedRef() }
   return ((favorites + recents).mapNotNull(modelsByRef::get) + choices).distinctBy { it.providerQualifiedRef() }
+}
+
+internal class ChatModelPickerSearch(
+  private val catalog: List<GatewayModelSummary>,
+) {
+  private val search = ChatModelSearch(catalog.filter { it.manualSelectionAllowed != false })
+
+  fun prewarmIndex() {
+    search.prewarmIndex()
+  }
+
+  fun search(query: String): List<GatewayModelSummary> = search.search(query)
+
+  fun blankChoices(
+    favorites: List<String>,
+    recents: List<String>,
+  ): List<GatewayModelSummary> = chatModelPickerChoices(catalog, favorites, recents)
+}
+
+internal fun chatModelPickerMatchingModels(
+  query: String,
+  blankModels: List<GatewayModelSummary>,
+  typedResults: Pair<String, List<GatewayModelSummary>>?,
+): List<GatewayModelSummary> =
+  if (query.isBlank()) {
+    blankModels
+  } else {
+    typedResults?.takeIf { it.first == query }?.second ?: emptyList()
+  }
+
+internal fun chatModelPickerShowsNoMatches(
+  query: String,
+  typedResults: Pair<String, List<GatewayModelSummary>>?,
+): Boolean = query.isNotBlank() && typedResults?.first == query && typedResults.second.isEmpty()
+
+internal fun chatModelPickerProviderGroups(
+  models: List<GatewayModelSummary>,
+  blankQuery: Boolean,
+  defaultProvider: String?,
+): List<Pair<String, List<GatewayModelSummary>>> =
+  models
+    .groupBy { it.provider }
+    .entries
+    .sortedBy { if (blankQuery && it.key == defaultProvider) 0 else 1 }
+    .map { it.key to it.value }
+
+internal fun chatModelPickerExpandedEntries(
+  entries: List<GatewayModelSummary>,
+  blankQuery: Boolean,
+  defaultModelRef: String?,
+): List<GatewayModelSummary> {
+  if (!blankQuery || defaultModelRef == null) return entries
+  val default = entries.firstOrNull { it.providerQualifiedRef() == defaultModelRef } ?: return entries
+  return listOf(default) + entries.filter { it !== default }
 }
