@@ -4,6 +4,7 @@ import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { sameChatItemsStructuralInput } from "./chat-thread-input-match.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-items.ts";
 import {
+  isIdleTranscript,
   personPrompt,
   prependOlderChatItems,
   promptIndex,
@@ -322,7 +323,7 @@ export function updateChatItems(
     added > 0 && added < input.messages.length && input.messages[added] === before.messages[0];
   if (older && sameChatItemsStructuralInput(before, { ...input, messages: before.messages })) {
     const page = prependPage(previous, input, matching);
-    if (page) {
+    if (page || isIdleTranscript(input)) {
       return page;
     }
   }

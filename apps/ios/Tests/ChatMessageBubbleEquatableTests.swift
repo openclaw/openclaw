@@ -226,7 +226,6 @@ struct ChatMessageBubbleEquatableTests {
             style: .standard,
             markdownVariant: .standard,
             displayOptions: displayOptions,
-            showsAssistantAvatar: false,
             contextWindowTokens: contextWindowTokens,
             userMessageExpanded: false,
             onToggleUserMessageExpanded: {},

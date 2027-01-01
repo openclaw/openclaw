@@ -23,6 +23,7 @@ import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/co
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { offlineQueueMode } from "../../lib/chat/outbox-store-codec.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
@@ -772,7 +773,7 @@ async function submitChat(
     const requestedFollowUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : inlineEdit
-        ? (inlineEdit.source.queueMode ?? "queue")
+        ? (!inlineEdit.source.offlineTarget && inlineEdit.source.queueMode) || "queue"
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
@@ -849,6 +850,7 @@ async function submitChat(
         ? {
             sessionId: offlineTarget.sessionId,
             offlineTarget: "captured",
+            queueMode: offlineQueueMode(queuedText.text),
             expectedLeafEntryId: offlineTarget.expectedLeafEntryId,
           }
         : {}),

@@ -146,8 +146,7 @@ struct ChatSentMessageTitle: View {
     var body: some View {
         ChatForwardedAttributionLine(
             source: self.viewModel.recipient(of: self.sent),
-            sharingChanges: self.viewModel.forwardedSharingChanges,
-            showsAssistantAvatar: false)
+            sharingChanges: self.viewModel.forwardedSharingChanges)
             .onReceive(self.viewModel.sessionChanges) { key in
                 if self.viewModel.isUnsettled(self.sent, changedKey: key) { self.changes &+= 1 }
             }
