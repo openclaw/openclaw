@@ -2,23 +2,31 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { readOwedNotesSource } from "../../agents/prompt-cache-idle-summary-store.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveInternalSessionEffectsIdentity } from "../../config/sessions/internal-session-key.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withSessionContextAdmission } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+
+const log = createSubsystemLogger("auto-reply/memory-flush");
 
 export function deriveMemoryFlushId(params: {
   sourceSessionId: string;
   sourceLifecycleRevision: string | undefined;
   compactionCount: number;
+  summarizedThrough?: string;
 }): string {
+  const owed = params.summarizedThrough ? `\0${params.summarizedThrough}` : "";
   const bytes = crypto
     .createHash("sha256")
     .update(
-      `openclaw-memory-flush\0${params.sourceSessionId}\0${params.sourceLifecycleRevision ?? ""}\0${params.compactionCount}`,
+      `openclaw-memory-flush\0${params.sourceSessionId}\0${params.sourceLifecycleRevision ?? ""}\0${params.compactionCount}${owed}`,
     )
     .digest()
     .subarray(0, 16);
@@ -71,6 +79,21 @@ export async function prepareMemoryFlushSession(params: {
     | "sessionManager"
     | "sessionPersistence"
   > & { sessionFile: string };
+}
+
+/** The messages an idle summary replaced, so its notes can still quote the user. */
+export async function openSummarizedHistory(entry: SessionEntry, signal?: AbortSignal) {
+  const source = readOwedNotesSource(entry);
+  if (!source) {
+    return undefined;
+  }
+  try {
+    return await SessionManager.openModelContextAsync(source, { through: source, signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    log.warn(`Notes cannot quote the summarized history: ${formatErrorMessage(error)}`);
+    return undefined;
+  }
 }
 
 export function assertMemoryFlushTargetPath(params: {

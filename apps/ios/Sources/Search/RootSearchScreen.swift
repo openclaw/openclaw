@@ -57,7 +57,7 @@ struct RootSearchScreen: View {
         .onChange(of: self.pageInputs, initial: true) { _, inputs in
             self.pageResults.update(query: inputs.query, base: self.basePages, catalog: self.catalogPages)
         }
-        .onChange(of: self.sidebarModel.sessions) {
+        .onChange(of: self.sidebarModel.listedSessions) {
             self.captureSessionOrder(keeping: self.model.sessionKeys)
         }
         .onChange(of: results.allSections) { _, sections in
@@ -167,7 +167,7 @@ struct RootSearchScreen: View {
     }
 
     private var searchableSessions: [OpenClawChatSessionEntry] {
-        self.sidebarModel.sessions.filter {
+        self.sidebarModel.listedSessions.filter {
             !$0.isArchived && !ChatSessionSidebarModel.isHiddenInternalSession($0.key)
         }
     }
@@ -268,10 +268,18 @@ struct RootSearchScreen: View {
             }
         } else {
             if !self.appModel.isOperatorGatewayConnected {
-                self.notice(String(localized: "Offline. Searching what’s on this device."))
+                self.notice(String(localized: "Offline. Searching what’s on this device."), systemImage: "wifi.slash")
+            }
+            if self.model.isIndexing {
+                self.notice(
+                    String(localized: "Indexing older messages — search again shortly."),
+                    systemImage: "clock")
+            }
+            if results.hasAny, self.model.searchedRecentOnly {
+                self.notice(self.recentOnly, systemImage: "clock.arrow.circlepath")
             }
             if !results.hasAny, results.isSettled, self.model.messagePhase != .failed {
-                self.noResults(query)
+                if !self.model.isIndexing || self.model.searchedRecentOnly { self.noResults(query) }
             } else {
                 switch self.tab {
                 case .all: self.allContent(results, query: query)
@@ -512,9 +520,9 @@ struct RootSearchScreen: View {
         .padding(.horizontal, 10)
     }
 
-    private func notice(_ text: String) -> some View {
+    private func notice(_ text: String, systemImage: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "wifi.slash")
+            Image(systemName: systemImage)
                 .font(OpenClawType.footnote)
                 .accessibilityHidden(true)
             Text(verbatim: text)
@@ -525,9 +533,15 @@ struct RootSearchScreen: View {
         .padding(.horizontal, 10)
     }
 
+    private var recentOnly: String {
+        String(localized: "No matching messages in recent history. Add a distinctive word to search older messages.")
+    }
+
     private func noResults(_ query: String) -> some View {
         VStack(spacing: 12) {
-            Text(String(format: String(localized: "No results for “%@”"), query))
+            Text(self.model.searchedRecentOnly
+                ? self.recentOnly
+                : String(format: String(localized: "No results for “%@”"), query))
                 .font(OpenClawType.subheadSemiBold)
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .multilineTextAlignment(.center)

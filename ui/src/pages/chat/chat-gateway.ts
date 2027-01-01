@@ -7,6 +7,7 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { resolveAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
+import { readRunFailureCause } from "../../../../src/shared/run-failure-notice.js";
 import { t } from "../../i18n/index.ts";
 import { trimAccumulatedStreamPrefix } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
@@ -194,6 +195,10 @@ export function handleChatGatewayEvent(
           ? "auth_refresh"
           : chatgptUsageLimitKind;
   const recoveryProvider = errorKind === "auth_refresh" ? payload.errorDetail?.provider : undefined;
+  const failureCause =
+    !errorKind && payload.errorDetail?.failoverReason === "rate_limit"
+      ? readRunFailureCause(payload.errorDetail)
+      : undefined;
   const publishError = (message: Record<string, unknown> | null) =>
     setChatRunError(
       state,
@@ -201,6 +206,7 @@ export function handleChatGatewayEvent(
       payload.runId,
       errorKind,
       recoveryProvider,
+      failureCause,
     );
   const injectedMessageId = readInjectedChatMessageId(payload);
   const sessionMatches = uiConversationMatches(
@@ -404,7 +410,9 @@ export function handleChatGatewayEvent(
         payload.errorMessage?.trim() &&
         (projectedRun.currentRun?.errorMessage !== previousTerminalRun.errorMessage ||
           (errorKind && state.chatRunError?.kind !== errorKind) ||
-          (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider))
+          (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider) ||
+          (failureCause &&
+            JSON.stringify(state.chatRunError?.failureCause) !== JSON.stringify(failureCause)))
       ) {
         publishError(null);
       }

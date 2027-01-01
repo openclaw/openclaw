@@ -23,20 +23,19 @@ export async function withCodexSessionDescendantCancellation<T>(
   if (!binding?.clientId) {
     return run(async () => ({ killed: 0, cancelledRequesters: [] }));
   }
-  const prepared = await bindingStore.prepareRead(identity);
-  if (!prepared) {
-    throw new Error("Codex descendant cancellation binding reader is unavailable");
-  }
-  using reader = { read: prepared.read, [Symbol.dispose]: prepared.release };
-  const lease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
-    waitForExit: false,
-  });
-  const assertBindingCurrent = () => {
-    const current = reader.read();
+  const guard = await bindingStore.prepareGuard(identity, (current) => {
     if (!current || !isSameCodexAppServerThreadOwner(current, binding)) {
       throw new Error("Codex descendant cancellation binding changed");
     }
-  };
+  });
+  if (!guard) {
+    throw new Error("Codex descendant cancellation binding reader is unavailable");
+  }
+  using prepared = { ...guard, [Symbol.dispose]: guard.release };
+  const lease = await retainSharedCodexAppServerClientByInstanceId(binding.clientId, {
+    waitForExit: false,
+  });
+  const assertBindingCurrent = prepared.assertCurrent;
   try {
     params.assertCurrent();
     assertBindingCurrent();

@@ -46,3 +46,7 @@ export function withSessionPlacementComputer<T>(
 ): Promise<T> {
   return placementComputer.run(context, run);
 }
+
+export function withoutSessionPlacementComputer<T>(run: () => Promise<T>): Promise<T> {
+  return placementComputer.exit(run);
+}

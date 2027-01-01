@@ -451,6 +451,8 @@ export type CodexModel = {
 export type CodexModelListResponse = CodexCursorPage<CodexModel>;
 
 export type CodexGetAccountResponse = {
+  userId?: string | null;
+  workspaceRouting?: { chatgptAccountId: string } | null;
   account?:
     | { type: "apiKey" }
     | { type: "chatgpt"; email: string | null; planType: string }
@@ -539,7 +541,7 @@ type CodexAppServerRequests = {
     Control.CodexConfigWriteResponse
   >;
   "environment/add": CodexRequestContract<
-    { environmentId: string; execServerUrl: string },
+    { environmentId: string; execServerUrl: string; authBearerToken?: string },
     JsonValue
   >;
   "experimentalFeature/list": CodexRequestContract<

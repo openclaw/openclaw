@@ -1,0 +1,260 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
+import {
+  createPluginSetupWizardConfigure,
+  createQueuedWizardPrompter,
+  runSetupWizardConfigure,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { telegramSetupPlugin } from "./channel.setup.js";
+import { probeTelegram } from "./probe.js";
+
+vi.mock(import("./probe.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  probeTelegram: vi.fn(),
+}));
+
+vi.mock(import("openclaw/plugin-sdk/conversation-runtime"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readChannelAllowFromStore: vi.fn(async () => []),
+}));
+
+type Sent = { text: string; id: number; chat?: string };
+
+let close: (() => Promise<void>) | undefined;
+
+async function runSetup(params: {
+  messages: (code: string) => Sent[];
+  accept?: boolean;
+  skipAfter?: number;
+  previousToken?: string;
+  failures?: number;
+  failure?: { status: number; body: string };
+  direct?: Record<string, object>;
+  groups?: Record<string, object>;
+  groupPolicy?: "allowlist";
+  groupAllowFrom?: string[];
+  accounts?: Record<string, object>;
+}) {
+  let code = "";
+  let polls = 0;
+  const offsets: unknown[] = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      offsets.push(JSON.parse(body).offset);
+      const result =
+        ++polls > (params.failures ?? 0)
+          ? params.messages(code).map(({ text, id, chat = "private" }, index) => ({
+              update_id: 10 + index,
+              message: { text, chat: { type: chat }, from: { id, first_name: "Sam\u001b" } },
+            }))
+          : [];
+      const failed = polls <= (params.failures ?? 0);
+      response.statusCode = failed ? (params.failure?.status ?? 502) : 200;
+      response.setHeader("content-type", "application/json");
+      response.end(
+        failed ? (params.failure?.body ?? "busy") : JSON.stringify({ ok: true, result }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  close = () =>
+    new Promise((resolve) => {
+      server.close(() => resolve());
+    });
+  const apiRoot = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  vi.mocked(probeTelegram).mockResolvedValue({
+    ok: true,
+    elapsedMs: 1,
+    bot: { username: "my_bot" },
+  });
+  const { prompter } = createQueuedWizardPrompter({ textValues: ["new-token"] });
+  const questions: string[] = [];
+  const { cfg } = await runSetupWizardConfigure({
+    configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+    cfg: {
+      channels: {
+        telegram: {
+          apiRoot,
+          direct: params.direct,
+          groups: params.groups,
+          groupPolicy: params.groupPolicy,
+          groupAllowFrom: params.groupAllowFrom,
+          accounts: params.accounts,
+          ...(params.previousToken ? { botToken: params.previousToken } : {}),
+        },
+      },
+    } as OpenClawConfig,
+    prompter: {
+      ...prompter,
+      openUrl: async (url: string) => {
+        code = new URL(url).searchParams.get("start") ?? code;
+      },
+      select: (async ({ message, initialValue }) => {
+        if (!message.startsWith("Open @my_bot")) {
+          return initialValue;
+        }
+        return params.skipAfter !== undefined && polls >= params.skipAfter ? "skip" : "tapped";
+      }) as typeof prompter.select,
+      confirm: async ({ message }: { message: string }) => {
+        questions.push(message);
+        return message.startsWith("That was") ? (params.accept ?? true) : true;
+      },
+    },
+    options: { secretInputMode: "plaintext" as const },
+    accountOverrides: { telegram: "default" },
+  });
+  return { telegram: cfg.channels?.telegram, questions, offsets, prompter };
+}
+
+describe("connecting your own Telegram account during setup", () => {
+  afterEach(async () => {
+    await close?.();
+    close = undefined;
+    vi.mocked(probeTelegram).mockReset();
+  });
+
+  it("allows only the account that sent the one-time code privately", async () => {
+    const { telegram, questions, offsets, prompter } = await runSetup({
+      messages: (code) => [
+        { text: "/start", id: 1 },
+        { text: "/start wrong", id: 2 },
+        { text: `/start ${code}`, id: 3, chat: "group" },
+        { text: `/start ${code}`, id: 42 },
+        { text: `/start ${code}`, id: 5 },
+      ],
+    });
+    expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
+    expect(questions).toContain(
+      "That was Sam (42). Is this your own account? Only it will be able to DM @my_bot. It can also use the bot in groups, and open and control OpenClaw from Telegram if your Gateway has a public HTTPS address.",
+    );
+    expect(offsets).toEqual([undefined]);
+    expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Telegram DM access warning");
+  });
+
+  it("changes no access when the person says it was not them", async () => {
+    const { telegram } = await runSetup({
+      messages: (code) => [{ text: `/start ${code}`, id: 42 }],
+      accept: false,
+    });
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(telegram?.dmPolicy).not.toBe("allowlist");
+  });
+
+  it("checks again after a temporary Telegram failure", async () => {
+    const { telegram } = await runSetup({
+      messages: (code) => [{ text: `/start ${code}`, id: 42 }],
+      failures: 1,
+    });
+    expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
+  });
+
+  it("shows Telegram's reason when it refuses the check", async () => {
+    const { telegram, prompter } = await runSetup({
+      messages: () => [],
+      failures: 1,
+      failure: {
+        status: 409,
+        body: JSON.stringify({
+          ok: false,
+          error_code: 409,
+          description: "Conflict: can't use getUpdates method while webhook is active",
+        }),
+      },
+      skipAfter: 1,
+    });
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("while webhook is active"),
+      "Connect your Telegram account",
+    );
+    expect(prompter.note).not.toHaveBeenCalledWith(
+      expect.stringContaining("hasn't received your Start message"),
+      expect.anything(),
+    );
+  });
+
+  it("leaves another bot's access alone", async () => {
+    const alerts = { botToken: "alerts-token" };
+    const { telegram } = await runSetup({
+      messages: (code) => [{ text: `/start ${code}`, id: 42 }],
+      accounts: { alerts },
+    });
+    expect(telegram?.accounts?.default).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
+    expect(telegram?.accounts?.alerts).toEqual(alerts);
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(telegram?.dmPolicy).not.toBe("allowlist");
+  });
+
+  it("does not offer a bot that another account already uses", async () => {
+    const { offsets, questions } = await runSetup({
+      messages: () => [],
+      accounts: { alerts: { botToken: "new-token" } },
+    });
+    expect(offsets).toEqual([]);
+    expect(questions.some((message) => message.startsWith("Connect your own"))).toBe(false);
+  });
+
+  it("points to pairing when waiting messages hide the Start message", async () => {
+    const { telegram, prompter } = await runSetup({
+      messages: () => Array.from({ length: 100 }, () => ({ text: "hello", id: 7 })),
+      skipAfter: 1,
+    });
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("Too many messages are already waiting"),
+      "Connect your Telegram account",
+    );
+  });
+
+  it("keeps pairing and leaves unrelated messages for the bot when skipped", async () => {
+    const { telegram, offsets, prompter } = await runSetup({
+      messages: () => [{ text: "hello", id: 7 }],
+      skipAfter: 1,
+    });
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(offsets).toEqual([undefined]);
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("hasn't received your Start message"),
+      "Connect your Telegram account",
+    );
+  });
+
+  it.each<{ name: string } & Omit<Parameters<typeof runSetup>[0], "messages">>([
+    { name: "an account that was already set up", previousToken: "old-token" },
+    { name: "an account with its own direct chat rules", direct: { "43": {} } },
+    { name: "an account with its own group rules", groups: { "-1001": {} } },
+    { name: "an account with a rule for every group", groups: { "*": { requireMention: false } } },
+    { name: "an account with its own group policy", groupPolicy: "allowlist" },
+    { name: "an account with its own group senders", groupAllowFrom: ["43"] },
+  ])("does not offer exclusive access on $name", async ({ name: _name, ...account }) => {
+    const { offsets, questions } = await runSetup({ messages: () => [], ...account });
+    expect(offsets).toEqual([]);
+    expect(questions.some((message) => message.startsWith("Connect your own"))).toBe(false);
+  });
+
+  it("does not offer exclusive access when people are already paired", async () => {
+    vi.mocked(readChannelAllowFromStore).mockResolvedValueOnce(["43"]);
+    const { offsets } = await runSetup({ messages: () => [] });
+    expect(offsets).toEqual([]);
+  });
+
+  it("finishes setup without the offer when paired people cannot be read", async () => {
+    vi.mocked(readChannelAllowFromStore).mockRejectedValueOnce(new Error("database unreadable"));
+    const { telegram, offsets, prompter } = await runSetup({ messages: () => [] });
+    expect(telegram?.botToken).toBe("new-token");
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(telegram?.dmPolicy).not.toBe("allowlist");
+    expect(offsets).toEqual([]);
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("database unreadable"),
+      "Connect your Telegram account",
+    );
+  });
+});

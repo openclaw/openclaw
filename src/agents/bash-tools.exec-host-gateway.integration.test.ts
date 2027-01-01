@@ -7,8 +7,9 @@ import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
+import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
@@ -62,10 +63,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     spawn.mockReset().mockImplementation(async (input) => runtimeManagedRun(input));
   });
 
-  afterEach(() => {
-    resetProcessRegistryForTests();
-    closeOpenClawStateDatabaseForTest();
-    vi.unstubAllEnvs();
+  afterEach(async () => {
+    try {
+      resetProcessRegistryForTests();
+      // Registry retirement can still read plugin metadata from this fixture's state database.
+      await clearActivePluginRegistry();
+      await closeStateDatabaseForTest();
+    } finally {
+      vi.unstubAllEnvs();
+    }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
@@ -84,18 +90,27 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
+  it("requires and retains the launcher when a timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);
     const script = path.join(cwd, "job.sh");
     const shell = path.join(binDir, "sh");
     fs.symlinkSync("/bin/sh", shell);
     fs.writeFileSync(script, "# inert");
     fs.writeFileSync(path.join(cwd, "nice"), "# inert", { mode: 0o755 });
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "full", ask: "always", askFallback: "allowlist" },
-      agents: { main: { allowlist: [{ pattern: script, argPattern: "^report$" }] } },
-    });
+    const save = (...launchers: string[]) =>
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "always", askFallback: "allowlist" },
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: script, argPattern: "^report$" },
+              ...launchers.map((pattern) => ({ pattern })),
+            ],
+          },
+        },
+      });
+    save();
     vi.mocked(callGatewayTool).mockImplementation(async (method) =>
       method === "exec.approval.request"
         ? { status: "accepted", id: "timeout" }
@@ -111,12 +126,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       messageProvider: "webchat",
     });
     const run = (arg: string) => tool.execute(arg, { command: `./nice ./bin/sh ./job.sh ${arg}` });
+    expect((await run("report")).details.status).toBe("failed");
+    const launcher = path.join(cwd, "nice");
+    save(launcher);
     expect((await run("changed")).details.status).toBe("failed");
     expect(spawn).not.toHaveBeenCalled();
     expect((await run("report")).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
     expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
-      `${fs.realpathSync(shell)} ./job.sh report`,
+      `${launcher} ${shell} ./job.sh report`,
     );
   });
 
@@ -321,11 +339,33 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
+  it.each(["--help", "--version", "-h", "-v"])(
+    "keeps pwsh %s eligible for one-time review",
+    async (option) => {
+      const command = `pwsh ${option}`;
+      fs.writeFileSync(path.join(binDir, "pwsh"), "# fixture", { mode: 0o755 });
+      vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+        method === "exec.approval.request"
+          ? { status: "accepted", id: "info" }
+          : { decision: "allow-once" },
+      );
+      const result = await makeTool("ask").execute("info", { command });
+      expect(callGatewayTool).toHaveBeenCalledWith(
+        "exec.approval.request",
+        expect.anything(),
+        expect.objectContaining({ command }),
+        expect.anything(),
+      );
+      expect(result.details.status).toBe("completed");
+      expect(spawn).toHaveBeenCalledOnce();
+    },
+  );
+
   it("routes unbindable dispatch to human approval without auto-review", async () => {
     const command = "env FOO=bar ls *.txt";
     vi.mocked(callGatewayTool).mockImplementation(async () => {
       fs.writeFileSync(path.join(binDir, "ls"), "", { mode: 0o755 });
-      return { decision: "deny", note: "Use the report instead." };
+      return { decision: "deny" };
     });
     const result = await makeTool("auto").execute("dispatch-human-call", {
       command,
@@ -343,10 +383,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect.anything(),
     );
     expect(result.details.status).toBe("failed");
-    expect(result.content).toContainEqual({
-      type: "text",
-      text: expect.stringContaining("Use the report instead."),
-    });
     expect(spawn.mock.calls.length).toBe(0);
   });
 

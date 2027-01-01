@@ -97,7 +97,7 @@ To change the token limit for one model:
   models: {
     providers: {
       openai: {
-        models: [{ id: "gpt-5.5", contextTokens: 160000 }],
+        models: [{ id: "gpt-5.5", name: "GPT-5.5", contextTokens: 160000 }],
       },
     },
   },

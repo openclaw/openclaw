@@ -25,6 +25,7 @@ Pick the right tool:
 # Save a remote target
 openclaw config set gateway.remote.url wss://gateway-host:18789
 openclaw config set gateway.remote.token <token>
+openclaw config set gateway.mode remote
 openclaw acp
 
 # Or pass the target without saving it
@@ -42,20 +43,20 @@ openclaw acp --session agent:main:main --reset-session
 
 ## Options
 
-| Flag                                     | Description                                                              |
-| ---------------------------------------- | ------------------------------------------------------------------------ |
-| `--url <url>`                            | Gateway WebSocket URL. Defaults to `gateway.remote.url` when configured. |
-| `--token <token>`                        | Gateway auth token.                                                      |
-| `--token-file <path>`                    | Read the token from a file.                                              |
-| `--password <password>`                  | Gateway auth password.                                                   |
-| `--password-file <path>`                 | Read the password from a file.                                           |
-| `--session <key>`                        | Default session key.                                                     |
-| `--session-label <label>`                | Default session label. The label must exist.                             |
-| `--require-existing`                     | Fail if the session key or label does not exist.                         |
-| `--reset-session`                        | Reset the session key before first use.                                  |
-| `--no-prefix-cwd`                        | Do not prefix prompts with the working directory.                        |
-| `--provenance <off\|meta\|meta+receipt>` | Include ACP provenance metadata or receipts.                             |
-| `--verbose`, `-v`                        | Verbose logging to stderr.                                               |
+| Flag                                     | Description                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--url <url>`                            | Gateway WebSocket URL. Defaults to the configured Gateway connection; `gateway.remote.url` applies in remote mode. |
+| `--token <token>`                        | Gateway auth token.                                                                                                |
+| `--token-file <path>`                    | Read the token from a file.                                                                                        |
+| `--password <password>`                  | Gateway auth password.                                                                                             |
+| `--password-file <path>`                 | Read the password from a file.                                                                                     |
+| `--session <key>`                        | Default session key.                                                                                               |
+| `--session-label <label>`                | Default session label. The label must exist.                                                                       |
+| `--require-existing`                     | Fail if the session key or label does not exist.                                                                   |
+| `--reset-session`                        | Reset the session key before first use.                                                                            |
+| `--no-prefix-cwd`                        | Do not prefix prompts with the working directory.                                                                  |
+| `--provenance <off\|meta\|meta+receipt>` | Include ACP provenance metadata or receipts.                                                                       |
+| `--verbose`, `-v`                        | Verbose logging to stderr.                                                                                         |
 
 ### Authentication
 
@@ -212,11 +213,15 @@ Use the built-in client to test the bridge without an IDE. It starts the bridge 
 openclaw acp client
 
 # Point the bridge at a remote Gateway
-openclaw acp client --server-args --url wss://gateway-host:18789 --token-file ~/.openclaw/gateway.token
+openclaw acp client \
+  --server-args=--url --server-args=wss://gateway-host:18789 \
+  --server-args=--token-file --server-args=/path/to/gateway.token
 
 # Override the server command
 openclaw acp client --server "node" --server-args openclaw.mjs acp --url ws://127.0.0.1:19001
 ```
+
+Repeat `--server-args=` for each argument so bridge flags are forwarded as values. Replace `/path/to/gateway.token` with your token file.
 
 The client approves only `read` calls inside the working directory and the `search`, `web_search`, and `memory_search` tools by itself. It asks before every other tool. This policy is separate from ACPX harness permissions.
 

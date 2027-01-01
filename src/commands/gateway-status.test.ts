@@ -6,6 +6,7 @@ import type { GatewayProbeResult } from "../gateway/probe.js";
 import type { GatewayBonjourBeacon } from "../infra/bonjour-discovery.js";
 import type { SshResolvedConfig } from "../infra/ssh-config.js";
 import type { inspectGatewayTlsCertificate as InspectGatewayTlsCertificate } from "../infra/tls/gateway.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { gatewayStatusCommand } from "./gateway-status.js";
@@ -373,6 +374,14 @@ describe("gateway-status command", () => {
       );
     },
   );
+
+  it("preserves the explicit URL credential hint through redaction", async () => {
+    const error = await run({ url: "wss://example.test:18789" }).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(redactSensitiveText(String(error), { mode: "tools" })).toContain(
+      "Fix: with --url, also pass --token or --password.",
+    );
+  });
 
   it("keeps status output working when tailnet discovery throws", async () => {
     pickPrimaryTailnetIPv4.mockImplementationOnce(() => {

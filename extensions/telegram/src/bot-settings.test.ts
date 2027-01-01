@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, it } from "vitest";
+import { telegramBotSettings } from "./bot-settings-adapter.js";
 import { setTelegramReadsAllGroupMessages } from "./bot-settings.js";
 
 let close: (() => void) | undefined;
@@ -14,13 +15,16 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   return body ? JSON.parse(body) : {};
 }
 
-async function startBotApi(mode: "applies" | "ignores" | "rejects") {
+async function startBotApi(mode: "applies" | "ignores" | "rejects", onCheck?: () => void) {
   const changes: unknown[] = [];
   let readsAll = false;
   const server = createServer((request, response) => {
     void (async () => {
       const body = await readBody(request);
       const isChange = request.url?.endsWith("/setMySettings") === true;
+      if (!isChange) {
+        onCheck?.();
+      }
       if (isChange) {
         changes.push(body);
         if (mode === "applies") {
@@ -41,6 +45,7 @@ async function startBotApi(mode: "applies" | "ignores" | "rejects") {
                       id: 1,
                       is_bot: true,
                       first_name: "Bot",
+                      username: "fixture_bot",
                       can_read_all_group_messages: readsAll,
                     },
               },
@@ -70,4 +75,100 @@ it.each([
   await expect(
     setTelegramReadsAllGroupMessages({ token: "123:test", readAll: true, connection }),
   ).rejects.toThrow(message);
+});
+
+it("describes the bot without changing it, then applies only the approved setting", async () => {
+  const { connection, changes } = await startBotApi("applies");
+  const change = {
+    cfg: { channels: { telegram: { botToken: "123:test", apiRoot: connection.apiRoot } } },
+    setting: "read_all_group_messages",
+    enabled: true,
+  };
+  await expect(telegramBotSettings.describe(change)).resolves.toMatchObject({
+    accountId: "default",
+    botId: "1",
+    description: expect.stringContaining("Let @fixture_bot"),
+  });
+  expect(changes).toEqual([]);
+  await expect(
+    telegramBotSettings.apply({ ...change, botId: "1", assertCurrent: () => {} }),
+  ).resolves.toMatchObject({
+    summary: expect.stringContaining("privacy mode is now off for @fixture_bot"),
+  });
+  expect(changes).toEqual([{ can_read_all_group_messages: true }]);
+});
+
+it.each([
+  ["an unknown setting", "allows_users_to_create_topics", true, /no bot setting named/],
+  ["a disabled account", "read_all_group_messages", false, /is not enabled/],
+] as const)("refuses %s without calling Telegram", async (_name, setting, enabled, message) => {
+  const { connection, changes } = await startBotApi("applies");
+  await expect(
+    telegramBotSettings.apply({
+      cfg: {
+        channels: { telegram: { enabled, botToken: "123:test", apiRoot: connection.apiRoot } },
+      },
+      setting,
+      enabled: true,
+      botId: "1",
+      assertCurrent: () => {},
+    }),
+  ).rejects.toThrow(message);
+  expect(changes).toEqual([]);
+});
+
+it("refuses to change a different bot from the one that was approved", async () => {
+  const { connection, changes } = await startBotApi("applies");
+  await expect(
+    telegramBotSettings.apply({
+      cfg: { channels: { telegram: { botToken: "123:test", apiRoot: connection.apiRoot } } },
+      setting: "read_all_group_messages",
+      enabled: true,
+      botId: "2",
+      assertCurrent: () => {},
+    }),
+  ).rejects.toThrow(/not the bot that was approved/);
+  expect(changes).toEqual([]);
+});
+
+it("refuses an account whose token belongs to another account", async () => {
+  const { connection, changes } = await startBotApi("applies");
+  const account = { botToken: "123:test", apiRoot: connection.apiRoot };
+  await expect(
+    telegramBotSettings.describe({
+      cfg: { channels: { telegram: { accounts: { alerts: account, work: account } } } },
+      accountId: "work",
+      setting: "read_all_group_messages",
+      enabled: true,
+    }),
+  ).rejects.toThrow(/shares a token with account "alerts"/);
+  expect(changes).toEqual([]);
+});
+
+it.each(["alerts", "!!!"])("refuses the unknown account name %s", async (accountId) => {
+  const { connection, changes } = await startBotApi("applies");
+  await expect(
+    telegramBotSettings.describe({
+      cfg: { channels: { telegram: { botToken: "123:test", apiRoot: connection.apiRoot } } },
+      accountId,
+      setting: "read_all_group_messages",
+      enabled: true,
+    }),
+  ).rejects.toThrow(`no Telegram account "${accountId}". Choose one of: default`);
+  expect(changes).toEqual([]);
+});
+
+it("changes nothing when the request is stopped while the bot is being checked", async () => {
+  const run = new AbortController();
+  const { connection, changes } = await startBotApi("applies", () => run.abort());
+  await expect(
+    telegramBotSettings.apply({
+      cfg: { channels: { telegram: { botToken: "123:test", apiRoot: connection.apiRoot } } },
+      setting: "read_all_group_messages",
+      enabled: true,
+      botId: "1",
+      assertCurrent: () => run.signal.throwIfAborted(),
+    }),
+  ).rejects.toThrow(/aborted/);
+  expect(changes).toEqual([]);
 });

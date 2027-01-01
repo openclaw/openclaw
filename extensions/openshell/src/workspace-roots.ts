@@ -45,7 +45,7 @@ export function isOpenShellRemotePathInside(root: string, candidate: string): bo
   );
 }
 
-export function orderOpenShellWorkspaceRoots<T>(
+function orderOpenShellWorkspaceRoots<T>(
   roots: readonly OpenShellWorkspaceRoot<T>[],
 ): OpenShellWorkspaceRoot<T>[] {
   return roots.toSorted(
@@ -66,4 +66,41 @@ export function resolveOpenShellWorkspaceRoot<T>(
         workspaceRootOwnerOrder(a.owner) - workspaceRootOwnerOrder(b.owner),
     )
     .find((root) => isOpenShellRemotePathInside(root.remote, candidate));
+}
+
+export function openShellPublicationPlan(params: {
+  workspaceDir: string;
+  agentWorkspaceDir: string;
+  workspaceAccess: string;
+  skillsWorkspaceDir?: string;
+  remoteWorkspaceDir: string;
+  remoteAgentWorkspaceDir: string;
+}) {
+  const roots: OpenShellWorkspaceRoot<string>[] = [
+    { remote: params.remoteWorkspaceDir, owner: "workspace", value: params.workspaceDir },
+  ];
+  if (
+    params.workspaceAccess !== "none" &&
+    path.resolve(params.agentWorkspaceDir) !== path.resolve(params.workspaceDir)
+  ) {
+    roots.push({
+      remote: params.remoteAgentWorkspaceDir,
+      owner: "agent",
+      value: params.agentWorkspaceDir,
+    });
+  }
+  const workspaces = orderOpenShellWorkspaceRoots(roots).map(({ remote, owner, value: local }) => ({
+    remote,
+    owner,
+    local,
+  }));
+  const skills =
+    params.workspaceAccess === "rw" && params.skillsWorkspaceDir
+      ? {
+          remote: resolveRemoteMaterializedSkillsWorkspaceDir(params.remoteWorkspaceDir),
+          local: params.skillsWorkspaceDir,
+          owner: "workspace" as const,
+        }
+      : undefined;
+  return { workspaces, skills };
 }

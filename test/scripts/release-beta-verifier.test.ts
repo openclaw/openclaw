@@ -243,6 +243,7 @@ describe("verifyBetaRelease workflow outcomes", () => {
       corePackages?: string[];
       dependencies?: Record<string, string>;
       emptyDistTags?: string;
+      metadata?: Record<string, Record<string, string | null>>;
     } = {
       version,
       distTag: "beta",
@@ -325,7 +326,7 @@ if (path.basename(process.argv[1]) === "npm" && args[0] === "view") {
     print(npm.tags[name]);
   } else {
     if (args[1] !== name + "@" + npm.version) throw new Error("Expected an exact npm version");
-    print({version: npm.version, "dist-tags": npm.tags[name], "dist.integrity": "sha512-test", "dist.tarball": "https://example.invalid/package.tgz"});
+    print({version: npm.version, "dist-tags": npm.tags[name], "dist.integrity": "sha512-test", "dist.tarball": "https://example.invalid/package.tgz", ...npm.metadata?.[name]});
   }
 } else if (args[0] === "run" && args[1] === "view" && args[2] === "44") {
   process.stdout.write(fs.readFileSync(path.join(path.dirname(process.argv[1]), args.includes("--attempt") ? "attempt.json" : "run.json")));
@@ -717,62 +718,112 @@ syncBuiltinESMExports();
     expect(text).not.toMatch(/password|token=|synthetic-secret/u);
   });
 
-  it("lists every core and plugin beta floor violation together", async () => {
-    const latest = "2026.9.3";
-    const fixture = workflowFixture({}, true, undefined, {
-      version: latest,
-      distTag: "latest",
-      corePackages: ["@openclaw/gateway-client"],
-      tags: {
-        openclaw: { latest, beta: "2026.9.1" },
-        "@openclaw/gateway-client": { latest, beta: "2026.9.1" },
-        "@openclaw/demo": { latest, beta: "2026.9.3-beta.1" },
-        "@openclaw/other": { latest },
-      },
-    });
+  describe("superseded companion readback", () => {
+    const release = "2026.11.36";
+    const ahead = "2026.11.37";
+    const companion = "@openclaw/gateway-client";
 
-    const verification = verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
-    await expect(verification).rejects.toThrow(
-      "openclaw: beta=2026.9.1, latest=2026.9.3\n" +
-        "@openclaw/gateway-client: beta=2026.9.1, latest=2026.9.3\n" +
-        "@openclaw/demo: beta=2026.9.3-beta.1, latest=2026.9.3\n" +
-        "@openclaw/other: beta=<missing>, latest=2026.9.3",
-    );
-    await expect(verification).rejects.toThrow("npm dist-tag add <pkg>@<latest> beta");
-  });
-
-  it.each([false, true])(
-    "rejects a core package with invalid beta readback (empty: %s)",
-    async (empty) => {
-      const latest = "2026.9.7";
-      const name = "@openclaw/gateway-client";
-      const fixture = workflowFixture({}, true, undefined, {
-        version: latest,
-        distTag: "latest",
-        corePackages: [name],
-        emptyDistTags: empty ? name : undefined,
+    function readback(
+      name: string,
+      selector: string | undefined,
+      distTag = "extended-stable",
+      metadata?: Record<string, string | null>,
+    ) {
+      return workflowFixture({}, true, undefined, {
+        version: release,
+        distTag,
+        corePackages: [companion],
+        metadata: metadata && { [companion]: metadata },
         tags: {
-          openclaw: { latest, beta: latest },
-          [name]: { latest, beta: "2026.9.3" },
+          openclaw: { [distTag]: release },
+          [companion]: { [distTag]: release },
+          "@openclaw/demo": { [distTag]: release },
+          [name]: selector === undefined ? {} : { [distTag]: selector },
         },
       });
-      fixture.args.skipPostpublish = false;
+    }
 
+    it("accepts an exact published companion behind a newer extended-stable selector", async () => {
+      const fixture = readback(companion, ahead);
+      await verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
+      expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(true);
+    });
+
+    it.each([
+      ["version", ahead, "expected npm version"],
+      ["dist.integrity", null, "npm dist.integrity missing"],
+      ["dist.tarball", null, "npm dist.tarball missing"],
+    ] as const)("still verifies the companion %s", async (field, value, message) => {
+      const fixture = readback(companion, ahead, "extended-stable", { [field]: value });
       await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
-        empty
-          ? `npm view ${name}@${latest} dist-tags returned invalid JSON`
-          : `${name}: beta=2026.9.3, latest=${latest}`,
+        `${companion}: ${message}`,
       );
-      expect(readDiagnostic(fixture.rootDir)).toMatchObject({
-        stages: { coreNpm: { state: "failure" }, postpublish: { state: "unattempted" } },
-      });
       expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
-    },
-  );
+    });
+
+    it.each([
+      { name: companion, selector: undefined, distTag: "extended-stable" },
+      { name: companion, selector: "invalid", distTag: "extended-stable" },
+      { name: companion, selector: ahead, distTag: "latest" },
+      { name: "openclaw", selector: ahead, distTag: "extended-stable" },
+      { name: "@openclaw/demo", selector: ahead, distTag: "extended-stable" },
+    ])("rejects $name with $distTag pointing to $selector", async ({ name, selector, distTag }) => {
+      const fixture = readback(name, selector, distTag);
+      await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
+        `${name}: npm dist-tag ${distTag} points to ${selector ?? "<missing>"}`,
+      );
+      expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
+    });
+  });
+
+  describe.each([
+    { distTag: "latest", release: "2026.9.3" },
+    { distTag: "extended-stable", release: "2026.8.36" },
+  ])("$distTag publication", ({ distTag, release }) => {
+    it("accepts missing or stale core and plugin beta tags", async () => {
+      const published = { latest: "2026.9.3", [distTag]: release };
+      const fixture = workflowFixture({}, true, undefined, {
+        version: release,
+        distTag,
+        corePackages: ["@openclaw/gateway-client"],
+        tags: {
+          openclaw: { ...published, beta: "2026.9.1" },
+          "@openclaw/gateway-client": { ...published, beta: "2026.9.1" },
+          "@openclaw/demo": { ...published, beta: "2026.9.3-beta.1" },
+          "@openclaw/other": published,
+        },
+      });
+
+      const lines = await verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir });
+      expect(lines).toContain(`openclaw npm OK: ${release} (${distTag})`);
+      expect(lines).toContain("plugin npm OK: 2");
+    });
+
+    it.each(["openclaw", "@openclaw/gateway-client", "@openclaw/demo"])(
+      "still rejects stale publication selector for %s",
+      async (name) => {
+        const fixture = workflowFixture({}, true, undefined, {
+          version: release,
+          distTag,
+          corePackages: ["@openclaw/gateway-client"],
+          tags: {
+            openclaw: { [distTag]: release },
+            "@openclaw/gateway-client": { [distTag]: release },
+            "@openclaw/demo": { [distTag]: release },
+            [name]: { [distTag]: "2026.8.33" },
+          },
+        });
+        await expect(verifyBetaRelease(fixture.args, { rootDir: fixture.rootDir })).rejects.toThrow(
+          `${name}: npm dist-tag ${distTag} points to 2026.8.33`,
+        );
+        expect(existsSync(join(fixture.rootDir, "evidence.json"))).toBe(false);
+      },
+    );
+  });
 
   it.each([
     { version: "2026.9.3", distTag: "beta", dependsOnAi: true },
-    { version: "2026.8.33", distTag: "extended-stable", dependsOnAi: false },
+    { version: "2026.8.33", distTag: "beta", dependsOnAi: false },
   ])(
     "verifies core beta floors with superseded or absent $distTag selectors",
     async ({ version: releaseVersion, distTag, dependsOnAi }) => {
@@ -895,15 +946,17 @@ syncBuiltinESMExports();`,
     { coreStale: true, pluginStale: true },
   ])("retains publication facts when beta floors fail: %j", async ({ coreStale, pluginStale }) => {
     vi.stubEnv("GITHUB_RUN_ID", "");
-    const latest = "2026.9.3";
+    const beta = "2026.9.3-beta.1";
+    const current = { beta, latest: "2026.9.2" };
+    const stale = { beta, latest: "2026.9.3" };
     const fixture = workflowFixture({}, true, undefined, {
-      version: latest,
-      distTag: "latest",
+      version: beta,
+      distTag: "beta",
       npm12: true,
       tags: {
-        openclaw: { latest, beta: coreStale ? "2026.9.1" : latest },
-        "@openclaw/a-plugin": { latest, beta: pluginStale ? "2026.9.3-beta.1" : latest },
-        "@openclaw/z-healthy": { latest, beta: latest },
+        openclaw: coreStale ? stale : current,
+        "@openclaw/a-plugin": pluginStale ? stale : current,
+        "@openclaw/z-healthy": current,
       },
     });
 
@@ -1188,6 +1241,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       run?: unknown;
       readbackArtifact?: unknown;
       packageArtifact?: unknown;
+      readProducerLock?: (sha: string) => Buffer;
       evidence?: unknown;
       expectedPackages?: string[];
     } = {},
@@ -1202,6 +1256,7 @@ describe("validateClawHubBootstrapEvidence", () => {
       readbackArtifact: overrides.readbackArtifact ?? readbackArtifact,
       readbackArchiveSha256: readbackSha,
       packageArtifact: overrides.packageArtifact ?? packageArtifact,
+      readProducerLock: overrides.readProducerLock,
       evidence: overrides.evidence ?? evidence,
     });
   }
@@ -1227,6 +1282,84 @@ describe("validateClawHubBootstrapEvidence", () => {
         clawhubToolchainVersion,
       },
     });
+  });
+
+  it("binds a fresh readback to the failed producer, parent and original pack", () => {
+    const producerWorkflowSha = "e".repeat(40);
+    const name = "plugin-clawhub-new.yml [v2026.7.1-beta.3] readback=32/1 parent=31/1";
+    const artifactName = `clawhub-bootstrap-${releaseSha.slice(0, 12)}-32-1`;
+    const lock = Buffer.from(
+      JSON.stringify({
+        packages: {
+          "node_modules/clawhub": { integrity: clawhubToolchainIntegrity, version: "0.26.0" },
+        },
+      }),
+    );
+    const recovered = {
+      readProducerLock: (sha: string) => {
+        expect(sha).toBe(producerWorkflowSha);
+        return lock;
+      },
+      run: { ...run, name, display_title: name, run_attempt: 1 },
+      readbackArtifact: { ...readbackArtifact, name: "clawhub-bootstrap-readback-34-1" },
+      packageArtifact: {
+        ...packageArtifact,
+        name: artifactName,
+        workflow_run: { ...workflowRun, id: 32, head_sha: producerWorkflowSha },
+      },
+      evidence: {
+        ...evidence,
+        schemaVersion: 3,
+        clawhubToolchainSha256: sha256(lock),
+        clawhubToolchainVersion: "0.26.0",
+        terminalRunAttempt: "1",
+        artifactName,
+        producerRunId: "32",
+        producerWorkflowSha,
+        parent: "31/1",
+        approvedWorkflowSha: "f".repeat(40),
+      },
+    };
+    const tagged = {
+      ...recovered,
+      packageArtifact: {
+        ...recovered.packageArtifact,
+        workflow_run: {
+          ...recovered.packageArtifact.workflow_run,
+          head_branch: "release-publish/eeeeeeeeeeee-123",
+        },
+      },
+    };
+    expect(() => validate(tagged)).toThrow("approved SHA-pinned");
+    expect(
+      validate({
+        ...tagged,
+        evidence: { ...tagged.evidence, approvedWorkflowSha: producerWorkflowSha },
+      }).bootstrapEvidence.clawhubToolchainSha256,
+    ).toBe(sha256(lock));
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, clawhubToolchainSha256 } }),
+    ).toThrow("clawhubToolchainSha256 mismatch");
+    expect(() => validate({ ...recovered, readProducerLock: () => Buffer.from("{}") })).toThrow(
+      "missing clawhub",
+    );
+    expect(validate(recovered).bootstrapEvidence).toMatchObject({
+      producerRunId: "32",
+      producerWorkflowSha,
+      parent: "31/1",
+    });
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, parent: "30/1" } }),
+    ).toThrow("recovery tuple");
+    expect(() =>
+      validate({
+        ...recovered,
+        packageArtifact: { ...recovered.packageArtifact, workflow_run: workflowRun },
+      }),
+    ).toThrow("different workflow run");
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, schemaVersion: 2 } }),
+    ).toThrow("schema or mode");
   });
 
   it("rejects drift in the immutable bootstrap publication binding", () => {

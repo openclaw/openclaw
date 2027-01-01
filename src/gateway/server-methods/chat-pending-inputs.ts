@@ -8,6 +8,7 @@ import {
 import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/session-pending-input-history.types.js";
 import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import {
   getRpcSourceForGateway,
   isRpcSourceQueued,
@@ -73,6 +74,14 @@ export function captureQueuedChatInputRunIds(
   );
 }
 
+function isHeldCommandResult({ state, endCause, message }: SessionPendingInput): boolean {
+  return (
+    state === "cancelled" &&
+    (endCause === "revoked" || endCause === "policy-refused") &&
+    isExecCompletionInputProvenance(message.provenance)
+  );
+}
+
 export function projectPendingInputMessage(
   input: SessionPendingInput,
   maxChars: number,
@@ -84,6 +93,15 @@ export function projectPendingInputMessage(
       role: "user",
       content: [],
       display: false,
+      timestamp: input.acceptedAt,
+      __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}` },
+    };
+  }
+  if (isHeldCommandResult(input)) {
+    return {
+      role: "user",
+      content: [],
+      provenance: { kind: "internal_system", sourceTool: "exec" },
       timestamp: input.acceptedAt,
       __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}` },
     };

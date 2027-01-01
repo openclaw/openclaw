@@ -2,6 +2,7 @@ import { detectChangedLanes, hasProtocolEventCoverageInput } from "../changed-la
 import { isCiDocumentationPath } from "../ci-changed-scope.mjs";
 import {
   getChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
   isTestSupportFileTarget,
   normalizeChangedPath,
@@ -128,7 +129,8 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
         (group === "extension-package-boundary" && runtimeSource) ||
         (group === "runtime-topology-architecture" && (source || code || nativeStorage)),
     ),
-    baselineRatchets: code || runtimeSource || inventoryDocs,
+    baselineRatchets:
+      code || runtimeSource || inventoryDocs || paths.some(isConfigurableTimeoutSource),
     madgeImportCycles: matches(/\.(?:[cm]?ts|tsx)$/u),
     kyselyGuardrails: paths.some(
       (path) => SOURCE_PATH_RE.test(path) && /\.(?:[cm]?ts|tsx)$/u.test(path),

@@ -223,6 +223,7 @@ describe("models list published transport", () => {
     expect(gateway.callGateway).toHaveBeenCalledWith(
       expect.objectContaining({
         requiredCapabilities: ["published-model-catalog"],
+        caps: ["model-catalog-refresh-wait"],
         localPortOverride: 19001,
         params: expect.objectContaining({
           agentId: "work",
@@ -245,13 +246,35 @@ describe("models list published transport", () => {
     );
   });
 
-  it("does not substitute local inventory after Gateway authorization fails", async () => {
-    const failure = new Error("Gateway rejected authorization");
-    vi.mocked(gateway.callGateway).mockRejectedValue(failure);
-    await expect(list({ all: true, json: true })).rejects.toBe(failure);
-    expect(catalog.withPreparedModelCatalogOwner).not.toHaveBeenCalled();
-    expect(runtime.writeJson).not.toHaveBeenCalled();
+  it("keeps the saved Gateway list when a refresh request fails", async () => {
+    vi.mocked(gateway.callGateway)
+      .mockRejectedValueOnce(new Error("synthetic-private-refresh-error"))
+      .mockResolvedValueOnce({ models: [model] });
+    await list({ provider: "catalog-provider", json: true, refresh: true });
+    expect(vi.mocked(gateway.callGateway).mock.calls[1]?.[0].params).toEqual({
+      provider: "catalog-provider",
+      view: "all",
+      includeDetails: true,
+      preparedOnly: true,
+    });
+    expectModelRows([{ key: "catalog-provider/Reader" }], { count: 1 });
+    expect(runtime.error.mock.calls).toEqual([
+      [
+        "Model discovery did not finish. This list may be incomplete. Run openclaw models list again in a moment.",
+      ],
+    ]);
   });
+
+  it.each([false, true])(
+    "does not substitute local inventory after Gateway authorization fails (refresh=%s)",
+    async (refresh) => {
+      const failure = new Error("Gateway rejected authorization");
+      vi.mocked(gateway.callGateway).mockRejectedValue(failure);
+      await expect(list({ all: true, json: true, refresh })).rejects.toBe(failure);
+      expect(catalog.withPreparedModelCatalogOwner).not.toHaveBeenCalled();
+      expect(runtime.writeJson).not.toHaveBeenCalled();
+    },
+  );
 
   it("treats an explicit Gateway port as a selected target even without a local lock", async () => {
     await withEnvAsync({ OPENCLAW_GATEWAY_PORT: "19002" }, () =>
@@ -434,6 +457,7 @@ describe("models list published transport", () => {
     ];
     vi.mocked(gateway.callGateway).mockResolvedValue({
       models: [model],
+      pendingProviders: ["slow-provider"],
       refreshFailed: true,
       providerOutcomes: providerOutcomes.map((outcome) => ({
         ...outcome,
@@ -441,7 +465,7 @@ describe("models list published transport", () => {
       })),
     });
 
-    await list({ json: true });
+    await list({ json: true, refresh: true });
 
     expectModelRows([{ key: "catalog-provider/Reader", available: true }], {
       count: 1,
@@ -451,6 +475,7 @@ describe("models list published transport", () => {
     expect(errors).toEqual(
       expect.arrayContaining([
         expect.stringContaining("could not refresh all providers"),
+        "Model discovery did not finish for slow-provider. This list may be incomplete. Run openclaw models list again in a moment.",
         "Model discovery authentication was rejected for xai (profile work\\nnext). Open Models in the Control UI to check sign-in and catalog access, then run openclaw models list --refresh.",
         "Model discovery is unavailable for offline. Check provider credentials and models.providers.offline.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
       ]),
@@ -496,6 +521,10 @@ describe("models list published transport", () => {
   it.each([
     [{ json: true, plain: true }, expect.stringContaining("Choose either --json or --plain")],
     [{ provider: "Example Provider", json: true }, expect.stringContaining("Invalid provider")],
+    [{ provider: "", json: true }, expect.stringContaining("--provider must not be blank")],
+    [{ provider: "   ", json: true }, expect.stringContaining("--provider must not be blank")],
+    [{ agent: "", json: true }, expect.stringContaining("--agent must not be blank")],
+    [{ agent: "   ", json: true }, expect.stringContaining("--agent must not be blank")],
   ] as const)("rejects invalid options %j before reading a catalog", async (options, error) => {
     await expect(list(options)).rejects.toMatchObject({ name: "ExpectedCliError", message: error });
     expect(gateway.callGateway).not.toHaveBeenCalled();
@@ -589,5 +618,35 @@ describe("model list terminal table", () => {
       `openai/gpt-5.5                             text+image 272k/400k   no    yes   ${tagCases.map(([, clean]) => clean).join(",")}`,
     );
     expect(tags).toEqual(originalTags);
+  });
+
+  it("keeps Ctx aligned for million-token windows and preserves raw JSON numbers", async () => {
+    const models = [
+      { ...makeModel("synthetic", "one-million"), contextWindow: 1_000_000 },
+      { ...makeModel("synthetic", "mib-window"), contextWindow: 1_048_576, contextTokens: 272_000 },
+      { ...makeModel("synthetic", "standard"), contextWindow: 200_000 },
+    ];
+    gatewayModels(...models);
+    await list({});
+    const [header, ...rows] = runtime.log.mock.calls.map(([line]) => stripAnsi(line as string));
+    assert(header !== undefined);
+    const localIndex = header.indexOf("Local");
+    expect(localIndex).toBeGreaterThan(0);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain("1.0m       ");
+    expect(rows[1]).toContain("272k/1.0m  ");
+    expect(rows[2]).toContain("200k       ");
+    for (const row of rows) {
+      expect(row.slice(localIndex, localIndex + 5)).toBe("no   ");
+    }
+    await list({ json: true });
+    expectModelRows(
+      [
+        { key: "synthetic/one-million", contextWindow: 1_000_000 },
+        { key: "synthetic/mib-window", contextWindow: 1_048_576, contextTokens: 272_000 },
+        { key: "synthetic/standard", contextWindow: 200_000 },
+      ],
+      { count: 3 },
+    );
   });
 });

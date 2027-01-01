@@ -24,72 +24,17 @@ async function ensureCapabilities(ctx: ReleaseContext): Promise<void> {
   await probeCapabilities(ctx, required(ctx.state.validate.toolingSha, "tooling SHA"));
 }
 
-async function betaSynced(ctx: ReleaseContext, syncedPlaceholder: boolean): Promise<boolean> {
-  const result = await ctx.run("npm", ["view", "openclaw", "dist-tags", "--json"], {
-    dryRunStdout: JSON.stringify({ beta: syncedPlaceholder ? ctx.state.release : "previous-beta" }),
-  });
-  const tags = parseJson(result.stdout, "npm dist-tags");
-  if (!isRecord(tags)) {
-    throw new Error("Invalid npm dist-tags response.");
-  }
-  return tags.beta === ctx.state.release;
-}
-
-export async function syncBeta(ctx: ReleaseContext): Promise<void> {
-  const { state } = ctx;
-  ctx.log("sync-beta", "verifying the beta dist-tag points to the published stable release");
-  if (state.phases.publish.status !== "completed") {
+export function syncBeta(ctx: ReleaseContext): Promise<void> {
+  if (ctx.state.phases.publish.status !== "completed") {
     throw new ReleaseRefusal("Core npm publication must complete before syncing beta.", [
       ctx.resume("publish"),
     ]);
   }
-  if (!(await betaSynced(ctx, false))) {
-    await ensureCapabilities(ctx);
-    let synced = false;
-    if (state.capabilities?.parentSyncsBetaDistTag && !state.syncBeta.runId) {
-      const label = "publish parent beta dist-tag sync";
-      try {
-        await pollRelease(ctx, {
-          label,
-          timeoutMs: 20 * MINUTE,
-          probe: async () => ((await betaSynced(ctx, true)) ? true : undefined),
-        });
-        synced = true;
-      } catch (error) {
-        if (
-          !(error instanceof ReleaseRefusal) ||
-          error.message !== `Timed out waiting for ${label}`
-        ) {
-          throw error;
-        }
-        ctx.log("sync-beta", "parent sync timed out; dispatching the dist-tag workflow");
-      }
-    }
-    if (!synced) {
-      if (!state.syncBeta.runId) {
-        const dispatched = await dispatchReleaseWorkflow(ctx, {
-          phase: "sync-beta",
-          workflow: "openclaw-npm-dist-tags.yml",
-          repo: state.releasesRepo,
-          ref: "main",
-          inputs: ["mode=sync_beta_to_stable", `tag=${state.tag}`],
-        });
-        state.syncBeta.runId = dispatched.id;
-        ctx.save();
-      }
-      await pollRelease(ctx, {
-        label: "beta dist-tag sync",
-        timeoutMs: 20 * MINUTE,
-        next: [
-          shellCommand("gh", ["run", "view", state.syncBeta.runId, "--repo", state.releasesRepo]),
-          ctx.resume("sync-beta"),
-        ],
-        probe: async () => ((await betaSynced(ctx, true)) ? true : undefined),
-      });
-    }
-  }
-  state.syncBeta.verifiedAt = new Date().toISOString();
-  ctx.save();
+  ctx.log(
+    "sync-beta",
+    "Manual follow-up: raise missing or older core and plugin beta tags to each package's latest; preserve newer betas.",
+  );
+  return Promise.resolve();
 }
 
 async function readGithubRelease(ctx: ReleaseContext, draftPlaceholder = false) {

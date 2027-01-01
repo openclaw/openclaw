@@ -464,7 +464,7 @@ it.each([
     "unreadable newer catalog",
     writeUnreadableNewerStateSchema,
     {
-      foundVersion: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+      foundVersion: OPENCLAW_STATE_SCHEMA_VERSION + 2,
       status: "incompatible",
       reason: expect.any(String),
     },
