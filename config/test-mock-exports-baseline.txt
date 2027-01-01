@@ -4820,7 +4820,6 @@
 ["src/media-understanding/runner.cli-audio.test.ts","../media/media-services.js","e417a689446f345363ecb87bb550f2f83c28d3e19c5c2a6d28eddf212cd55c0c",1]
 ["src/media-understanding/runner.cli-audio.test.ts","../process/exec.js","67abc34b79975bb149fe2c87cd35be90540b72077922f41bca79f8d27f412b67",1]
 ["src/media-understanding/runner.local-no-auth.test.ts","../plugins/capability-provider-runtime.js","1e10ea0d7d04d0877628fdfe230c47a2091d6c4b1e5eb88288be43072645294a",1]
-["src/media-understanding/runner.video.test.ts","../agents/api-key-rotation.js","2948a94df4148ef7a5d442cd6107980820331abb4e11edd661bc1424463f9eb9",1]
 ["src/media-understanding/runner.video.test.ts","../agents/model-auth.js","0602b3ba95b710fa87450e07668ccb9fdc21f325748a1ad477a97dec4e7eb483",1]
 ["src/media-understanding/runner.video.test.ts","../media/channel-inbound-roots.js","911078d4e93af501a3519d078bac6d3e8adf4ac11e9fcd53bbd972b3fe67056c",1]
 ["src/media-understanding/runner.video.test.ts","../plugins/capability-provider-runtime.js","1e10ea0d7d04d0877628fdfe230c47a2091d6c4b1e5eb88288be43072645294a",1]
