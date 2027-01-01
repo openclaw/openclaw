@@ -527,9 +527,13 @@ async function updateCronJobDefinition(
       return undefined;
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : null;
-    if (details?.code !== "CRON_JOB_CHANGED" || selectedJob?.id !== job.id) {
+    if (
+      details?.code !== "CRON_JOB_CHANGED" ||
+      selectedJob?.id !== job.id ||
+      (operation === "toggle" && state.cronEditingJob?.id !== job.id)
+    ) {
       if (details?.code === "CRON_JOB_CHANGED" && operation === "toggle") {
-        reportFeedback(t("cron.changedOnGateway"));
+        reportFeedback(t("cron.toggleConflict"));
       } else if (operation === "toggle" || ownsEditor()) {
         throw error;
       }

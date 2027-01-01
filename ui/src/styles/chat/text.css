@@ -202,9 +202,7 @@
 }
 
 .markdown-table :where(table) {
-  margin-top: 0;
   max-width: none;
-  overflow: visible;
 }
 
 .markdown-table__viewport {
