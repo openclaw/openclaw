@@ -13,8 +13,8 @@ import { SessionWatchdogError } from "../../sessions/session-controller.watchdog
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { chatAbortMessageKey } from "../chat-abort-message.js";
+import { readSavedAssistantItemIds } from "../server-chat-transcript-publication.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { readTranscriptMessageIdempotencyKey } from "../session-transcript-entry-message.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { broadcastChatError } from "./chat-broadcast.js";
 import type { GatewayRequestContext } from "./types.js";
@@ -194,11 +194,7 @@ export function armAbortedPartialFallback(params: {
           ) {
             return;
           }
-          const messageKey = readTranscriptMessageIdempotencyKey(update.message);
-          savedItemIds.push(
-            ...(update.assistantItemIds ?? []),
-            ...(messageKey ? [messageKey] : []),
-          );
+          savedItemIds.push(...readSavedAssistantItemIds(update));
         });
         try {
           const session = prepareChatAbortSessionSnapshot({

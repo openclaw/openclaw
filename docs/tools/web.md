@@ -208,7 +208,9 @@ auto-detection; select them with `tools.web.search.provider` or `openclaw config
 
 <Note>
   Provider key fields support SecretRef objects. In auto-detect mode, only the selected provider's
-  SecretRef is resolved.
+  SecretRef is resolved at startup. If automatic fallback needs a backup's store-backed key,
+  OpenClaw resolves it when that backup is attempted. An unavailable backup key does not block
+  startup; the backup is skipped with a warning if its key cannot be resolved when needed.
 </Note>
 
 ## Native Anthropic web search
