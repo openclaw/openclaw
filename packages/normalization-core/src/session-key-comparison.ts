@@ -39,7 +39,7 @@ export function normalizeSessionKeyForComparison(sessionKey: string): string {
       }
     }
   } else {
-    parts[bodyStart + 2] = parts[bodyStart + 2]?.trim() ?? "";
+    parts[bodyStart + 2] = parts[bodyStart + 2]?.trim().toLowerCase() ?? "";
     for (let index = bodyStart + 3; index < parts.length; index += 1) {
       parts[index] = parts[index]?.toLowerCase() ?? "";
     }

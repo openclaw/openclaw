@@ -1,4 +1,4 @@
-import { isValidProfileName, normalizeProfileName } from "./profile-name.js";
+import { normalizeProfileName } from "./profile-name.js";
 
 const CLI_PREFIX_RE = /^(?:(?:pnpm|npm|bunx|npx)\s+)?openclaw(?=\s|$)/;
 const CONTAINER_FLAG_RE = /(?:^|\s)--container(?:\s|=|$)/;
@@ -18,16 +18,14 @@ export function formatRecoveryCommand(
   command: string,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const profile = env.OPENCLAW_PROFILE?.trim();
-  const selected = profile && isValidProfileName(profile) ? profile : null;
-  return formatCommand(command, env, selected);
+  return formatCommand(command, env, normalizeProfileName(env.OPENCLAW_PROFILE));
 }
 
 export function formatNonDevRecoveryCommand(
   command: string,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const profile = env.OPENCLAW_PROFILE?.trim();
+  const profile = normalizeProfileName(env.OPENCLAW_PROFILE)?.toLowerCase();
   return !profile || profile === "dev" ? command : formatRecoveryCommand(command, env);
 }
 

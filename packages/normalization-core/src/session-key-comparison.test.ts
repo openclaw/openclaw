@@ -10,7 +10,8 @@ describe("normalization-core/session-key-comparison", () => {
       "agent:ops:Catalog:Fixture:Node%3ADevBox:Thread%3AA",
     ],
     ["agent:ops:other:signal:group:AbC", "agent:ops:other:signal:group:abc"],
-    ["agent:ops:signal:group:AbC:signal:group:DeF", "agent:ops:signal:group:AbC:signal:group:def"],
+    ["agent:ops:signal:group:AbC", "agent:ops:signal:group:abc"],
+    ["agent:ops:signal:group:AbC:signal:group:DeF", "agent:ops:signal:group:abc:signal:group:def"],
     [":Matrix:Channel:!Room:Org", ":matrix:channel:!Room:Org"],
     ["agent:ops: :Matrix:Channel:!Room:Org", "agent:ops: :matrix:channel:!Room:Org"],
     [
