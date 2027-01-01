@@ -1,9 +1,6 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.PendingAssistantAutoSend
-import ai.openclaw.app.SessionCatalog
-import ai.openclaw.app.SessionCatalogEntry
-import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
@@ -196,39 +193,6 @@ class ChatScreenTest {
         "New chat"
       },
     )
-  }
-
-  @Test
-  fun headerProjectLabelComesOnlyFromTheMatchingCatalogSession() {
-    val matching =
-      SessionCatalogEntry(
-        catalogId = "codex",
-        hostId = "local",
-        threadId = "thread-1",
-        cwd = "/root/openclaw",
-        status = "idle",
-        archived = false,
-        sessionKey = "agent:main:thread-1",
-        canContinue = true,
-      )
-    val catalog =
-      SessionCatalog(
-        id = "codex",
-        label = "Codex",
-        hosts =
-          listOf(
-            SessionCatalogHost(
-              hostId = "local",
-              label = "Local",
-              connected = true,
-              sessions = listOf(matching),
-            ),
-          ),
-      )
-
-    assertEquals("openclaw", chatHeaderProjectLabel("agent:main:thread-1", listOf(catalog)))
-    assertNull(chatHeaderProjectLabel("agent:main:other", listOf(catalog)))
-    assertNull(chatHeaderProjectLabel("", listOf(catalog)))
   }
 }
 

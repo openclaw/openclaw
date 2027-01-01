@@ -8,6 +8,7 @@ import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatConnectorCatalog
@@ -45,15 +46,17 @@ import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
+import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
+import ai.openclaw.app.ui.sessionMenuItems
 import ai.openclaw.app.ui.settingsGatewayName
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.voiceGatewayName
@@ -95,8 +98,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
@@ -156,6 +163,12 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
   onOpenSessions: () -> Unit = {},
+  sessionActions: SessionActions? = null,
+  onOpenChatInfo: (() -> Unit)? = null,
+  onOpenAgents: () -> Unit = {},
+  onOpenSideChat: (() -> Unit)? = null,
+  onShareChat: (() -> Unit)? = null,
+  audience: @Composable () -> Unit = {},
 ) {
   val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
@@ -336,9 +349,7 @@ internal fun ChatScreen(
   val workspaceBlocksSend = chatPlacementBlocksSend(activeSession?.placement, activeSession?.sessionId?.let(workspaceStarts::get))
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
-  val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
   val activeSessionTitle = chatHeaderSessionTitle(activeSession) { nativeString("New chat") }
-  val activeProjectLabel = chatHeaderProjectLabel(sessionKey = sessionKey, catalogs = headerCatalogState.catalogs)
   val workspaceGit = activeAgent?.workspaceGit == true
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -760,59 +771,101 @@ internal fun ChatScreen(
     }
   }
 
+  val newChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_edit_square)
+  val sideChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_forum)
+  val dashboardIcon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard)
+  val browserIcon = ImageVector.vectorResource(R.drawable.ic_symbol_language)
+  val shareIcon = ImageVector.vectorResource(R.drawable.ic_symbol_person_add)
+  val agentIcon = ImageVector.vectorResource(R.drawable.ic_symbol_smart_toy)
+  val gatewayIcon = ImageVector.vectorResource(R.drawable.ic_symbol_dns)
+  val refreshIcon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh)
+  val diffIcon = ImageVector.vectorResource(R.drawable.ic_symbol_difference)
+  val branchIcon = ImageVector.vectorResource(R.drawable.ic_symbol_account_tree)
+  val worktreeIcon = ImageVector.vectorResource(R.drawable.ic_symbol_create_new_folder)
+  val worktreeLabel = stringResource(R.string.new_chat_in_worktree)
+  val unsavedChat = activeSession == null && messages.isEmpty()
+  val sessionItems = if (activeSession != null && sessionActions != null) sessionMenuItems(sessionActions, viewModel, activeSession) else emptyList()
   val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
+    fun item(
+      id: String,
+      label: String,
+      icon: ImageVector,
+      enabled: Boolean = true,
+      action: () -> Unit,
+    ) = FoldAwareMenuItem(
+      id = id,
+      label = label,
+      onClick = {
+        dismissDetails()
+        action()
+      },
+      icon = icon,
+      enabled = enabled,
+    )
     ChatHeader(
       sessionOwner = composerOwner,
-      contextUsage = contextUsage,
-      contextEnabled = composerOwnerReady && gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes),
-      onOpenContext = {
-        dismissDetails()
-        contextPicker.open(composerOwner, sessionKey)
-      },
       activeAgent = activeAgent,
-      projectLabel = activeProjectLabel,
+      agentName = viewModel.chatComposerAgentName(composerOwner) ?: nativeString("OpenClaw"),
       sessionTitle = activeSessionTitle,
-      sessionColor = activeSession?.color,
+      showIdentity = !unsavedChat,
+      sessionCreating = sessionCreating,
       showSidebarButton = showSidebarButton,
       onOpenSidebar = {
         dismissDetails()
         onOpenSidebar()
       },
+      onOpenChatInfo = onOpenChatInfo,
       jumpMenuAction = jumpMenuAction,
-      healthOk = healthOk,
-      pendingRunCount = pendingRunCount,
-      waitingForApproval = pendingApproval != null,
-      sessionCreating = sessionCreating,
-      newChatEnabled = newChatEnabled,
-      workspaceGit = workspaceGit,
-      sessionDiffAvailable = sessionDiffAvailable,
-      branches = sessionBranches,
-      branchSwitchEnabled = viewModel.isCurrentChatSelection(composerOwner, selectionGeneration),
-      onNewChatInWorktree = {
-        dismissDetails()
-        startNewChat(true)
-      },
-      modelDiscoveryRetrying = modelDiscoveryRetrying,
-      onRefresh = refreshChat,
-      onOpenDashboard = {
-        dismissDetails()
-        onOpenDashboard(sessionKey)
-      },
-      onOpenBrowser =
-        browserPresentation?.takeIf { composerOwnerReady }?.let {
-          {
-            dismissDetails()
-            viewModel.reopenChatBrowser(composerOwner)
+      audience = audience,
+      menuItems =
+        if (unsavedChat) {
+          listOf(
+            item("agent", nativeString("Choose agent"), agentIcon, action = onOpenAgents),
+            item("gateway", nativeString("Choose Gateway"), gatewayIcon, action = onOpenGatewaySettings),
+          )
+        } else {
+          buildList {
+            add(item("new-chat", nativeString("New chat"), newChatIcon, enabled = newChatEnabled) { startNewChat(false) })
+            onOpenSideChat?.let { add(item("side-chat", nativeString("Side Chat"), sideChatIcon, action = it)) }
+            add(item("dashboard", nativeString("Dashboard"), dashboardIcon) { onOpenDashboard(sessionKey) })
+            if (browserPresentation != null && composerOwnerReady) {
+              add(item("browser", nativeString("Browser"), browserIcon) { viewModel.reopenChatBrowser(composerOwner) })
+            }
+            onShareChat?.let { add(item("share", nativeString("Share chat"), shareIcon, action = it)) }
+            addAll(sessionItems)
           }
         },
-      onOpenReviewDiff = {
-        dismissDetails()
-        reviewDiff.open(composerOwner, sessionKey)
-      },
-      onOpenBranchSwitcher = {
-        dismissDetails()
-        openBranches()
-      },
+      moreItems =
+        buildList {
+          add(
+            FoldAwareMenuItem(
+              id = "refresh",
+              label = nativeString(if (modelDiscoveryRetrying) "Refreshing" else "Refresh chat"),
+              onClick = refreshChat,
+              icon = refreshIcon,
+              enabled = !modelDiscoveryRetrying,
+            ),
+          )
+          if (!unsavedChat) {
+            add(
+              FoldAwareMenuItem(
+                id = "context",
+                label = nativeString("Context"),
+                onClick = {
+                  dismissDetails()
+                  contextPicker.open(composerOwner, sessionKey)
+                },
+                enabled = composerOwnerReady && gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes),
+                iconContent = { ChatContextRing(contextUsage) },
+              ),
+            )
+          }
+          if (sessionDiffAvailable) add(item("review-diff", nativeString("Review changes"), diffIcon) { reviewDiff.open(composerOwner, sessionKey) })
+          if (sessionBranches.size > 1) {
+            add(item("branches", nativeString("Switch branch"), branchIcon, enabled = viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) { openBranches() })
+          }
+          if (workspaceGit) add(item("worktree", worktreeLabel, worktreeIcon, enabled = newChatEnabled) { startNewChat(true) })
+        },
     )
   }
   val peers =
