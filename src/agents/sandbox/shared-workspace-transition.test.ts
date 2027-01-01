@@ -157,6 +157,51 @@ it.each(["docker", "browser", "podman"] as const)(
   },
 );
 
+it.each(["inspect", "info"])(
+  "retains the shared browser if post-removal %s exceeds the inspection deadline",
+  async (stall) => {
+    const { live, id } = await original("browser");
+    const { removeSharedSandboxBrowser } = await import("./manage.js");
+    const runtime = (await readSharedSandboxMounts())[0];
+    if (runtime?.kind !== "browser") {
+      throw new Error("Expected shared browser");
+    }
+    let removed = false;
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    using budget = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) => (removed && ms === 3210 ? deadline.signal : timeout(ms)));
+    vi.mocked(commands.execContainer).mockImplementation(async (_engine, args, options) => {
+      if (removed && args[0] === stall) {
+        deadline.abort(new Error("confirmation expired"));
+        options?.signal?.throwIfAborted();
+      }
+      if (args[0] === "info") {
+        return { code: 0, stdout: "original", stderr: "" };
+      }
+      if (args[0] === "inspect") {
+        return removed
+          ? { code: 1, stdout: "", stderr: "No such container" }
+          : { code: 0, stdout: JSON.stringify(live), stderr: "" };
+      }
+      expect(args).toEqual(["rm", "-f", id]);
+      removed = true;
+      return { code: 0, stdout: id, stderr: "" };
+    });
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.inspect": 3210 }));
+    try {
+      await expect(removeSharedSandboxBrowser(runtime.entry, () => {})).rejects.toThrow(
+        "confirmation expired",
+      );
+      expect(budget).toHaveBeenCalledWith(3210);
+      expect(await readSharedSandboxMounts()).toEqual([runtime]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("leaves the parent untouched while held, under command custody or unsafe to stop", async () => {
   const { live, prepare, effects, custody, team } = await original("docker");
   {

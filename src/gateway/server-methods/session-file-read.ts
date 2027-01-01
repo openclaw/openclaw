@@ -41,6 +41,23 @@ export async function prepareSessionFileReadPath(
     absolute && params.root && sandbox && !isPathInside(params.root, absolute)
       ? resolveSandboxPathMapping([sandbox], absolute)
       : null;
+  const legacy = sandbox?.legacyHostRoot;
+  if (
+    !mapped &&
+    legacy &&
+    absolute &&
+    params.root === sandbox.hostRoot &&
+    params.filePath &&
+    path.isAbsolute(params.filePath) &&
+    !isPathInside(params.root, absolute) &&
+    isPathInside(legacy, absolute)
+  ) {
+    const restored = path.resolve(params.root, path.relative(legacy, absolute));
+    return {
+      path: isPathInside(params.root, restored) ? restored : null,
+      assertCurrent: params.assertReadCurrent,
+    };
+  }
   let assertWorkspaceCurrent: (() => void) | undefined;
   const assertCurrent = () => {
     assertWorkspaceCurrent?.();

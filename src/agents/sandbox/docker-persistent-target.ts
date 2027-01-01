@@ -38,6 +38,28 @@ export function dockerPersistentTargetFromEngineTarget(
   });
 }
 
+export class SharedDockerIdentityError extends Error {}
+
+export function matchesDockerDaemon(
+  entry: {
+    backendTarget?: SandboxContainerEngineTarget;
+    dockerDaemonId?: string;
+    instanceId?: string;
+  },
+  target?: DockerPersistentExecTarget,
+  selectedDaemonId?: string,
+) {
+  const daemonId = target?.daemonId ?? selectedDaemonId;
+  if (!daemonId || (entry.dockerDaemonId !== undefined && entry.dockerDaemonId !== daemonId)) {
+    return false;
+  }
+  if (entry.backendTarget) {
+    const recorded = dockerPersistentTargetFromEngineTarget(entry.backendTarget);
+    return recorded.daemonId === daemonId && recorded.endpoint === target?.endpoint;
+  }
+  return entry.dockerDaemonId === daemonId && (!target || Boolean(entry.instanceId));
+}
+
 export function bindDockerPersistentTarget(
   target: DockerPersistentExecTarget,
 ): SandboxContainerEngine {
@@ -67,7 +89,7 @@ export async function verifyDockerDaemon(
 ) {
   const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
   if (!expected || info.stdout.trim() !== expected) {
-    throw new Error(
+    throw new SharedDockerIdentityError(
       "Cannot verify the original Docker daemon. Restore the original connection before retrying.",
     );
   }
@@ -89,7 +111,7 @@ export async function bindSelectedDockerDaemon(
   const info = await execContainer(engine, ["info", "--format", "{{.ID}}"], { signal });
   const dockerDaemonId = info.stdout.trim();
   if (!dockerDaemonId || (expected !== undefined && dockerDaemonId !== expected)) {
-    throw new Error(
+    throw new SharedDockerIdentityError(
       "Cannot verify the original Docker daemon. Restore the original connection before retrying.",
     );
   }

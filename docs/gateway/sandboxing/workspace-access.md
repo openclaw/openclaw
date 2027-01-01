@@ -36,7 +36,12 @@ sandbox, including the agent workspace with `ro` access. Recreating a container 
 overlapping mounts won't fix the problem.
 
 Review files from the old root individually. Copy only the files meant for everyone into the
-new shared folder. For a separate read-only bind, put reviewed assets in their own directory
+new shared folder. With Docker or Podman and `none` access, keep the same relative paths
+so saved absolute links in Files open the restored copies. Files won't read the old folder.
+Unless you set `docker.user`, shared containers with `none` or `ro` access continue to use
+the owner and group of `workspaceRoot`. Podman still skips root IDs.
+
+For a separate read-only bind, put reviewed assets in their own directory
 under the agent workspace, outside the writable shared folder. Update the source and keep the
 destination and `:ro` mode. Files inside a writable shared folder remain writable through
 `/workspace` even if you also mount them read-only at `/team`.

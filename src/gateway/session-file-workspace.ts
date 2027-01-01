@@ -4,7 +4,10 @@ import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
 import { sharedSandboxSourcesOverlapPrivateRoots } from "../agents/sandbox/mount-plan.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import {
+  legacySharedWorkspaceRoot,
+  resolveSandboxWorkspaceLayoutPaths,
+} from "../agents/sandbox/shared.js";
 import { resolveSandboxWorkspaceRefusal } from "../agents/sandbox/workspace-layout.js";
 import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
@@ -21,6 +24,7 @@ import {
 
 export type SessionFileSandboxWorkspace = {
   hostRoot: string;
+  legacyHostRoot?: string;
   containerRoot: string;
   runtimeWorkspaceDir: string;
 };
@@ -197,6 +201,10 @@ export async function prepareSessionFileWorkspace(
     } else if (sandbox && layout) {
       const readOnlyAgent = sandbox.cfg.workspaceAccess === "ro";
       sandboxWorkspace = {
+        legacyHostRoot:
+          readOnlyAgent || historical
+            ? undefined
+            : legacySharedWorkspaceRoot(sandbox.cfg, layout.scopeKey),
         hostRoot: readOnlyAgent ? layout.agentWorkspaceDir : layout.workspaceDir,
         containerRoot: readOnlyAgent ? SANDBOX_AGENT_WORKSPACE_MOUNT : sandbox.cfg.docker.workdir,
         runtimeWorkspaceDir: layout.workspaceDir,

@@ -123,6 +123,15 @@ export function resolveSandboxAgentId(scopeKey: string): string | undefined {
   return resolveAgentIdFromSessionKey(trimmed);
 }
 
+export function legacySharedWorkspaceRoot(
+  cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot">,
+  scopeKey: string,
+) {
+  return scopeKey === "shared" && cfg.scope === "shared" && cfg.workspaceAccess !== "rw"
+    ? resolveUserPath(cfg.workspaceRoot)
+    : undefined;
+}
+
 export function resolveSandboxWorkspaceLayoutPaths(params: {
   cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot">;
   rawSessionKey: string;

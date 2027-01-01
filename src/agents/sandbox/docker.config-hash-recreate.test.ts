@@ -311,6 +311,17 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     },
   );
 
+  it("reopens a daemon-bound shared primary through the same Unix daemon", async () => {
+    const configHash = await computeTestSandboxHash(hashInput(cfg, workspaceDir));
+    spawnState.labelHash = configHash;
+    recordContainer(cfg, { instanceId: "c".repeat(64), configHash });
+    await ensure({
+      dockerDaemonId: undefined,
+      dockerTarget: { kind: "docker", daemonId: "fixture", endpoint: "unix:///tmp/fixture.sock" },
+    });
+    expectNoMutation();
+  });
+
   it("retains a shared Docker replacement with the same config label and a different ID", async () => {
     spawnState.labelHash = "same";
     recordContainer(cfg, { instanceId: "d".repeat(64), configHash: "same" });

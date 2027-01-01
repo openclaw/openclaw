@@ -10,10 +10,14 @@ import {
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
-import { inspectSharedDockerRuntime, SharedDockerIdentityError } from "./container-inspect.js";
+import { inspectSharedDockerRuntime } from "./container-inspect.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager, prepareSharedDockerRemoval } from "./docker-backend.js";
-import { verifyDockerDaemon } from "./docker-persistent-target.js";
+import {
+  SharedDockerIdentityError,
+  sandboxInspectionSignal,
+  verifyDockerDaemon,
+} from "./docker-persistent-target.js";
 import {
   execContainer,
   validateSandboxContainerEngineTarget,
@@ -160,18 +164,18 @@ export async function removeSandboxRuntimeGeneration(params: {
   id: string | null;
   bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
   assertCurrent: () => void;
-  verify?: () => Promise<void>;
+  verify?: (signal?: AbortSignal) => Promise<void>;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
 }): Promise<void> {
   const { runtime, engine, id } = params;
   const verify =
     params.verify ??
-    (async () => {
+    (async (signal?: AbortSignal) => {
       if (runtime.entry.dockerDaemonId) {
-        await verifyDockerDaemon(engine, runtime.entry.dockerDaemonId);
+        await verifyDockerDaemon(engine, runtime.entry.dockerDaemonId, signal);
       } else {
-        await validateSandboxContainerEngineTarget(engine, runtime.entry.backendTarget);
+        await validateSandboxContainerEngineTarget(engine, runtime.entry.backendTarget, signal);
       }
     });
   const revalidateGeneration = async () => {
@@ -196,14 +200,15 @@ export async function removeSandboxRuntimeGeneration(params: {
     signal: params.signal,
   });
   const assertAbsent = async () => {
+    const signal = sandboxInspectionSignal(params.signal);
     const named = await execContainer(
       engine,
       ["inspect", "-f", "{{.Id}}", runtime.entry.containerName],
-      { allowFailure: true, signal: AbortSignal.timeout(30_000) },
+      { allowFailure: true, signal },
     );
     await revalidateGeneration();
     assertCurrent();
-    await verify();
+    await verify(signal);
     assertCurrent();
     if (named.code === 0 || !/no such (?:container|object)|does not exist/iu.test(named.stderr)) {
       throw new Error(

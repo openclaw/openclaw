@@ -8,6 +8,7 @@ import {
 } from "./container-engine.js";
 import { parseInspectedSandboxMounts } from "./docker-mount-source.js";
 import {
+  SharedDockerIdentityError,
   bindDockerPersistentTarget,
   bindSelectedDockerDaemon,
   dockerPersistentTargetFromEngineTarget,
@@ -17,8 +18,6 @@ import {
 import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
 
 type SharedDockerEntry = SandboxRegistryEntry | SandboxBrowserRegistryEntry;
-
-export class SharedDockerIdentityError extends Error {}
 
 export function assertSharedDockerIdentity(
   state: Awaited<ReturnType<typeof containerState>>,

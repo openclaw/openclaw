@@ -110,7 +110,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const request = async (
-        operation: "list" | "get" | "download" | "assets" | "diff",
+        operation: "list" | "get" | "download" | "assets" | "diff" | "stat",
         params: Record<string, unknown> = {},
         client = owner,
       ) => {
@@ -244,7 +244,27 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         });
         await fs.unlink(shared.root);
         await fs.mkdir(shared.root, { recursive: true });
+        const saved = state.path("sandboxes", "team.txt");
+        await fs.writeFile(saved, "parent only");
+        await error("get", { sessionKey: adminKey, path: saved }, admin);
         await write(shared.root, "team.txt", "team work");
+        await expectContent(saved, "team work", admin, adminKey);
+        expect(
+          await ok("stat", { sessionKey: adminKey, files: [{ path: saved }] }, admin),
+        ).toMatchObject({ files: [{ path: saved, status: "file" }] });
+        await expectContent(path.join(shared.root, "team.txt"), "team work", admin, adminKey);
+        await error(
+          "get",
+          { sessionKey: adminKey, path: path.join(layout.workspaceDir, "guest.txt") },
+          admin,
+        );
+        await fs.symlink(saved, path.join(shared.root, "outside.txt"));
+        await error(
+          "get",
+          { sessionKey: adminKey, path: state.path("sandboxes", "outside.txt") },
+          admin,
+        );
+        expect(await fs.readFile(saved, "utf8")).toBe("parent only");
         await expectContent("team.txt", "team work", admin, adminKey);
         await expectContent("guest.txt", "guest work");
         const originalEntries = cfg.agents!.entries;

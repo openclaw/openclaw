@@ -44,7 +44,7 @@ import {
   captureDockerPersistentTarget,
   bindDockerPersistentTarget,
   dockerPersistentTargetToEngineTarget,
-  dockerPersistentTargetFromEngineTarget,
+  matchesDockerDaemon,
 } from "./docker-persistent-target.js";
 import {
   buildSandboxCreateArgs,
@@ -274,15 +274,7 @@ async function ensureSandboxBrowserContainer(
         "This shared browser is retained for file recovery. Choose another browser prefix.",
       );
     }
-    const recorded =
-      previous.backendTarget && dockerPersistentTargetFromEngineTarget(previous.backendTarget);
-    if (
-      target
-        ? !recorded ||
-          recorded.daemonId !== target.daemonId ||
-          recorded.endpoint !== target.endpoint
-        : !previous.dockerDaemonId || previous.dockerDaemonId !== selected?.dockerDaemonId
-    ) {
+    if (!matchesDockerDaemon(previous, target, selected?.dockerDaemonId)) {
       throw new Error(
         "Restore the original Docker daemon and recreate the shared browser by exact runtime name before retrying.",
       );
@@ -388,10 +380,7 @@ async function ensureSandboxBrowserContainer(
         current.id !== runtimeId ||
         !row ||
         row.createdAtMs !== (previous?.createdAtMs ?? now) ||
-        (target
-          ? row.backendTarget?.key !== "docker:" + target.daemonId ||
-            row.backendTarget.globalArgs[1] !== target.endpoint
-          : row.dockerDaemonId !== selected?.dockerDaemonId)
+        !matchesDockerDaemon(row, target, selected?.dockerDaemonId)
       ) {
         throw new Error("Shared browser identity changed. Reopen the sandbox before attaching.");
       }

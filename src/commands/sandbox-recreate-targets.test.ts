@@ -139,6 +139,7 @@ it.each(["container", "browser"] as const)(
         using sourceNamespace = vi
           .spyOn(namespace, "resolveDockerSourceNamespace")
           .mockResolvedValue(undefined);
+        let daemonId = "original";
         using engine = vi
           .spyOn(commands, "execContainer")
           .mockImplementation(async (_engine, args) => {
@@ -161,7 +162,7 @@ it.each(["container", "browser"] as const)(
             }
             return {
               code: 0,
-              stdout: args[0] === "info" ? "original" : JSON.stringify(live),
+              stdout: args[0] === "info" ? daemonId : JSON.stringify(live),
               stderr: "",
             };
           });
@@ -209,37 +210,49 @@ it.each(["container", "browser"] as const)(
         );
         live.Id = "b".repeat(64);
         setRuntimeConfigSnapshot({});
-        const runtime = createThrowingTestRuntime();
-        const list = () => sandboxListCommand({ browser, json: false }, runtime);
         for (const error of [
           new Error("engine unavailable"),
           new DOMException("canceled", "AbortError"),
         ]) {
           engine.mockRejectedValueOnce(error);
-          await expect(list()).rejects.toBe(error);
+          await expect(
+            sandboxListCommand({ browser, json: false }, createThrowingTestRuntime()),
+          ).rejects.toBe(error);
         }
-        const neighbor = { ...entry, containerName: "neighbor", sessionKey: "agent:main:main" };
-        if (browser) {
-          await updateBrowserRegistry({ ...neighbor, cdpPort: 9998 });
-        } else {
-          await updateRegistry(neighbor);
+        for (const mismatch of ["instance", "daemon"]) {
+          if (mismatch === "daemon") {
+            live.Id = instance;
+            daemonId = "replacement";
+          }
+          engine.mockClear();
+          const runtime = createThrowingTestRuntime();
+          const neighbor = { ...entry, containerName: "neighbor", sessionKey: "agent:main:main" };
+          if (browser) {
+            await updateBrowserRegistry({ ...neighbor, cdpPort: 9998 });
+          } else {
+            await updateRegistry(neighbor);
+          }
+          await sandboxListCommand({ browser, json: false }, runtime);
+          expect(runtime.log).toHaveBeenCalledWith(
+            expect.stringMatching(/unknown.*Docker.*identity/i),
+          );
+          expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 running, 1 unknown"));
+          await expect(
+            sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
+          ).rejects.toThrow("exit");
+          expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 removed, 1 failed"));
+          expect(runtime.error).toHaveBeenCalledWith(
+            expect.stringMatching(
+              mismatch === "daemon"
+                ? /old-shared.*original Docker daemon/i
+                : /old-shared.*identity changed/i,
+            ),
+          );
+          expect(
+            engine.mock.calls.filter(([, args]) => args[0] === "rm").map(([, args]) => args.at(-1)),
+          ).toEqual(["neighbor"]);
+          expect(await stored()).toEqual(bound);
         }
-        await list();
-        expect(runtime.log).toHaveBeenCalledWith(
-          expect.stringMatching(/unknown.*Docker.*identity/i),
-        );
-        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 running, 1 unknown"));
-        await expect(
-          sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
-        ).rejects.toThrow("exit");
-        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 removed, 1 failed"));
-        expect(runtime.error).toHaveBeenCalledWith(
-          expect.stringMatching(/old-shared.*identity changed/i),
-        );
-        expect(
-          engine.mock.calls.filter(([, args]) => args[0] === "rm").map(([, args]) => args.at(-1)),
-        ).toEqual(["neighbor"]);
-        expect(await stored()).toEqual(bound);
       },
     );
   },

@@ -31,7 +31,7 @@ import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
   sandboxInspectionSignal,
   verifyDockerDaemon,
-  dockerPersistentTargetFromEngineTarget,
+  matchesDockerDaemon,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
 import {
@@ -202,27 +202,13 @@ async function ensureSandboxContainerLifecycle<T>(
   }
   if (
     engine.id === "docker" &&
-    params.scopeKey === "shared" &&
     existingRegistryEntry &&
-    !existingRegistryEntry.backendTarget &&
-    (!existingRegistryEntry.dockerDaemonId ||
-      existingRegistryEntry.dockerDaemonId !== params.dockerDaemonId)
+    (params.scopeKey === "shared" || existingRegistryEntry.backendTarget) &&
+    !matchesDockerDaemon(existingRegistryEntry, params.dockerTarget, params.dockerDaemonId)
   ) {
     throw new Error(
-      "Cannot verify the original Docker daemon for this shared sandbox. Restore its live container and recreate by exact runtime name.",
+      "Cannot verify the original Docker daemon. Restore its recorded target or explicitly recreate the sandbox.",
     );
-  }
-  if (engine.id === "docker" && existingRegistryEntry?.backendTarget) {
-    const recorded = dockerPersistentTargetFromEngineTarget(existingRegistryEntry.backendTarget);
-    if (
-      !params.dockerTarget ||
-      recorded.endpoint !== params.dockerTarget.endpoint ||
-      recorded.daemonId !== params.dockerTarget.daemonId
-    ) {
-      throw new Error(
-        "The Docker sandbox belongs to a different daemon; restore its recorded target or explicitly recreate it.",
-      );
-    }
   }
   if (
     existingRegistryEntry?.runtimeState === "removing" ||
