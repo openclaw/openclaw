@@ -208,13 +208,17 @@ To upgrade, back up the state, scale the Deployment to zero, and wait for the po
 Then change the image and scale back to one. See
 [container upgrades](/install/docker#upgrading-container-images).
 
-Before you scale down for the upgrade, check the state volume root and its `.cache`
-directory. `.cache` may not exist yet. The manifest keeps the cache on the state volume,
-and a newer image can refuse to start when either directory is writable by group or
-others without the sticky bit.
+Before you scale down, check the state volume root and its `.cache` directory. A missing
+`.cache` is normal. A newer image can refuse to start if either directory is writable by
+group or others without the sticky bit. Set `OPENCLAW_NAMESPACE` to the namespace you
+used for deployment if it differs from `openclaw`.
 
 ```bash
-kubectl exec -n openclaw deploy/openclaw -c gateway -- ls -ld /home/node/.openclaw /home/node/.openclaw/.cache
+kubectl exec -n "${OPENCLAW_NAMESPACE:-openclaw}" deploy/openclaw -c gateway -- sh -ec '
+  root=/home/node/.openclaw
+  ls -ld "$root"
+  if [ -e "$root/.cache" ] || [ -L "$root/.cache" ]; then ls -ld "$root/.cache"; fi
+'
 ```
 
 Repair the permissions in any of these cases:
@@ -235,10 +239,10 @@ Repair the permissions in any of these cases:
    that `fsGroup` sets, or your storage driver applies `fsGroup` itself, ask your storage
    administrator to confirm that a mount keeps these modes.
 3. In the same namespace, start a temporary `busybox:1.38` pod as root that mounts
-   `openclaw-home-pvc` at `/data`. First check the entries directly in `/data`,
-   `/data/.cache`, and `/data/.cache/openclaw`. If `.cache`, `.cache/openclaw`, or a
-   `sqlite-*` entry is not a real directory, or if an entry whose owner you need to change
-   is a symbolic link, stop and check with whoever manages the volume. With the sticky bit
+   `openclaw-home-pvc` at `/data`. Check the entries in `/data` and, if present,
+   `/data/.cache` and `/data/.cache/openclaw`. If an existing `.cache`, `.cache/openclaw`,
+   or `sqlite-*` entry is a symlink or not a directory, or if an entry whose owner you need
+   to change is a symlink, stop and consult the volume administrator. With the sticky bit
    set, the Gateway (UID 1000 in the manifest) can replace or delete a file only if it
    owns the file or its containing directory. If OpenClaw's own entries, such as
    `openclaw.json` or a `sqlite-*` directory, have another owner, change the owner of only
