@@ -1,9 +1,11 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveConfigPath } from "../config/paths.js";
 import { bindLlmOperatorAuthority } from "../plugins/runtime/runtime-llm-operator-authority.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -181,6 +183,7 @@ describe("gateway wizard e2e", () => {
       };
       setup.activate.mockImplementation(async ({ prompter }) => {
         await probe(prompter);
+        await fs.writeFile(resolveConfigPath(), "{}\n");
         return { ok: true, modelRef: "fixture/verified", lines: [] };
       });
       await using gateway = await startWizardGateway(

@@ -120,12 +120,13 @@ function needsWorkboardLifecycleReconciliation(card: WorkboardCard, now: number)
 const LIFECYCLE_TARGETS = {
   running: { targetStatus: "running", executionStatus: "running" },
   succeeded: { targetStatus: "review", executionStatus: "review" },
+  turnEnded: { targetStatus: "review", executionStatus: "review", turnEnded: true },
   failed: { targetStatus: "blocked", executionStatus: "blocked" },
   idle: { targetStatus: undefined, executionStatus: "idle" },
   stale: { targetStatus: "running", executionStatus: "running" },
 } as const satisfies Record<
   string,
-  Pick<WorkboardLifecycleSync, "targetStatus" | "executionStatus">
+  Pick<WorkboardLifecycleSync, "targetStatus" | "executionStatus" | "turnEnded">
 >;
 
 async function syncWorkboardLifecycleEvent(params: {
@@ -188,6 +189,7 @@ async function syncWorkboardLifecycleEvent(params: {
 
 export async function syncWorkboardSubagentEnded(params: {
   store: WorkboardStore;
+  requesterSessionKey?: string;
   runtime?: {
     worktrees: WorkboardWorktreeCleanupRuntime;
     subagent: Pick<OpenClawPluginApi["runtime"]["subagent"], "waitForRun">;
@@ -206,7 +208,12 @@ export async function syncWorkboardSubagentEnded(params: {
     store: params.store,
     source: { sessionKey: params.event.targetSessionKey, runId: params.event.runId },
     observation: {
-      state: params.event.outcome === "ok" ? "succeeded" : "failed",
+      state:
+        params.event.outcome !== "ok"
+          ? "failed"
+          : params.requesterSessionKey === params.event.targetSessionKey
+            ? "turnEnded"
+            : "succeeded",
       sourceUpdatedAt: params.event.endedAt ?? now,
     },
     now,
@@ -253,7 +260,7 @@ async function syncWorkboardRunSettled(params: {
       store: params.store,
       source: { sessionKey: event.sessionKey, runId: event.runId },
       observation: {
-        state: outcome.status === "ok" ? "succeeded" : "failed",
+        state: outcome.status === "ok" ? "turnEnded" : "failed",
         sourceUpdatedAt: event.ts,
       },
       now: event.ts,
@@ -296,9 +303,42 @@ function lifecycleFromSession(
     return { state: "failed", sourceUpdatedAt };
   }
   if (session.status === "done") {
-    return { state: "succeeded", sourceUpdatedAt };
+    return { state: "turnEnded", sourceUpdatedAt };
   }
   return { state: "idle", sourceUpdatedAt };
+}
+
+function matchSession({ sessions, complete }: WorkboardLifecycleSessionSnapshot, key: string) {
+  if (!complete) {
+    return null;
+  }
+  const exact = sessions.find((entry) => entry.key === key);
+  if (exact || !key.startsWith("subagent:workboard-")) {
+    return exact;
+  }
+  const candidates = sessions.filter((entry) => entry.key.endsWith(`:${key}`));
+  return candidates.length > 1 ? null : candidates[0];
+}
+
+function sessionLifecycleInput(
+  card: WorkboardCard,
+  session: WorkboardLifecycleSession,
+  now: number,
+  acceptedAt = session.updatedAt,
+): WorkboardLifecycleSync {
+  const observation = lifecycleFromSession(session, now);
+  return {
+    ...LIFECYCLE_TARGETS[observation.state],
+    sourceUpdatedAt: observation.sourceUpdatedAt,
+    stale: observation.stale,
+    now,
+    association: {
+      expectedSessionKey: cardSessionKey(card),
+      expectedRunId: cardRunId(card),
+      sessionKey: session.key,
+      acceptedAt,
+    },
+  };
 }
 
 function normalizeSession(value: unknown): WorkboardLifecycleSession | undefined {
@@ -439,6 +479,7 @@ export function createWorkboardLifecycleService(params: {
   let removeDrainListener: (() => void) | undefined;
   let cleanupCursor = 0;
   let handleRunSettled: WorkboardRunSettledHandler | undefined;
+  let readTerminalSession: WorkboardStore["readTerminalSession"];
   const cleanupWorktrees = async (
     cards: readonly WorkboardCard[],
     warn: (message: string) => void,
@@ -468,6 +509,9 @@ export function createWorkboardLifecycleService(params: {
     }
   };
   const stop = () => {
+    if (params.store.readTerminalSession === readTerminalSession) {
+      params.store.readTerminalSession = undefined;
+    }
     if (workboardLifecycleGatewayState.onRunSettled === handleRunSettled) {
       workboardLifecycleGatewayState.onRunSettled = undefined;
     }
@@ -516,6 +560,25 @@ export function createWorkboardLifecycleService(params: {
           await params.onMatched?.(input);
         }
       };
+      readTerminalSession = async (card, now) => {
+        const sessionKey = workboardCardSessionLookupKey(card);
+        let snapshot: WorkboardLifecycleSessionSnapshot;
+        try {
+          snapshot = await readSessions({ sessionKey });
+        } catch (error) {
+          ctx.logger.warn(`Workboard could not check expired card ${card.id}: ${String(error)}`);
+          return undefined;
+        }
+        const session = matchSession(snapshot, sessionKey);
+        if (session?.updatedAt === undefined || !sessionProvesPreparedAcceptance(session)) {
+          return undefined;
+        }
+        const input = sessionLifecycleInput(card, session, now);
+        return input.turnEnded || input.targetStatus === "blocked"
+          ? { input, onMatched: () => onMatched({ cards: [card], sessionKey: session.key }) }
+          : undefined;
+      };
+      params.store.readTerminalSession = readTerminalSession;
       const reconcile = async () => {
         try {
           await params.store.runOperation(async () => {
@@ -543,24 +606,14 @@ export function createWorkboardLifecycleService(params: {
               }
               try {
                 const snapshot = await readSessions({ sessionKey, sweep, isCurrent });
-                if (!snapshot.complete) {
+                const session = matchSession(snapshot, sessionKey);
+                if (session === null) {
                   continue;
                 }
                 const store = params.store;
-                const sessions = snapshot.sessions;
                 for (const card of linkedCards) {
                   if (!isCurrent()) {
                     return;
-                  }
-                  const lookupKey = workboardCardSessionLookupKey(card);
-                  const candidates = lookupKey.startsWith("subagent:workboard-")
-                    ? sessions.filter((entry) => entry.key.endsWith(`:${lookupKey}`))
-                    : [];
-                  const session =
-                    sessions.find((entry) => entry.key === lookupKey) ??
-                    (candidates.length === 1 ? candidates[0] : undefined);
-                  if (!session && candidates.length > 1) {
-                    continue;
                   }
                   const launch = card.metadata?.automation?.launch;
                   const preparedAcceptanceAt =
@@ -590,27 +643,11 @@ export function createWorkboardLifecycleService(params: {
                   if (!session) {
                     continue;
                   }
-                  const observation = lifecycleFromSession(session, now);
-                  const projection = {
-                    ...LIFECYCLE_TARGETS[observation.state],
-                    sourceUpdatedAt: observation.sourceUpdatedAt,
-                    stale: observation.stale,
-                    now,
-                    association: {
-                      ...(cardSessionKey(card) ? { expectedSessionKey: cardSessionKey(card) } : {}),
-                      ...(cardRunId(card) ? { expectedRunId: cardRunId(card) } : {}),
-                      sessionKey: session.key,
-                      ...(preparedAcceptanceAt === undefined
-                        ? {}
-                        : { acceptedAt: preparedAcceptanceAt }),
-                    },
-                  };
-                  const updated = await store.syncLifecycle(card.id, projection, isCurrent);
-                  if (
-                    updated &&
-                    (observation.state === "succeeded" || observation.state === "failed")
-                  ) {
-                    await onMatched({ cards: [card], sessionKey: session.key });
+                  const input = sessionLifecycleInput(card, session, now, preparedAcceptanceAt);
+                  if (await store.syncLifecycle(card.id, input, isCurrent)) {
+                    if (input.turnEnded || input.targetStatus === "blocked") {
+                      await onMatched({ cards: [card], sessionKey: session.key });
+                    }
                   }
                 }
               } catch (error) {

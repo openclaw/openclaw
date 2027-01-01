@@ -10,6 +10,7 @@ import {
 import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "../media/load-options.js";
 import { assertLocalMediaAllowed, resolveLocalMediaRoots } from "../media/local-media-access.js";
+import { isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
 import { saveMediaBuffer, saveMediaSource } from "../media/store.js";
 import { ManagedMediaTooLargeError } from "./managed-image-attachments.errors.js";
 import { resolveManagedMediaKind } from "./managed-image-attachments.media-kind.js";
@@ -37,7 +38,9 @@ export function toRecordFilename(
   }
   const safeName = sanitizeUntrustedFileName(attachmentName, fallback);
   const extension =
-    contentType === "application/octet-stream" || mimeTypeFromFilePath(safeName) === contentType
+    contentType === "application/octet-stream" ||
+    mimeTypeFromFilePath(safeName) === contentType ||
+    (contentType === PATCH_MIME && isPatchFileName(safeName))
       ? path.extname(safeName)
       : path.extname(filePath);
   return `${path.parse(safeName).name}${extension}`;

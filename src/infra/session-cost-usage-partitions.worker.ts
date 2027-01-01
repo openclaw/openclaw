@@ -4,6 +4,8 @@ import type { ExpressionBuilder } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   ensureSessionUsageTables,
@@ -17,7 +19,6 @@ import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
   sqliteStringSetEntries,
@@ -45,6 +46,7 @@ import {
   type UsageCostFreshnessCheckpoint,
   type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
+import type { SessionUsageRollupContribution } from "./session-cost-usage-rollup.js";
 import {
   MESSAGE_COLUMNS,
   TOTAL_COLUMNS,
@@ -52,7 +54,11 @@ import {
   type SessionUsageRows,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-write-through.js";
+import {
+  priceCountedUsageInTransaction,
+  repairTranscriptUsageTailInTransaction,
+  UNPRICED_ROWS_FINGERPRINT,
+} from "./session-cost-usage-write-through.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -71,7 +77,7 @@ function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: n
 }
 
 function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
-  const kysely = getNodeSqliteKysely<
+  const kysely = getTranscriptKysely<
     UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">
   >(db);
   for (const ids of sourceIds ? chunkItems(sourceIds, 500) : [undefined]) {
@@ -143,6 +149,7 @@ export type SessionUsageRowsWrite = {
   replace: boolean;
   untimestamped: SessionUsageRows;
   recount?: true;
+  tailCosts?: SessionUsageRollupContribution[];
 };
 
 export function writeSessionUsageRowsInDatabase(
@@ -154,7 +161,7 @@ export function writeSessionUsageRowsInDatabase(
     return;
   }
   assertUsagePartitionWorker();
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   if (tables.factsAdded) {
     const stored = executeSqliteQuerySync(
       db,
@@ -183,18 +190,25 @@ export function writeSessionUsageRowsInDatabase(
         .select(["applied_seq", "checkpoint_generation", "pricing_fingerprint", "rollup_facts"])
         .where("rollup_key", "=", write.rollupId),
     ).rows[0];
+    const unpricedTail =
+      stored?.pricing_fingerprint === UNPRICED_ROWS_FINGERPRINT &&
+      stored.applied_seq === factColumns.applied_seq
+        ? write.tailCosts
+        : undefined;
     const ownedAppliedSeq =
       !write.recount &&
       stored?.applied_seq != null &&
       factColumns.applied_seq !== null &&
       stored.applied_seq >= factColumns.applied_seq &&
       stored.checkpoint_generation === factColumns.checkpoint_generation &&
-      stored.pricing_fingerprint === write.pricingFingerprint &&
+      (unpricedTail || stored.pricing_fingerprint === write.pricingFingerprint) &&
       USAGE_COST_ROLLUP_FACTS_PREFIXES.some((prefix) => stored.rollup_facts?.startsWith(prefix))
         ? stored.applied_seq
         : undefined;
     if (ownedAppliedSeq !== undefined) {
       factColumns.applied_seq = ownedAppliedSeq;
+    } else if (write.tailCosts) {
+      continue;
     }
     const sourceId = executeSqliteQuerySync(
       db,
@@ -225,6 +239,7 @@ export function writeSessionUsageRowsInDatabase(
     ).rows[0]!.source_id;
     sourceIds.push(sourceId);
     if (ownedAppliedSeq !== undefined) {
+      priceCountedUsageInTransaction(db, sourceId, unpricedTail ?? []);
       repairTranscriptUsageTailInTransaction(db, sourceId);
       continue;
     }
@@ -286,7 +301,7 @@ export function readSessionUsageSourceUpdatesInDatabase(
   if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "rollup_facts")) {
     return updates;
   }
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   for (const ids of rollupIds ? chunkItems([...new Set(rollupIds)], 100) : [undefined]) {
     const query = kysely
       .selectFrom("session_usage_sources")
@@ -320,7 +335,7 @@ export function readBehindSessionUsageSourcesPageInDatabase(
   ) {
     return { rebuild, tails };
   }
-  const kysely = getNodeSqliteKysely<
+  const kysely = getTranscriptKysely<
     UsageTablesDatabase &
       Pick<DB, "session_windows" | "transcript_rewrite_watermarks" | "transcript_events">
   >(db);
@@ -394,7 +409,7 @@ export function readSessionUsageSourceStatesInDatabase(
   ) {
     return undefined;
   }
-  const kysely = getNodeSqliteKysely<
+  const kysely = getTranscriptKysely<
     UsageTablesDatabase & Pick<DB, "session_windows" | "transcript_rewrite_watermarks">
   >(db);
   const stored = executeSqliteQuerySync(
@@ -489,7 +504,7 @@ export function readSessionUsageGroupedRowsInDatabase(
     endMs: number;
   },
 ): Omit<SessionUsageGroupedRows, "tools"> {
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   const filter = "include" in params.sources ? "in" : "not in";
   const sourceIds = "include" in params.sources ? params.sources.include : params.sources.exclude;
   const ids =
@@ -569,7 +584,7 @@ export function readSessionUsageSourcesInDatabase(
     return sources;
   }
   const withFacts = tableHasColumn(db, "session_usage_sources", "rollup_facts");
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+  const query = getTranscriptKysely<UsageTablesDatabase>(db)
     .selectFrom("session_usage_sources")
     .select(["source_id", "rollup_key", "rollup_updated_at"])
     .select((eb) => (withFacts ? eb.ref("rollup_facts") : eb.val(null)).as("rollup_facts"));
@@ -603,7 +618,7 @@ export function readSessionUsageQuarterTotalsInDatabase(
   params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
 ): UsageQuarterTotals[] {
   const filter = selectionFilter(params.sources);
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+  const query = getTranscriptKysely<UsageTablesDatabase>(db)
     .selectFrom("session_usage_quarters")
     .select("quarter_time")
     .select((eb) => TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)))
@@ -627,7 +642,7 @@ export function readSessionUsageSourceQuartersInDatabase(
 ): Array<
   UsageQuarterTotals & { source_id: number; first_offset_ms: number; last_offset_ms: number }
 > {
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+  const query = getTranscriptKysely<UsageTablesDatabase>(db)
     .selectFrom("session_usage_quarters")
     .select(["source_id", "quarter_time", "first_offset_ms", "last_offset_ms", ...TOTAL_COLUMNS])
     .where("quarter_time", "in", quarterTimes);
@@ -639,7 +654,7 @@ export function readSessionUsageMissingCostInDatabase(
   params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
 ): Array<{ quarter_time: number; provider: string; model: string; missing: number }> {
   const filter = selectionFilter(params.sources);
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+  const query = getTranscriptKysely<UsageTablesDatabase>(db)
     .selectFrom("session_usage_models")
     .select(["quarter_time", "provider", "model"])
     .select((eb) => eb.fn.sum<number>("missing_cost_entries").as("missing"))
@@ -668,7 +683,7 @@ export function readSessionUsageSourceMissingCostInDatabase(
   model: string;
   missing: number;
 }> {
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+  const query = getTranscriptKysely<UsageTablesDatabase>(db)
     .selectFrom("session_usage_models")
     .select(["source_id", "quarter_time", "provider", "model"])
     .select("missing_cost_entries as missing")
@@ -731,7 +746,7 @@ export function readSessionUsageSourceRowsInDatabase(
     }
     result.delete(key);
   };
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
   for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
     throwIfCancelled?.();
@@ -867,6 +882,7 @@ export type SessionUsageSourceCheckpoint = {
 export function readNonSqliteSessionUsageUpdatesInDatabase(
   db: EngineConnection,
   checkProgress?: () => void,
+  onFacts?: (rollupKey: string, updatedAt: number, rollupFacts: string | null) => void,
 ): Map<string, number> | undefined {
   if (
     isPostgresSqlConnection(db) ||
@@ -876,7 +892,7 @@ export function readNonSqliteSessionUsageUpdatesInDatabase(
   ) {
     return undefined;
   }
-  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress, onFacts);
 }
 
 export function readSessionUsageSourceCheckpointsInDatabase(
@@ -893,7 +909,7 @@ export function readSessionUsageSourceCheckpointsInDatabase(
     return undefined;
   }
   const map = new Map<string, SessionUsageSourceCheckpoint>();
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   const withAppliedSeq = tableHasColumn(db, "session_usage_sources", "applied_seq");
   const includeFacts = options?.includeFacts !== false;
   const selectCheckpoints = (keys?: readonly string[]) =>
@@ -966,7 +982,7 @@ export function readSessionUsageSourceFactsInDatabase(
   return (
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<UsageTablesDatabase>(db)
+      getTranscriptKysely<UsageTablesDatabase>(db)
         .selectFrom("session_usage_sources")
         .select("rollup_facts")
         .where("rollup_key", "=", rollupKey),
@@ -986,7 +1002,7 @@ export function readUsageFileKeysInRange(
   if (!keys.length || isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
     return overlapping;
   }
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   for (const batch of chunkItems(keys, 200)) {
     checkProgress?.();
     const query = kysely
@@ -1016,14 +1032,17 @@ export function readSessionUsageArchiveUpdatesInDatabase(
     readonly exactKeys: readonly string[] | undefined;
   },
   checkProgress?: () => void,
+  onFacts?: (rollupKey: string, updatedAt: number, rollupFacts: string | null) => void,
 ): Map<string, number> {
   const updates = new Map<string, number>();
   if (isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
     return updates;
   }
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
-    .selectFrom("session_usage_sources")
-    .select(["rollup_key", "rollup_updated_at"]);
+  const baseQuery =
+    getTranscriptKysely<UsageTablesDatabase>(db).selectFrom("session_usage_sources");
+  const query = onFacts
+    ? baseQuery.select(["rollup_key", "rollup_updated_at", "rollup_facts"])
+    : baseQuery.select(["rollup_key", "rollup_updated_at"]);
   const keys = archive?.exactKeys;
   checkProgress?.();
   const ranges = keys
@@ -1037,6 +1056,13 @@ export function readSessionUsageArchiveUpdatesInDatabase(
       }
       if (!archive || archive.currentKey(row.rollup_key)) {
         updates.set(row.rollup_key, row.rollup_updated_at);
+        if (onFacts) {
+          onFacts(
+            row.rollup_key,
+            row.rollup_updated_at,
+            "rollup_facts" in row && typeof row.rollup_facts === "string" ? row.rollup_facts : null,
+          );
+        }
       }
     }
   }
@@ -1050,7 +1076,7 @@ export function deleteSessionUsageSourcesInDatabase(
   if (!hasSessionUsageTables(db)) {
     return;
   }
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   for (const batch of chunkItems(rollupIds, 100)) {
     const sources = kysely
       .selectFrom("session_usage_sources")
@@ -1062,6 +1088,104 @@ export function deleteSessionUsageSourcesInDatabase(
     executeSqliteQuerySync(
       db,
       kysely.deleteFrom("session_usage_sources").where("rollup_key", "in", batch),
+    );
+  }
+}
+
+type MovedUsageSourcesClaim = {
+  agentId: string;
+  databasePath: string;
+  otherStorePaths: readonly string[];
+};
+
+export function readMovedSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  { agentId, databasePath, otherStorePaths }: MovedUsageSourcesClaim,
+) {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "family_key")
+  ) {
+    return [];
+  }
+  const prefix = `sqlite:${normalizeAgentId(agentId)}:`;
+  const suffix = `:${databasePath}`;
+  const kysely = getTranscriptKysely<UsageTablesDatabase & Pick<DB, "session_windows">>(db);
+  return executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("session_usage_sources as s")
+      .select([
+        "s.source_id",
+        "s.rollup_key",
+        "s.session_id",
+        "s.applied_seq",
+        "s.checkpoint_generation",
+        "s.rollup_updated_at",
+      ])
+      .where("s.rollup_key", ">=", prefix)
+      .where("s.rollup_key", "<", `${prefix.slice(0, -1)};`)
+      .where(
+        (eb) =>
+          eb.fn<string>("substr", [
+            "s.rollup_key",
+            eb.neg(eb.fn<number>("length", [eb.val(suffix)])),
+          ]),
+        "!=",
+        suffix,
+      )
+      .where("s.session_id", "is not", null)
+      .where((eb) =>
+        eb.or([
+          eb("s.family_key", "is not", null),
+          eb.exists(
+            eb
+              .selectFrom("session_windows as w")
+              .select("w.session_id")
+              .whereRef("w.session_id", "=", "s.session_id"),
+          ),
+        ]),
+      ),
+  ).rows.flatMap((row) => {
+    const storePath = parseSqliteSessionFileMarker(row.rollup_key)?.storePath;
+    return storePath === undefined || otherStorePaths.includes(storePath)
+      ? []
+      : [{ ...row, currentKey: `${prefix}${row.session_id}${suffix}` }];
+  });
+}
+
+export function claimMovedSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  claim: MovedUsageSourcesClaim,
+): void {
+  const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
+  for (const moved of readMovedSessionUsageSourcesInDatabase(db, claim)) {
+    const current = executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_sources")
+        .select(["applied_seq", "checkpoint_generation", "rollup_updated_at"])
+        .where("rollup_key", "=", moved.currentKey),
+    ).rows[0];
+    const keepCurrent =
+      current &&
+      (current.checkpoint_generation === moved.checkpoint_generation
+        ? (current.applied_seq ?? -1) >= (moved.applied_seq ?? -1)
+        : current.rollup_updated_at >= moved.rollup_updated_at);
+    if (keepCurrent) {
+      deleteSessionUsageSourcesInDatabase(db, [moved.rollup_key]);
+      continue;
+    }
+    if (current) {
+      deleteSessionUsageSourcesInDatabase(db, [moved.currentKey]);
+    }
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .updateTable("session_usage_sources")
+        .set({ rollup_key: moved.currentKey })
+        .where("source_id", "=", moved.source_id),
     );
   }
 }
@@ -1090,7 +1214,7 @@ export function deleteSessionCostUsagePartitionsInDatabase(
   }[],
 ): void {
   assertUsagePartitionWorker();
-  const kysely = getNodeSqliteKysely<CacheDatabase>(db);
+  const kysely = getTranscriptKysely<CacheDatabase>(db);
   const entries = indexedUsageCacheEntries(db);
   for (const row of params.filter((param) => param.replacePartitions)) {
     executeSqliteQuerySync(
@@ -1128,7 +1252,7 @@ export function readSessionCostUsagePartitionsInDatabase(
   const end = Number.isFinite(endMs) ? `${new Date(endMs).toISOString().slice(0, 7)}-01` : "\uffff";
   const byPath = new Map<string, UsageCostPartition[]>();
   const invalidPaths = new Set<string>();
-  const kysely = getNodeSqliteKysely<CacheDatabase>(db);
+  const kysely = getTranscriptKysely<CacheDatabase>(db);
   for (const paths of chunkItems([...new Set(filePaths)], 100)) {
     throwIfCancelled?.();
     const query = paths
@@ -1189,7 +1313,7 @@ export function readSessionCostUsageRollupWithPartitionsInDatabase(
   key: string,
 ): { blob: Uint8Array | null; partitions: UsageCostPartition[] } | undefined {
   assertUsagePartitionWorker();
-  const query = getNodeSqliteKysely<CacheDatabase>(db)
+  const query = getTranscriptKysely<CacheDatabase>(db)
     .selectFrom("cache_entries")
     .select(["scope", "key"])
     .select((eb) => {
@@ -1239,7 +1363,7 @@ export function pruneSessionCostUsagePartitionsInDatabase(
   existing: readonly { key: string; valueJson: string | Uint8Array; updatedAt: number }[],
 ): void {
   assertUsagePartitionWorker();
-  const kysely = getNodeSqliteKysely<CacheDatabase>(db);
+  const kysely = getTranscriptKysely<CacheDatabase>(db);
   for (const row of existing) {
     const current = executeSqliteQuerySync(
       db,

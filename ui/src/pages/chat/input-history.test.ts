@@ -138,7 +138,7 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
   expect(state.chatMessage).toBe("message 203");
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual(seqs);
-  const pageRequest = { sessionKey: state.sessionKey, limit: 1000, cursor: "older-2" };
+  const pageRequest = { sessionKey: state.sessionKey, limit: 200, cursor: "older-2" };
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "chat.history",
     expect.objectContaining(pageRequest),
@@ -255,7 +255,7 @@ it("bounds recall by users and does not skip prompts prepended during a round", 
   expect(state.chatMessage).toBe("message 203");
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual(seqs);
-  const pageRequest = { sessionKey: state.sessionKey, limit: 1000, cursor: "older-2" };
+  const pageRequest = { sessionKey: state.sessionKey, limit: 200, cursor: "older-2" };
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "chat.history",
     expect.objectContaining(pageRequest),

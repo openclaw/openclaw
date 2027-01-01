@@ -605,6 +605,17 @@ it.each(["thread", "node", "lock", "initializing", "missing row", "missing marke
   },
 );
 
+it("resumes a discovered session in its literal working directory", async () => {
+  const sessionId = "019e23d1-f33d-78e3-959e-0f56f30a5250";
+  const cwd = path.join(tempDir, "project ");
+  await writeRollout(sessionId, [meta(sessionId, cwd), userMessage("continue")]);
+
+  const { sessions } = await listLocalSessions({ limit: 5 });
+  expect(sessions[0]?.cwd).toBe(cwd);
+  await nodeCommand().handle(resumeRequest(sessionId, { cwd: sessions[0]?.cwd }));
+  expect(runCommand.mock.calls[0]?.[1]?.cwd).toBe(cwd);
+});
+
 it("streams many-chunk records and truncates previews at UTF-16 boundaries", async () => {
   const prefix = "b".repeat(136);
   const sessionId = "019e23d1-f33d-78e3-959e-0f56f30a5250";

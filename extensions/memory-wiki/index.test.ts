@@ -94,6 +94,7 @@ describe("memory-wiki plugin", () => {
     const sessionKey = "agent:main:telegram:direct:owner:active-memory:abcdef123456";
     const authority = { kind: "session", sessionKey, conversationRecall };
 
+    const assertCompleteResult = vi.fn();
     for (const toolName of ["wiki_search", "wiki_get"]) {
       const registration = registerTool.mock.calls.find((call) => call[1]?.name === toolName);
       const registered = registration?.[0];
@@ -104,6 +105,7 @@ describe("memory-wiki plugin", () => {
           sessionKey,
           sandboxed: false,
           conversationRecall,
+          assertCompleteResult,
           assertInvocationCurrent: () => {},
         }),
       ).toMatchObject({
@@ -113,6 +115,7 @@ describe("memory-wiki plugin", () => {
           agentSessionKey: sessionKey,
           sandboxed: false,
           conversationRecall,
+          assertCompleteResult,
           memoryContext: { authority },
         },
       });

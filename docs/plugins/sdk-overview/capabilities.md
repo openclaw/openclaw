@@ -343,8 +343,9 @@ selection never falls through to another account.
 - V2 providers receive prepared model and auth facts and a required
   `isAdmissible()` predicate. Check it when the request starts, after a queue wait,
   and before a retry. False closes the request.
-- Usage is recorded once per successful call. Reported USD costs, including zero, win
-  over token rates; unknown pricing stays unknown.
+- Native token and USD observations are recorded once when diagnostics are enabled,
+  even for unrepresentable V1 answers. Explicit USD costs (including zero) override
+  estimates; unknown pricing stays unknown.
 
 The core `decision_evaluate` tool uses V2 execution. Omit `contractVersion` for
 the Boolean/Choice/Score input shape, or set `contractVersion: 2` for the
@@ -352,9 +353,9 @@ the Boolean/Choice/Score input shape, or set `contractVersion: 2` for the
 types. Box questions require image state and return normalized `top`, `bottom`, `left`, and `right`
 edges; check presence with a separate Boolean question.
 
-V1 and V2 callers can use either provider version when the batch and result
-convert without loss. Abstention, images, and sort/tag/box questions return
-`unsupported-input` across the V1 boundary.
+V1 callers receive V2 answers with V2-only fields omitted. Answers lacking V1's
+required probabilities, abstentions, and unsupported inputs still return
+`unsupported-input`. V2 replies and standalone lossless converters stay unchanged.
 
 For HTTP adapters, use `createProviderCredentialMatcher` from
 `openclaw/plugin-sdk/provider-http` with the complete request metadata to detect

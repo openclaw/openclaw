@@ -107,10 +107,12 @@ export function admitPostgresPhysicalFacts(params: {
   if (row.version < params.version || row.store_id !== params.storeId) {
     throw new Error(`PostgreSQL metadata identity or version mismatch. ${recovery}`);
   }
-  if (snapshot.minReader > readerVersion) {
+  const withdrawal = params.schema?.postgresWithdrawal;
+  const minReader = row.version === withdrawal?.version ? withdrawal.minReader : snapshot.minReader;
+  if (minReader > readerVersion) {
     throw new StartupMaintenanceRequiredError(
       "newer-schema",
-      `PostgreSQL ${params.store} schema ${row.version} requires minimum reader ${snapshot.minReader}; this build supports ${readerVersion}. Use a compatible binary or reverse-port before downgrading.`,
+      `PostgreSQL ${params.store} schema ${row.version} requires minimum reader ${minReader}; this build supports ${readerVersion}. Use a compatible binary or reverse-port before downgrading.`,
     );
   }
   let schemaHash: string | undefined;
@@ -137,7 +139,7 @@ export function admitPostgresPhysicalFacts(params: {
     namespace: params.namespace,
     storeId: row.store_id,
     version: row.version,
-    minReader: snapshot.minReader,
+    minReader,
     schemaHash,
     capabilities,
     catalog,
@@ -146,7 +148,7 @@ export function admitPostgresPhysicalFacts(params: {
   return facts;
 }
 
-export function publishPostgresSearchExtensionFacts(
+export function publishPostgresSchemaFacts(
   db: PostgresSqlConnection,
   facts: PostgresPhysicalFacts,
   catalog: readonly PostgresCatalogFact[],

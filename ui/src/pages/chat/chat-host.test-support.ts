@@ -81,6 +81,7 @@ export function expectRpc(
   request: unknown,
   method: string,
   payload: unknown = expect.anything(),
+  resentOnReconnect = true,
 ): void {
   expect(request).toHaveBeenCalledWith(
     method,
@@ -89,6 +90,7 @@ export function expectRpc(
       ? {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
           signal: expect.any(AbortSignal),
+          ...(resentOnReconnect ? { resentOnReconnect } : {}),
           retainSentResultOnAbort: true,
         }
       : { timeoutMs: 30_000 },
@@ -311,7 +313,7 @@ export function makeChatHost(
     toolStreamSyncTimer: null,
     renderLifecycle,
     querySelector: () => null,
-    chatLastScrollTop: 0,
+    chatLastEndDistance: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
     chatFollowLocked: false,

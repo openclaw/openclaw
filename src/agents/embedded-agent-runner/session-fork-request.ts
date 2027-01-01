@@ -1,5 +1,9 @@
 import { isStringObject } from "node:util/types";
-import { isMessagesWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
+import {
+  isMessagesWebSearchTool,
+  isToolChoiceCacheNeutral,
+  promptCachePrewarmRefusal,
+} from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -7,7 +11,14 @@ import type { Model } from "../../llm/types.js";
 import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
+import {
+  fingerprintAuthProfileCredential,
+  fingerprintResolvedProviderAuth,
+} from "../execution-auth-binding.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import type { ServedAccount } from "../prompt-cache-keep-warm-candidates.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
@@ -185,6 +196,7 @@ type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
 export type SessionForkPin = {
   target?: ForkModelTarget;
   modelToolsEnabled?: boolean;
+  sharedAudience?: boolean;
   prefix: string;
   tools: SessionToolDefinition[];
   unresolvedToolNames?: string[];
@@ -194,23 +206,54 @@ export type SessionForkPin = {
 };
 
 export type SessionForkRequest = {
+  modelRef?: ModelRef;
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
+  preparedRequestApi?: Model["api"];
   preparedModelToolsEnabled?: boolean;
   liveTarget?: ForkModelTarget;
   livePromptCacheKey?: string;
   pin?: SessionForkPin;
+  sharedAudience?: true;
   ownOutputLimit: boolean;
   onContextLimit?: (recentContextWindow?: number) => void;
   recentHistory?: true;
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  onlyAccount?: ServedAccount;
   /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
   toolRefusalNote?: string;
   /** Allowed tools the fork may run but the parent request need not list for replay. */
   optionalTools?: readonly string[];
 };
+
+export function readAttemptAccount(attempt: {
+  runtimePlan?: { auth: { forwardedAuthProfileId?: string } };
+  resolvedApiKey?: string;
+  authProfileStore?: Pick<AuthProfileStore, "profiles">;
+}): ServedAccount {
+  const authProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
+  if (authProfileId) {
+    const credential = attempt.authProfileStore?.profiles[authProfileId];
+    const keyHash =
+      credential &&
+      fingerprintAuthProfileCredential({
+        profileId: authProfileId,
+        credential:
+          credential.type === "oauth"
+            ? credential
+            : { ...credential, email: undefined, displayName: undefined },
+      });
+    return { authProfileId, ...(keyHash ? { keyHash } : {}) };
+  }
+  const keyHash = fingerprintResolvedProviderAuth({
+    apiKey: attempt.resolvedApiKey,
+    mode: "api-key",
+    source: "attempt",
+  });
+  return keyHash ? { keyHash } : {};
+}
 
 /** Invalidate saved instructions and wire replay together before the fork builds its tools. */
 export function selectCompatibleSessionFork(
@@ -250,6 +293,7 @@ export function selectCompatibleSessionFork(
   const {
     pin: _pin,
     preparedRequest: _prepared,
+    preparedRequestApi: _preparedApi,
     preparedModelToolsEnabled: _enabled,
     liveTarget: _target,
     livePromptCacheKey: _cacheKey,
@@ -263,10 +307,11 @@ export function listSessionForkTools(
   builtTools: AnyAgentTool[],
   {
     cachePrewarm,
+    cachedReply,
     toolRefusalNote,
-  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
+  }: Pick<SessionForkRequest, "cachePrewarm" | "cachedReply" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
-  const tools = cachePrewarm ? [] : builtTools;
+  const tools = cachePrewarm || cachedReply ? [] : builtTools;
   const built = indexSessionTools(tools);
   const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
   const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
@@ -336,7 +381,9 @@ export function applySessionForkRequest(
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
   const changedTarget =
-    prepared !== undefined && payload.model !== undefined && prepared.model !== payload.model;
+    prepared !== undefined &&
+    ((payload.model !== undefined && prepared.model !== payload.model) ||
+      (fork.preparedRequestApi !== undefined && fork.preparedRequestApi !== api));
   if (changedTarget && fork.cachePrewarm) {
     throw promptCachePrewarmRefusal("a changed model route");
   }
@@ -407,14 +454,15 @@ export function applySettledTurnRequest(
   const key = ["input", "messages"].find((name) => Array.isArray(payload[name]));
   const ownItems = key ? payload[key] : undefined;
   const sentItems = key ? prepared[key] : undefined;
-  const shape = TOOL_CHOICE_NONE.get(api);
+  const shape = isToolChoiceCacheNeutral(api) ? TOOL_CHOICE_NONE.get(api) : undefined;
   if (
     !shape ||
     !key ||
     !Array.isArray(ownItems) ||
     !Array.isArray(sentItems) ||
     sentItems.length === 0 ||
-    prepared.previous_response_id != null
+    prepared.previous_response_id != null ||
+    (payload.model !== undefined && prepared.model !== payload.model)
   ) {
     return;
   }
@@ -440,7 +488,11 @@ export function readLiveSessionForkRequest(params: {
 }):
   | Pick<
       SessionForkRequest,
-      "liveTarget" | "livePromptCacheKey" | "preparedRequest" | "preparedModelToolsEnabled"
+      | "liveTarget"
+      | "livePromptCacheKey"
+      | "preparedRequest"
+      | "preparedRequestApi"
+      | "preparedModelToolsEnabled"
     >
   | undefined {
   const attachment = resolveActiveEmbeddedRunBySessionFile(params.sessionKey);
@@ -469,6 +521,7 @@ export function readLiveSessionForkRequest(params: {
     (prepared.model.wireModelId ?? prepared.model.id) === (live.model.wireModelId ?? live.model.id)
       ? {
           preparedRequest: prepared.body,
+          preparedRequestApi: prepared.model.api,
           preparedModelToolsEnabled: supportsModelTools(prepared.model),
         }
       : {}),

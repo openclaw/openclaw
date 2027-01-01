@@ -186,6 +186,7 @@ export function registerDatabaseCommand(program: Command): void {
   const migrationCapture = database
     .command("migration-capture")
     .description("Preserve exact offline or externally quiesced SQLite state for migration");
+  applyParentDefaultHelpAction(migrationCapture.helpCommand(true));
   migrationCapture
     .command("capabilities")
     .option("--json", "emit machine-readable JSON", false)
@@ -324,11 +325,16 @@ export function registerDatabaseCommand(program: Command): void {
             );
           }
         }
+        const memoryLabel = ({ agentId, path: storePath }: { agentId: string; path: string }) =>
+          "memoryRebuilds" in result &&
+          result.memoryRebuilds.filter((rebuild) => rebuild.agentId === agentId).length > 1
+            ? `${agentId}, ${storePath}`
+            : agentId;
         if ("memoryRebuilds" in result) {
           for (const rebuild of result.memoryRebuilds) {
             if (rebuild.warning) {
               defaultRuntime.error(
-                `Memory rebuild WARNING (${rebuild.agentId}): ${rebuild.warning}`,
+                `Memory rebuild WARNING (${memoryLabel(rebuild)}): ${rebuild.warning}`,
               );
             }
           }
@@ -352,7 +358,7 @@ export function registerDatabaseCommand(program: Command): void {
             for (const rebuild of result.memoryRebuilds) {
               writeRuntimeStdout(
                 defaultRuntime,
-                `Memory index (${rebuild.agentId}): ${rebuild.status}${rebuild.elapsedMs === undefined ? "" : ` in ${(rebuild.elapsedMs / 1000).toFixed(1)}s`}.\n`,
+                `Memory index (${memoryLabel(rebuild)}): ${rebuild.status}${rebuild.elapsedMs === undefined ? "" : ` in ${(rebuild.elapsedMs / 1000).toFixed(1)}s`}.\n`,
               );
             }
           }

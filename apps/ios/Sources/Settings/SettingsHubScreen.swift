@@ -406,6 +406,7 @@ struct SettingsHubScreen: View {
 }
 
 struct EmbeddedDashboardContent: View {
+    @State private var documentState = AuthenticatedControlUIDocumentState()
     @State private var bridge: IOSDeviceSettingsBridge
     @State private var failedAccessBoundaryIdentity: Int?
     private let appModel: NodeAppModel
@@ -451,7 +452,9 @@ struct EmbeddedDashboardContent: View {
                 self.loadErrorView(loadError)
             } else {
                 VStack(spacing: 0) {
-                    self.gatewayUpgradeBanner
+                    if self.documentState.phase != .loading {
+                        self.gatewayUpgradeBanner
+                    }
                     self.ingressSignInGuidance
                     if let authorization, authorization.requiresForegroundSignIn {
                         if let cookie = authorization.dashboardCookie(self.url) {
@@ -539,14 +542,16 @@ struct EmbeddedDashboardContent: View {
             deviceSettingsBridge: self.bridge,
             usesNativeEmbed: true,
             embedCompatibility: self.embedCompatibility,
+            documentState: self.documentState,
             accessCookie: accessCookie,
             accessAdmissionIsCurrent: authorization?.isCurrent,
             accessResponseCheck: authorization?.checkResponse,
             onAccessCookieBoundaryFailure: onAccessCookieBoundaryFailure)
+            .modifier(DashboardDocumentPresentation(state: self.documentState))
             .id(webContentIdentity)
             .accessibilityIdentifier("SettingsHub.Dashboard")
             .toolbar {
-                if accessCookie != nil, let openGateway, self.embedCompatibility?.needsNativeSignInUpgrade != true {
+                if accessCookie != nil, let openGateway, !self.showsIngressSignInGuidance {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(action: openGateway) { Image(systemName: "gearshape") }
                             .accessibilityLabel("Open Gateway settings")
@@ -571,10 +576,14 @@ struct EmbeddedDashboardContent: View {
         .accessibilityIdentifier("SettingsHub.AccessUnavailable")
     }
 
+    private var showsIngressSignInGuidance: Bool {
+        self.documentState.phase != .loading &&
+            self.config?.ingressAuthorization?.requiresForegroundSignIn == true &&
+            self.embedCompatibility?.needsNativeSignInUpgrade == true
+    }
+
     @ViewBuilder private var ingressSignInGuidance: some View {
-        if self.config?.ingressAuthorization?.requiresForegroundSignIn == true,
-           self.embedCompatibility?.needsNativeSignInUpgrade == true
-        {
+        if self.showsIngressSignInGuidance {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
                     "This page requires a Gateway web app that supports native app sign-in. " +

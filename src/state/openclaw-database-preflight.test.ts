@@ -608,14 +608,14 @@ it("keeps readiness on the admitted shared-state snapshot and observes changes i
     await withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
-          state.db.exec(`PRAGMA user_version = ${supportedVersions.state + 1};`);
+          state.db.exec(`PRAGMA user_version = ${supportedVersions.state + 2};`);
           expect(await inspect()).toEqual(compatible);
         },
         { env: fixture.env },
       ),
     );
     expect(await inspect()).toMatchObject({
-      incompatible: [versionRow("state", state.path, supportedVersions.state + 1)],
+      incompatible: [versionRow("state", state.path, supportedVersions.state + 2)],
       indeterminate: [],
     });
   } finally {
@@ -647,9 +647,9 @@ it.each(["DELETE", "WAL"])(
     } finally {
       writer.exec("ROLLBACK;");
     }
-    writer.exec(`PRAGMA user_version=${supportedVersions.state + 1};`);
+    writer.exec(`PRAGMA user_version=${supportedVersions.state + 2};`);
     expect(await inspect()).toMatchObject({
-      incompatible: [versionRow("state", pathname, supportedVersions.state + 1)],
+      incompatible: [versionRow("state", pathname, supportedVersions.state + 2)],
       indeterminate: [],
     });
     writer.exec(`PRAGMA user_version=${supportedVersions.state}; DROP TABLE schema_meta;`);

@@ -11,6 +11,21 @@ function readDocument(file: string) {
 }
 
 describe("authored docs section links", () => {
+  it("renders every hosting compatibility link as a link, not raw Markdown", () => {
+    for (const file of [
+      "railway.md",
+      "northflank.md",
+      "platforms/railway.md",
+      "platforms/northflank.md",
+      "platforms/exe-dev.md",
+    ]) {
+      const source = fs.readFileSync(path.join(docsRoot, file), "utf8");
+      const links = [...source.matchAll(/\]\((\/install\/[^)]+)\)/g)].map((match) => match[1]);
+      expect(links.length).toBeGreaterThan(0);
+      expect(readDocument(file).links, file).toEqual(expect.arrayContaining(links));
+    }
+  });
+
   it("makes Jetson headless setup discoverable and links to the Linux SSH instructions", () => {
     const navigation = JSON.parse(fs.readFileSync(path.join(docsRoot, "docs.json"), "utf8"));
     expect(collectNavPageEntries(navigation.navigation)).toContain("install/jetson");

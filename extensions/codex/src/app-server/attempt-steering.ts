@@ -16,6 +16,7 @@ import {
 } from "./client.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js";
+import { codexUserMessageId } from "./run-attempt-prompt-continuity.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
@@ -358,7 +359,8 @@ export function createCodexSteeringQueue(params: {
                 ),
               )
           : params.withCurrent;
-      clientUserMessageId = `openclaw:${params.turnId}:steer:${++batchSequence}`;
+      const steerId = `openclaw:${params.turnId}:steer:${++batchSequence}`;
+      clientUserMessageId = steerId;
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
@@ -377,6 +379,9 @@ export function createCodexSteeringQueue(params: {
         assertCurrent: () => {
           assertActive();
           liveItems = liveItems.filter(isCurrent);
+          const keys = liveItems.flatMap((item) => codexUserMessageId(item.prepared.message) ?? []);
+          dispatchedBatches.delete(request.clientUserMessageId);
+          request.clientUserMessageId = clientUserMessageId = [steerId, ...keys].join("\n");
           request.input = liveItems.flatMap((item) => {
             item.submittedInput ??= item.prepared.buildInput();
             return item.submittedInput;
