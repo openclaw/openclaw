@@ -174,25 +174,25 @@ export async function createCapturedChatSession({
     ) {
       return false;
     }
-    const command = parseSlashCommand(newCommandText);
     const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
     const recovery = captureChatCommandComposerRecovery(
       state,
       resolveStoredUiConversationIdentity(state, previousSessionKey),
       { previousDraft: newCommandText, previousAttachments: attachments },
     );
-    let admitted = false;
-    const sent =
-      resetResult === "completed"
-        ? await state.handleSendChat(newCommandText, {
-            attachmentsOverride: attachments,
-            replyTargetOverride: null,
-            onOutboxAdmitted: () => {
-              admitted = true;
-            },
-          })
-        : false;
-    if (!admitted && (sent === false || (sent === undefined && !command))) {
+    let retainedText = newCommandText;
+    let retainedAttachments: readonly ChatAttachment[] = attachments;
+    if (resetResult === "completed") {
+      await state.handleSendChat(newCommandText, {
+        attachmentsOverride: attachments,
+        replyTargetOverride: null,
+        onInputHandled: (remaining) => {
+          retainedText = "";
+          retainedAttachments = remaining;
+        },
+      });
+    }
+    if (retainedText || retainedAttachments.length) {
       if (
         signal.aborted ||
         !isCurrent() ||
@@ -202,6 +202,7 @@ export async function createCapturedChatSession({
         releaseChatAttachmentPayloads(attachments);
         return false;
       }
+      const command = parseSlashCommand(retainedText);
       const forwardsInlineHelp =
         command?.command.key === "help" &&
         (parseSlashCommand(newCommandText.trim().split(/\r?\n/u, 1)[0] ?? "")?.args ?? "") !== "";
@@ -216,8 +217,8 @@ export async function createCapturedChatSession({
       const owner = chatOutboxOwner(state);
       const queued = owner.stage(state, admission.scope, {
         id: generateUUID(),
-        text: newCommandText,
-        attachments,
+        text: retainedText,
+        attachments: [...retainedAttachments],
         createdAt: Date.now(),
         sendState: "failed",
         sendError: state.chatError ?? undefined,
@@ -231,7 +232,13 @@ export async function createCapturedChatSession({
           ? { localCommandName: command.command.key, localCommandArgs: command.args }
           : {}),
       });
-      if (!restoreRejectedChatDelivery(state, queued, recovery.composer)) {
+      if (
+        !restoreRejectedChatDelivery(state, queued, {
+          ...recovery.composer,
+          previousDraft: retainedText,
+          previousAttachments: [...retainedAttachments],
+        })
+      ) {
         const result = owner.admit(state, admission, queued);
         if (result !== "admitted" && result !== "unverified") {
           owner.keep(state, admission.scope, queued, true);

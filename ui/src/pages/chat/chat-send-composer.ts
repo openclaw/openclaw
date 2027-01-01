@@ -52,7 +52,10 @@ export type ChatComposerRetention =
   | "draft"
   | { pastedText: "keep"; otherAttachments: ChatComposerRetention };
 
-function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment): boolean {
+export function retainsAttachment(
+  retention: ChatComposerRetention,
+  attachment: ChatAttachment,
+): boolean {
   if (typeof retention === "object") {
     return (
       isPastedTextAttachment(attachment) ||

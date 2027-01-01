@@ -24,6 +24,7 @@ export type ChatSendSubmitOptions = {
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
   widgetPrompt?: true;
+  onInputHandled?: (retainedAttachments: readonly ChatAttachment[]) => void;
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
   resumeQueuedMessageEditId?: string;

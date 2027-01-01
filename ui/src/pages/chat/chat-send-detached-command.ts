@@ -62,4 +62,5 @@ export async function sendDetachedCommandMessage(
   if (isTerminalFailureChatSendAck(ack) && submittedCommandScopeIsVisible(host, opts.recovery)) {
     setChatError(host, formatTerminalChatSendAckError(ack, "detached"));
   }
+  return completed;
 }

@@ -43,7 +43,10 @@ function startNewChat({
     {
       handleChatDraftChange: vi.fn<ChatPageHost["handleChatDraftChange"]>(),
       composerDraftChanged: vi.fn(),
-      handleSendChat: vi.fn<ChatPageHost["handleSendChat"]>(async () => true),
+      handleSendChat: vi.fn<ChatPageHost["handleSendChat"]>(async (_message, options) => {
+        options?.onInputHandled?.([]);
+        return true;
+      }),
     },
   );
   state.handleChatDraftChange.mockImplementation((next, mentions) =>
@@ -112,6 +115,7 @@ describe("createCapturedChatSession on a chat with a board", () => {
     state.handleSendChat.mockImplementationOnce(async (message, options) => {
       sentText = message ?? state.chatMessage;
       sentFiles = options?.attachmentsOverride ?? state.chatAttachments;
+      options?.onInputHandled?.([]);
       return true;
     });
 
