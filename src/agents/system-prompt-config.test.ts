@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ExecApprovalsMigrationRequiredError } from "../infra/exec-approvals-migration-gate.js";
 import * as execApprovalsStore from "../infra/exec-approvals-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
@@ -26,7 +27,10 @@ import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configur
 import { assertSandboxPath } from "./sandbox-paths.js";
 import { sessionProjectGuidanceSource } from "./session-project-guidance.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
-import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
+import {
+  buildConfiguredAgentSystemPrompt,
+  buildConfiguredAgentSystemPromptParts,
+} from "./system-prompt-config.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -331,7 +335,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       tools: { fs: { workspaceOnly: true }, exec: { host: "gateway", mode: "full" } },
     } as const;
     const execApprovals = { version: 1, defaults: { security: "deny" } } as const;
-    const storeRead = vi.spyOn(execApprovalsStore, "loadExecApprovalsReadOnlyAsync");
+    const storeRead = vi
+      .spyOn(execApprovalsStore, "loadExecApprovalsReadOnlyAsync")
+      .mockResolvedValue(execApprovals);
     const deniedPolicy = preparePromptExecPolicy({ config, model: {}, execApprovals });
     const resolveDenied = vi.fn(deniedPolicy.resolveHostExecPolicy);
     const denied = await docsPrompt("/opt/openclaw", {
@@ -354,7 +360,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         config,
         model: {},
         sessionPermissionPolicy,
-        execApprovals,
       }),
     });
     expect(explicitFull).toContain("Docs: /opt/openclaw/docs");
@@ -417,7 +422,8 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       prompt.split("\n").find((line) => line.includes("tools.fs.workspaceOnly ON"));
     expect(scratchLine(owner)).toContain("preferably `.openclaw/tmp/`");
     expect(scratchLine(participant)).toBe(scratchLine(owner));
-    expect(participant).not.toContain("/guest");
+    expect(participant).toContain("`/guest/.openclaw/tmp/`");
+    expect(owner).not.toContain("/guest");
     expect(participant).toContain("Docs: https://docs.openclaw.ai");
     const nestedOwner = await docsPrompt("/opt/openclaw", {
       config: {},
@@ -438,7 +444,87 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(scratchLine(nestedOwner)).toContain("`/repo/docs/.openclaw/tmp/`");
     expect(scratchLine(nestedParticipant)).toBe(scratchLine(nestedOwner));
-    expect(nestedParticipant).not.toContain("/guest");
+    expect(nestedParticipant).toContain("`/guest/.openclaw/tmp/`");
+    const parts = await buildConfiguredAgentSystemPromptParts({
+      workspaceDir: "/workspace",
+      runtimeCwd: "/repo",
+      config: {},
+      toolNames: ["read"],
+      sessionPermissionPolicy: {
+        mode: "workspace",
+        sourceMode: "workspace",
+        root: "/guest",
+        sourceRoot: "/repo/docs",
+        execPolicy: { security: "allowlist", ask: "always" },
+      },
+      participationCeiling: ceiling,
+    });
+    expect(scratchLine(parts.systemPrompt)).toBe(scratchLine(nestedOwner));
+    expect(parts.systemPrompt).not.toContain("/guest");
+    expect(parts.turnEnvironment).toContain("`/guest/.openclaw/tmp/`");
+  });
+
+  it("falls back when a participant allowlist miss is denied despite ask", async () => {
+    const config = {
+      tools: { fs: { workspaceOnly: true }, exec: { host: "gateway", mode: "ask" } },
+    } as const;
+    const ceiling = {
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:test",
+      permission: "workspace",
+      execPolicy: { security: "allowlist", ask: "always", denyMisses: true },
+      source: {
+        agentId: "main",
+        sessionId: "guest-session",
+        lifecycleRevision: null,
+        creatorProfileId: "guest",
+        root: "/guest",
+      },
+    } as const;
+    const sessionPermissionPolicy = {
+      mode: "workspace",
+      sourceMode: "workspace",
+      root: "/guest",
+      sourceRoot: "/workspace",
+      execPolicy: { security: "allowlist", ask: "always", denyMisses: true },
+    } as const;
+    const policy = preparePromptExecPolicy({
+      config,
+      model: {},
+      sessionPermissionPolicy,
+      participationCeiling: ceiling,
+    });
+    expect(policy.effectiveExecPolicy.participationDenyMisses).toBe(true);
+    const resolveHostExecPolicy = vi.fn(policy.resolveHostExecPolicy);
+    const prompt = await docsPrompt("/opt/openclaw", {
+      config,
+      toolNames: ["read", "exec"],
+      sessionPermissionPolicy,
+      participationCeiling: ceiling,
+      effectiveExecPolicy: policy.effectiveExecPolicy,
+      resolveHostExecPolicy,
+    });
+    expect(prompt).not.toContain("/opt/openclaw");
+    expect(prompt).toContain("Docs: https://docs.openclaw.ai");
+    expect(resolveHostExecPolicy).not.toHaveBeenCalled();
+  });
+
+  it("falls back to public docs when exec approvals need migration", async () => {
+    const config = {
+      tools: { fs: { workspaceOnly: true }, exec: { host: "gateway", mode: "full" } },
+    } as const;
+    const prompt = await docsPrompt("/opt/openclaw", {
+      config,
+      toolNames: ["read", "exec"],
+      effectiveExecPolicy: prepareEffectiveExecPolicy({ config, model: {} }),
+      resolveHostExecPolicy: async () => {
+        throw new ExecApprovalsMigrationRequiredError("/state/exec-approvals.json");
+      },
+    });
+    expect(prompt).not.toContain("/opt/openclaw");
+    expect(prompt).toContain("Docs: https://docs.openclaw.ai");
+    expect(prompt).toContain("say the docs could not be checked");
   });
 
   it("suggests a project only when this conversation can move to a registered destination", async () => {

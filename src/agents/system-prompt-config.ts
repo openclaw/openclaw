@@ -16,7 +16,10 @@ import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { ParticipationCeiling } from "./participation-ceiling.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { assertSandboxPath } from "./sandbox-paths.js";
-import type { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
+import {
+  type projectEffectiveExecPolicy,
+  resolveEffectiveSessionReadOnly,
+} from "./session-permission-exec-mode.js";
 import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
 import { resolveOpenClawToolsFsPolicy } from "./tool-fs-policy.js";
 import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.types.js";
@@ -31,7 +34,7 @@ type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPromp
   docsPathCandidates?: readonly string[];
   effectiveExecPolicy?: Pick<
     ReturnType<typeof projectEffectiveExecPolicy>,
-    "host" | "security" | "ask"
+    "host" | "security" | "ask" | "participationDenyMisses"
   >;
   resolveHostExecPolicy?: () => Promise<ConfiguredAgentSystemPromptParams["effectiveExecPolicy"]>;
   prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
@@ -117,6 +120,7 @@ function shellCanReachGatewayPath(params: {
     policy !== undefined &&
     policy.host !== "node" &&
     policy.host !== "sandbox" &&
+    !(policy.security === "allowlist" && policy.participationDenyMisses) &&
     (policy.security === undefined ||
       policy.security === "full" ||
       (policy.security === "allowlist" && policy.ask !== undefined && policy.ask !== "off"))
@@ -184,6 +188,14 @@ async function resolveConfiguredRenderParams(
           sessionPermissionPolicy: baseSessionPolicy,
         }),
       );
+    if (
+      renderParams.fsWorkspaceOnly &&
+      sessionPermissionPolicy?.sourceRoot &&
+      sessionPermissionPolicy.root !== sessionPermissionPolicy.sourceRoot &&
+      !resolveEffectiveSessionReadOnly({ sessionPermissionPolicy, participationCeiling })
+    ) {
+      renderParams.fsTurnScratchRoot = sessionPermissionPolicy.root;
+    }
     const baseRoot = sessionPermissionPolicy?.sourceRoot ?? sessionPermissionPolicy?.root;
     if (renderParams.fsWorkspaceOnly && baseRoot && !renderParams.sandboxInfo?.enabled) {
       try {
@@ -254,12 +266,19 @@ async function resolveConfiguredRenderParams(
       effectiveExecPolicy.security !== "deny" &&
       effectiveExecPolicy.host !== "node" &&
       effectiveExecPolicy.host !== "sandbox" &&
+      !(
+        effectiveExecPolicy.security === "allowlist" && effectiveExecPolicy.participationDenyMisses
+      ) &&
       ((!admittedDocs && docsCandidates.length > 0) ||
         (!admittedSource && renderParams.sourcePath));
-    const shellPolicy =
-      shellCouldRoute && resolveHostExecPolicy
-        ? await resolveHostExecPolicy()
-        : effectiveExecPolicy;
+    let shellPolicy = effectiveExecPolicy;
+    if (shellCouldRoute && resolveHostExecPolicy) {
+      try {
+        shellPolicy = await resolveHostExecPolicy();
+      } catch {
+        shellPolicy = undefined;
+      }
+    }
     const shellRoute =
       shellCouldRoute &&
       shellCanReachGatewayPath({

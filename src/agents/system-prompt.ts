@@ -208,6 +208,8 @@ export type AgentSystemPromptParams = {
   fsWorkspaceOnly?: boolean;
   /** Pre-resolved file-tool root for scratch guidance when cwd sits outside it. */
   fsScratchRoot?: string;
+  /** This turn's admitted file-tool root when it differs from the session root. */
+  fsTurnScratchRoot?: string;
   /** A local docs copy exists but this run cannot reach it. */
   localDocsUnavailable?: boolean;
   /** Backend-native web search retained for this turn (no OpenClaw web tool listed). */
@@ -386,6 +388,13 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     params.fsWorkspaceOnly === true
       ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay ${scratchGuidance}. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
       : "";
+  const turnScratchRoot =
+    params.fsWorkspaceOnly === true && params.fsTurnScratchRoot?.trim() && !sandboxedRuntime
+      ? sanitizeForPromptLiteral(params.fsTurnScratchRoot.trim())
+      : undefined;
+  const turnScratchGuidance = turnScratchRoot
+    ? `This turn's file tools are bound to ${turnScratchRoot}; scratch files for this turn go under \`${turnScratchRoot.replace(/[/\\]+$/, "")}/.openclaw/tmp/\`, not the session scratch path above.`
+    : "";
   const directorySection = hasSeparateRuntimeCwd
     ? [
         "## Directory Roles",
@@ -507,7 +516,10 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         controlUiLinkBase: params.controlUiLinkBase,
         mcpServerInstructions: params.mcpServerInstructions,
       }),
-    workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,
+    workspace_guidance: () => [
+      !hasSeparateRuntimeCwd && workspaceGuidance,
+      !separateTurn && turnScratchGuidance,
+    ],
     tool_workflow: () => [
       renderOpenClawToolWorkflowHints && [
         !visibleTools.has("exec") &&
@@ -714,6 +726,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     SYSTEM_PROMPT_SECTIONS.filter((section) => TURN_ENVIRONMENT_SECTIONS.has(section.id)).map(
       (section) => sectionRenderers[section.id](),
     ),
+    turnScratchGuidance,
     showExecApproval && `Exec approvals: ${buildExecApprovalPendingGuidance(execApprovalUi)}`,
     acpThreadLines(),
     reasoningLine,
