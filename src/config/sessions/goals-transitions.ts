@@ -1,8 +1,39 @@
 import crypto from "node:crypto";
 import type { SessionGoal as PublicSessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import type { NormalizedUsage } from "../../agents/usage.js";
+import { isAgentHarnessSessionKey } from "../../sessions/agent-harness-session-key.js";
+import { isAcpSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
+
+export function isGoalSupportedAgentRuntime(agentHarnessId: string | undefined): boolean {
+  const normalized = agentHarnessId?.trim().toLowerCase();
+  return !normalized || normalized === "openclaw" || normalized === "codex";
+}
+
+export function resolveGoalRuntimeRefusal(params: {
+  executingAgentHarnessId?: string;
+  agentHarnessId?: string;
+  agentRuntimeOverride?: string;
+  sessionKey?: string;
+  acpMeta?: SessionEntry["acp"] | null;
+}): string | undefined {
+  const runtime =
+    params.executingAgentHarnessId?.trim() ||
+    params.agentRuntimeOverride?.trim() ||
+    params.agentHarnessId?.trim();
+  if (runtime && !isGoalSupportedAgentRuntime(runtime)) {
+    return `Goals are not supported on runtime "${runtime}".`;
+  }
+  if (
+    params.acpMeta != null ||
+    (params.sessionKey &&
+      (isAcpSessionKey(params.sessionKey) || isAgentHarnessSessionKey(params.sessionKey)))
+  ) {
+    return "Goals start only in a direct chat session.";
+  }
+  return undefined;
+}
 
 export function projectSessionGoal(goal: SessionGoal): PublicSessionGoal {
   const projected = { ...goal };

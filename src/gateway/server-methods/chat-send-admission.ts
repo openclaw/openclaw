@@ -15,6 +15,7 @@ import {
   deriveSessionGoalStartId,
 } from "../../config/sessions/goals-operation-policy.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import { resolveGoalRuntimeRefusal } from "../../config/sessions/goals-transitions.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
 import {
@@ -496,6 +497,18 @@ export async function admitChatSend(
             "invalid",
             "Goals start only in a direct chat session. Send this as a normal message instead.",
           );
+        }
+        const goalRuntimeRefusal =
+          request.goalStart && latestEntry
+            ? resolveGoalRuntimeRefusal({
+                agentHarnessId: latestEntry.agentHarnessId,
+                agentRuntimeOverride: latestEntry.agentRuntimeOverride,
+                sessionKey: latestSession.canonicalKey,
+                acpMeta,
+              })
+            : undefined;
+        if (goalRuntimeRefusal) {
+          throw new SessionGoalOperationError("invalid", goalRuntimeRefusal);
         }
         if (
           request.goalStart &&
