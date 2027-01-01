@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Root } from "@openclaw/fs-safe/root";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -17,6 +16,7 @@ import {
   SANDBOX_NODE_DIRECTORY,
   sandboxNodeGeneration,
 } from "../../shared/sandbox-node-runtime.js";
+import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 
 export async function verifyExistingSandboxNode(
   target: Root,
@@ -64,25 +64,27 @@ export async function stageSandboxNode(
       throw error;
     }
   }
-  const payload = await readSandboxNodePayload(
-    path.join(packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_NODE_ARCHIVE),
-    arch,
-  );
-  assertCurrent();
-  const temporary = `${SANDBOX_NODE_DIRECTORY}/.prepare-${randomUUID()}`;
-  await target.mkdir(`${temporary}/bin`);
+  const { staging, publish, cleanup } = await createSandboxSkillStage(target, assertCurrent);
   return settleWithCleanup(
     (async () => {
-      await target.create(`${temporary}/bin/node`, payload.executable, { mode: 0o555 });
-      await target.create(`${temporary}/LICENSE`, payload.license, { mode: 0o444 });
       assertCurrent();
-      await target.move(temporary, relative);
+      const payload = await readSandboxNodePayload(
+        path.join(packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_NODE_ARCHIVE),
+        arch,
+      );
+      assertCurrent();
+      await target.mkdir(SANDBOX_NODE_DIRECTORY);
+      await target.mkdir(`${staging}/bin`);
+      await target.create(`${staging}/bin/node`, payload.executable, { mode: 0o555 });
+      await target.create(`${staging}/LICENSE`, payload.license, { mode: 0o444 });
+      assertCurrent();
+      await publish(relative);
       assertCurrent();
       await verifyExistingSandboxNode(target, arch, assertCurrent);
       assertCurrent();
       return `${relative}/bin/node`;
     })(),
-    () => target.remove(temporary, { recursive: true, force: true }),
+    cleanup,
     "Sandbox runtime preparation and retirement both failed.",
   );
 }

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -7,7 +6,9 @@ import {
   readDirectoryIdentity,
   type DirectoryIdentity,
 } from "@openclaw/fs-safe/advanced";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { sha256File } from "@openclaw/fs-safe/durability";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { root, type Root } from "@openclaw/fs-safe/root";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
@@ -28,6 +29,7 @@ import {
   readSkillBundleTree,
 } from "../library/bundle.js";
 import { stageSandboxNode, verifyExistingSandboxNode } from "./sandbox-node-files.js";
+import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
@@ -99,7 +101,7 @@ export type SkillsSyncFilesystemPrepared =
   | SkillsSyncFilesystemPreparedTarget
   | { executable: string }
   | { failed: SkillsSyncCopyBatchFailure[] }
-  | { generation: Result<void, "write-failed" | "content-mismatch"> };
+  | { generation: Result<void, "write-failed" | "content-mismatch" | "publication-unavailable"> };
 
 export async function runSkillsSyncFilesystem(
   request: Extract<SkillsSyncFilesystemOperation, { operation: "prepare" }>,
@@ -281,12 +283,17 @@ export async function runSkillsSyncFilesystem(
       }
       break;
     case "generation": {
-      const staging = `.skill-stage-${randomUUID()}`;
       const mismatch = new Error("Staged sandbox skill does not match its admitted generation.");
-      let retired = false;
+      let cleanupPending = false;
       try {
+        const { staging, publish, cleanup } = await createSandboxSkillStage(
+          target,
+          assertMutationCurrent,
+        );
+        cleanupPending = true;
         await settleWithCleanup(
           (async () => {
+            assertMutationCurrent();
             await target.mkdir(staging);
             for (const file of request.files) {
               assertMutationCurrent();
@@ -300,12 +307,12 @@ export async function runSkillsSyncFilesystem(
             if (prepareSkillBundle(copied).revision !== request.revision) {
               throw mismatch;
             }
-            await target.move(staging, path.basename(request.destination));
+            await publish(path.basename(request.destination));
             assertMutationCurrent();
           })(),
           async () => {
-            await target.remove(staging, { recursive: true, force: true });
-            retired = true;
+            await cleanup();
+            cleanupPending = false;
           },
           "Sandbox skill publication and retirement both failed.",
         );
@@ -318,11 +325,19 @@ export async function runSkillsSyncFilesystem(
           request.target.directory + path.sep + ".",
           request.target.identity,
         );
-        if (!retired || generationAuthorityRefused) {
+        if (cleanupPending || generationAuthorityRefused) {
           throw error;
         }
         if (error === mismatch) {
           return { generation: err("content-mismatch") };
+        }
+        if (
+          error instanceof FsSafeError &&
+          error.code === "helper-unavailable" &&
+          getFsSafeNativeConfig().mode !== "require" &&
+          !(await fsp.lstat(request.destination).catch(ignoreMissingPath))
+        ) {
+          return { generation: err("publication-unavailable") };
         }
         if (
           collectNestedErrorCandidates(error).some((cause) =>

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   remapExplicitSkillSelectionPath,
@@ -144,6 +145,35 @@ it("reuses an ordinary copy while admitting and rechecking a packaged sibling", 
   expect(writes.filter((operation) => operation === "generation")).toHaveLength(1);
   expect(writes).not.toContain("copy");
   expect(writes).not.toContain("copy-batch");
+});
+
+it("keeps ordinary copies and previously published generations usable without native moves", async () => {
+  const f = await createFixture();
+  await writeSkillFixture(path.join(f.workspace, "skills", "ordinary"), "ordinary", "Plain helper");
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const native = getFsSafeNativeConfig();
+  try {
+    configureFsSafeNative({ mode: "off" });
+    const first = await f.sync();
+    expect(first.map((entry) => entry.skillName)).toEqual(["ordinary"]);
+    expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("native fs-safe"), "demo");
+    expect(await fs.readFile(first[0]!.readPath, "utf8")).toContain("Plain helper");
+    configureFsSafeNative(native);
+    const available = await f.sync();
+    expect(available.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
+    f.pending.mockClear();
+    configureFsSafeNative({ mode: "off" });
+    expect(await f.sync()).toEqual(available);
+    expect(f.pending).not.toHaveBeenCalled();
+  } finally {
+    configureFsSafeNative(native);
+  }
 });
 
 it.each([true, false])(
