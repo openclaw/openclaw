@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { toStringifiedError } from "../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../lib/managed-child-process.mts";
 import { resolveFixturePath } from "./fixture-path.mts";
 
@@ -273,7 +274,7 @@ async function measureArm({ tree, node, scriptDir, run, staging, prefix, label }
       label + " failed (" + code + "). Inspect " + prefix + ".log before another arm",
     );
   } catch (error) {
-    failure = error;
+    failure = toStringifiedError(error);
   }
   try {
     fs.closeSync(log);
@@ -477,7 +478,7 @@ async function main() {
         console.error("Retaining unresolved arm", label, run, stage);
         throw error;
       }
-      failure = error;
+      failure = toStringifiedError(error);
     }
     await Promise.all(cleanup.toReversed().map(async (remove) => remove()));
     console.log("CLEANED", label);
@@ -485,7 +486,7 @@ async function main() {
       try {
         commitArm();
       } catch (error) {
-        failure = error;
+        failure = toStringifiedError(error);
       }
     }
     if (image && staged) {
@@ -495,7 +496,7 @@ async function main() {
         if (failure) {
           console.error("Compaction failed:", error.message);
         }
-        failure ??= error;
+        failure ??= toStringifiedError(error);
       }
     }
     if (failure) {
