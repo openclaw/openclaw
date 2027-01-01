@@ -3,6 +3,7 @@
 import { appendFile } from "node:fs/promises";
 import {
   ActionsJobInventory,
+  actionsJobsMatchAttempt,
   canRetainOmittedActionsJob,
   verifiedActionsAttempt,
   workflowAttemptMatches,
@@ -394,15 +395,8 @@ async function ciState(review) {
           }
         }
         const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
-        if (
-          gates.some(
-            (job) =>
-              (job.run_id !== undefined && job.run_id !== run.id) ||
-              (job.run_attempt !== undefined && job.run_attempt !== attemptRun.run_attempt) ||
-              (job.head_sha !== undefined && job.head_sha !== run.head_sha),
-          )
-        ) {
-          throw new GitHubCiEvidenceError("CI returned inconsistent primary gate evidence.");
+        if (!actionsJobsMatchAttempt(attemptRun, jobs)) {
+          throw new GitHubCiEvidenceError("CI returned inconsistent attempt job evidence.");
         }
         if (gates.length > 0 || !canRetainOmittedActionsJob(attemptRun, jobs)) {
           if (

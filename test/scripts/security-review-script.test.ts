@@ -1386,6 +1386,9 @@ describe("combined security review entry point", () => {
     jobs: Array.from({ length: count }, (_, index) => ({
       id: from + index + 1,
       name: from + index === total - 1 ? "openclaw/ci-gate" : `job ${from + index}`,
+      run_id: run.id,
+      head_sha: head,
+      run_attempt: run.run_attempt,
       status: "completed",
       conclusion: "success",
     })),
@@ -1640,12 +1643,18 @@ describe("combined security review entry point", () => {
     ({ field, value }) => {
       const result = evaluate({
         [jobsPath]: {
-          total_count: 2,
-          jobs: [{ ...secondGate, name: "build", [field]: value }, gate],
+          responses: [
+            {
+              total_count: 2,
+              jobs: [{ ...secondGate, name: "build", [field]: value }, gate],
+            },
+            jobs,
+          ],
         },
       });
-      expectReview(result, ["pending", "success"], 0, []);
-      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expectReview(result, ["pending", "pending", "success"], 0, [1_000]);
+      expect(requestsFor(result, jobsPath)).toHaveLength(2);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(0);
     },
   );
 
@@ -2108,6 +2117,9 @@ describe("combined security review entry point", () => {
       "invalid-json",
       "empty-json",
     ].flatMap((fault) => [2, 3].map((attempt) => `${fault}-${attempt}`)),
+    ...["run_attempt", "run_id", "head_sha", "missing-run_id", "missing-head_sha"].flatMap(
+      (field) => [1, 2, 3].map((attempt) => `mixed-${field}-${attempt}`),
+    ),
     "wrong-attempt",
     "wrong-head",
     "unfinished-attempt",
@@ -2146,6 +2158,21 @@ describe("combined security review entry point", () => {
         return complete;
       }
       const job = complete.jobs[0];
+      if (fault.startsWith("mixed-")) {
+        const selected = { ...gate, run_attempt: attempt };
+        const field = fault.slice("mixed-".length, -2);
+        const binding =
+          field === "run_attempt"
+            ? { run_attempt: attempt === 3 ? 2 : 3 }
+            : field === "run_id"
+              ? { run_id: 11 }
+              : field === "head_sha"
+                ? { head_sha: "c".repeat(40) }
+                : field === "missing-run_id"
+                  ? { run_id: undefined }
+                  : { head_sha: undefined };
+        return { total_count: 2, jobs: [selected, { ...job, ...binding }] };
+      }
       if (fault.startsWith("invalid-json") || fault.startsWith("empty-json")) {
         return { rawBody: fault.startsWith("empty-json") ? "" : '{"jobs":[' };
       }
@@ -2199,14 +2226,16 @@ describe("combined security review entry point", () => {
                 },
               ],
             }
-          : jobs,
+          : fault.startsWith("mixed-") && fault.endsWith("-1")
+            ? inventory(1)
+            : jobs,
       ...(fault.startsWith("invalid-json") || fault.startsWith("empty-json")
         ? { [checksPath]: checks, [gatePath]: { ...gate, run_attempt: 3 } }
         : {}),
       ...(fault === "pending-security" ? { [rolePath]: { role_name: "read" } } : {}),
     };
     const result = evaluate(routes);
-    const inventoryFault = /-[23]$/.test(fault);
+    const inventoryFault = /-[23]$/.test(fault) || fault.startsWith("mixed-");
     const uncertain =
       [
         "approval-blocked-workflow",
@@ -2224,7 +2253,15 @@ describe("combined security review entry point", () => {
       const attempt = Number(fault.at(-1));
       const recovered = evaluate({
         ...routes,
-        [`GET ${actions}/runs/10/attempts/${attempt}/jobs`]: omitted(attempt),
+        [`GET ${actions}/runs/10/attempts/${attempt}/jobs`]: fault.startsWith("mixed-")
+          ? {
+              total_count: 2,
+              jobs: [
+                { ...gate, run_attempt: attempt },
+                { ...omitted(attempt).jobs[0], run_attempt: undefined },
+              ],
+            }
+          : omitted(attempt),
       });
       expectReview(recovered, ["pending", "success"], 0, []);
     }

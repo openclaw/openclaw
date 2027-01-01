@@ -5203,6 +5203,8 @@ describe("protected contributor capacity", () => {
         let inventoryAttempt = 0;
         let inventoryFault;
         let inventoryJob;
+        let bindingAttempt = 0;
+        let bindingFault;
         let omittedConclusion;
         h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
           const response = await read(params);
@@ -5229,6 +5231,24 @@ describe("protected contributor capacity", () => {
               for (const job of response.data.jobs) {
                 job.conclusion = omittedConclusion;
               }
+            }
+          }
+          if (params.attempt_number === bindingAttempt) {
+            const sibling = response.data.jobs.find((job) => job.name !== check.name);
+            assert.ok(sibling);
+            if (bindingFault === "optional-attempt") {
+              delete sibling.run_attempt;
+            } else if (bindingFault.startsWith("missing-")) {
+              delete sibling[bindingFault.slice("missing-".length)];
+            } else {
+              sibling[bindingFault] =
+                bindingFault === "head_sha"
+                  ? "f".repeat(40)
+                  : bindingFault === "run_attempt"
+                    ? params.attempt_number === 3
+                      ? 2
+                      : 3
+                    : run.id + 1;
             }
           }
           if (params.attempt_number === joblessAttempt) {
@@ -5400,6 +5420,35 @@ describe("protected contributor capacity", () => {
           assert.equal((await h.read()).status, "admit", `complete inventory ${attempt}`);
         }
         inventoryAttempt = 0;
+        const originalCheckId = check.id;
+        const originalCheckUrl = check.url;
+        for (const attempt of [1, 3]) {
+          bindingAttempt = attempt;
+          replaced = attempt === 3;
+          check.id = replaced ? 1900 : check.id;
+          if (replaced) {
+            check.url = "https://api.github.com/repos/openclaw/openclaw/check-runs/1900";
+          }
+          for (const fault of [
+            "run_attempt",
+            "run_id",
+            "head_sha",
+            "missing-run_id",
+            "missing-head_sha",
+          ]) {
+            bindingFault = fault;
+            assert.equal((await h.read()).status, "reconcile", `sibling ${attempt}: ${fault}`);
+            await h.run();
+            assert.deepEqual(closed(h), []);
+            assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+          }
+          bindingFault = "optional-attempt";
+          assert.equal((await h.read()).status, "admit", `optional sibling attempt ${attempt}`);
+        }
+        bindingAttempt = 0;
+        replaced = false;
+        check.id = originalCheckId;
+        check.url = originalCheckUrl;
         assert.equal((await h.read()).status, "admit");
         assert.ok(attempts.includes(2) && attempts.includes(1));
         assert.ok(workflowAttempts.includes(2) && workflowAttempts.includes(1));

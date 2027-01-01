@@ -8,19 +8,29 @@ const TERMINAL_ACTIONS_CONCLUSIONS = new Set([
   "timed_out",
 ]);
 
+export function actionsJobsMatchAttempt(run, jobs) {
+  return (
+    Array.isArray(jobs) &&
+    jobs.every(
+      (job) =>
+        job?.run_id === run.id &&
+        job.head_sha === run.head_sha &&
+        (job.run_attempt === undefined || job.run_attempt === run.run_attempt),
+    )
+  );
+}
+
 export function canRetainOmittedActionsJob(run, jobs) {
   return (
     run.status === "completed" &&
     TERMINAL_ACTIONS_CONCLUSIONS.has(run.conclusion) &&
     run.run_attempt > 1 &&
+    actionsJobsMatchAttempt(run, jobs) &&
     jobs.length > 0 &&
     jobs.every(
       (job) =>
         typeof job.name === "string" &&
         job.name &&
-        job.run_id === run.id &&
-        job.head_sha === run.head_sha &&
-        (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
         job.status === "completed" &&
         TERMINAL_ACTIONS_CONCLUSIONS.has(job.conclusion),
     )
@@ -47,14 +57,12 @@ export function verifiedActionsAttempt(check, run, jobs) {
     run.id > 0 &&
     Number.isSafeInteger(run.run_attempt) &&
     run.run_attempt > 0 &&
+    actionsJobsMatchAttempt(run, jobs) &&
     Number.isSafeInteger(check.id) &&
     check.id > 0 &&
     matching?.length === 1 &&
     Boolean(check.url) &&
     job.check_run_url === check.url &&
-    job.run_id === run.id &&
-    (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
-    job.head_sha === run.head_sha &&
     job.status === check.status &&
     job.conclusion === check.conclusion
   );
