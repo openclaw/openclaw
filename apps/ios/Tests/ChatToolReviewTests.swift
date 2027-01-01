@@ -58,7 +58,6 @@ final class ChatToolReviewTests: XCTestCase {
         XCTAssertEqual(reviewed.map(\.exitCode), [1, 2])
     }
 
-    /// One assistant call and its result per status; nil leaves the call unreviewed.
     private func history(_ statuses: [String?]) throws -> [OpenClawChatMessage] {
         try statuses.enumerated().flatMap { index, status in
             let review = status.map {
@@ -74,7 +73,6 @@ final class ChatToolReviewTests: XCTestCase {
         }
     }
 
-    /// Calls per transcript row: a group lists several, a row of its own lists one.
     private func callsPerRow(_ messages: [OpenClawChatMessage]) -> [[String]] {
         ChatTranscriptRow.coalescingActivityRuns(
             ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages))).map { row in
@@ -125,6 +123,21 @@ final class ChatToolReviewTests: XCTestCase {
         XCTAssertEqual(parts.count, 2)
         XCTAssertEqual(parts.map(\.standsAlone), [true, false])
         XCTAssertEqual(parts.last?.content.first?.text, "The tree is clean.")
+    }
+
+    func testLiveTitleClaimsTheCommandRunsOnlyAfterItsReview() throws {
+        func title(_ status: String) throws -> String {
+            let review = try XCTUnwrap(ChatToolReview(AnyCodable([
+                "id": AnyCodable("r"), "label": AnyCodable("Guardian"), "status": AnyCodable(status),
+            ])))
+            var call = OpenClawChatPendingToolCall(
+                toolCallId: "a", name: "exec", args: AnyCodable(["command": AnyCodable("git status")]),
+                startedAt: nil)
+            call.approvalReviews = [review]
+            return ChatToolActivityItem(live: call).stepTitle()
+        }
+        XCTAssertEqual(try title("in_progress"), "Reviewing git status")
+        XCTAssertEqual(try title("approved"), "Running git status")
     }
 
     func testReviewEventsReplaceTheirOwnLiveState() throws {

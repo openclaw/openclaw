@@ -297,6 +297,14 @@ extension ChatToolActivityItem {
     /// One title for the active group headline, timeline step and step detail. Shell previews remain
     /// separate from the raw command and its purpose in inspection, just as on the web.
     func stepTitle(chatName: String? = nil) -> String {
+        #if os(iOS)
+        // The call has not run while its reviewer is still deciding.
+        if self.isPending, self.reviewStatus == .reviewing {
+            let subject = self.commandPreview ?? ToolDisplayRegistry.operationSummary(
+                name: self.name, args: self.arguments).title
+            return "\(String(localized: ChatToolReview.Status.reviewing.title)) \(subject)"
+        }
+        #endif
         let call = self.operationCall(addressedName: chatName)
         if let launch = self.sessionLaunch, let label = ChatToolOperationCopy.launchLabel(launch, call: call) {
             return label
