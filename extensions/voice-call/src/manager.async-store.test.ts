@@ -413,6 +413,7 @@ it("keeps a different carrier's requester leg pending even on a matching event",
     timestamp: Date.now(),
   });
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(await store.manager.confirmEnded("held")).toBe(false);
   expect(lookup).not.toHaveBeenCalled();
   expect(store.provider.hangupCalls).toHaveLength(0);
   expect((await store.read("held"))?.endedAt).toBeUndefined();
@@ -428,25 +429,22 @@ it("reconciles a transient status failure on the next dial", async () => {
   });
   expect((await store.read("stale-leg"))?.state).toBe("hangup-bot");
 });
-it("releases an unbound dial after the ringing and call windows without redialing it", async () => {
+it("holds an unbound dial past local deadlines until an operator confirms it ended", async () => {
   const store = await createDelayedStore({ initialize: false });
   const dial = vi.spyOn(store.provider, "initiateCall");
   await store.persist("unsubmitted", "unused", {
     providerCallId: undefined,
+    startedAt: Date.now() - store.config.ringTimeoutMs - store.config.maxDurationSeconds * 1000 - 1,
     state: "initiated",
     metadata: { requesterConsult: true },
   });
   await store.initialize();
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
-  const deadline = Date.now() + store.config.ringTimeoutMs + store.config.maxDurationSeconds * 1000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(deadline);
-  try {
-    expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
-    expect((await store.read("unsubmitted"))?.endReason).toBe("timeout");
-    expect(dial).toHaveBeenCalledTimes(1);
-  } finally {
-    clock.mockRestore();
-  }
+  expect(await store.manager.confirmEnded("unsubmitted")).toBe(true);
+  expect((await store.read("unsubmitted"))?.endReason).toBe("failed");
+  expect(await store.manager.confirmEnded("unsubmitted")).toBe(false);
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  expect(dial).toHaveBeenCalledTimes(1);
 });
 it("holds an unbound recovered call until carrier correlation and keeps the carrier outcome", async () => {
   const store = await createDelayedStore({ initialize: false });

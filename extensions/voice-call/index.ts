@@ -167,7 +167,7 @@ export default definePluginEntry({
     const registerGatewayCommand = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => unknown,
-      scope: typeof VOICE_CALL_WRITE_METHOD_SCOPE | typeof VOICE_CALL_READ_METHOD_SCOPE,
+      scope: { scope: "operator.read" | "operator.write" | "operator.admin" },
     ) => {
       api.registerGatewayMethod(
         method,
@@ -334,6 +334,18 @@ export default definePluginEntry({
       "voicecall.end",
       ({ params }) => commands.endCall(normalizeOptionalString(params?.callId)),
       VOICE_CALL_WRITE_METHOD_SCOPE,
+    );
+
+    registerGatewayCommand(
+      "voicecall.confirmEnded",
+      async ({ params }) => {
+        const callId = normalizeOptionalString(params?.callId);
+        if (!callId || params?.carrierChecked !== true) {
+          throw new VoiceCallCommandInputError("callId and carrierChecked: true required");
+        }
+        return { settled: await (await ensureRuntime()).manager.confirmEnded(callId) };
+      },
+      { scope: "operator.admin" },
     );
 
     registerGatewayCommand(

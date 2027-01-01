@@ -234,12 +234,29 @@ Only an authorized owner can request this. The tool selects its own current
 chat, not a supplied key. Consults write guest turns into that chat. The
 Gateway rechecks the owner and chat before each consult. A reset, access
 loss, or restart stops further requester consults. These calls cannot resume
-after a restart or rollback. The current version checks the carrier on
-startup and ends any interrupted requester call. Before rolling back, end
-these calls, let the current version finish recovery,
-and confirm the reports reached their original chats. Then restore the
-previous version's saved configuration with its binary. Older versions reject
-`allowRequesterConsult`. Ordinary calls keep their usual recovery behavior. A missing or
+after a restart or rollback. Ordinary calls keep their usual recovery behavior.
+
+On restart, the Gateway checks the original carrier and ends interrupted
+requester calls. If you switched carriers, restore the original provider
+first. A missing carrier ID holds a call slot even after local timers expire.
+Use the call ID in the Gateway warning to check the carrier. **Only if the
+call never started or has ended**, an admin can release that slot:
+
+```bash
+openclaw gateway call voicecall.confirmEnded --params '{"callId":"<id>","carrierChecked":true}'
+```
+
+This marks the interrupted attempt as failed. It does not hang up a call.
+If `settled` is false, recheck status. A carrier event may have arrived.
+
+Before rollback, drain requester calls and verify reports in their original
+chats. Restore the older binary and its saved configuration without
+`allowRequesterConsult`, with `callbacks.enabled` **off**. Older versions
+can use the saved carrier ID for status but also admit callbacks from these
+calls. Keep callbacks off until more than `callbacks.windowMinutes` (default 60) has elapsed since the last requester call started. Use the window you
+plan to enable, including any later increase.
+
+A missing or
 ineligible chat or disabled consult policy prevents dialing with this option.
 Consults skip fast search and stop if the chat is replaced. The recipient
 remains a guest. Omit the option for normal routing. It doesn't change

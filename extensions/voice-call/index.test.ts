@@ -291,6 +291,21 @@ it("registers voice call gateway methods with least-privilege scopes", () => {
   }
   expect(methodScopes.get("voicecall.continue.result")).toBe("operator.read");
   expect(methodScopes.get("voicecall.status")).toBe("operator.read");
+  expect(methodScopes.get("voicecall.confirmEnded")).toBe("operator.admin");
+});
+
+it("requires carrier confirmation to release an interrupted call", async () => {
+  const confirm = vi.fn(async () => true);
+  runtimeStub.manager.confirmEnded = confirm;
+  const params = { callId: "lost" };
+  expect((await gateway("voicecall.confirmEnded", params))[2]?.code).toBe("INVALID_REQUEST");
+  expect(confirm).not.toHaveBeenCalled();
+  const [ok, payload] = await gateway("voicecall.confirmEnded", {
+    ...params,
+    carrierChecked: true,
+  });
+  expect(ok && payload?.settled).toBe(true);
+  expect(confirm).toHaveBeenCalledWith("lost");
 });
 
 it("preserves legacy start options and accepts agent routing from plugin runtime", async () => {

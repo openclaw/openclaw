@@ -350,43 +350,20 @@ export class CallManager {
     const { callId } = call;
     try {
       const providerCallId = call.providerCallId;
-      let reason: EndReason = "timeout";
-      if (providerCallId) {
-        const status = await provider.getCallStatus({ providerCallId });
-        reason = status.isTerminal
-          ? (mapProviderStatusToEndReason(status.status) ?? "completed")
-          : "hangup-bot";
-        if (!status.isTerminal) {
-          await provider.hangupCall({ callId, providerCallId, reason });
-        }
-      } else if (
-        Date.now() - call.startedAt <
-        this.config.ringTimeoutMs +
-          resolveVoiceCallSecondsTimerDelayMs(this.config.maxDurationSeconds)
-      ) {
-        this.retrySettlement.set(callId, call);
+      if (!providerCallId) {
+        console.warn(
+          `[voice-call] Interrupted call ${callId} pending. Check ${call.provider} before using voicecall.confirmEnded.`,
+        );
         return;
       }
-      await this.mutationQueue.enqueue("state", async () => {
-        if (!this.pendingCallAdmissions.has(callId)) {
-          return;
-        }
-        const current = await findCallInStore(this.storePath, callId, this.stateRuntime);
-        if (!current) {
-          throw new Error("Missing interrupted call");
-        }
-        if (current.providerCallId !== providerCallId) {
-          return;
-        }
-        if (!TerminalStates.has(current.state)) {
-          markRestoredCallSkipped(current, reason);
-          await persistCallRecord(this.storePath, current, this.stateRuntime);
-          this.pendingCallAdmissions.delete(callId);
-          this.publishCallUpdate(current);
-        } else {
-          this.pendingCallAdmissions.delete(callId);
-        }
-      });
+      const status = await provider.getCallStatus({ providerCallId });
+      const reason = status.isTerminal
+        ? (mapProviderStatusToEndReason(status.status) ?? "completed")
+        : "hangup-bot";
+      if (!status.isTerminal) {
+        await provider.hangupCall({ callId, providerCallId, reason });
+      }
+      await this.finishInterrupted(callId, providerCallId, reason);
     } catch {
       if (this.pendingCallAdmissions.has(callId)) {
         this.retrySettlement.set(callId, call);
@@ -395,6 +372,33 @@ export class CallManager {
         "[voice-call] Interrupted call not settled. Check the carrier; retry on next dial or startup.",
       );
     }
+  }
+
+  confirmEnded(callId: CallId) {
+    return this.runOperation(() => this.finishInterrupted(callId, undefined, "failed"));
+  }
+
+  private finishInterrupted(callId: CallId, providerCallId: string | undefined, reason: EndReason) {
+    return this.mutationQueue.enqueue("state", async () => {
+      if (!this.pendingCallAdmissions.has(callId)) {
+        return false;
+      }
+      const call = await findCallInStore(this.storePath, callId, this.stateRuntime);
+      if (
+        !call ||
+        call.callId !== callId ||
+        call.metadata?.requesterConsult !== true ||
+        call.providerCallId !== providerCallId ||
+        TerminalStates.has(call.state)
+      ) {
+        return false;
+      }
+      markRestoredCallSkipped(call, reason);
+      await persistCallRecord(this.storePath, call, this.stateRuntime);
+      this.pendingCallAdmissions.delete(callId);
+      this.publishCallUpdate(call);
+      return true;
+    });
   }
 
   private async verifyRestoredCalls(

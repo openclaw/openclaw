@@ -241,14 +241,7 @@ function readCallRecordEvent(
   }
   const serialized = Buffer.concat(chunks, meta.byteLength).toString("utf8");
   try {
-    const call = CallRecordSchema.parse(JSON.parse(serialized));
-    if (
-      call.metadata?.requesterConsult === true &&
-      typeof call.metadata.requesterCarrierId === "string"
-    ) {
-      call.providerCallId = call.metadata.requesterCarrierId;
-    }
-    return call;
+    return CallRecordSchema.parse(JSON.parse(serialized));
   } catch {
     return null;
   }
@@ -316,12 +309,10 @@ export async function persistCallRecord(
       call.metadata?.requesterConsult === true
         ? {
             ...call,
-            providerCallId: undefined,
             agentId: undefined,
             sessionKey: undefined,
             metadata: {
               ...call.metadata,
-              requesterCarrierId: call.providerCallId,
               reportAgentId: call.agentId ?? call.metadata.reportAgentId,
               reportSessionKey: call.metadata.requesterSessionKey ?? call.metadata.reportSessionKey,
               requesterSessionKey: undefined,
