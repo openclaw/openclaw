@@ -1223,6 +1223,14 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
           ["bash -lc 'node --test ./report.test.js > report.tap'", "report.test.js"],
           [
+            "bash -lc 'node --test --experimental-test-snapshots ./report.test.js >report.log'",
+            "report.test.js",
+          ],
+          [
+            "bash -lc 'node --experimental_test_snapshots=true --test -- report.test.js >out'",
+            "report.test.js",
+          ],
+          [
             "bash -lc 'node --test --test-isolation=none --test-reporter=spec report.js >out'",
             "report.js",
           ],
@@ -2690,6 +2698,7 @@ describe("mutable file operand binding", () => {
           [["php", "-nl", "first.php", "second.php"], multiple],
           ["bash -lc 'node - < app.js >out'", interpreter],
           ["bash -lc 'node --no-experimental-quic-other app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-experimental-test-snapshots app.ts >out'", interpreter],
           ["bash -lc 'node --experimental-quic --require loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test >out'", interpreter],
           ["bash -lc 'node --test -- loader.js app.ts >out'", interpreter],

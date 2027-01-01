@@ -486,6 +486,7 @@ function readNodeOptions(argv: string[], startIndex: number) {
     } else if (
       name === "--experimental-quic" ||
       name === "--no-experimental-quic" ||
+      name === "--experimental-test-snapshots" ||
       (option.hasInlineValue
         ? NODE_INSPECT_OPTIONS.has(name.slice(2)) ||
           (NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue))
