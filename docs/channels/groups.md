@@ -377,6 +377,8 @@ The most specific setting wins:
 
 Only one `toolsBySender` entry applies per sender, in key order: `channel:`, `id:`, `e164:`, `username:`, `name:`, `"*"`. Entries are never merged. `channel:` and `id:` keys match any id the channel knows for a sender, such as a Signal `id:uuid:<uuid>` or a WhatsApp `id:<lid>@lid`.
 
+For the Gateway owner, web chat in a group's helper chats and direct tool calls work differently: if the group has `toolsBySender` entries, its limits don't apply, and optional tools it turns on stay available. If it only has `tools`, those limits apply to the owner too.
+
 ```json5
 {
   channels: {

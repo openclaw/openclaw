@@ -320,7 +320,7 @@ describe("resolveScopeToolsPolicy", () => {
     {
       name: "a sender rule that names the owner",
       room: { toolsBySender: { "id:owner": { deny: ["exec"] } } },
-      expected: { alsoAllow: [] },
+      expected: { alsoAllow: ["canvas"] },
     },
     {
       name: "only a base policy",
@@ -332,11 +332,18 @@ describe("resolveScopeToolsPolicy", () => {
       room: { tools: { deny: ["exec"] }, toolsBySender: {} },
       expected: { deny: ["exec"] },
     },
-    { name: "no policy of its own", room: {}, expected: { deny: ["write"] } },
+    {
+      name: "no policy of its own",
+      room: {},
+      expected: { alsoAllow: ["canvas"], deny: ["write"] },
+    },
   ])("resolves the owner's tools for $name", ({ room, expected }) => {
     expect(
       resolveScopeToolsPolicy({
-        tree: { scopes: { room }, defaults: { tools: { deny: ["write"] } } },
+        tree: {
+          scopes: { room },
+          defaults: { tools: { alsoAllow: ["canvas"], deny: ["write"] } },
+        },
         path: ["room"],
         requesterIsOwner: true,
         senderId: "owner",

@@ -111,15 +111,23 @@ export function resolveScopeToolsPolicy(
     path: ScopePath;
   } & GroupToolPolicySender,
 ): GroupToolPolicyConfig | undefined {
+  const { tree, path } = params;
+  if (params.requesterIsOwner) {
+    const base = resolveFromScopes({ tree, path, resolveNode: (node) => node.tools });
+    const hasSenderRules = resolveFromScopes({
+      tree,
+      path,
+      resolveNode: (node) =>
+        Object.keys(node.toolsBySender ?? {}).length > 0 || (node.tools ? false : undefined),
+    });
+    return hasSenderRules
+      ? { alsoAllow: [...(base?.allow ?? []), ...(base?.alsoAllow ?? [])] }
+      : base;
+  }
   return resolveFromScopes({
-    tree: params.tree,
-    path: params.path,
+    tree,
+    path,
     resolveNode: (node) => {
-      if (params.requesterIsOwner) {
-        return Object.keys(node.toolsBySender ?? {}).length > 0
-          ? { alsoAllow: [...(node.tools?.allow ?? []), ...(node.tools?.alsoAllow ?? [])] }
-          : node.tools;
-      }
       const senderPolicy =
         params.senderPolicyMode === "never"
           ? undefined
