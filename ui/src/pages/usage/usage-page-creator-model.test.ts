@@ -1086,6 +1086,77 @@ it.each(["closed", "summary", "button"] as const)(
   },
 );
 
+it("keeps focus on the creator when an incomplete refresh removes the token button", async () => {
+  const { page, actions, reads } = await fixture();
+  const name = page.querySelector<HTMLButtonElement>(".usage-creator-select")!;
+  const tokens = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  tokens.focus();
+  actions.publish();
+  await waitForSolid(() => expect(reads).toHaveLength(2));
+  actions.incomplete();
+  await waitForSolid(() => expect(tokens.isConnected).toBe(false));
+  expect(name.isConnected).toBe(true);
+  expect(document.activeElement === name).toBe(true);
+});
+
+it.each([
+  [".usage-creator-select", "refresh"],
+  [".usage-creator-tokens", "refresh"],
+  [".usage-creator-tokens", "collapse"],
+] as const)(
+  "keeps focus on the same creator’s %s through an open More on %s",
+  async (controlSelector, transition) => {
+    const row = (name: string, tokens: number) => session(name, [["primary", tokens, "Atlas"]]);
+    const top = Array.from({ length: 7 }, (_, i) => row("Creator " + i, 200 - i));
+    const ranking = (avery: number, riley: number) => [
+      ...top,
+      row("Avery", avery),
+      row("Jordan", 90),
+      row("Riley", riley),
+      row("Casey", 60),
+    ];
+    const initial = ranking(100, 80);
+    const { page, actions, reads } = await fixture(initial);
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[7]!.click();
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+    more.open = true;
+    const jordan = () => page.querySelectorAll<HTMLButtonElement>(controlSelector)[8]!;
+    expect(more.contains(jordan())).toBe(true);
+    jordan().focus();
+    for (const rows of [ranking(80, 100), initial]) {
+      const index = reads.length;
+      actions.publish();
+      await waitForSolid(() => expect(reads).toHaveLength(index + 1));
+      for (const i of [index, index + 1]) {
+        const read = reads[i]!;
+        read.settled = true;
+        read.reply.resolve(report(read.params, rows));
+        await waitForSolid(() => expect(reads).toHaveLength(index + 2));
+      }
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+      expect(more.open).toBe(true);
+      expect(more.contains(jordan())).toBe(rows === initial);
+      expect(texts(page.element, ".usage-creator-name > span:last-child")[8]).toBe("Jordan");
+      expect(document.activeElement === jordan()).toBe(true);
+      if (transition === "collapse") {
+        const avery = page.querySelectorAll<HTMLButtonElement>(controlSelector)[9]!;
+        avery.focus();
+        avery.click();
+        await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+        expect(more.open).toBe(true);
+        const replacement = more.querySelector<HTMLButtonElement>(
+          controlSelector + "[aria-label^='Avery:']",
+        )!;
+        expect(replacement.getAttribute("aria-label")).toContain("Avery");
+        expect(document.activeElement === replacement).toBe(true);
+        break;
+      }
+    }
+  },
+);
+
 it("keeps focus with a creator promoted from an open More section", async () => {
   const { page, actions, reads } = await fixture();
   const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;

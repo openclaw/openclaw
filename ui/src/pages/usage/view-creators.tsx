@@ -272,8 +272,45 @@ export function UsageCreators(props: UsageCreatorsProps) {
     expandedKey();
     return 0;
   });
-  let expandedControl: HTMLButtonElement | undefined;
+  const names = new Map<string, HTMLButtonElement>();
+  const disclosures = new Map<string, HTMLButtonElement>();
   let moreSummary: HTMLElement | undefined;
+  function controlRef(key: () => string, buttons: Map<string, HTMLButtonElement>) {
+    let button!: HTMLButtonElement;
+    onSettled(() => {
+      const initialKey = key();
+      buttons.set(initialKey, button);
+      return () => {
+        if (buttons.get(initialKey) === button) {
+          buttons.delete(initialKey);
+        }
+        const doc = button.ownerDocument;
+        if (doc.activeElement !== button) {
+          return;
+        }
+        const previousSummary = moreSummary;
+        queueMicrotask(() => {
+          if (doc.activeElement !== doc.body) {
+            return;
+          }
+          const target = buttons.get(initialKey) ?? names.get(initialKey);
+          if (!target) {
+            return;
+          }
+          const more = moreSummary?.parentElement;
+          if (
+            more?.contains(target) &&
+            (previousSummary !== moreSummary || !more.hasAttribute("open"))
+          ) {
+            moreSummary?.focus();
+          } else {
+            target.focus();
+          }
+        });
+      };
+    });
+    return (element: HTMLButtonElement) => (button = element);
+  }
   const CreatorTable = (tableProps: { rows: readonly UsageCreatorGroup[] }) => (
     <table class="usage-creators-table">
       <thead>
@@ -289,7 +326,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
       <tbody>
         <For each={tableProps.rows} keyed={(group) => group.key}>
           {(group) => {
-            let disclosure: HTMLButtonElement | undefined;
+            const nameRef = controlRef(() => group().key, names);
             return (
               <>
                 <tr
@@ -302,6 +339,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                   <th scope="row">
                     <button
                       type="button"
+                      ref={nameRef}
                       class="usage-creator-select"
                       aria-pressed={group().key === props.selectedKey ? "true" : "false"}
                       onClick={() => props.onSelect(group().key)}
@@ -332,22 +370,25 @@ export function UsageCreators(props: UsageCreatorsProps) {
                       when={!props.modelScope && props.onToggleBreakdown && tokens(group()) > 0}
                       fallback={formatUsageTokens(tokens(group()))}
                     >
-                      <button
-                        type="button"
-                        ref={(button) => {
-                          disclosure = button;
-                        }}
-                        class="usage-creator-tokens"
-                        aria-label={t("usage.creators.tokensByModel", {
-                          name: creatorLabel(group()),
-                          tokens: formatUsageTokens(tokens(group())),
-                        })}
-                        aria-expanded={props.breakdown?.key === group().key ? "true" : "false"}
-                        onClick={() => props.onToggleBreakdown?.(group().key, tokens(group()))}
-                      >
-                        {formatUsageTokens(tokens(group()))}
-                        <Icon name="chevronDown" />
-                      </button>
+                      {(_available) => {
+                        const tokenRef = controlRef(() => group().key, disclosures);
+                        return (
+                          <button
+                            type="button"
+                            ref={tokenRef}
+                            class="usage-creator-tokens"
+                            aria-label={t("usage.creators.tokensByModel", {
+                              name: creatorLabel(group()),
+                              tokens: formatUsageTokens(tokens(group())),
+                            })}
+                            aria-expanded={props.breakdown?.key === group().key ? "true" : "false"}
+                            onClick={() => props.onToggleBreakdown?.(group().key, tokens(group()))}
+                          >
+                            {formatUsageTokens(tokens(group()))}
+                            <Icon name="chevronDown" />
+                          </button>
+                        );
+                      }}
                     </Show>
                   </td>
                   <Show when={!props.modelScope}>
@@ -371,24 +412,6 @@ export function UsageCreators(props: UsageCreatorsProps) {
                         }
                       },
                     );
-                    onSettled(() => {
-                      const button = disclosure;
-                      expandedControl = button;
-                      return () => {
-                        if (expandedControl === button) {
-                          expandedControl = undefined;
-                        }
-                        if (!button || button.ownerDocument.activeElement !== button) {
-                          return;
-                        }
-                        const doc = button.ownerDocument;
-                        queueMicrotask(() => {
-                          if (!button.isConnected && doc.activeElement === doc.body) {
-                            (expandedControl ?? moreSummary)?.focus();
-                          }
-                        });
-                      };
-                    });
                     return (
                       <tr class="usage-creator-models">
                         <td colspan={4} ref={(element) => (cell = element)}>
@@ -422,7 +445,9 @@ export function UsageCreators(props: UsageCreatorsProps) {
                                     let retry!: HTMLButtonElement;
                                     onSettled(() => () => {
                                       if (retry.ownerDocument.activeElement === retry) {
-                                        disclosure?.focus();
+                                        (
+                                          disclosures.get(group().key) ?? names.get(group().key)
+                                        )?.focus();
                                       }
                                     });
                                     return (
@@ -546,7 +571,10 @@ export function UsageCreators(props: UsageCreatorsProps) {
                     moreSummary = summary;
                     return () => {
                       if (summary.parentElement?.contains(summary.ownerDocument.activeElement)) {
-                        expandedControl?.focus();
+                        const key = expandedKey();
+                        if (key) {
+                          disclosures.get(key)?.focus();
+                        }
                       }
                       moreSummary = undefined;
                     };
