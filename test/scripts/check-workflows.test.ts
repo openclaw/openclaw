@@ -1179,6 +1179,12 @@ describe("check-workflows", () => {
       }
       writeFileSync(path.join(checkout, ".git/HEAD"), repo.rev + "\n");
       writeFileSync(path.join(dir, ".install_state_v2"), "");
+      if (extras) {
+        writeFileSync(
+          path.join(dir, ".install_state_v1"),
+          JSON.stringify({ additional_dependencies: ["first", "second"] }),
+        );
+      }
       const db = new DatabaseSync(path.join(home, "db.db"));
       try {
         db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
@@ -1663,6 +1669,15 @@ describe("check-workflows", () => {
         expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
         writeFileSync(path.join(hookDir, ".install_state_v2"), "");
         expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
+        const rejectProbe = () => {
+          throw new Error("Unmatched dependencies reached version probe");
+        };
+        expect(
+          resolveCachedHook({ ...dependent, dependencies: ["second,first", "first"] }, rejectProbe),
+        ).toBeUndefined();
+        renameSync(state, state + ".saved");
+        expect(resolveCachedHook(dependent, rejectProbe)).toBeUndefined();
+        renameSync(state + ".saved", state);
         if (process.platform !== "win32") {
           const file = tool === "zizmor" ? exe : path.join(bin, "custom-check");
           if (file !== exe) {

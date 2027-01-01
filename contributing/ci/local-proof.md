@@ -396,7 +396,10 @@ the command.
 
 For zizmor hooks with `additional_dependencies`, restore a protected
 `PRE_COMMIT_HOME` containing a completed hook with the same revision, language
-version and ordered dependencies. The checker stops if that environment is
+version and ordered dependencies. For both scanners the checker compares the
+[recorded list](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L88-L96)
+when a hook requests extra packages. A comma inside a package name or URL can
+make two lists share the same cache key. The checker stops if the zizmor environment is
 unavailable. A standalone scanner cannot supply those dependencies.
 
 For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a

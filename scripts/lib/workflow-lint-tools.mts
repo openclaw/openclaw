@@ -1122,7 +1122,7 @@ function completedHook(
   mode: CacheUse,
   dependencies: readonly string[] = [],
 ) {
-  if (cachePathAllowed(join(dir, ".install_state_v2"), root, mode)) {
+  if (!dependencies.length && cachePathAllowed(join(dir, ".install_state_v2"), root, mode)) {
     return true;
   }
   const state = join(dir, ".install_state_v1");
