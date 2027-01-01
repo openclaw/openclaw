@@ -15,8 +15,12 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
-import { getChatSessionProjection, reduceChatSessionProjection } from "./history-merge.ts";
-import { applySessionMessagePayload } from "./session-message-apply.ts";
+import {
+  getChatSessionProjection,
+  publishChatSessionProjection,
+  reduceChatSessionProjection,
+} from "./history-merge.ts";
+import { applyHistoryDeltaMessages, applySessionMessagePayload } from "./session-message-apply.ts";
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
@@ -96,6 +100,136 @@ async function loadHistoryWithBrowserTimers(state: ReturnType<typeof createState
 
 describe("chat history cursor revalidation", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { name: "empty", payloads: [] },
+    {
+      name: "turns, replay, corrected sequences and late insertion",
+      payloads: [
+        persisted(message("user", "prompt", "u", 2, { idempotencyKey: "send:user" })),
+        persisted(message("assistant", "draft", "a", 3)),
+        persisted(message("assistant", "revised", "a", 4)),
+        persisted(message("assistant", "late", "late", 3)),
+        persisted(message("assistant", "peer", "peer", 4)),
+        persisted(message("assistant", "final", "a", 4)),
+      ],
+    },
+    {
+      name: "imported identities and incomplete imports",
+      payloads: [
+        persisted(message("user", "import", "cached", 2, { importedFrom: "cli" })),
+        persisted(message("user", "updated", "different", 2, { importedFrom: "cli" })),
+        { message: { role: "user", __openclaw: { importedFrom: "cli", seq: 2 } } },
+        persisted(
+          message("user", "external", "cached", 2, {
+            importedFrom: "cli",
+            cliSessionId: "session",
+            externalId: "external",
+          }),
+        ),
+        { message: { role: "user", __openclaw: { importedFrom: "cli" } }, messageSeq: 3 },
+      ],
+    },
+    {
+      name: "steer adoption and active assistant pruning",
+      payloads: [
+        persisted(
+          message("user", "redirect", "steer", 2, {
+            idempotencyKey: "steer:user",
+            steerTargetRunId: "target",
+          }),
+        ),
+        {
+          message: {
+            ...message("assistant", "progress", "progress", 3, { runId: "target" }),
+            openclawStreamFallback: fallback("progress", "item"),
+          },
+        },
+      ],
+    },
+  ])("matches ordered delivery for $name", ({ name, payloads }) => {
+    const setup = () => {
+      const state = createState(() => undefined);
+      seedCachedHistory(state, [message("user", "cached", "cached", 1)], "cursor");
+      state.chatStream = "working";
+      state.chatStreamStartedAt = 10;
+      state.chatStreamSegments = [
+        { text: "progress", itemId: "item", runId: "target", ts: 11 },
+        { text: "other", itemId: "item", runId: "other", ts: 12 },
+      ];
+      return state;
+    };
+    const expected = setup();
+    const actual = setup();
+    for (const payload of payloads) {
+      applySessionMessagePayload(expected, payload, true, { kind: "history-delta" });
+    }
+    publishChatSessionProjection(actual, applyHistoryDeltaMessages(actual, payloads, true));
+    expect(getChatSessionProjection(actual)).toEqual(getChatSessionProjection(expected));
+    expect(actual.chatMessages).toEqual(expected.chatMessages);
+    expect(actual.chatRunId).toBe(expected.chatRunId);
+    expect(actual.chatStream).toBe(expected.chatStream);
+    expect(actual.chatStreamStartedAt).toBe(expected.chatStreamStartedAt);
+    expect(actual.chatStreamSegments).toEqual(expected.chatStreamSegments);
+    expect(actual.toolStreamById).toEqual(expected.toolStreamById);
+    if (name === "steer adoption and active assistant pruning") {
+      expect(actual.chatRunId).toBe("target");
+      expect(actual.chatStreamSegments.map((segment) => segment.runId)).toEqual(["other"]);
+    }
+  });
+
+  it("publishes one cursor catch-up without revisiting the warm transcript per row", async () => {
+    const row = (seq: number) =>
+      message(seq % 2 ? "user" : "assistant", `turn ${seq}`, `id-${seq}`, seq, {
+        runId: `run-${Math.ceil(seq / 2)}`,
+      });
+    const warm = Array.from({ length: 400 }, (_, index) => row(index + 1));
+    const tail = Array.from({ length: 50 }, (_, index) => row(index + 401));
+    const state = createState(() =>
+      delta(
+        "next",
+        tail.map((item) => persisted(item)),
+      ),
+    );
+    seedCachedHistory(state, warm, "previous");
+    const before = getChatSessionProjection(state);
+    let reads = 0;
+    for (const entry of before.entries) {
+      const { identity, message: entryMessage } = entry;
+      Object.defineProperties(entry, {
+        identity: {
+          get: () => {
+            reads++;
+            return identity;
+          },
+        },
+        message: {
+          get: () => {
+            reads++;
+            return entryMessage;
+          },
+        },
+      });
+    }
+    let displayed = state.chatMessages;
+    let writes = 0;
+    Object.defineProperty(state, "chatMessages", {
+      get: () => displayed,
+      set: (messages: unknown[]) => {
+        writes++;
+        displayed = messages;
+      },
+    });
+
+    await loadChatHistory(state);
+
+    expect(writes).toBe(1);
+    expect(reads).toBeLessThan(12 * warm.length);
+    expect(displayed).toEqual(warm.concat(tail));
+    expect(before.messages).toEqual(warm);
+    expect(getChatSessionProjection(state).messages).toEqual(displayed);
+    expect(cachedSnapshot(state)?.deltaCursor).toBe("next");
+  });
 
   it("catches up a lagging split after a sibling advances", async () => {
     const cached = message("user", "First turn", "user-1", 1);

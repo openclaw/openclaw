@@ -217,4 +217,62 @@ describe("central candidate planner profile selection", () => {
       ),
     ).rejects.toThrow("Unknown profile: unknown/missing");
   });
+
+  it("marks thinkingTurnExplicit only for the selected model when set for this turn", async () => {
+    const fallback = { provider: "acp-antigravity", model: "gemini-4-neon" };
+    const turnExplicitPlan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: {
+        pinnedLevel: "off",
+        selected: {
+          provider: requested.provider,
+          model: requested.model,
+          level: "off",
+          explicit: true,
+          turnExplicit: true,
+        },
+      },
+    });
+    expect(
+      (await turnExplicitPlan(requested.provider, requested.model, "openclaw"))
+        .thinkingTurnExplicit,
+    ).toBe(true);
+    expect(
+      (await turnExplicitPlan(fallback.provider, fallback.model, "acp-antigravity"))
+        .thinkingTurnExplicit,
+    ).toBe(false);
+
+    const sessionExplicitPlan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: {
+        pinnedLevel: "off",
+        selected: {
+          provider: requested.provider,
+          model: requested.model,
+          level: "off",
+          explicit: true,
+          turnExplicit: false,
+        },
+      },
+    });
+    expect(
+      (await sessionExplicitPlan(requested.provider, requested.model, "openclaw"))
+        .thinkingTurnExplicit,
+    ).toBe(false);
+
+    const unselectedPlan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: { pinnedLevel: "off" },
+    });
+    expect(
+      (await unselectedPlan(fallback.provider, fallback.model, "acp-antigravity"))
+        .thinkingTurnExplicit,
+    ).toBe(false);
+  });
 });

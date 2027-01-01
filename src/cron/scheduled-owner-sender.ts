@@ -29,15 +29,11 @@ export function resolveCronOwnerSender(
     return undefined;
   }
   switch (requester.kind) {
-    case "operator-source":
-      return {
-        messageProvider: INTERNAL_MESSAGE_CHANNEL,
-        senderId: requester.source.snapshot.profileId,
-      };
     case "channel":
       return {
         messageProvider: requester.requester.channel,
         senderId: requester.requester.senderId,
+        ...(requester.profileId ? { senderAliases: [requester.profileId] } : {}),
       };
     case "profile":
       return { messageProvider: INTERNAL_MESSAGE_CHANNEL, senderId: requester.profileId };

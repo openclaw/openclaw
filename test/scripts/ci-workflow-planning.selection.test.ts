@@ -289,6 +289,29 @@ describe("PostgreSQL conformance selection", () => {
     },
   );
 
+  it.each([
+    ["the mirror", 0, "mirror.gcr.io/pgvector/pgvector:pg17@sha256:abc"],
+    ["Docker Hub when the mirror pull fails", 1, "pgvector/pgvector:pg17@sha256:abc"],
+  ])("starts PostgreSQL from %s", (_source, pullStatus, image) => {
+    const action = parse(readFileSync(".github/actions/postgres-conformance/action.yml", "utf8"));
+    const step = requiredWorkflowStep(action.runs.steps, "Start PostgreSQL service");
+    const stubs = `timeout() { shift; "$@"; }
+docker() {
+  printf '<%s>\\n' "$@"
+  if [[ "$3" == pull ]]; then return "$PULL_STATUS"; fi
+}`;
+    const result = runWorkflowShellScript(`${stubs}\n${step.run}`, {
+      env: {
+        ...process.env,
+        POSTGRES_IMAGE: "pgvector/pgvector:pg17@sha256:abc",
+        PULL_STATUS: String(pullStatus),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("<mirror.gcr.io/pgvector/pgvector:pg17@sha256:abc>\n");
+    expect(result.stdout).toContain(`<--user>\n<postgres>\n<${image}>\n<bash>\n`);
+  });
+
   it("qualifies pg17 daily and pg16/pg18/pg19 weekly in four shards each on main", () => {
     const workflow = parse(
       readFileSync(".github/workflows/postgres-conformance-weekly.yml", "utf8"),
@@ -502,6 +525,27 @@ describe("PostgreSQL conformance selection", () => {
     });
     expect(result.outputs.run_schema_reader_floor).toBe(String(selected));
   });
+
+  it.each([
+    ["pull_request", "main", true],
+    ["pull_request", "release/2026.12", false],
+    ["push", "", false],
+    ["schedule", "", false],
+    ["workflow_dispatch", "", false],
+  ] as const)(
+    "leaves reader-floor findings to Security Review on %s into '%s': %s",
+    (eventName, baseRef, delegated) => {
+      const { "schema-reader-floor": job, "postgres-conformance": other } = readCiWorkflow().jobs;
+      expect(
+        evaluateWorkflowExpression(job["continue-on-error"], {
+          ...planningContext(eventName),
+          baseRef,
+        }),
+      ).toBe(delegated);
+      expect(other["continue-on-error"]).toBeUndefined();
+      expect(job.steps.at(-1)?.name).toBe("Check reader floors");
+    },
+  );
 
   it("selects the reader-floor check for every file the check reads", () => {
     const missed = SCHEMA_READER_FLOOR_PATHS.filter((file) => {
@@ -2235,11 +2279,7 @@ describe("ci workflow guards", () => {
       expect(
         evaluateWorkflowExpression(workflow.jobs["ios-build"].strategy.matrix.phase, context),
       ).toEqual(release ? ["smoke"] : ["tests"]);
-      for (const name of [
-        "Test Watch RTC engine",
-        "Run focused iOS voice cleanup simulator tests",
-        "Run focused iOS lifecycle simulator tests",
-      ]) {
+      for (const name of ["Test Watch RTC engine", "Run focused iOS lifecycle simulator tests"]) {
         const step = workflow.jobs["ios-build"].steps.find(
           (candidate: WorkflowStep) => candidate.name === name,
         );
@@ -2279,52 +2319,39 @@ describe("ci workflow guards", () => {
         'import { appendFileSync } from "node:fs"; appendFileSync(process.env.RESTART_COMMANDS, JSON.stringify(process.argv.slice(2)) + "\\n");',
       ]);
       const job = readCiWorkflow().jobs["ios-build"];
-      for (const name of [
-        "Run focused iOS voice cleanup simulator tests",
-        "Run focused iOS lifecycle simulator tests",
-      ]) {
-        const step = job.steps.find((candidate: WorkflowStep) => candidate.name === name);
-        const commandFile = path.join(root, "commands.jsonl");
-        writeFileSync(commandFile, "");
-        const restartFile = path.join(root, "restart-commands.jsonl");
-        writeFileSync(restartFile, "");
-        const result = runWorkflowShellScript(step.run, {
-          cwd: root,
-          env: {
-            ...process.env,
-            PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-            COMMANDS: commandFile,
-            RESTART_COMMANDS: restartFile,
-            IOS_CI_PHASE: "tests",
-            IOS_MAIN_TIER: "true",
-            IOS_FROZEN_TARGET: "false",
-            HISTORICAL_TARGET: "false",
-            IOS_SIMULATOR_ID: "fixture-phone",
-          },
-        });
-        expect(result.status, result.stderr).toBe(0);
-        const restarts = readFileSync(restartFile, "utf8")
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as string[]);
-        expect(restarts).toEqual(
-          name.includes("lifecycle")
-            ? [["scripts/ios-access-restart-proof.py", "fixture-phone"]]
-            : [],
-        );
-        const main = readFileSync(commandFile, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as string[]);
-        expect(main[0]).toContain("never");
-        expect(main).toHaveLength(1);
-        expect(
-          expectDefined(main[0], "main-tier unit command").some((arg) =>
-            arg.startsWith("-only-testing:"),
-          ),
-        ).toBe(true);
-      }
+      const step = requiredWorkflowStep(job.steps, "Run focused iOS lifecycle simulator tests");
+      const commandFile = path.join(root, "commands.jsonl");
+      writeFileSync(commandFile, "");
+      const restartFile = path.join(root, "restart-commands.jsonl");
+      writeFileSync(restartFile, "");
+      const result = runWorkflowShellScript(step.run, {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          COMMANDS: commandFile,
+          RESTART_COMMANDS: restartFile,
+          IOS_CI_PHASE: "tests",
+          IOS_MAIN_TIER: "true",
+          IOS_FROZEN_TARGET: "false",
+          HISTORICAL_TARGET: "false",
+          IOS_SIMULATOR_ID: "fixture-phone",
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const restarts = readFileSync(restartFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[]);
+      expect(restarts).toEqual([["scripts/ios-access-restart-proof.py", "fixture-phone"]]);
+      const main = readFileSync(commandFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(main[0]).toContain("never");
+      expect(main).toHaveLength(1);
+      expect(main[0]).toContain("-only-testing:OpenClawTests");
     },
   );
 
@@ -2396,7 +2423,6 @@ describe("ci workflow guards", () => {
               "Configure iOS build and report simulator selection",
               "Prepare iOS simulator",
               "Build iOS app",
-              "Run focused iOS voice cleanup simulator tests",
               "Run focused iOS lifecycle simulator tests",
             ],
           };

@@ -1,12 +1,10 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
-import {
-  createCronRegressionState,
-  noopLogger,
-} from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   admitModelTurn,
@@ -33,26 +31,18 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
-import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
+import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
-import { CronService } from "../../cron/service.js";
-import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
-import {
-  setOpenClawIdMemberAccountLookup,
-  setOpenClawIdTunnelPrincipalLookup,
-} from "../../gateway/openclaw-id/tunnel-principal.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
-import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -67,24 +57,24 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
-import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
-import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { bindRequesterProfile } from "../requester-profile.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import * as eventContext from "./session-event-context.js";
@@ -104,6 +94,7 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: 
 const model = vi.mocked(runEmbeddedAgent);
 const summary = "Report ready.";
 const failure = "Synthetic automation failed.";
+const toolWarning = "⚠️ Exec failed (exit 1)";
 const request = "Check the synthetic report.";
 await Promise.all([
   import("../dispatch.js"),
@@ -225,6 +216,61 @@ it("does not replay a queued webhook after a transcript hook reads and blocks it
     await gateway().restoreDeferredSessionEvents(job);
     expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
   }));
+
+it.for([
+  ["reminder", { kind: "systemEvent", text: request }, true],
+  ["agent turn", { kind: "agentTurn", message: request }, false],
+] as const)(
+  "checks who may use a chat's own workspace after an edit from another chat: %s",
+  ([, payload, runs], { signal, onTestFinished }) =>
+    runEventFixture("edited-from-chat", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:main" };
+      const project = path.join(state.workspaceDir, "project");
+      await fs.mkdir(project, { recursive: true });
+      await replaceSessionEntry(scope, {
+        sessionId: "main-session",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        spawnedCwd: project,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      const job: CronStoredJob = {
+        ...makeCronJob({ agentId: "main", sessionTarget: "main", delivery: { mode: "none" } }),
+        payload,
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "123",
+          },
+        },
+      };
+      const result = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        admissionSource: resolveCronRunAdmissionSource(job),
+        cfg,
+        job,
+        text: request,
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      });
+      expect(model.mock.calls.length, result.error).toBe(runs ? 1 : 0);
+      if (runs) {
+        expect(result.status).toBe("ok");
+        expect(model.mock.calls[0]?.[0].cwd).toBe(project);
+      } else {
+        expect(result.error).toContain("can only use the workspace of the conversation");
+      }
+    }),
+);
 
 it.for(["stop", "custody-changed"] as const)(
   "settles a scheduled notice when dispatch is reported after %s",
@@ -497,7 +543,7 @@ it.for(["compaction", "two owners", "replacement"] as const)(
   },
 );
 
-it.for(["resume", "cancel", "membership removal"] as const)(
+it.for(["resume", "cancel"] as const)(
   "lets a conversational turn pass a parked automation before %s",
   async (action, { signal }) => {
     await withOpenClawTestState(
@@ -519,56 +565,17 @@ it.for(["resume", "cancel", "membership removal"] as const)(
           sessionTarget: `session:${scope.sessionKey}`,
           agentId: scope.agentId,
         });
-        let cron: CronService | undefined;
-        let memberActive = true;
         let scheduled: ReturnType<typeof runCronSessionTurn> | undefined;
         try {
           const config = completionConfig(state.workspaceDir);
-          const context = createContext([], () => config);
-          const member =
-            action === "membership removal" ? memberSourceCase("removed member") : undefined;
-          if (member) {
-            config.gateway = { ...member.cfg.gateway, openclawId: { enabled: true } };
-          }
           await configureEventState(state, config);
           await replaceSessionEntry(scope, {
             sessionId: "provider-wait",
             lifecycleRevision: "original",
-            ...(member ? { sandbox: "required" as const } : {}),
             permissionMode: "full",
             updatedAt: Date.now(),
           });
-          if (member) {
-            const { profileId, openclawIdPrincipal: principal } =
-              member.operatorSource.source.snapshot;
-            if (principal?.kind !== "member") {
-              throw new Error("Expected a scheduled member");
-            }
-            linkOpenClawIdUserProfile(
-              { profileId, accountId: principal.accountId, email: null },
-              {},
-            );
-            setOpenClawIdMemberAccountLookup((id) => memberActive && id === principal.accountId);
-            setOpenClawIdTunnelPrincipalLookup(() => (memberActive ? principal : undefined));
-            job.operatorSource = member.operatorSource;
-            job.operatorSource.executionRevision = resolveCronOperatorExecutionRevision(job);
-            job.state.nextRunAtMs = Date.now() + 60_000;
-            const storePath = path.join(state.stateDir, "parked-cron.json");
-            await writeCronStoreSnapshot({ storePath, jobs: [job] });
-            cron = new CronService({
-              storePath,
-              cronEnabled: true,
-              defaultAgentId: scope.agentId,
-              scheduler: createTestGatewayScheduler(),
-              log: noopLogger,
-              enqueueSystemEvent() {},
-              runIsolatedAgentJob: async () => ({ status: "ok" }),
-            });
-            context.cron = cron;
-            context.resolveGatewayContext = () => context;
-            await cron.start();
-          }
-          const runScheduled = createScheduledGatewayRunner(member ? () => context : undefined);
+          const runScheduled = createScheduledGatewayRunner();
           scheduled = runScheduled(() =>
             runCronSessionTurn({
               ...TEST_SCHEDULED_TURN,
@@ -576,9 +583,7 @@ it.for(["resume", "cancel", "membership removal"] as const)(
               cfg: config,
               job,
               text: scheduledText,
-              deliveryAttemptFence: member
-                ? { beforeAttempt: async () => {}, assertCurrent() {} }
-                : null,
+              deliveryAttemptFence: null,
               abortSignal: AbortSignal.any([signal, stopWaiting.signal]),
               providerRunSlot: {
                 tryStart: () => allowed,
@@ -612,20 +617,6 @@ it.for(["resume", "cancel", "membership removal"] as const)(
             });
             expect(prompts).toHaveLength(1);
             expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
-          } else if (member) {
-            memberActive = false;
-            allowed = true;
-            release.resolve();
-            await expect(withinTest(scheduled, signal)).resolves.toMatchObject({
-              status: "error",
-              executionStarted: false,
-              errorClassification: { kind: "permanent" },
-              error: expect.stringContaining(
-                "operator authority that created this automation was refused",
-              ),
-            });
-            expect(prompts).toHaveLength(1);
-            expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
           } else {
             allowed = true;
             release.resolve();
@@ -640,12 +631,6 @@ it.for(["resume", "cancel", "membership removal"] as const)(
           allowed = true;
           release.resolve();
           await scheduled?.catch(() => {});
-          if (action === "membership removal") {
-            setOpenClawIdMemberAccountLookup(undefined);
-            setOpenClawIdTunnelPrincipalLookup(undefined);
-            cron?.stop();
-            await cron?.waitForIdle();
-          }
           await drainGlobalSingletonLifecycleState("restart");
           resetSystemEventsForTest();
         }
@@ -658,7 +643,12 @@ it.for([
   { result: "progress" },
   { result: "no_change" },
   { result: "failed" },
+  { result: "steered-failure" },
+  { result: "answered-steer-failure" },
+  { result: "wake-failure" },
+  { result: "tool-warning" },
   { result: "thrown" },
+  { result: "refused" },
   { result: "progress", notification: "none" },
   { result: "progress", notification: "stale" },
   { result: "progress", notification: "late-one-shot" },
@@ -678,7 +668,10 @@ it.for([
   "settles automation $result ($notification/$messageTool/$alias/$labelResults) through its shared session owner",
   async (scenario, { signal }) => {
     const progress = scenario.result === "progress";
-    const failed = scenario.result === "failed" || scenario.result === "thrown";
+    const wake = scenario.result === "wake-failure";
+    const steered =
+      scenario.result === "steered-failure" || scenario.result === "answered-steer-failure";
+    const failed = scenario.result === "failed" || scenario.result === "thrown" || steered;
     const notification = "notification" in scenario ? scenario.notification : undefined;
     const nativeOnly = notification === "native-only";
     const otherConversation = notification === "other-conversation";
@@ -820,6 +813,9 @@ it.for([
             : { kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: due };
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
+        if (failed) {
+          job.failureAlert = false;
+        }
         let automationRunId: string | undefined;
         let modelAt = 0;
         model.mockReset().mockImplementation(async (params) => {
@@ -830,17 +826,19 @@ it.for([
             text: "Unsettled reasoning must stay private.",
             isReasoning: true,
           });
-          const tool = createCronTool({
-            config: params.config,
-            runId: automationRunId,
-            agentId: params.agentId,
-            agentSessionKey: params.sessionKey,
-            selfRemoveOnlyJobId: job.id,
-          });
-          await tool.execute("result", {
-            action: "record_result",
-            ...result,
-          });
+          if (!wake) {
+            const tool = createCronTool({
+              config: params.config,
+              runId: automationRunId,
+              agentId: params.agentId,
+              agentSessionKey: params.sessionKey,
+              selfRemoveOnlyJobId: job.id,
+            });
+            await tool.execute("result", {
+              action: "record_result",
+              ...result,
+            });
+          }
           const finalPayload = nativeOnly
             ? {
                 channelData: {
@@ -859,12 +857,36 @@ it.for([
               },
             });
           }
+          if (scenario.result === "tool-warning") {
+            return {
+              payloads: [
+                setReplyPayloadMetadata(
+                  { text: toolWarning, isError: true },
+                  { toolErrorWarning: { toolName: "exec" } },
+                ),
+              ],
+              meta: { durationMs: 1, terminalReply: { disposition: "silent" } },
+            };
+          }
           if (scenario.result === "thrown") {
             throw new Error(failure);
           }
-          if (failed) {
+          if (steered) {
+            const operation = expectDefined(params.replyOperation, "cron operation");
+            noteReplyOperationSteeredUserInput(operation);
+            if (scenario.result === "answered-steer-failure") {
+              operation.markSourceReplyDelivered();
+            }
+          }
+          if (failed || wake) {
             return {
-              payloads: [{ text: failure, isError: true }],
+              payloads: [
+                {
+                  text: failure,
+                  isError: true,
+                  failure: { provider: "test", failoverReason: "rate_limit" },
+                },
+              ],
               meta: { durationMs: 1, error: { kind: "retry_limit", message: failure } },
             };
           }
@@ -880,6 +902,45 @@ it.for([
           };
         });
         try {
+          if (wake) {
+            const receipt = enqueueSessionEventForHost(request, {
+              ...scope,
+              source: "cron",
+              deliveryContext: route,
+              replyExpectation: "allow-silence",
+              abortSignal: signal,
+            });
+            const outcome = await withinTest(receipt.settled, signal);
+            expect(outcome.status).toBe("failed");
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([
+              expect.stringContaining("rate limiting"),
+            ]);
+            return;
+          }
+          if (scenario.result === "refused") {
+            job.failureAlert = false;
+            const build = eventContext.buildSessionEventContext;
+            using context = vi.spyOn(eventContext, "buildSessionEventContext");
+            context.mockImplementationOnce((params) => {
+              const ctx = build(params);
+              bindRequesterProfile(ctx, {
+                id: "member-profile",
+                displayName: null,
+                operatorAuthority: { state: "denied", refusal: "role-denies" },
+                isCurrent: () => true,
+              });
+              return ctx;
+            });
+            const refused = await runScheduledEvent(state, signal, job, request);
+            expect(model).not.toHaveBeenCalled();
+            expect(sendText).not.toHaveBeenCalled();
+            expect(refused).toMatchObject({
+              status: "error",
+              delivered: false,
+              deliveryAttempted: false,
+            });
+            return;
+          }
           const outcome = await runScheduledEvent(state, signal, job, request);
           expect(outcome, outcome.error).toMatchObject({
             status: failed ? "error" : "ok",
@@ -904,8 +965,14 @@ it.for([
               message?.model === "automation-result" ||
               message?.idempotencyKey === `source-result:${automationRunId}`,
           );
+          const transcriptText =
+            scenario.result === "tool-warning"
+              ? toolWarning
+              : progress && !nativeOnly
+                ? summary
+                : undefined;
           expect(facts.map((fact) => fact?.content)).toEqual(
-            progress && !nativeOnly ? [[{ type: "text", text: summary }]] : [],
+            transcriptText ? [[{ type: "text", text: transcriptText }]] : [],
           );
           if (notificationDisabled) {
             const automation = asOptionalRecord(facts[0]?.openclawAutomation);
@@ -972,8 +1039,18 @@ it.for([
                 outcome.deliverySuppressionReason,
               ),
             ).toBe("succeeded");
-          } else if (scenario.result === "failed") {
-            expect(sendText.mock.calls.some(([sent]) => sent.text.includes(failure))).toBe(true);
+          } else if (scenario.result === "tool-warning") {
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([toolWarning]);
+          } else if (scenario.result === "steered-failure") {
+            expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual([
+              expect.stringContaining("rate limiting"),
+            ]);
+          } else {
+            expect(sendText).not.toHaveBeenCalled();
+            expect(outcome).toMatchObject({ delivered: false, deliveryAttempted: false });
+            if (scenario.result === "failed") {
+              expect(outcome.summary).toEqual(expect.any(String));
+            }
           }
         } finally {
           await drainGlobalSingletonLifecycleState("restart");

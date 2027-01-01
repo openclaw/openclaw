@@ -22,7 +22,10 @@ import {
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
-import { loadPendingFinalDeliveryPayload } from "../registry/subagent-delivery-state.js";
+import {
+  loadPendingFinalDeliveryPayload,
+  resolveSubagentDeliveryStatus,
+} from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
@@ -1087,4 +1090,22 @@ describe("persisted subagent requester wakes", () => {
     expect(currentRun(input).requesterSettleWake).toBeUndefined();
     expect(systemEvents(db.value)).toEqual([]);
   });
+  it.each([
+    [true, "delivered"],
+    [false, "consumed_privately"],
+    [undefined, "delivered"],
+  ] as const)(
+    "settles a private batch with requesterVisibleFinalDelivered=%s as %s",
+    async (requesterVisibleFinalDelivered, label) => {
+      const input = armRequesterWake(records());
+      input.subagent.completionTarget = "parent";
+      persistOwner(input);
+      await settleOne(input, {
+        delivered: true,
+        path: "direct",
+        requesterVisibleFinalDelivered,
+      });
+      expect(resolveSubagentDeliveryStatus(stored(input)!)).toBe(label);
+    },
+  );
 });

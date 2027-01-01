@@ -6,10 +6,12 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
 import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
-import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
+import {
+  isPlainRequestAbort,
+  isProviderRequestSizeCeilingError,
+  isTimeoutErrorMessage,
+} from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
-
-const ABORT_TIMEOUT_RE = /request was aborted|request aborted/i;
 
 export const CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE = "cli_partial_output_rejected";
 export const MODEL_CHAT_UNSUPPORTED_TEXT = "This model doesn't support chat; pick another model.";
@@ -18,6 +20,7 @@ export const MODEL_CHAT_REJECTED_TEXT =
   "The provider lists this model but rejected a chat request. It may not be a chat model, or it isn't enabled for this account. Choose another model.";
 export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
 export const CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE = "cli_live_session_host_memory";
+export const CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE = "cli_live_session_cleanup_timeout";
 export const CLI_LIVE_SESSION_LIMIT_ERROR_CODE = "cli_live_session_limit";
 export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
   [
@@ -25,8 +28,12 @@ export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
     "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.",
   ],
   [
+    CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
+    "⚠️ The previous session for this chat did not finish closing in time. Check for earlier results before resending your message.",
+  ],
+  [
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-    "⚠️ This host is already running as many sessions as it allows, so it could not start another one. Try again after active conversations finish.",
+    "⚠️ No session slot opened in time for this CLI attempt. Check for earlier results. If needed, resend your message after another session finishes.",
   ],
 ]);
 
@@ -216,11 +223,12 @@ function hasTimeoutHint(err: unknown): boolean {
   if (!err) {
     return false;
   }
-  if (readErrorName(err) === "TimeoutError") {
+  const record = asOptionalObjectRecord(err);
+  if (readErrorName(err) === "TimeoutError" || (record?.status ?? record?.statusCode) === 408) {
     return true;
   }
   const message = getErrorMessage(err);
-  return Boolean(message && isTimeoutErrorMessage(message));
+  return Boolean(message && !isPlainRequestAbort(message) && isTimeoutErrorMessage(message));
 }
 
 export function isTimeoutError(err: unknown): boolean {
@@ -230,13 +238,19 @@ export function isTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== "object" || readErrorName(err) !== "AbortError") {
     return false;
   }
-  const message = getErrorMessage(err);
-  if (message && ABORT_TIMEOUT_RE.test(message)) {
+  if ("abortCause" in err && err.abortCause === "timeout") {
     return true;
   }
   const cause = "cause" in err ? err.cause : undefined;
   const reason = "reason" in err ? err.reason : undefined;
   return hasTimeoutHint(cause) || hasTimeoutHint(reason);
+}
+
+export function isTimeoutFailover(err: unknown): boolean {
+  return (
+    isTimeoutError(err) ||
+    (readErrorName(err) === "AbortError" && isPlainRequestAbort(getErrorMessage(err)))
+  );
 }
 
 export function isSignalTimeoutReason(reason: unknown): boolean {

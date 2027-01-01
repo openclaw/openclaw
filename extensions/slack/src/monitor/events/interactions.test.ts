@@ -1582,25 +1582,22 @@ describe("registerSlackInteractionEvents", () => {
     }
   });
 
-  it("dispatches a plugin control on the retry once the conversation type resolves", async () => {
+  it("runs a plugin control once from one tap when the first conversation lookup fails", async () => {
     dispatchPlugin.mockResolvedValue({ ...pluginHandled });
     const resolveChannelName = vi
-      .fn<() => Promise<{ type?: "channel"; lookupFailureCategory?: "network" }>>()
-      .mockResolvedValueOnce({ lookupFailureCategory: "network" })
+      .fn<() => Promise<{ type?: "channel"; lookupFailureCategory?: "unavailable" }>>()
+      .mockResolvedValueOnce({ lookupFailureCategory: "unavailable" })
       .mockResolvedValue({ type: "channel" });
     const { act } = setupInteractions({ allowFrom: ["U123"], resolveChannelName });
-    const tap = (actionTs: string) =>
-      act(
-        actionBody({ text: "fallback", blocks: [] }),
-        { ...button("codex", "codex_actions", "approve:thread-1", "Approve"), action_ts: actionTs },
-        { respond },
-      );
-    await tap("100.301");
-    expect(dispatchPlugin).not.toHaveBeenCalled();
-    await tap("100.302");
+    await act(
+      actionBody({ text: "fallback", blocks: [] }),
+      button("codex", "codex_actions", "approve:thread-1", "Approve"),
+      { respond },
+    );
+    expect(dispatchPlugin).toHaveBeenCalledOnce();
     expect(pluginDispatchCall().data).toBe("codex:approve:thread-1");
     expect(pluginDispatchCall().ctx.auth.isAuthorizedSender).toBe(true);
-    expect(respond).toHaveBeenCalledOnce();
+    expect(respond).not.toHaveBeenCalled();
   });
 
   it("ignores malformed action payloads after ack and logs warning", async () => {

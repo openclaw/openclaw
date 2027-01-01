@@ -13,6 +13,21 @@ const preparedPlan = Object.freeze({
 });
 const jqPlan = Object.freeze({ ...preparedPlan, ...identity });
 
+test("rejects incomplete prepared launcher evidence without treating it as a legacy reply", () => {
+  const allowAlwaysCoverage = { complete: true, patterns: [] };
+  for (const entry of [null, {}, { invocation: "env", target: "/usr/bin/env", binding: "x" }]) {
+    expect(
+      parsePayload({
+        plan: jqPlan,
+        allowAlwaysCoverage: { ...allowAlwaysCoverage, dispatch: [entry] },
+      }),
+    ).toBeNull();
+  }
+  expect(parsePayload({ plan: jqPlan, allowAlwaysCoverage })?.allowAlwaysCoverage).toEqual(
+    allowAlwaysCoverage,
+  );
+});
+
 describe("resolveSystemRunApprovalRequestContext", () => {
   test("derives preview from fallback command for older node plans", () => {
     const argv = Object.freeze(["./env", "sh", "-c", "jq --version"]);

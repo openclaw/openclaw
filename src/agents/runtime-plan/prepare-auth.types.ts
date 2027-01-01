@@ -7,6 +7,7 @@ import type {
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderResolveAuthProfileIdContext } from "../../plugins/provider-runtime.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import type { SavedSubscription } from "../provider-model-route-auth.js";
 import type { AgentRuntimeCredentialSource } from "./credential-source.types.js";
 
 export type PrepareAgentRuntimeAuthPlanParams = {
@@ -32,6 +33,7 @@ export type PrepareAgentRuntimeAuthPlanParams = {
   metadataSnapshot?: PluginMetadataSnapshot;
   authProfileStore?: AuthProfileStore;
   sessionAuthProfileId?: string;
+  savedSubscription?: SavedSubscription;
   requiredAuthProfileId?: string;
   sessionAuthProfileSource?: "auto" | "user" | "user-link";
   allowAuthProfileFallback?: boolean;

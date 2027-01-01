@@ -5,6 +5,12 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAgentToolResultMiddlewareRunner } from "../agents/harness/tool-result-middleware.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
+import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "../agents/plugin-runtime-refresh.js";
+import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
@@ -114,6 +120,7 @@ async function verifyInstalledPackageRetention(
     | "recovery-disposal"
     | "mixed-recovery"
     | "selector-mixed"
+    | "prepared-turn"
     | "active-call"
     | "worker-exit"
     | "copy-first",
@@ -333,6 +340,14 @@ async function verifyInstalledPackageRetention(
     const siblingRecord = initial.pluginRegistry.plugins.find((record) => record.id === "sibling");
     const siblingHandler = initial.pluginRegistry.gatewayHandlers["sibling.probe"];
     const packageDir = writePackage("installed-probe");
+    if (scenario === "prepared-turn") {
+      const manifestPath = path.join(packageDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify({ ...manifest, reload: { turnHandover: true } }),
+      );
+    }
     const canonicalPackageDir = fs.realpathSync(packageDir);
     const config: OpenClawConfig = {
       ...initialConfig,
@@ -723,6 +738,45 @@ async function verifyInstalledPackageRetention(
       assert.ok(retiredRecord);
       const retiredInstance = getPluginInstance(retiredRecord);
       assert.ok(retiredInstance);
+      if (cleanupRetry === "prepared-turn") {
+        const turn = createAgentPluginRuntimeRefresh();
+        try {
+          await turn.run(async () => {
+            const turnRefresh = captureAgentPluginRuntimeRefresh();
+            turnRefresh.bindConsumer(() => true);
+            const snapshot = createModelRuntimeChoiceOwnerFixture({}, () => true, {
+              pluginRegistry: retiredRegistry,
+            });
+            await using lease = createPreparedModelRuntimeLease(snapshot, {
+              pluginRegistry: retiredRegistry,
+              pluginMetadataSnapshot: snapshot.metadataSnapshot,
+              remoteCatalog: null,
+              inlineProviderModels: [],
+              configuredCatalogEntries: [],
+            });
+            expect(retiredInstance.retainedWorkCount).toBeGreaterThan(0);
+            fs.writeFileSync(
+              path.join(packageDir, "dist", "helper.cjs"),
+              'module.exports = "updated";',
+            );
+            await using child = lease.run(() =>
+              createPreparedModelRuntimeLease(snapshot, lease.pluginGeneration),
+            );
+            await expect(child.run(() => reload())).resolves.toMatchObject({
+              runtime: { pluginIds: ["installed-probe"] },
+            });
+            const current = await probe("installed-probe");
+            expect(current.helper).toBe("updated");
+            expect(registrations).toEqual([first.instance, current.instance]);
+            expect(retiredInstance.disposing).toBe(true);
+            expect(turnRefresh.stopAtStep()).toBe(true);
+            expect(await probe("sibling")).toEqual(sibling);
+          });
+        } finally {
+          turn.close();
+        }
+        return;
+      }
       if (cleanupRetry === "active-call") {
         const release = createDeferredCore();
         const effectsPath = path.join(root, "completed-call.txt");
@@ -1225,3 +1279,6 @@ it("retains an unchanged installed plugin when its selector and a sibling config
 
 it("copies replacement files while the previous plugin keeps serving", () =>
   verifyInstalledPackageRetention("defaulted", "copy-first"));
+
+it("activates changed code when a prepared turn awaits its own reload", () =>
+  verifyInstalledPackageRetention("empty", "prepared-turn"));
