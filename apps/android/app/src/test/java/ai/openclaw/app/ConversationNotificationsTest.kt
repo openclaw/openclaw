@@ -266,6 +266,13 @@ class ConversationNotificationsTest {
     assertEquals(target.shortcutId, notification.shortcutId)
     assertNotNull(notification.publicVersion)
     assertEquals(Notification.VISIBILITY_PUBLIC, notification.publicVersion.visibility)
+    assertEquals(
+      "New message",
+      notification.publicVersion.extras
+        .getCharSequence(Notification.EXTRA_TEXT)
+        .toString(),
+    )
+    assertTrue(notification.publicVersion.actions.isNullOrEmpty())
     assertEquals(1, notification.actions.size)
     assertEquals("Reply", action.title.toString())
     assertEquals(1, action.remoteInputs.size)
