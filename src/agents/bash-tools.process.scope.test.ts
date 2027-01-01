@@ -102,9 +102,11 @@ test.skipIf(process.platform === "win32")(
       ).toContain("ANCESTOR_OUTPUT");
       for (const stranger of ["agent:main:unrelated", "agent:other:subagent:cross-agent"]) {
         for (const action of ["poll", "log", "kill"] as const) {
-          expect(
-            (await tool(stranger).execute("denied", { action, sessionId })).details,
-          ).toMatchObject({ status: "failed" });
+          const denied = await tool(stranger).execute("denied", { action, sessionId });
+          expect(denied.details).toMatchObject({ status: "failed" });
+          expect(getTextContent(denied)).toContain("does not prove the command stopped");
+          expect(getTextContent(denied)).toContain("Use process list to find the original command");
+          expect(getTextContent(denied)).not.toContain("rerun it if still needed");
         }
         expect((await tool(stranger).execute("list", { action: "list" })).details).toMatchObject({
           sessions: [],
@@ -424,6 +426,10 @@ test("explains a pre-restart handle after the process registry is recreated", as
   expect(getTextContent(result)).toContain(
     "was started before the Gateway restarted and is no longer tracked",
   );
-  expect(getTextContent(result)).toContain("rerun it if still needed");
+  expect(getTextContent(result)).toContain("Use process list to find the original command");
+  expect(getTextContent(result)).toContain("use its full ID with poll or log");
+  expect(getTextContent(result)).toContain("Check saved output and external state before retrying");
+  expect(getTextContent(result)).toContain("Repeat only when safe");
+  expect(getTextContent(result)).not.toContain("rerun it if still needed");
   expect(result.details).toMatchObject({ status: "failed" });
 });

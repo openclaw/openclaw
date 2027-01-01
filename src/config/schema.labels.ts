@@ -202,6 +202,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "tools.exec.applyPatch.workspaceOnly": "apply_patch Workspace-Only",
   "tools.exec.applyPatch.allowModels": "apply_patch Model Allowlist",
   "tools.loopDetection.enabled": "Tool Repeat Guard",
+  "tools.loopDetection.recoveryAttempts": "Tool Repeat Recovery Attempts",
   "tools.fs.workspaceOnly": "Workspace-only FS tools",
   "tools.sessions.visibility": "Session Tools Visibility",
   "tools.sessions.allowThreadTargets": "Allow Thread Send Targets",

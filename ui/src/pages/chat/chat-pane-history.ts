@@ -142,6 +142,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   protected retireTranscriptReads(resume = false): void {
     this.#transcriptRetry?.abort();
+    this.#transcriptRetryDelayMs = TRANSCRIPT_RETRY_DELAY_MS;
     if (this.state) {
       retireChatHistoryRead(this.state, resume);
     }
