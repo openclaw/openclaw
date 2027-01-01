@@ -231,8 +231,7 @@ enum ExecHostExecutor {
         }
         if let script = reviewed?.script {
             guard arguments.indices.contains(script.argvIndex) else { return nil }
-            let token = command[script.argvIndex]
-            let operand = Self.programOperand(token, name: name)
+            let operand = Self.programOperand(arguments, at: script.argvIndex, name: name)
             guard let snapshot = ExecCommandResolution.approvalScript(operand, cwd: cwd),
                   script.matches(snapshot)
             else { return nil }
@@ -257,14 +256,22 @@ enum ExecHostExecutor {
         return evidence.isEmpty ? snapshots : nil
     }
 
-    private nonisolated static func programOperand(_ token: String, name: String) -> String {
-        let prefix: String
+    private nonisolated static func programOperand(
+        _ arguments: ArraySlice<String>,
+        at index: Int,
+        name: String) -> String
+    {
+        let token = arguments[index]
+        let option: String
         switch name {
-        case "sed", "gsed": prefix = #"^(?:-[EHabnrsuz]*f|--file=)"#
-        case "awk", "gawk", "mawk", "nawk": prefix = #"^(?:-[fE]|--(?:file|exec|include)=)"#
+        case "sed", "gsed": option = #"(?:-[EHabnrsuz]*f|--file)"#
+        case "awk", "gawk", "mawk", "nawk": option = #"(?:-[fEi]|--(?:file|exec|include))"#
         default: return token
         }
-        guard let range = token.range(of: prefix, options: .regularExpression) else { return token }
+        if index > arguments.startIndex,
+           arguments[index - 1].range(of: "^\(option)$", options: .regularExpression) != nil { return token }
+        let delimiter = token.hasPrefix("--") ? "=" : ""
+        guard let range = token.range(of: "^\(option)\(delimiter)", options: .regularExpression) else { return token }
         return String(token[range.upperBound...])
     }
 
@@ -288,14 +295,18 @@ enum ExecHostExecutor {
         var wrapped = nested
         for _ in 0...32 {
             guard let selector = current.first else { return wrapped ? indices : [] }
-            indices.append(current.startIndex)
             let wrapper = ExecCommandToken.basenameLower(selector)
+            let modifier = nested && indices.isEmpty && ["exec", "command", "builtin"].contains(selector)
+            if !modifier { indices.append(current.startIndex) }
             switch wrapper {
+            case _ where modifier:
+                break
             case "env":
                 guard let child = ExecEnvInvocationUnwrapper.unwrapWithMetadata(
                     Array(current),
                     inspectingDispatch: true)
                 else { return wrapped ? nil : [] }
+                wrapped = true
                 current = current.suffix(child.command.count)
                 continue
             case "time", "flock", "timeout":
@@ -303,13 +314,13 @@ enum ExecHostExecutor {
             case "arch", "caffeinate", "nice", "nohup", "sandbox-exec", "script", "stdbuf", "xcrun":
                 break
             default:
-                let shell = indices.count > 1 && ExecShellWrapperParser.isShellWrapperExecutable(selector)
-                return wrapped || shell ? indices : []
+                return wrapped || indices.count > 1 ? indices : []
             }
             current = current.dropFirst()
             while let option = current.first, option.hasPrefix("-"), option != "-" {
                 current = current.dropFirst()
                 if option == "--" { break }
+                if modifier, wrapper == "command", option.contains("v") || option.contains("V") { return [] }
                 if wrapper == "xcrun", option == "--find" || option == "-f" { return wrapped ? indices : [] }
                 if Self.consumesValue(option, wrapper: wrapper) {
                     current = current.dropFirst()
@@ -325,6 +336,7 @@ enum ExecHostExecutor {
 
     private nonisolated static func consumesValue(_ option: String, wrapper: String) -> Bool {
         switch wrapper {
+        case "exec": option.range(of: #"^-[cl]*a$"#, options: .regularExpression) != nil
         case "time":
             option == "--output" || option == "--format" ||
                 option.range(of: #"^-[alpqv]*[of]$"#, options: .regularExpression) != nil

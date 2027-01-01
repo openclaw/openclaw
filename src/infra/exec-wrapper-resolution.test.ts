@@ -181,11 +181,25 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-V"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-h"]).incomplete).toBe(false);
-    for (const query of ["--show-sdk-path", "--show-sdk-version"]) {
-      for (const selection of [[], ["--sdk", "macosx"]]) {
-        const argv = ["xcrun", ...selection, query];
+    for (const query of [
+      ["--show-sdk-path"],
+      ["--show-sdk-version"],
+      ["--find", "clang"],
+      ["-f", "clang"],
+    ]) {
+      for (const selection of [
+        [],
+        ["--sdk", "macosx"],
+        ["--sdk", "macosx", "--toolchain", "default"],
+      ]) {
+        const argv = ["xcrun", ...selection, ...query];
         expect(inspectDispatchEnvironment(argv).incomplete).toBe(false);
         expect(resolveDispatchWrapperTrustPlan(argv)).toMatchObject({ argv, policyBlocked: true });
+        if (query.length === 2) {
+          expect(inspectDispatchEnvironment(argv.slice(0, -1)).incomplete).toBe(
+            process.platform === "darwin",
+          );
+        }
         expect(inspectDispatchEnvironment([...argv, "env", "A=B", "true"]).incomplete).toBe(
           process.platform === "darwin",
         );

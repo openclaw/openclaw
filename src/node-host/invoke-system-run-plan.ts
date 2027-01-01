@@ -276,6 +276,7 @@ const inputFlags = {
   cp: /^-(?:[afHilLnPpRrTuvx]+|-(?:archive|force|interactive|no-clobber|recursive|update|verbose|no-target-directory))$/u,
   mv: /^-(?:[finTuv]+|-(?:force|interactive|no-clobber|no-target-directory|update|verbose))$/u,
   mkdir: /^-(?:[pv]+|-(?:parents|verbose))$/u,
+  rmdir: /^-(?:[pv]+|-(?:parents|verbose|ignore-fail-on-non-empty))$/u,
   rm: /^-(?:[dfiIrRv]+|-(?:dir|force|interactive|recursive|verbose))$/u,
   cat: /^-(?:[AbeElnstTuv]+|-(?:number(?:-nonblank)?|show-(?:all|ends|tabs|nonprinting)|squeeze-blank))$/u,
   ls: /^-(?:[1AaBbCcdFfgHhikLlmnopqRrSstUuvx]+|-(?:all|almost-all|directory|human-readable|reverse|size|color(?:=always|=auto|=never)?))$/u,
@@ -288,18 +289,26 @@ function hasInputFlags(name: string): name is keyof typeof inputFlags {
   return Object.hasOwn(inputFlags, name);
 }
 
-function grepOption(token: Extract<ReturnType<typeof parseExecArgvToken>, { kind: "option" }>) {
+function inputOption(
+  name: keyof typeof inputFlags,
+  token: Extract<ReturnType<typeof parseExecArgvToken>, { kind: "option" }>,
+) {
   const flags = token.style === "long" ? [token.raw] : token.flags;
   let recursive = false;
   for (const [index, flag] of flags.entries()) {
-    if (inputFlags.grep.test(flag)) {
-      recursive ||= flag === "-r" || flag === "-R" || flag.endsWith("recursive");
+    if (inputFlags[name].test(flag)) {
+      recursive ||=
+        name === "grep" && (flag === "-r" || flag === "-R" || flag.endsWith("recursive"));
       continue;
     }
     const key = token.style === "long" ? token.flag : flag;
     const patternFile = key === "-f" || key === "--file";
     const file = patternFile || key === "--exclude-from";
-    if (!file && !SAFE_BIN_PROFILES.grep?.allowedValueFlags?.has(key)) {
+    const takesValue =
+      name === "mkdir"
+        ? key === "-m" || key === "--mode"
+        : name === "grep" && (file || SAFE_BIN_PROFILES.grep?.allowedValueFlags?.has(key));
+    if (!takesValue) {
       return null;
     }
     return {
@@ -324,13 +333,7 @@ function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
     if (options && token.kind === "terminator") {
       options = false;
     } else if (options && token.kind === "option") {
-      if (name !== "grep") {
-        if (!inputFlags[name].test(arg)) {
-          return false;
-        }
-        continue;
-      }
-      const option = grepOption(token);
+      const option = inputOption(name, token);
       if (!option) {
         return false;
       }
@@ -844,7 +847,16 @@ export async function resolveSystemRunFiles(params: {
           sha256: sha256Hex(JSON.stringify([file, params.cwd, String(stat.dev), String(stat.ino)])),
         }
       : file;
-  if (direct && (!fileWrapper || (!bound && !params.delegated))) {
+  const bindProgramSelection =
+    (params.delegated ||
+      (params.bindOperand &&
+        unwrapped.baseIndex > 0 &&
+        !hasPathSelector(name) &&
+        !unwrapped.unboundLookup)) &&
+    !unwrapped.packageManagerExec &&
+    !unwrapped.opaqueMultiplexerSeen &&
+    dispatches.every(({ childIndex, wrapper }) => childIndex !== undefined && wrapper !== "xcrun");
+  if (direct && !bindProgramSelection && (!fileWrapper || (!bound && !params.delegated))) {
     if (!params.bindOperand && !params.delegated) {
       return operand;
     }
@@ -886,7 +898,7 @@ export async function resolveSystemRunFiles(params: {
       return operand;
     }
   }
-  if (unwrapped.uncertainCwd || unwrapped.unboundLauncher) {
+  if (unwrapped.uncertainCwd || unwrapped.unboundLauncher || (direct && unwrapped.unboundLookup)) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   let argvIndex = selection?.index ?? unwrapped.baseIndex;
@@ -974,15 +986,13 @@ export async function resolveSystemRunFiles(params: {
   const terminal = dispatches.at(-1);
   if (direct && terminal?.index !== argvIndex) {
     const receiver = launches.at(-1);
-    if (
-      receiver &&
-      (hasRelativeSelector(outerLauncher) || (await hasRelativeInput(outerLauncher, params.cwd)))
-    ) {
-      receiver.requiresDirectory = terminal?.wrapper !== "timeout";
-      receiver.relativeOperand ||= !receiver.requiresDirectory;
+    if (hasRelativeSelector(outerLauncher) || (await hasRelativeInput(outerLauncher, params.cwd))) {
+      if (receiver) {
+        receiver.requiresDirectory = true;
+      }
       directoryInput = true;
     }
-    if (params.bindOperand || (params.delegated && fileWrapper)) {
+    if (params.bindOperand || params.delegated) {
       if (!outerLauncher.resolvedPath) {
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
@@ -1340,21 +1350,26 @@ export async function resolveSystemRunFiles(params: {
     params.plannedAllowlistArgv &&
     params.plannedAllowlistArgv.length < params.argv.length;
   for (const { argvIndex: index, resolvedPath, reviewed } of files) {
-    const file = await snapshotFileOperandAtPath({ argvIndex: index, filePath: resolvedPath });
-    if (!file.ok) {
-      return file;
+    let identity =
+      direct && index === unwrapped.baseIndex && operand.snapshot?.argvIndex === index
+        ? operand.snapshot
+        : undefined;
+    if (!identity) {
+      const file = await snapshotFileOperandAtPath({ argvIndex: index, filePath: resolvedPath });
+      if (!file.ok) {
+        return file;
+      }
+      identity = file.snapshot;
+      snapshot = {
+        ...(snapshot ?? identity),
+        sha256: sha256Hex(
+          JSON.stringify([params.argv, params.cwd, resolvedPath, identity, snapshot]),
+        ),
+      };
     }
     if (reviewed && (!runChildDirectly || index === argvIndex)) {
-      reviewedExecutables.push(
-        runChildDirectly ? { ...file.snapshot, argvIndex: 0 } : file.snapshot,
-      );
+      reviewedExecutables.push(runChildDirectly ? { ...identity, argvIndex: 0 } : identity);
     }
-    snapshot = {
-      ...(snapshot ?? file.snapshot),
-      sha256: sha256Hex(
-        JSON.stringify([params.argv, params.cwd, resolvedPath, file.snapshot, snapshot]),
-      ),
-    };
   }
   if (snapshot && (directoryInput || isPosixScriptShell(name))) {
     snapshot = bindDirectory(snapshot);

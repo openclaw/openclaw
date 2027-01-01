@@ -60,7 +60,7 @@ const XCRUN_FLAG_OPTIONS = new Set([
   "--verbose",
 ]);
 
-function isXcrunSdkQuery(argv: string[]) {
+function isXcrunQuery(argv: string[]) {
   let index = 1;
   while (argv[index] === "--sdk" || argv[index] === "--toolchain") {
     const value = argv[index + 1];
@@ -68,6 +68,10 @@ function isXcrunSdkQuery(argv: string[]) {
       return false;
     }
     index += 2;
+  }
+  if (argv[index] === "--find" || argv[index] === "-f") {
+    const tool = argv[index + 1];
+    return index + 2 === argv.length && Boolean(tool && !tool.startsWith("-"));
   }
   return (
     index === argv.length - 1 &&
@@ -318,7 +322,7 @@ export function inspectDispatchInvocation(
   if (wrapper === "time") {
     return { wrapper, ...inspectTimeInvocation(argv) };
   }
-  if (wrapper === "xcrun" && (argv[1] === "--find" || argv[1] === "-f" || isXcrunSdkQuery(argv))) {
+  if (wrapper === "xcrun" && isXcrunQuery(argv)) {
     return { wrapper, command: null };
   }
   if (

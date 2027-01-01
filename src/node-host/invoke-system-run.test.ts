@@ -1157,7 +1157,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.runIf(fs.existsSync("/usr/bin/time"))(
-    "rechecks the program chosen by a direct timing invocation",
+    "rechecks the selected program with and without a dispatch wrapper",
     async () => {
       const cwd = fixtureDir("timed-");
       const report = executable(cwd, "report");
@@ -1192,13 +1192,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       requireApprovalPlan(await prepareCwd([...timed, "nested/../report"], cwd));
       const args = ["a", "", "c"];
       const timeout = executable(cwd, "timeout");
-      for (const launcher of [prefix, [timeout, "5"]]) {
+      for (const launcher of [[], ["/usr/bin/env"], prefix, [timeout, "5"]]) {
         const delegated = await runMac({
           command: [...launcher, "report", ...args],
           cwd,
           approved: true,
           security: "allowlist",
           runViaResponse: macSuccess(),
+        });
+        expect(invokeResult(delegated.sendInvokeResult), launcher.join(" ")).toMatchObject({
+          ok: true,
         });
         const request = readMacCall(delegated.requestExecHost).request;
         expect(request?.command).toEqual([...launcher, report, ...args]);
@@ -1207,10 +1210,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           expected.map((file) => ({
             argvIndex: file === timeout ? 0 : launcher.length,
             path: fs.realpathSync(file),
-            sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+            sha256: crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"),
           })),
         );
       }
+      const timedCat = [timeout, "5", "/bin/cat"];
+      requireApprovalPlan(await prepareCwd([...timedCat, "/etc/hosts"], cwd));
+      expect(await prepareCwd([...timedCat, "note.txt"], cwd)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("approved directory"),
+      });
       const changedLookup = [...prefix, "-P", "/usr/bin"];
       expect(await prepareCwd([...changedLookup, "report"], cwd)).toMatchObject({
         ok: false,
@@ -1359,6 +1368,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/cp -u /etc/hosts /tmp/output",
         "/bin/mv -n /tmp/source /tmp/output",
         "/bin/mkdir -p /tmp/output",
+        "/bin/mkdir -m 700 /tmp/output",
+        "/bin/mkdir -pm700 /tmp/output",
+        "/bin/mkdir --mode=700 /tmp/output",
+        "/bin/rmdir -p /tmp/output",
         "/bin/rm -r /tmp/output",
         "/usr/bin/grep -e pattern -- /etc/hosts",
       ]) {
@@ -1377,6 +1390,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/usr/bin/grep --color=never -r WORK",
         "/bin/mv /tmp/source output",
         "/bin/mkdir -p build",
+        "/bin/mkdir --mode 700 build",
+        "/bin/rmdir build",
         "/bin/rm -r build",
         "/bin/cp -u /etc/hosts output",
         "/bin/cp /etc/hosts output",

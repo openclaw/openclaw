@@ -188,6 +188,7 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     packageManagerExec,
     opaqueMultiplexerSeen,
     uncertainCwd,
+    unboundLookup,
     unboundLauncher:
       ambiguousUtility ||
       (fileWrapper && unboundLookup) ||

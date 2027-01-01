@@ -258,6 +258,12 @@ struct ExecAllowlistTests {
                 requireReview: true) != nil
         }
         #expect(await savedChild())
+        let viaEnv = ExecReviewedExecutable(argvIndex: 1, path: child.path, sha256: digest)
+        let envCommand = ["/usr/bin/env", link, "note.txt"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            envCommand, cwd: cwd.path, env: [:], reviewed: files([viaEnv]), requireReview: true) != nil)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            envCommand, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
         let script = root.appendingPathComponent("job.sh")
         try original.write(to: script)
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: script.path)
@@ -288,6 +294,17 @@ struct ExecAllowlistTests {
                 command, cwd: cwd.path, env: [:], requireReview: true) != nil)
         }
         let attached = ExecReviewedExecutable(argvIndex: 1, path: binding.path, sha256: digest)
+        let separate = root.appendingPathComponent("-fjob.sh")
+        try manager.createSymbolicLink(atPath: separate.path, withDestinationPath: script.path)
+        let literal = ExecReviewedExecutable(argvIndex: 2, path: binding.path, sha256: digest)
+        let sed = ["/usr/bin/sed", "-f", "-fjob.sh", "input"]
+        let selection = try #require(await ExecHostExecutor.wrappedExecutables(
+            sed, cwd: cwd.path, env: [:], reviewed: files([], script: literal), requireReview: true))
+        let literalScript = selection.first(where: \.isScript)
+        let selected = try #require(literalScript)
+        try manager.removeItem(at: separate)
+        try manager.createSymbolicLink(atPath: separate.path, withDestinationPath: dash.path)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: cwd.path, env: [:]))
         #expect(await ExecHostExecutor.wrappedExecutables(
             ["/usr/bin/sed", "-f./job.sh", "input"],
             cwd: cwd.path,
@@ -307,6 +324,13 @@ struct ExecAllowlistTests {
         let carried = try #require(await ExecHostExecutor.wrappedExecutables(
             inline, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true))
         #expect(carried.contains(child))
+        for (shell, prefix) in [("/bin/bash", "exec"), ("/bin/bash", "exec -a label"), ("/bin/zsh", "command")] {
+            let modified = [shell, "-c", "\(prefix) '\(link)' OK"]
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                modified, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true) != nil)
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                modified, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
+        }
         let nested = ["/bin/sh", "-c", "/bin/sh -c \"/usr/bin/time -p '\(link)' report\""]
         #expect(await ExecHostExecutor.wrappedExecutables(
             nested, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true) != nil)
