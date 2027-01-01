@@ -1,4 +1,3 @@
-/** Builds dry-run cron delivery labels for CLI/UI list surfaces. */
 import type { Result } from "@openclaw/normalization-core/result";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -12,7 +11,11 @@ import {
 } from "./agent-id.js";
 import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
 import { resolveCronDeliveryPlan } from "./delivery-plan.js";
-import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
+import {
+  cronChatTarget,
+  type CronDeliveryChannelRead,
+  hasExplicitCronDeliveryTarget,
+} from "./delivery-target-validation.js";
 import type { CronDeliveryTargetContext } from "./isolated-agent/delivery-target-context.js";
 import {
   prepareCronDeliveryTargetContexts,
@@ -22,7 +25,6 @@ import {
   type DeliveryTargetResolution,
   type CronDeliverySourceGeneration,
 } from "./isolated-agent/delivery-target.js";
-import { resolveCronDeliverySessionKey } from "./session-target.js";
 import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
   hasCanonicalCronDeliveryMode,
@@ -55,6 +57,7 @@ type CronDeliveryPreviewParams = {
   cfg: OpenClawConfig;
   defaultAgentId?: string;
   job: CronDeliveryPreviewJob;
+  onChannelResolved?: (read: CronDeliveryChannelRead) => void;
 };
 
 function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
@@ -89,7 +92,6 @@ function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
     return { preview: { label: "not requested", detail: "not requested" } };
   }
   if (plan.mode === "webhook") {
-    // Webhook previews do not resolve channel targets; runtime only needs the configured URL.
     const target = plan.to ? `webhook:${plan.to}` : "webhook";
     return {
       preview: {
@@ -110,13 +112,11 @@ function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
       },
     };
   }
-  const sessionTarget =
-    params.job.sourceConversation || params.job.payload.kind === "agentTurn"
-      ? params.job.sessionTarget
-      : undefined;
-  const deliverySessionKey = resolveCronDeliverySessionKey(params.job);
-  const sourceConversation = plan.mode === "announce" ? params.job.sourceConversation : undefined;
-  return { plan, requestedChannel, agentId, sessionTarget, deliverySessionKey, sourceConversation };
+  const route = cronChatTarget(params.job, plan);
+  if (params.job.sourceConversation) {
+    route.sessionTarget = params.job.sessionTarget;
+  }
+  return { route, requestedChannel, agentId, onChannelResolved: params.onChannelResolved };
 }
 
 async function resolvePreparedCronDeliveryPreview(
@@ -128,37 +128,32 @@ async function resolvePreparedCronDeliveryPreview(
   if (prepared.preview) {
     return prepared.preview;
   }
-  const { plan, requestedChannel, agentId, sessionTarget, deliverySessionKey, sourceConversation } =
-    prepared;
+  const { route: plan, requestedChannel, agentId } = prepared;
+  const { sessionTarget, sessionKey: deliverySessionKey, sourceConversation } = plan;
   let resolved: DeliveryTargetResolution;
   try {
     if (sessionContext && !sessionContext.ok) {
       throw sessionContext.error;
     }
-    resolved = await resolveDeliveryTarget(
-      cfg,
-      agentId,
-      {
-        ...plan,
-        sessionTarget,
-        sourceConversation,
-        sessionKey: deliverySessionKey,
-      },
-      {
-        dryRun: true,
-        sourceGeneration,
-        ...(sessionContext ? { sessionContext: sessionContext.value } : {}),
-      },
-    );
+    resolved = await resolveDeliveryTarget(cfg, agentId, plan, {
+      dryRun: true,
+      sourceGeneration,
+      ...(sessionContext ? { sessionContext: sessionContext.value } : {}),
+    });
   } catch (error) {
     if (!(error instanceof SessionMetadataUnavailableError)) {
       throw error;
     }
+    prepared.onChannelResolved?.({ target: { agentId, route: plan } });
     return {
       label: `${plan.mode} -> ${formatTarget(requestedChannel, plan.to ?? null)}`,
       detail: `delivery preview unavailable: ${formatErrorMessage(error)}`,
     };
   }
+  prepared.onChannelResolved?.({
+    target: { agentId, route: plan },
+    resolution: { ok: resolved.ok, channel: resolved.channel },
+  });
   if (!resolved.ok) {
     if (
       (sessionTarget === "current" || sourceConversation !== undefined) &&
@@ -199,7 +194,6 @@ async function resolvePreparedCronDeliveryPreview(
   };
 }
 
-/** Builds the user-visible cron delivery preview for one job without sending anything. */
 export async function resolveCronDeliveryPreview(
   params: CronDeliveryPreviewParams,
 ): Promise<CronDeliveryPreview> {
@@ -210,7 +204,6 @@ export async function resolveCronDeliveryPreview(
   return preview;
 }
 
-/** Reuses the preview decision without adding successful-route bytes to update results. */
 export async function resolveCronDeliveryFailurePreview(
   params: CronDeliveryPreviewParams,
 ): Promise<CronDeliveryPreview | undefined> {
@@ -221,7 +214,6 @@ export async function resolveCronDeliveryFailurePreview(
   return failed ? preview : undefined;
 }
 
-/** Builds cron delivery previews keyed by job id. */
 export async function resolveCronDeliveryPreviews(params: {
   cfg: OpenClawConfig;
   defaultAgentId?: string;
@@ -231,16 +223,16 @@ export async function resolveCronDeliveryPreviews(params: {
   const targets = prepared.flatMap((preview, index) =>
     preview.preview
       ? []
-      : [{ index, agentId: preview.agentId, sessionKey: preview.deliverySessionKey }],
+      : [{ index, agentId: preview.agentId, sessionKey: preview.route.sessionKey }],
   );
   const contexts = await prepareCronDeliveryTargetContexts(params.cfg, targets);
   const contextByIndex = new Map(targets.map((target, index) => [target.index, contexts[index]!]));
   const sources = prepared.flatMap((preview, index) =>
     !preview.preview &&
-    preview.sourceConversation &&
-    !hasExplicitCronDeliveryTarget(preview.plan) &&
+    preview.route.sourceConversation &&
+    !hasExplicitCronDeliveryTarget(preview.route) &&
     contextByIndex.get(index)?.ok
-      ? [{ index, agentId: preview.agentId, sourceConversation: preview.sourceConversation }]
+      ? [{ index, agentId: preview.agentId, sourceConversation: preview.route.sourceConversation }]
       : [],
   );
   const generations = await prepareCronDeliverySourceGenerations(params.cfg, sources);

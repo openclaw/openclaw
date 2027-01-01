@@ -46,7 +46,6 @@ async function serviceFixture(initialize = false) {
   }
   const registration = createPluginApi();
   registration.api.pluginConfig = { vault: { path: vault.rootDir } };
-  // Some tests intercept the store before registering the plugin.
   const register = async () => {
     plugin.register(registration.api);
     const service = registration.registerService.mock.calls[0]?.[0];
@@ -95,6 +94,7 @@ describe("memory-wiki plugin", () => {
     const sessionKey = "agent:main:telegram:direct:owner:active-memory:abcdef123456";
     const authority = { kind: "session", sessionKey, conversationRecall };
 
+    const assertCompleteResult = vi.fn();
     for (const toolName of ["wiki_search", "wiki_get"]) {
       const registration = registerTool.mock.calls.find((call) => call[1]?.name === toolName);
       const registered = registration?.[0];
@@ -105,6 +105,7 @@ describe("memory-wiki plugin", () => {
           sessionKey,
           sandboxed: false,
           conversationRecall,
+          assertCompleteResult,
           assertInvocationCurrent: () => {},
         }),
       ).toMatchObject({
@@ -114,6 +115,7 @@ describe("memory-wiki plugin", () => {
           agentSessionKey: sessionKey,
           sandboxed: false,
           conversationRecall,
+          assertCompleteResult,
           memoryContext: { authority },
         },
       });
@@ -126,9 +128,7 @@ describe("memory-wiki plugin", () => {
     for (const name of ["alpha", "beta"]) {
       await page(`sources/${name}.md`, { pageType: "source", id: `source.${name}`, title: name });
     }
-    // An id lookup reads the whole vault, which runs on the reader's workers.
     const lookup = () => getMemoryWikiPage({ config, lookup: "source.alpha" });
-    // Start without reader workers, so every worker counted below belongs to this test.
     await closeMemoryWikiQueryReader();
     const workers: Worker[] = [];
     const exited = new Set<Worker>();
@@ -141,7 +141,6 @@ describe("memory-wiki plugin", () => {
       await expect(lookup()).resolves.toMatchObject({ path: "sources/alpha.md" });
       const beforeStop = workers.length;
       expect(beforeStop).toBeGreaterThan(0);
-      // Idle workers stay alive until they are retired or the reader closes.
       expect(exited.size).toBe(0);
 
       await service?.stop?.();

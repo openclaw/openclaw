@@ -5,7 +5,6 @@ import { expect, it } from "vitest";
 
 it("advertises pending native commands even when the application modules have not loaded", async () => {
   const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
-  // JSDOM executes the real inline boot script but does not load module scripts.
   const page = new JSDOM(html, { url: "https://gateway.example/", runScripts: "dangerously" });
   try {
     await new Promise<void>((resolve) => {

@@ -13,7 +13,6 @@ export function readReplayedTaskId(
   ) {
     return undefined;
   }
-  // Before Claude Code 2.1.274, inline notification receipts omitted origin.
   if (
     message.origin !== undefined &&
     (!isRecord(message.origin) ||
@@ -43,8 +42,6 @@ export function recordTaskOwnership(
     return undefined;
   }
   const previous = session.taskOwners.get(taskId);
-  // Native marks subagent Bash explicitly. Nested Agents and workflows can
-  // forward their completion to the parent input after their launcher ends.
   const owner = task.owned_by_subagent === true ? false : (previous ?? inputUuid);
   if (owner !== previous) {
     session.taskOwners.set(taskId, owner);
@@ -55,7 +52,6 @@ export function recordTaskOwnership(
   return owner === false ? undefined : taskId;
 }
 
-/** Holds this input's background tasks; a task's answer is owed until its notification. */
 export function acquireBackgroundTaskHolds(
   session: {
     taskOwners: ReadonlyMap<string, string | false>;
@@ -68,8 +64,6 @@ export function acquireBackgroundTaskHolds(
   },
   snapshot: readonly Record<string, unknown>[],
 ): void {
-  // Resolve to a fixed point: snapshots can list arbitrarily deep descendants before roots.
-  // Each productive pass acquires a new hold, so cycles without a held ancestor terminate.
   let acquiredHold: boolean;
   do {
     acquiredHold = false;
@@ -84,14 +78,11 @@ export function acquireBackgroundTaskHolds(
       }
       const parentTaskId = session.runningDescendants.get(id);
       if (
-        // Only children of held background work extend the input; foreground
-        // descendants still retire with their parent turn.
         (parentTaskId === undefined || input.pendingBackgroundTaskIds.has(parentTaskId)) &&
         (task.task_type === "local_agent" ||
           task.task_type === "local_workflow" ||
           (task.task_type === "local_bash" && input.foregroundTaskIds.has(id)))
       ) {
-        // Disappearing from a snapshot does not acknowledge the queued answer.
         input.pendingBackgroundTaskIds.add(id);
         acquiredHold = true;
       }
@@ -99,7 +90,6 @@ export function acquireBackgroundTaskHolds(
   } while (acquiredHold);
 }
 
-/** Agents and workflows make their own tool calls; subagent-owned work can resume its Agent. */
 function isDescendantTask(task: Record<string, unknown>): boolean {
   return (
     task.task_type === "local_agent" ||

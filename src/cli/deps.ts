@@ -1,4 +1,3 @@
-// Default CLI dependency surface with lazy outbound channel send adapters.
 import { normalizeChatChannelId } from "../channels/registry.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import type { CliDeps } from "./deps.types.js";
@@ -42,7 +41,6 @@ const NON_CHANNEL_DEP_KEYS = new Set([
 ]);
 
 export function createDefaultDeps(): CliDeps {
-  // Proxy lookup preserves the historic deps.channelName shape without eagerly importing plugins.
   const deps: CliDeps = {};
   return new Proxy(deps, {
     get(target, property, receiver) {
@@ -57,8 +55,6 @@ export function createDefaultDeps(): CliDeps {
       if (!channelId) {
         return existing;
       }
-      // Synthesized senders re-enter the full channel adapter. Keep them off the
-      // enumerable target so transport dependency mapping cannot inject them back into it.
       return async (to: string, text: string, opts?: RuntimeSendOpts) =>
         await (await loadSendRuntime()).sendChannelOutboundMessage(channelId, to, text, opts);
     },

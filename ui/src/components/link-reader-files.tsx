@@ -8,11 +8,9 @@ type ReaderFile = NonNullable<ControlUiLinkReaderDocument["files"]>[number];
 type DiffRow = {
   kind: "add" | "delete" | "hunk" | "context";
   text: string;
-  /** New-file line for added and unchanged rows, old-file line for removed rows. */
   line?: number;
 };
 
-// Unified hunks carry their own coordinates; rows before the first hunk stay unnumbered.
 function diffRows(patch: string): DiffRow[] {
   let oldLine: number | undefined;
   let newLine: number | undefined;
@@ -59,7 +57,6 @@ export function Diff(props: {
       <code>
         <For each={rows()}>
           {(row) => (
-            // Line numbers render from the attribute, so copied text stays a valid patch.
             <span class={["lr-diff-line", `lr-diff-line--${row.kind}`]} data-line={row.line}>
               {row.text}
             </span>
@@ -75,7 +72,6 @@ export function FileContent(props: {
   expanded: boolean;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 }) {
-  // Preserve native toggles until the document changes its expansion preference.
   const expanded = createMemo(() => props.expanded);
   const name = () => props.file.path.slice(props.file.path.lastIndexOf("/") + 1);
   const directory = () => props.file.path.slice(0, -name().length).replace(/\/$/u, "");
@@ -85,7 +81,7 @@ export function FileContent(props: {
         <span class="lr-file-chevron" aria-hidden="true">
           <Icon name="chevronRight" />
         </span>
-        {/* Name first: the directory gives way when the row runs out of room. */}
+        {}
         <span class="lr-filename" title={props.file.path}>
           <span class="lr-file-name">{name()}</span>
           <Show when={directory()}>

@@ -26,7 +26,6 @@ export function isGatewayDaemonRuntime(value: string | undefined): value is Gate
   return value === "bun" || value === "node" || value === "standalone";
 }
 
-/** Detects the runtime selected by an installed daemon command. */
 export function resolveGatewayDaemonRuntime(
   programArguments: string[] | undefined,
 ): GatewayDaemonRuntime {

@@ -1,4 +1,3 @@
-// Location tests cover channel location payload normalization and display helpers.
 import { describe, expect, it } from "vitest";
 import { formatLocationText, normalizeOutboundLocation, toLocationContext } from "./location.js";
 

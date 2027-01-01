@@ -1,4 +1,3 @@
-// Deepinfra tests cover video generation provider plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   getProviderHttpMocks,
@@ -266,7 +265,6 @@ describe("deepinfra video generation provider", () => {
           models: {
             providers: {
               deepinfra: {
-                // Assemble the fixture URL at runtime to avoid scanner false positives.
                 baseUrl: ["https://user", "password@gw.example.com/v1/inference?token=secret"].join(
                   ":",
                 ),
@@ -282,8 +280,6 @@ describe("deepinfra video generation provider", () => {
 
     expect(error?.message).toMatch(/retired native \/v1\/inference surface/u);
     expect(error?.message).toContain("openclaw doctor --fix");
-    // Fail-closed means no submit request and no configured-URL echo (it may
-    // carry credentials).
     expect(postJsonRequestMock).not.toHaveBeenCalled();
     expect(error?.message).not.toMatch(/password|secret|gw\.example\.com/u);
   });
@@ -337,6 +333,28 @@ describe("deepinfra video generation provider", () => {
       }),
     ).rejects.toThrow("DeepInfra video response: malformed video response");
   });
+
+  it("preserves signed hosted video URLs", async () => {
+    const url = "https://example.com/clip.mp4?signature=a%2Bb&key=A%20B";
+    mockSubmit({ id: "videos_signed", status: "succeeded", data: [{ url }] });
+    const result =
+      await buildDeepInfraVideoGenerationProvider().generateVideo(deepInfraVideoRequest);
+    expect(result.videos[0]?.url).toBe(url);
+  });
+
+  it.each(["ftp://example.com/clip.mp4", "https://[invalid]/clip.mp4"])(
+    "rejects unusable video links without echoing the reference: %s",
+    async (url) => {
+      mockSubmit({
+        id: "videos_protocol",
+        status: "succeeded",
+        data: [{ url }],
+      });
+      await expect(
+        buildDeepInfraVideoGenerationProvider().generateVideo(deepInfraVideoRequest),
+      ).rejects.toThrow(/^DeepInfra returned an unusable video link\. Try another video model\.$/);
+    },
+  );
 
   it("rejects oversized inline videos before decoding their base64", async () => {
     mockSubmit({

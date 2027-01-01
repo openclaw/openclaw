@@ -14,7 +14,6 @@ it("classifies a staged unsupported archive while preserving its ZIP sibling and
     { label: "managed-file-recovery" },
     async ({ root, stateDir, workspaceDir }) => {
       const gzip = gzipSync("Useful generated report\n");
-      // ZIP_STORED archive containing report.txt with the same synthetic report.
       const zip = Buffer.from(
         "UEsDBBQAAAAAAAAAIVzYT4/WGAAAABgAAAAKAAAAcmVwb3J0LnR4dFVzZWZ1bCBnZW5lcmF0ZWQgcmVwb3J0ClBLAQIUAxQAAAAAAAAAIVzYT4/WGAAAABgAAAAKAAAAAAAAAAAAAACAAQAAAAByZXBvcnQudHh0UEsFBgAAAAABAAEAOAAAAEAAAAAAAA==",
         "base64",
@@ -81,7 +80,6 @@ it.each(["path denied", "storage unavailable"])(
       const allowed = state.statePath("allowed");
       await fs.mkdir(allowed);
       if (failure === "storage unavailable") {
-        // A real non-directory destination prevents managed storage from preparing.
         await state.writeText("media/outgoing", "occupied");
       }
       const errors: Error[] = [];

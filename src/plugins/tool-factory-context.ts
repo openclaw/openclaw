@@ -6,7 +6,6 @@ import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import type { OpenClawPluginToolContext } from "./tool-types.js";
 
-/** One binding supplies both the factory's final-effect guard and its retained callbacks. */
 export function createPluginToolFactoryContext(params: {
   entry: PluginToolRegistration;
   registry: PluginRegistry;
@@ -24,8 +23,6 @@ export function createPluginToolFactoryContext(params: {
   }
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
-  // Audience currency guards memory effects: the memory slot owner's own tools. Other
-  // plugins reach memory through the provider guard, so a stale audience never fails them.
   const assertMemoryAudienceCurrent =
     resolveMemoryCapabilityRegistration(registry.memoryCapabilities)?.pluginId === entry.pluginId
       ? context.assertMemoryAudienceCurrent
@@ -51,8 +48,6 @@ export function createPluginToolFactoryContext(params: {
           entry,
         )
       : {}),
-    // V1 callers may inspect metadata or run one-shot tools without an admitted
-    // invocation. Do not present a lifecycle-only check as host authority.
     assertInvocationCurrent:
       entry.contextVersion === 2 || params.assertInvocationCurrent
         ? assertInvocationCurrent

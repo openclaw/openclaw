@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import {
+  hideConfigNames,
   redactSupportString,
   type SupportRedactionContext,
 } from "./diagnostic-support-redaction.js";
@@ -22,7 +23,6 @@ const LOGTAPE_META_STRING_FIELDS = new Map([
   ["name", "logger"],
 ]);
 
-/** Parses and sanitizes one log line into safe support-bundle metadata. */
 export function sanitizeSupportLogRecord(
   line: string,
   redaction: SupportRedactionContext,
@@ -94,7 +94,6 @@ function addLogTapeArgFields(
     .filter(([key]) => LOGTAPE_ARG_FIELD_RE.test(key))
     .toSorted(([left], [right]) => Number(left) - Number(right));
 
-  // LogTape stores message args as numeric keys; only structured safe fields survive.
   for (const [, value] of args) {
     const record =
       typeof value === "string" ? safeParseJsonRecord(value.trim()) : asOptionalRecord(value);
@@ -162,7 +161,7 @@ function addLogObjectFields(
 }
 
 function sanitizeLogString(value: string, redaction: SupportRedactionContext): string {
-  return redactSupportString(value, redaction, {
+  return redactSupportString(hideConfigNames(value, redaction), redaction, {
     maxLength: MAX_LOG_STRING_LENGTH,
     truncationSuffix: "",
   });

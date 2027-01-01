@@ -17,9 +17,13 @@ import { readWorkerCellPackageIdentity } from "../../scripts/e2e/lib/upgrade-sur
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { execNodeEvalSync, resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { readJsonLines, runProcess, writeJson } from "./upgrade-survivor-shard.test-support.js";
+import {
+  readJson,
+  readJsonLines,
+  runProcess,
+  writeJson,
+} from "./upgrade-survivor-shard.test-support.js";
 
-// The captured Linux package, SIGKILL lifecycle, and physical modes are platform-specific.
 const it = test.skipIf(process.platform !== "linux");
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const node = resolveTestNodeExecPath();
@@ -36,8 +40,6 @@ type Row = Record<string, unknown>;
 
 function fixture() {
   const base = fs.realpathSync(dirs.make("installed-watch-"));
-  // VERSION's two ancestor candidates must stay inside the fixture, away from
-  // the runner's package.json; package admission must still check both.
   const root = path.join(base, "prefix/openclaw");
   fs.mkdirSync(root, { recursive: true });
   for (const [relative, entry] of Object.entries(captured.files)) {
@@ -52,7 +54,6 @@ function fixture() {
   fs.mkdirSync(path.join(root, "node_modules/@openclaw"), { recursive: true });
   const dependencyRoot = path.join(root, "node_modules/@openclaw/fs-safe");
   fs.cpSync(dependency, dependencyRoot, { recursive: true });
-  // Shared pnpm installs add group-write access; keep the captured npm fixture's modes.
   for (const relative of [
     "",
     ...listDirectoryTreeStrictSync(dependencyRoot).map((entry) => entry.relativePath),
@@ -244,7 +245,7 @@ function fixture() {
 
 function run(f: ReturnType<typeof fixture>, mode = "joined") {
   const retained = mode.startsWith("retained") || mode === "unregistered";
-  return runProcess(
+  const result = runProcess(
     node,
     [
       ...(retained ? ["--import", import.meta.resolve("tsx")] : []),
@@ -263,6 +264,8 @@ function run(f: ReturnType<typeof fixture>, mode = "joined") {
     retained ? { ...f.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" } : f.env,
     retained ? 20_000 : 10_000,
   );
+  expect(result.status, result.stderr).toBe(0);
+  return result;
 }
 
 function records(f: ReturnType<typeof fixture>) {
@@ -298,10 +301,9 @@ function absence(directory: string): InstalledTerminalProcessAbsence[] {
 
 it("admits the real sanitized helper only as a closed native lifetime", () => {
   const f = fixture();
-  const result = run(f);
-  expect(result.status, result.stderr).toBe(0);
+  run(f);
   records(f);
-  const { pid } = JSON.parse(fs.readFileSync(f.resultPath, "utf8"));
+  const { pid } = readJson(f.resultPath);
   const rows = readInstalledTerminalEvents(f.directory, f.spec);
   expect(rows.filter((row) => row.event === "startup" && row.pid === pid)).toEqual([]);
   expect(rows.find((row) => row.event === "spawn" && row.child === pid)).toMatchObject({
@@ -336,9 +338,8 @@ it("admits the real sanitized helper only as a closed native lifetime", () => {
 
 it("admits post-reap absence of the real watch after its creator exits without close", async () => {
   const f = fixture();
-  const result = run(f, "creator-exit");
-  expect(result.status, result.stderr).toBe(0);
-  const { pid } = JSON.parse(fs.readFileSync(f.resultPath, "utf8"));
+  run(f, "creator-exit");
+  const { pid } = readJson(f.resultPath);
   let absent = false;
   const deadline = Date.now() + 1000;
   while (!absent && Date.now() < deadline) {
@@ -388,8 +389,7 @@ it.each([
   "inherited-coverage",
 ])("preserves native behavior without granting helper coverage for %s", (mode) => {
   const f = fixture();
-  const result = run(f, mode);
-  expect(result.status, result.stderr).toBe(0);
+  run(f, mode);
   const created = records(f).find((row) => row.event === "spawn");
   assert(created && typeof created.child === "number");
   expect(created.directoryWatch).toBeUndefined();
@@ -397,7 +397,7 @@ it.each([
     "Missing Node child preload",
   );
   if (mode === "env-getter") {
-    expect(JSON.parse(fs.readFileSync(f.resultPath, "utf8")).reads).toBe(1);
+    expect(readJson(f.resultPath).reads).toBe(1);
   }
   if (mode === "env-equals") {
     expect(fs.readFileSync(path.join(f.base, "preload-ran"), "utf8")).toBe("ran");
@@ -407,8 +407,7 @@ it.each([
 it("preserves native completion while refusing permission-mode observer coverage", () => {
   const f = fixture();
   const result = run(f, "permission");
-  expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(fs.readFileSync(f.resultPath, "utf8")).pid).toBeTypeOf("number");
+  expect(readJson(f.resultPath).pid).toBeTypeOf("number");
   expect(result.stderr).toContain("[installed-terminal-observer] preload failed:");
   expect(result.stderr).toContain("fchmod API is disabled when Permission Model is enabled.");
   expect(records(f)).toEqual([]);
@@ -443,11 +442,8 @@ it.each(["host", "parent", "resolver", "dependency", "scope", "symlink"])(
     } else {
       fs.appendFileSync(target, "\n// changed physical bytes\n");
     }
-    // Admit the new inventory independently. The fixed helper contract, not a
-    // stale first-main package receipt, must reject these changed runtime bytes.
     f.rebind();
-    const result = run(f);
-    expect(result.status, result.stderr).toBe(0);
+    run(f);
     const failure = fs.readFileSync(path.join(f.directory, "observer-failed.json"), "utf8");
     expect(JSON.parse(failure), failure).toMatchObject({ event: "directory-watch-custody" });
     expect(() => readInstalledTerminalEvents(f.directory, f.spec)).toThrow(
@@ -458,9 +454,8 @@ it.each(["host", "parent", "resolver", "dependency", "scope", "symlink"])(
 
 it("does not turn a real live helper observation into an absence proof", () => {
   const f = fixture();
-  const result = run(f, "live-absence");
-  expect(result.status, result.stderr).toBe(0);
-  const { pid, receipts } = JSON.parse(fs.readFileSync(f.resultPath, "utf8"));
+  run(f, "live-absence");
+  const { pid, receipts } = readJson(f.resultPath);
   expect(receipts).toHaveLength(1);
   expect(receipts[0]).toMatchObject({ child: pid, errorCode: null });
   const created = records(f).find((row) => row.event === "spawn" && row.child === pid);
@@ -479,15 +474,12 @@ it("does not turn a real live helper observation into an absence proof", () => {
 
 it("admits the copied helper's lifetime under prepared retained-runtime custody", () => {
   const f = fixture();
-  const result = run(f, "retained");
-  expect(result.status, result.stderr).toBe(0);
+  run(f, "retained");
   const observed = records(f);
   let rows: Row[];
   try {
     rows = readInstalledTerminalEvents(f.directory, f.spec);
   } catch (error) {
-    // Preserve original native ancestry before fixture cleanup; diagnostic
-    // output grants no admission.
     const lifecycle = JSON.stringify({
       rows: observed.filter((row) =>
         [
@@ -556,8 +548,7 @@ it.each(["unregistered", "retained-getter", "retained-proxy"])(
   "requires inert active producer registration for %s",
   (mode) => {
     const f = fixture();
-    const result = run(f, mode);
-    expect(result.status, result.stderr).toBe(0);
+    run(f, mode);
     expect(records(f).some((row) => row.retainedRuntime)).toBe(false);
     expect(() => readInstalledTerminalEvents(f.directory, f.spec)).toThrow(
       "no registered retained owner",

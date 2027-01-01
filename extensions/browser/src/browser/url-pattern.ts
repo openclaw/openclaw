@@ -1,17 +1,8 @@
-// The one URL-pattern matcher of the browser tool: `wait --url` on every
-// driver and `responsebody`. The URL is matched by a left-to-right sweep over
-// reachable cursor positions instead of a backtracking RegExp: the page
-// chooses its own URL, and each pattern token costs one pass over it.
-
 type GlobToken =
   | { kind: "literal"; text: string }
-  // `*`: any run of characters without `/`.
   | { kind: "star" }
-  // `**`: any run of characters.
   | { kind: "globstar" }
-  // `/**/` (Playwright only): zero or more whole path segments, `((.+/)|)`.
   | { kind: "segments" }
-  // `{a,b}`: one of the alternatives.
   | { kind: "group"; alternatives: GlobToken[][] };
 
 function pushLiteral(tokens: GlobToken[], text: string): void {
@@ -23,11 +14,6 @@ function pushLiteral(tokens: GlobToken[], text: string): void {
   }
 }
 
-// Mirrors Playwright's globToRegexPattern. `{a,b}` groups, `\` escapes and
-// zero-segment `/**/` are Playwright syntax only; other callers have always
-// read braces and `\` literally and required both slashes around `**`.
-// Malformed groups, which Playwright refuses, return undefined so the caller
-// can read braces literally.
 function tokenizeGlob(glob: string, playwright: boolean): GlobToken[] | undefined {
   const tokens: GlobToken[] = [];
   let group: GlobToken[][] | undefined;
@@ -88,9 +74,6 @@ function tokenizeGlob(glob: string, playwright: boolean): GlobToken[] | undefine
   return group ? undefined : tokens;
 }
 
-// Mirrors Playwright's resolveGlobBase without a baseURL: a pattern that is an
-// absolute URL is normalized like the page URL (lower-case scheme and host,
-// default port dropped, `/` path for a bare origin), with glob segments kept.
 function normalizeGlobBase(pattern: string): string {
   if (pattern.startsWith("*")) {
     return pattern;
@@ -143,8 +126,6 @@ function normalizeGlobBase(pattern: string): string {
   return resolved;
 }
 
-// Each step maps the set of reachable cursor positions in `url` to the set
-// after the token, in one or a few passes over the URL.
 function stepToken(token: GlobToken, url: string, reach: Uint8Array): Uint8Array {
   const next = new Uint8Array(url.length + 1);
   if (token.kind === "group") {
@@ -170,7 +151,6 @@ function stepToken(token: GlobToken, url: string, reach: Uint8Array): Uint8Array
   let seen = false;
   for (let pos = 0; pos <= url.length; pos += 1) {
     if (token.kind === "segments") {
-      // At least one character, then `/`, after a reachable cursor.
       seen ||= pos >= 2 && reach[pos - 2] === 1;
       next[pos] = reach[pos] === 1 || (seen && url[pos - 1] === "/") ? 1 : 0;
     } else {
@@ -190,13 +170,6 @@ function stepTokens(tokens: readonly GlobToken[], url: string, reach: Uint8Array
   return current;
 }
 
-// `playwright` keeps the rules of Playwright's string patterns for managed
-// waits: `{a,b}` groups, `\` escapes, zero-segment `/**/`, URL normalization
-// of the pattern, and a pattern without glob syntax that must equal the whole
-// URL, so a wait for `https://host/` does not return at once on
-// `https://host/login`. Existing-session waits and responsebody keep their own
-// rules: `*` and `**` only, a pattern without `*` matches as a substring, and
-// `*` alone matches any URL.
 export function matchBrowserUrlPattern(
   pattern: string,
   url: string,

@@ -1,5 +1,3 @@
-// Narrow context visibility helpers without broad config-runtime imports.
-
 export { resolveChannelContextVisibilityMode } from "../config/context-visibility.js";
 export {
   evaluateSupplementalContextVisibility,

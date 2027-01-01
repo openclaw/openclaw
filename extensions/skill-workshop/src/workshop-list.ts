@@ -8,7 +8,6 @@ import { listWorkshopArchive, listWorkshopSkills } from "./library.js";
 import { getWorkshopRuntime } from "./runtime.js";
 import { resolveWorkshopSkillsDir } from "./skills-root.js";
 
-/** Workshop inventory shared by `skills.workshop.list` and the local CLI fallback. */
 export async function buildSkillsWorkshopListResult(params: {
   config: OpenClawConfig;
   agentId: string;

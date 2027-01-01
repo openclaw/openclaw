@@ -24,7 +24,6 @@ export function createSkillsFilesystemOperations(
     Pick<WorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>, "run">
   >,
 ) {
-  /** Catalogs carry snapshot admission; only the actual companion read dispatches work. */
   async function prepareSkillResourceRoot(
     directoryPath: string,
     identity: Skill["resourceRootIdentity"],
@@ -82,7 +81,6 @@ export function createSkillsFilesystemOperations(
       );
     } finally {
       authority?.dispose();
-      // The original host refusal outranks a worker error or lost reply.
       authority?.throwIfRefused();
     }
     if (result.kind === "filesystem-mutation-error") {

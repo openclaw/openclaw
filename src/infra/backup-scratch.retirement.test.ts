@@ -29,8 +29,6 @@ it("keeps scratch custody while retiring against a competing reclaimer", async (
   });
   const scratch = await createScratch(root);
   let reclaimer: tokens.SqliteStagingToken | undefined;
-  // Schedule a real second SQLite connection in any released-lock interval,
-  // as another backup process's maintenance can do between native statements.
   interpose = () => {
     reclaimer = tokens.acquireSqliteStagingToken(scratch.directory, "reclaim");
   };

@@ -79,7 +79,6 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     const chunk = "Synthetic answer.   ";
     const answer = chunk.repeat(2_000);
     await fixture.start(projector, finalItem("draft", ""));
-    // Whitespace must not open a candidate or rescan a growing blank prefix.
     await fixture.delta(projector, "  ", "draft");
     for (let index = 0; index < 2_000; index++) {
       await fixture.delta(projector, chunk, "draft");

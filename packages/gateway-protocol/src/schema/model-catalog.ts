@@ -11,20 +11,23 @@ import {
 import { NonEmptyString } from "./primitives.js";
 import { CyberAccessProgramSchema } from "./sessions-row.js";
 
-/** Model catalog request with optional visibility scope. */
 export const ModelsListParamsSchema = Type.Object(
   {
     agentId: Type.Optional(NonEmptyString),
     sessionKey: Type.Optional(NonEmptyString),
+    recordingTarget: Type.Optional(
+      closedObject({
+        provider: NonEmptyString,
+        model: NonEmptyString,
+        agentRuntime: Type.Optional(NonEmptyString),
+      }),
+    ),
     authProfileId: Type.Optional(ModelAuthProfileIdSchema),
     provider: Type.Optional(NonEmptyString),
     includeDetails: Type.Optional(Type.Boolean()),
     includeProviderCapabilities: Type.Optional(Type.Boolean()),
-    /** Include global default-model previews, independent of agent/session overrides. */
     includeDefaultModels: Type.Optional(Type.Boolean()),
-    /** Reuse prepared/cached facts without starting provider discovery. */
     preparedOnly: Type.Optional(Type.Boolean()),
-    /** Force replacement of a completed full-catalog generation. */
     refresh: Type.Optional(Type.Boolean()),
     view: Type.Optional(
       Type.Union([
@@ -45,6 +48,7 @@ export const ModelsListParamsSchema = Type.Object(
         },
       },
       { not: { required: ["sessionKey", "authProfileId"] } },
+      { not: { required: ["sessionKey", "recordingTarget"] } },
     ],
   },
 );
@@ -63,10 +67,8 @@ const ModelServiceTierObservationSchema = closedObject({
 
 const ModelRuntimeProperties = {
   available: Type.Optional(Type.Boolean()),
-  /** Scoped manual-choice permission; separate from runtime readiness and automatic selection. */
   manualSelectionAllowed: Type.Optional(Type.Boolean()),
   unavailableReason: Type.Optional(ModelUnavailableReasonSchema),
-  /** Earliest known retry time in epoch milliseconds, only for unavailable models. */
   unavailableUntil: Type.Optional(Type.Integer({ minimum: 0 })),
   contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
   contextTokens: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -79,21 +81,14 @@ const ModelRuntimeProperties = {
   effectiveFastMode: Type.Optional(
     Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
   ),
-  /** Account-scoped service tiers advertised for this selected runtime. Missing means unknown. */
   serviceTiers: Type.Optional(Type.Array(NonEmptyString)),
-  /** Accepted selections from this account/model/runtime. Missing is unknown, never available. */
   availableAccessPrograms: Type.Optional(
     closedObject({ cyber: Type.Array(CyberAccessProgramSchema) }),
   ),
-  /** Configured selection or Standard baseline for an Access-capable model and runtime. */
   cyberAccessProgramDefault: Type.Optional(CyberAccessProgramSchema),
-  /** Local selected-request applicability, not preference or upstream fulfillment. */
   supportsFastMode: Type.Optional(Type.Boolean()),
-  /** Selected route can safely retry rejected service tiers before output. */
   supportsServiceTierRecovery: Type.Optional(Type.Boolean()),
-  /** Latest receipt retained for v2026.10.5 clients; current clients use the per-tier list. */
   serviceTierObservation: Type.Optional(ModelServiceTierObservationSchema),
-  /** Recent fulfillment per requested tier; never a capability restriction. */
   serviceTierObservations: Type.Optional(Type.Array(ModelServiceTierObservationSchema)),
   supportsTools: Type.Optional(Type.Boolean()),
   input: Type.Optional(
@@ -109,20 +104,17 @@ const ModelRuntimeProperties = {
   ),
 };
 
-/** Runtime-specific capabilities for an additional choice of the same canonical model. */
 export const ModelRuntimeChoiceSchema = closedObject({
   agentRuntime: GatewayAgentRuntimeSchema,
   ...ModelRuntimeProperties,
 });
 
-/** Lowercase, hyphen-separated family token; equality is the only supported comparison. */
 const ModelFamilyString = Type.String({
   minLength: 1,
   maxLength: 64,
   pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
 });
 
-/** Gateway-resolved artwork only: config paths and remote URLs never cross the wire. */
 export const ProviderPresentationSchema = closedObject({
   providerName: Type.Optional(NonEmptyString),
   providerIcon: Type.Optional(
@@ -141,32 +133,24 @@ export const ModelChoiceSchema = closedObject({
   provider: NonEmptyString,
   ...ProviderPresentationSchema.properties,
   alias: Type.Optional(NonEmptyString),
-  /**
-   * Canonical developer lineage declared by provider or catalog metadata, e.g. `anthropic`
-   * for every route that serves a Claude model. Absent when unknown; never inferred from ids.
-   */
   family: Type.Optional(ModelFamilyString),
   tags: Type.Optional(Type.Array(NonEmptyString)),
   ...ModelRuntimeProperties,
   agentRuntime: Type.Optional(GatewayAgentRuntimeSchema),
   apiKeySupported: Type.Optional(Type.Boolean()),
   runtimeChoices: Type.Optional(Type.Array(ModelRuntimeChoiceSchema, { maxItems: 8 })),
-  /** Global defaults harnesses, evaluated using the requesting agent's credentials. */
   defaultModelRuntimes: Type.Optional(
     closedObject({
       base: ModelRuntimeChoiceSchema,
       alternatives: Type.Array(ModelRuntimeChoiceSchema, { maxItems: 8 }),
     }),
   ),
-  /** Hosted-catalog recommendation; picker rows arrive recommended-first within each provider. */
   recommended: Type.Optional(Type.Boolean()),
 });
 
-/** Model catalog result. */
 export const ModelCatalogProviderOutcomeSchema = closedObject({
   provider: NonEmptyString,
   profileId: Type.Optional(NonEmptyString),
-  /** Advisory only: configured ids missing from a successful server listing. */
   unlistedConfiguredModelIds: Type.Optional(Type.Array(NonEmptyString)),
   status: Type.Union([
     Type.Literal("ready"),
@@ -177,18 +161,15 @@ export const ModelCatalogProviderOutcomeSchema = closedObject({
 
 export const ModelsListResultSchema = closedObject({
   models: Type.Array(ModelChoiceSchema),
-  /** Includes model-less configured providers in unrestricted, unfiltered configuration views. */
   providerPresentations: Type.Optional(Type.Record(NonEmptyString, ProviderPresentationSchema)),
-  /** Matches the authorized session row's saved model-selection inputs. */
   sessionModelRevision: Type.Optional(NonEmptyString),
-  /** The Gateway owns role restrictions and the effective permitted reset target. */
+  recording: Type.Optional(closedObject({ supported: Type.Boolean(), revision: NonEmptyString })),
   modelSelectionPolicy: Type.Optional(
     closedObject({
       restricted: Type.Literal(true),
       defaultModel: Type.Union([NonEmptyString, Type.Null()]),
     }),
   ),
-  /** Manifest-owned decision choices, separate from conversational model routing. */
   decisionModels: Type.Optional(
     Type.Array(
       closedObject({
@@ -231,13 +212,10 @@ export const ModelsListResultSchema = closedObject({
   ),
   defaultModels: Type.Optional(
     closedObject({
-      /** Auto preview from agents.defaults.model, even when utility routing is explicit or disabled. */
       automaticUtilityModel: Type.Union([NonEmptyString, Type.Null()]),
-      /** Route the utility model in effect (automatic or explicit) runs on; absent when disabled. */
       utilityRuntime: Type.Optional(GatewayCompletionRouteSchema),
     }),
   ),
-  /** Requested agent's utility decision; private account inventories remain Gateway-owned. */
   utilityModel: Type.Optional(
     Type.Union([
       closedObject({

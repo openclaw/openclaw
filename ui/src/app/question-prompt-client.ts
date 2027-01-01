@@ -1,4 +1,3 @@
-// A browser Gateway client owns authoritative question outcomes across live UI projections.
 import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   type GatewayProtocolRequestOptions,
@@ -17,7 +16,6 @@ import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 
-/** Only the Gateway-admitted person gets the verified-user question alternative. */
 export function canUseQuestionPrompts(
   snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase" | "selfUser">,
 ): boolean {
@@ -89,8 +87,6 @@ export function publishQuestionClientResolution(
   if (!owners) {
     return;
   }
-  // A listener can synchronously reconnect another pane. Snapshot its original
-  // generation so an old answer never crosses into the new connection lifecycle.
   const publication = Array.from(owners, (owner) => ({
     owner,
     generation: owner.clientGeneration,
@@ -124,8 +120,6 @@ export function requestQuestionGateway(
   params: unknown,
   expiresAtMs?: number,
 ): Promise<unknown> {
-  // Browser RPCs are otherwise unbounded; decisions must also stop once their
-  // prompt can no longer be settled so its interaction never remains locked.
   const timeoutMs =
     expiresAtMs === undefined
       ? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS

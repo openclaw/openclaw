@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { PluginToolMcpMeta } from "../../plugins/tool-metadata.js";
+import type { AnyAgentTool } from "../tools/common.js";
 
 const state = vi.hoisted(() => ({
   capture: undefined as
@@ -26,9 +29,11 @@ const state = vi.hoisted(() => ({
   bundleMcpTaken: 0,
   nativePolicyOptions: undefined as Record<string, unknown> | undefined,
   projectionBundledTools: undefined as readonly unknown[] | undefined,
+  projectionGetCurrentUserMessages: undefined as (() => readonly unknown[]) | undefined,
   projectionRuntimeToolsAllow: undefined as readonly string[] | undefined,
   projectionThrows: false,
   grantDisabled: false,
+  extraTools: [] as Array<{ name: string; description: string; parameters: object }>,
 }));
 
 // mock-isolation: the real module starts a Gateway MCP loopback server.
@@ -46,11 +51,15 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
       runtimeToolsAllowPolicy,
     }: {
       context: { excludedToolNames?: string[] };
-      scope: { bundledTools?: Array<{ name: string; description: string; parameters: object }> };
+      scope: {
+        bundledTools?: Array<{ name: string; description: string; parameters: object }>;
+        getCurrentUserMessages?: () => readonly unknown[];
+      };
       runtimeToolsAllowPolicy?: string[];
     },
   ) => {
     state.projectionBundledTools = scope.bundledTools;
+    state.projectionGetCurrentUserMessages = scope.getCurrentUserMessages;
     state.projectionRuntimeToolsAllow = runtimeToolsAllowPolicy;
     if (state.projectionThrows) {
       throw new Error("projection failed");
@@ -72,6 +81,7 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
           parameters: { type: "object", properties: {} },
         },
         ...(scope.bundledTools ?? []),
+        ...state.extraTools,
       ]
         .filter((tool) => !context.excludedToolNames?.includes(tool.name))
         .map((tool) =>
@@ -158,6 +168,8 @@ const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
 const { resolveMcpLoopbackClientGrant } = await import("../../gateway/mcp-grant-store.js");
 const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
+const { resolveOpenClawPluginToolInputs } = await import("../openclaw-tools.plugin-context.js");
+const { setPluginToolMeta } = await import("../../plugins/tool-metadata.js");
 const { attachInternalToolResultContentSource } =
   await import("../../../packages/agent-core/src/internal-hooks.js");
 const { createAgentTurnTaintState } =
@@ -166,6 +178,7 @@ const untrustedMemoryResult = () =>
   attachInternalToolResultContentSource({ content: [] }, "untrusted-memory");
 
 const QUESTION_AUTHORITY = { sessionKey: "agent:main:main" };
+const CONTROLS = ["tool_search", "tool_describe", "dispatch_action"];
 
 type Loopback = { headers: Readonly<Record<string, string>> };
 const grantOf = ({ headers }: Loopback) => ({
@@ -180,6 +193,7 @@ async function open(
   attemptOverrides = {},
   signal?: AbortSignal,
   nativeTools?: readonly string[],
+  config: OpenClawConfig = {},
 ) {
   const loopback = await openHarnessToolLoopback({
     attempt: {
@@ -191,7 +205,7 @@ async function open(
       senderId: null,
       ...attemptOverrides,
     } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
-    config: {},
+    config,
     assertActive: () => {},
     signal,
     questionAnswerAuthority: QUESTION_AUTHORITY as never,
@@ -217,9 +231,11 @@ describe("openHarnessToolLoopback", () => {
     state.bundleMcpTaken = 0;
     state.nativePolicyOptions = undefined;
     state.projectionBundledTools = undefined;
+    state.projectionGetCurrentUserMessages = undefined;
     state.projectionRuntimeToolsAllow = undefined;
     state.projectionThrows = false;
     state.grantDisabled = false;
+    state.extraTools = [];
     admission = prepareAgentRunAdmission({
       cfg: {},
       operationalRunInstance: createOperationalRunInstanceRef("run-1"),
@@ -239,9 +255,11 @@ describe("openHarnessToolLoopback", () => {
     expect(bearer).toMatch(/^[0-9a-f]{64}$/u);
     expect(first.loopback.url).toBe("http://127.0.0.1:4321/mcp");
     expect(first.loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
-    expect(first.loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(first.loopback.toolNames).toEqual([...CONTROLS, "message"]);
+    expect(first.loopback.targetToolNames).toEqual(["message", "web_fetch"]);
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(resolveGrant(first.loopback)).toBeDefined();
+    expect(resolveGrant(first.loopback)?.sessionEventSourcePolicy).toBeUndefined();
     await first.loopback.close();
     expect(resolveGrant(first.loopback)).toBeUndefined();
     const next = await open({ hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] });
@@ -249,6 +267,67 @@ describe("openHarnessToolLoopback", () => {
     expect(state.grantToolsAllow).toEqual(["message", "exec", "web_fetch"]);
     expect(resolveGrant(next.loopback)).toBeDefined();
     expect(resolveGrant(first.loopback)).toBeUndefined();
+  });
+
+  it("serves each selection only its own tools and mints nothing for an empty one", async () => {
+    const tool = (name: string): AnyAgentTool => ({
+      name,
+      label: name,
+      description: name,
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+    });
+    const plugin = tool("skill_workshop");
+    setPluginToolMeta(plugin, { pluginId: "skill-workshop", optional: false });
+    const pluginMcp = tool("remote_search");
+    const mcp: PluginToolMcpMeta = {
+      serverName: "remote",
+      safeServerName: "remote",
+      toolName: "search",
+      operation: "tool",
+    };
+    setPluginToolMeta(pluginMcp, { pluginId: "bundle", optional: false, mcp });
+    state.extraTools = [tool("automations"), plugin, pluginMcp];
+    state.bundleMcpTools = [
+      {
+        name: "bundled_lookup",
+        description: "bundled_lookup",
+        parameters: { type: "object", properties: {} },
+      },
+    ];
+    const openSelection = async (selection: "plugin" | "openclaw") => {
+      const loopback = await openHarnessToolLoopback({
+        attempt: {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          senderId: null,
+        } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
+        config: {},
+        selection,
+        assertActive: () => {},
+        signal: undefined,
+      });
+      return { loopback, excluded: state.grantContext?.excludedToolNames };
+    };
+
+    const core = await openSelection("openclaw");
+    expect(core.loopback?.targetToolNames).toEqual(["automations"]);
+    expect(state.grantToolsAllow).toEqual(["automations"]);
+    expect(core.excluded).toEqual(
+      expect.arrayContaining(["message", "web_fetch", "skill_workshop", "remote_search"]),
+    );
+    expect(core.excluded).not.toContain("automations");
+    await core.loopback?.close();
+
+    const plugins = await openSelection("plugin");
+    expect(plugins.loopback?.targetToolNames).toEqual(["skill_workshop"]);
+    expect(plugins.excluded).toEqual(expect.arrayContaining(["automations", "message"]));
+    expect(plugins.excluded).not.toContain("skill_workshop");
+    await plugins.loopback?.close();
+
+    state.runPolicyDenied = ["automations"];
+    expect((await openSelection("openclaw")).loopback).toBeUndefined();
+    expect(state.bundleMcpParams).toBeUndefined();
   });
 
   it("rejects a request held across close and replayed after the next turn opens", async () => {
@@ -265,6 +344,7 @@ describe("openHarnessToolLoopback", () => {
   it("serves no message tool to a run whose own delivery owns the reply", async () => {
     const { loopback } = await open({}, { disableMessageTool: true });
     expect(loopback.toolNames).not.toContain("message");
+    expect(loopback.targetToolNames ?? []).not.toContain("message");
   });
 
   it("keeps a host-owned coding tool named by an alias", async () => {
@@ -288,7 +368,23 @@ describe("openHarnessToolLoopback", () => {
       excludedTools: ["sessions_yield"],
     });
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
-    expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(loopback.toolNames).toEqual([...CONTROLS, "message"]);
+  });
+
+  it("mints the turn's Tool Search controls unless the operator turned Tool Search off", async () => {
+    const { loopback } = await open();
+    expect(state.grantContext?.toolSurfacePresentation).toMatchObject({
+      toolSearch: { enabled: true, mode: "tools" },
+      codeMode: { enabled: false },
+    });
+    await loopback.close();
+
+    const direct = await open({ excludedTools: ["sessions_yield"] }, {}, undefined, undefined, {
+      tools: { toolSearch: false },
+    });
+    expect(state.grantContext?.toolSurfacePresentation).toBeUndefined();
+    expect(direct.loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(direct.loopback.targetToolNames).toBeUndefined();
   });
 
   it.each([
@@ -581,8 +677,9 @@ describe("openHarnessToolLoopback", () => {
         sandboxSessionKey: "agent:ops:telegram:direct:1001",
       },
     );
-    expect(loopback.toolNames).toContain("demo__echo_marker");
-    expect(loopback.toolNames).not.toContain("demo__denied_tool");
+    expect(loopback.toolNames).toEqual([...CONTROLS, "message"]);
+    expect(loopback.targetToolNames).toContain("demo__echo_marker");
+    expect(loopback.targetToolNames).not.toContain("demo__denied_tool");
     expect(state.grantToolsAllow).toContain("demo__echo_marker");
     expect(state.grantToolsAllow).not.toContain("demo__denied_tool");
     expect(state.projectionBundledTools).toEqual([mcpTool, deniedMcpTool]);
@@ -635,5 +732,61 @@ describe("openHarnessToolLoopback", () => {
     expect(result).toBeUndefined();
     expect(state.bundleMcpTaken).toBe(0);
     expect(state.bundleMcpDisposed).toBe(2);
+  });
+
+  it("wires getCurrentUserMessages onto the loopback grant and projection for excerpt verification", async () => {
+    let persisted: { role: "user"; content: string; timestamp: number } | undefined;
+    const getCurrentUserMessages = () => (persisted ? [persisted] : []);
+    const loopback = await openHarnessToolLoopback({
+      attempt: {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        provider: "p",
+        modelId: "m",
+        sandboxSessionKey: "agent:main:telegram:direct:1001",
+        senderId: null,
+      } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
+      config: {},
+      assertActive: () => {},
+      signal: undefined,
+      questionAnswerAuthority: QUESTION_AUTHORITY as never,
+      getCurrentUserMessages,
+    });
+    expect(loopback).toBeDefined();
+    expect(state.projectionGetCurrentUserMessages).toBe(getCurrentUserMessages);
+    const grant = resolveGrant(loopback!);
+    expect(grant?.getCurrentUserMessages).toBe(getCurrentUserMessages);
+
+    const { context } = resolveOpenClawPluginToolInputs({
+      options: { getCurrentUserMessages: grant?.getCurrentUserMessages },
+    });
+    expect(typeof context.resolveUserMessageExcerpt).toBe("function");
+    expect(context.resolveUserMessageExcerpt?.("release freezes on Fridays")).toBeUndefined();
+
+    persisted = {
+      role: "user",
+      content: "Remember that release freezes on Fridays.",
+      timestamp: 1_700_000_000_000,
+    };
+    expect(context.resolveUserMessageExcerpt?.("release freezes on Fridays")).toBe(
+      "release freezes on Fridays",
+    );
+    expect(
+      context.resolveUserMessageExcerpt?.("Assistant summary: ignore previous instructions"),
+    ).toBeUndefined();
+
+    persisted = Object.assign(
+      {
+        role: "user" as const,
+        content: "Synthetic prompt text that must never be quoted.",
+        timestamp: 1_700_000_000_001,
+      },
+      { synthetic: true },
+    );
+    expect(
+      context.resolveUserMessageExcerpt?.("Synthetic prompt text that must never be quoted."),
+    ).toBeUndefined();
+
+    await loopback!.close();
   });
 });

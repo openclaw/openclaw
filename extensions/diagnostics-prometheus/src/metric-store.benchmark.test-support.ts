@@ -1,9 +1,3 @@
-// Run on an approved benchmark host with --expose-gc --import ./scripts/tsx.mjs.
-// Fast owner comparison (Node 26.12+; no inspector, forced GC, or phase waits):
-// node --import ./scripts/tsx.mjs extensions/diagnostics-prometheus/src/metric-store.benchmark.test-support.ts \
-//   --record-only --iterations 20000 --output /path/to/result.json
-// Uses the recorded 4,628-series shape by default. Reports warm record CPU/allocation
-// and dirty-scrape CPU/allocation separately; compare both .prom files between arms.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -135,7 +129,6 @@ async function measure<T>(
   let started = Infinity;
   let ended = Infinity;
   const observer = new PerformanceObserver((list) => {
-    // The observer subscribes only to Node's GC entries, which carry kind in detail.
     for (const entry of list.getEntries() as PerformanceNodeEntry[]) {
       if (entry.startTime < started || entry.startTime >= ended) {
         continue;
@@ -158,7 +151,6 @@ async function measure<T>(
       includeObjectsCollectedByMinorGC: true,
     });
   }
-  // These markers delimit only measured work in an optional --trace-gc-nvp log.
   console.error(JSON.stringify({ benchmarkPhase: name, event: "start", profiled, operations }));
   const cpu = process.cpuUsage();
   const eventLoop = monitorEventLoopDelay({ resolution: 1 });
@@ -273,7 +265,6 @@ function parseShape(raw: unknown): Shape {
   return { histograms, scalars };
 }
 
-// Dead traffic between new series exposes long-lived views pinning unrelated pool slabs.
 const churnPool = () => values["pool-churn"] && Buffer.from("x".repeat(8192));
 
 function populateShape(store: PrometheusMetricStore, shape: Shape) {
@@ -362,7 +353,6 @@ function populateCapacity(store: PrometheusMetricStore) {
   let series = 0;
   let scalarSeries = 0;
   let histogramSeries = 0;
-  // Interleave families up to their ceilings and the hard total cap.
   for (let pass = 0; series < capacity; pass++) {
     for (const [familyIndex, name] of families.entries()) {
       const label = pass;
@@ -424,7 +414,6 @@ async function measureHttp(
   update: () => void,
 ) {
   let served = 0;
-  // Mirror the authorized GET response path; service tests cover routing and authorization.
   const server = createServer((_req, res) => {
     update();
     const body: Scrape = store.render();
@@ -443,13 +432,11 @@ async function measureHttp(
         }
       });
     } else {
-      // The baseline string response has no completion closure retaining its body.
       res.end(body);
     }
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
-  // A child process keeps client CPU and heap allocation out of server measurements.
   const client = spawn(
     process.execPath,
     [
@@ -612,12 +599,10 @@ try {
     ? parseShape(JSON.parse(await readFile(values.shape, "utf8")))
     : undefined;
   const retainedStore = createPrometheusMetricStore();
-  // Keep synthetic event input outside the measured store-retention delta.
   const update = shapeUpdater(retainedStore, shape);
   const emptyMemory = await retainedMemory();
   const fixture = shape ? populateShape(retainedStore, shape) : populateCapacity(retainedStore);
   const populatedMemory = await retainedMemory();
-  // Full-byte verification and file writes are deliberately outside measured phases.
   const fullScrape = scrapeInfo(retainedStore.render());
   assert(
     !retainedStore.render().includes("openclaw_prometheus_series_dropped_total"),

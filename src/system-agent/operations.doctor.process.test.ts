@@ -78,9 +78,7 @@ process.stdout.write("ready:" + process.pid + "\\n");
       if (pid) {
         try {
           process.kill(pid, "SIGKILL");
-        } catch {
-          // Already reaped by the operation owner.
-        }
+        } catch {}
       }
     }
   },
@@ -129,7 +127,6 @@ it.each([
       {
         label: "hosted-doctor-readonly",
         layout: "split",
-        // Compiled test workers can still resolve the checkout's source Plugin SDK.
         env: {
           OPENCLAW_TEST_RUNTIME_LOG: "1",
           OPENCLAW_TEST_CONSOLE: "1",

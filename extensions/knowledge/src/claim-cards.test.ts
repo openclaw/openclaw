@@ -106,12 +106,10 @@ it("relationship browse batches deduplicated eligible endpoints in one scan per 
   target!.metadata.lifecycle = "withdrawn";
   const historical = await list({ kind: "relationship", lifecycle: "all", includeEndpoints: true });
   expect(historical.records.length).toBe(50);
-  // History must not leak unavailable endpoint content.
   expect(ids(historical.endpoints)).not.toContain(target!.id);
   target!.lifecycle = "active";
   target!.metadata.lifecycle = "active";
   data.records.push({ ...target!, path: "duplicate.md" });
-  // Ambiguous endpoint identities are withheld.
   const ambiguous = await vault.list({
     kind: "relationship",
     lifecycle: "all",

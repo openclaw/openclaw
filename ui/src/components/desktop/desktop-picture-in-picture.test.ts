@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import type { DesktopClient } from "./desktop-client.ts";
@@ -108,11 +109,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", createStorageMock());
   vi.stubGlobal("isSecureContext", true);
 });
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 
 it("accepts a native close before the Solid panel mounts", () => {
   const panel = document.createElement("openclaw-desktop-panel");
@@ -123,7 +120,6 @@ it("mirrors dock without reconnecting or changing control; browser close preserv
   const f = await setup("mirror", true);
   const source = f.panel.querySelector("canvas")!;
   f.button().click();
-  // The native request must retain the click's user activation.
   expect(f.requestWindow).toHaveBeenCalledOnce();
   await waitForSolid(() => expect(f.state()).toMatchObject({ pressed: "true" }));
   f.tick(0);
@@ -169,7 +165,6 @@ it("mirrors the published opener palette only while PiP is open", async () => {
     await f.open();
     check(dark);
     await change(light);
-    // Same mode and theme ID, different custom palette.
     await change(custom);
     f.popup.dispatchEvent(new Event("pagehide"));
     await change(dark, custom);

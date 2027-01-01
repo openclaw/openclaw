@@ -66,14 +66,12 @@ vi.mock("../send.messages.js", () => ({
   createThreadDiscord: hoisted.createThreadDiscord,
 }));
 
-// Cleanup owns its public ACP reader independently of target classification.
 vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/acp-runtime")>();
   realAcpSessionReader.read = actual.readAcpSessionEntryAsync;
   return { ...actual, readAcpSessionEntryAsync: hoisted.readAcpSessionEntryAsync };
 });
 
-// Adapter-isolation cases override the public operation; producer flows delegate to its real owner.
 vi.mock("openclaw/plugin-sdk/thread-bindings-session-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/thread-bindings-session-runtime")>();
@@ -123,7 +121,6 @@ export function installThreadBindingLifecycleTestHooks() {
     } as unknown as DiscordRuntime);
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
-    // mockReset restores each vi.fn(implementation), including one-shot overrides.
     for (const mock of Object.values(hoisted)) {
       mock.mockReset();
     }
@@ -168,22 +165,6 @@ export function installThreadBindingLifecycleTestHooks() {
       );
       return created.id.trim() || null;
     });
-    vi.spyOn(api, "maybeSendBindingMessage").mockImplementation(
-      async ({ record, text, cfg, preferWebhook }) => {
-        const { webhookId, webhookToken, accountId, threadId } = record;
-        if (preferWebhook !== false && webhookId && webhookToken) {
-          await hoisted.sendWebhookMessageDiscord(text, {
-            cfg,
-            webhookId,
-            webhookToken,
-            accountId,
-            threadId,
-          });
-          return;
-        }
-        await hoisted.sendMessageDiscord(`channel:${threadId}`, text, { cfg, accountId });
-      },
-    );
     vi.useRealTimers();
   });
 }

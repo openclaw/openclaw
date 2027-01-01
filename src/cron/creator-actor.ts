@@ -4,7 +4,6 @@ import { decideChannelOwnerPrincipal } from "../gateway/operator-admission.js";
 import { readCanonicalUserChannelIdentityProfileId } from "../state/user-channel-identity-operations.js";
 import type { CronStoredJob } from "./types.js";
 
-/** A channel creator's role is what that sender gets now: owner, linked profile, else unlinked. */
 export async function resolveCronCreatorActor(
   cfg: OpenClawConfig,
   job: Pick<CronStoredJob, "toolsAllowProvenance">,

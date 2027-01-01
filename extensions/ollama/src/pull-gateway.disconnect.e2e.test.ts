@@ -5,21 +5,11 @@ import { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
 import { acquireTestPortBlock, stopChildProcess, withServer } from "openclaw/plugin-sdk/test-env";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, onTestFinished, vi } from "vitest";
-import {
-  OLLAMA_PULL_CANCEL_METHOD,
-  OLLAMA_PULL_PROGRESS_EVENT,
-  OLLAMA_PULL_START_METHOD,
-} from "./pull-gateway.js";
 
 const STARTUP_TIMEOUT_MS = 60_000;
-// The disconnect must stop the download well inside this bound.
 const DISCONNECT_BOUND_MS = 5_000;
 const PULL_ID = "pull-disconnect-e2e";
 
-// A pull stays open until its server finishes, and an admitted plugin method outlives its
-// WebSocket. This proves the plugin still closes its request when the requester drops (Ollama)
-// or presses stop (llmman, whose server may keep downloading, so the outcome is "detached").
-// A dropped requester cannot read its own outcome, so llmman covers the cancel path.
 const CASES = [
   { provider: "ollama", stop: "drop", model: "gemma4:e4b" },
   { provider: "llmman", stop: "cancel", model: "qwen3.8" },
@@ -50,7 +40,6 @@ it.each(CASES)(
           response.end();
           return;
         }
-        // Slow progress that never finishes: only a client disconnect ends it.
         let completed = 0;
         line({ status: "pulling aaaa", total: 1_000_000, completed });
         const timer = setInterval(() => {
@@ -165,34 +154,31 @@ it.each(CASES)(
               clearTimeout(timer);
             }
           }
-          // An authenticated hello proves readiness more strongly than /healthz.
           const requester = await vi.waitFor(
             () =>
               connect((event) => {
-                if (event.event === OLLAMA_PULL_PROGRESS_EVENT) {
+                if (event.event === "plugin.ollama.pull.progress") {
                   firstProgress.resolve();
                 }
               }),
             { timeout: STARTUP_TIMEOUT_MS, interval: 250 },
           );
-          // The handshake can finish before plugin methods register; cancel is a harmless probe.
           await vi.waitFor(
-            () => requester.request(OLLAMA_PULL_CANCEL_METHOD, { pullId: "readiness-probe" }),
+            () => requester.request("ollama.pull.cancel", { pullId: "readiness-probe" }),
             { timeout: STARTUP_TIMEOUT_MS, interval: 250 },
           );
 
           const started = requester
-            .request(OLLAMA_PULL_START_METHOD, { pullId: PULL_ID, provider, model })
+            .request("ollama.pull.start", { pullId: PULL_ID, provider, model })
             .catch(() => undefined);
           await firstProgress.promise;
           expect(pulls).toBe(1);
 
           if (stop === "drop") {
-            // Drop the requester's WebSocket while the download is still streaming.
             await requester.stopAndWait({ timeoutMs: 1_000 });
             await started;
           } else {
-            await requester.request(OLLAMA_PULL_CANCEL_METHOD, { pullId: PULL_ID });
+            await requester.request("ollama.pull.cancel", { pullId: PULL_ID });
             expect(await started).toMatchObject({ outcome: "detached", provider, model });
           }
 
@@ -205,11 +191,10 @@ it.each(CASES)(
           ]);
           expect(stopped, "fake server saw its /api/pull connection close").toBe("closed");
 
-          // The pull is no longer active: its id can start again from a new connection.
           finishNext = true;
           const next = await connect();
           const outcome = await vi.waitFor(
-            () => next.request(OLLAMA_PULL_START_METHOD, { pullId: PULL_ID, provider, model }),
+            () => next.request("ollama.pull.start", { pullId: PULL_ID, provider, model }),
             { timeout: DISCONNECT_BOUND_MS, interval: 100 },
           );
           expect(outcome).toMatchObject({ outcome: "succeeded", provider });

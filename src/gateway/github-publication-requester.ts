@@ -19,6 +19,7 @@ import {
   matchesSessionParticipationTarget,
 } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readSignedInRequester } from "../cron/execution-context-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
@@ -39,12 +40,14 @@ import {
   prepareGitHubPublicationSource,
   type GitHubPublicationSourceCapability,
 } from "./github-publication-source.js";
-import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 import {
+  isOpenClawIdScheduledPrincipalCurrent,
   isOpenClawIdTunnelPrincipalCurrent,
   OpenClawIdPrincipalChangedError,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipal,
+  snapshotTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import {
   GatewayOperatorAccessDeniedError,
@@ -75,20 +78,12 @@ type PublicationSession = { sessionKey: string; agentId: string };
 type PreparedPublicationSession = Awaited<ReturnType<typeof prepareSessionMutationFacts>>;
 type PreparedProfileIdentity = Awaited<ReturnType<typeof prepareUserProfileIdentity>>;
 
-/** A host-admitted requester. Plugins receive it from the host; they cannot build one. */
 export type GitHubPublicationRequesterV2 = Readonly<{
   version: 2;
   snapshot: GitHubPublicationRequesterSnapshot;
-  /** Aborts when the requester is released, the request is cancelled or its run ends. */
   signal: AbortSignal;
-  /**
-   * Cancellation and the session-incarnation fence only. Authority was checked at admission:
-   * revocation applies to the next request, and a started request may finish.
-   */
   assertCurrent: () => void;
-  /** Cancellation only. Public SDK contract; internal callers use assertCurrent. */
   assertInvocationCurrent: () => void;
-  /** Live requests only; a stored requester cannot recreate repository admission. */
   prepareDispatchCredential?(input: {
     sessionId: string;
     requestDigest: string;
@@ -98,12 +93,11 @@ export type GitHubPublicationRequesterV2 = Readonly<{
     selector: GitHubPublicationSourceSelector,
   ): Promise<GitHubPublicationSourceCapability>;
 }>;
-/** Public SDK shapes: projections of the one requester, unchanged from their published form. */
 export type GitHubPublicationRequesterPolicyV2 = Omit<
   GitHubPublicationRequesterV2,
   "assertInvocationCurrent"
 >;
-/** @deprecated Use GitHubPublicationRequesterV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+/** @deprecated Use GitHubPublicationRequesterV2; removal is pending until published plugins have migrated. */
 export type GitHubPublicationRequester = Pick<
   GitHubPublicationRequesterV2,
   "snapshot" | "assertCurrent" | "assertInvocationCurrent"
@@ -114,27 +108,20 @@ export type GitHubPublicationRequestOptions = Parameters<
 >[0] &
   Pick<GatewayRequestHandlerOptions, "signal" | "sessionMutationAuthorization">;
 
-/** Where the requester's authority comes from. Each basis is admitted when its work starts. */
 export type GitHubPublicationRequesterBasis =
-  /** A direct request or tool call: the tool turn's grant, or this request's admitted authority. */
   | { request: GitHubPublicationRequestOptions }
-  /** A task session in the same request: the original requester, admitted for the task session. */
   | {
       transfer: GitHubPublicationRequesterV2;
       origin: GitHubPublicationOrigin;
       getCommittedRuntimeConfig: () => OpenClawConfig;
     }
-  /** Queued, retried or recovered work: the stored requester, admitted again now. */
   | { stored: string | null | undefined; getCommittedRuntimeConfig: () => OpenClawConfig };
 
-/** PR rights are the tool caller's turn grant, or the direct request's admitted scopes. */
 export function captureGitHubPublicationActionAuthority(requester: GitHubPublicationRequesterV2) {
-  // A tool turn without an operator principal reaches here as System and holds no PR rights.
   const scopes =
     getGatewayToolCallerIdentity() && requester.snapshot.actor.kind === "system"
       ? []
       : requester.snapshot.scopes;
-  // Participation never lends operator write over other people's PRs.
   const operatorWrite =
     !requester.snapshot.participation &&
     roleScopesAllow({
@@ -153,6 +140,17 @@ export function captureGitHubPublicationActionAuthority(requester: GitHubPublica
         throw new OperatorRefusalError("role-denies", { action: "work on another person's PR" });
       }
     },
+    requirePersonalOwner: () => {
+      requester.assertCurrent();
+      const { actor } = requester.snapshot;
+      if (actor.kind !== "operator") {
+        throw new OperatorRefusalError("channel-unverified", { action: "publish a PR as you" });
+      }
+      if (!operatorWrite) {
+        throw new OperatorRefusalError("role-denies", { action: "publish a PR as you" });
+      }
+      return actor.profileId;
+    },
   };
 }
 
@@ -161,14 +159,12 @@ const admittedRequesters = resolveGlobalSingleton(
   () => new WeakMap<GitHubPublicationRequesterV2, PublicationSession>(),
 );
 
-/** Only requesters admitted here are accepted; an object built elsewhere never is. */
 export function isGitHubPublicationRequesterV2(
   requester: GitHubPublicationRequesterV2,
 ): requester is GitHubPublicationRequesterV2 {
   return admittedRequesters.has(requester);
 }
 
-/** Checked before any session read, so an unreachable incognito session is refused, not retried. */
 function assertIncognitoAccess(
   actor: GitHubPublicationRequesterSnapshot["actor"],
   scopes: readonly string[],
@@ -195,10 +191,6 @@ function sessionStorageUnavailable(cause: unknown) {
   );
 }
 
-/**
- * Admit a GitHub publication requester once, before any write. Every basis runs the same rules;
- * the admitted requester then checks only cancellation and the session-incarnation fence.
- */
 export async function admitGitHubPublicationRequester(
   session: PublicationSession,
   basis: GitHubPublicationRequesterBasis,
@@ -258,8 +250,6 @@ export async function admitGitHubPublicationRequester(
     if ("request" in basis) {
       const request = basis.request;
       request.signal?.throwIfAborted();
-      // A tool call acts with its turn's grant; a direct request is admitted here. An in-process
-      // tool call without a turn grant reaches here as the System client and holds no authority.
       const caller = getGatewayToolCallerIdentity();
       const turn = caller ? resolveGatewayToolOperatorSelection().operatorAuthority : undefined;
       const source = turn
@@ -274,7 +264,6 @@ export async function admitGitHubPublicationRequester(
         request.sessionMutationAuthorization?.participationCeiling,
         inherited,
       );
-      // The request's host-resolved ceiling only narrows the admitted grant; it never replaces it.
       const participantCaller =
         request.client?.internal?.agentToolCaller ??
         request.client?.internal?.agentRuntimeIdentity ??
@@ -290,34 +279,33 @@ export async function admitGitHubPublicationRequester(
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
-      const actor = authority
-        ? { kind: "operator" as const, profileId: authority.profileId }
+      const person = authority ?? readSignedInRequester(caller)?.requesterAccess;
+      const actor = person
+        ? { kind: "operator" as const, profileId: person.profileId }
         : resolveGatewayOperatorRoleActor(request.client);
       const system =
         actor?.kind === "system" ||
         request.client?.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID;
       if (
-        (!authority && !system) ||
+        (!person && !system) ||
         request.client?.connect.role !== "operator" ||
-        (authority && authority.gatewayAccessGrant === undefined)
+        (person && person.gatewayAccessGrant === undefined)
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
       let grant: GitHubPublicationRequesterSnapshot["grant"] = null;
       let participation: GitHubPublicationRequesterSnapshot["participation"];
-      if (authority) {
-        assertIncognitoAccess(
-          { kind: "operator", profileId: authority.profileId },
-          authority.scopes,
-          [session.sessionKey, ceiling?.sessionKey],
-        );
-        identity = await prepareUserProfileIdentity(authority.profileId);
+      if (person) {
+        assertIncognitoAccess({ kind: "operator", profileId: person.profileId }, person.scopes, [
+          session.sessionKey,
+          ceiling?.sessionKey,
+        ]);
+        identity = await prepareUserProfileIdentity(person.profileId);
         releases.push(identity.release);
-        if (authority.gatewayAccessGrant) {
-          grant = { ...authority.gatewayAccessGrant, aliasBindingIds: identity.emailBindingIds };
+        if (person.gatewayAccessGrant) {
+          grant = { ...person.gatewayAccessGrant, aliasBindingIds: identity.emailBindingIds };
         }
         if (ceiling) {
-          // The original invitation is distinct from the exact session selected for publication.
           const { facts } = await readSession(session);
           let invitation = ceiling.source;
           if (!invitation) {
@@ -343,23 +331,17 @@ export async function admitGitHubPublicationRequester(
       const principal =
         authority?.openclawIdPrincipal?.kind === "member" ||
         authority?.openclawIdPrincipal?.kind === "owner"
-          ? openClawIdRecoveryPrincipalSchema.parse(authority.openclawIdPrincipal)
+          ? snapshotTunnelPrincipal(authority.openclawIdPrincipal)
           : undefined;
+      if (principal && !operatorRecoveryPrincipalSchema.safeParse(principal).success) {
+        throw new GitHubPublicationRequesterUnavailableError();
+      }
       snapshot = {
         version: 1,
         authenticationSource: principal?.kind === "member" ? "openclaw-id-member" : "non-member",
-        actor: authority
-          ? { kind: "operator", profileId: authority.profileId }
-          : { kind: "system" },
-        scopes: [...(authority?.scopes ?? request.client.connect.scopes ?? [])],
-        ...(principal
-          ? {
-              openclawIdPrincipal: Object.freeze({
-                ...principal,
-                authority: Object.freeze(principal.authority),
-              }),
-            }
-          : {}),
+        actor: person ? { kind: "operator", profileId: person.profileId } : { kind: "system" },
+        scopes: [...(person?.scopes ?? request.client.connect.scopes ?? [])],
+        ...(principal ? { openclawIdPrincipal: principal } : {}),
         grant: grant && Object.freeze(grant),
         ...(participation ? { participation } : {}),
       };
@@ -368,7 +350,6 @@ export async function admitGitHubPublicationRequester(
         ...(authority?.signal ? [authority.signal] : []),
       );
     } else if ("transfer" in basis) {
-      // Host-owned task custody keeps the initiating conversation's admitted requester.
       const { transfer: original, origin } = basis;
       original.assertCurrent();
       const bound = admittedRequesters.get(original);
@@ -416,7 +397,8 @@ export async function admitGitHubPublicationRequester(
         decoded.origin?.sessionKey,
         decoded.participation?.ceiling.sessionKey,
       ]);
-      if (decoded.openclawIdPrincipal) {
+      const storedAuthority = decoded.openclawIdPrincipal?.authority;
+      if (decoded.openclawIdPrincipal && !(storedAuthority && "v" in storedAuthority)) {
         try {
           await prepareOpenClawIdTunnelPrincipal(decoded.openclawIdPrincipal);
         } catch (error) {
@@ -432,7 +414,6 @@ export async function admitGitHubPublicationRequester(
       snapshot = decoded;
     }
 
-    // Admission: every rule runs here, once per basis, before the requester can write.
     const config = getConfig();
     const { actor, participation, origin } = snapshot;
     let current: ReturnType<PreparedProfileIdentity["readCurrentFacts"]> | undefined;
@@ -459,7 +440,6 @@ export async function admitGitHubPublicationRequester(
         }
         throw new GitHubPublicationRequesterUnavailableError();
       }
-      // Legacy records cannot recover authentication facts they never retained.
       if (
         !snapshot.authenticationSource &&
         !snapshot.openclawIdPrincipal &&
@@ -468,11 +448,21 @@ export async function admitGitHubPublicationRequester(
         throw new GitHubPublicationRequesterUnavailableError();
       }
     }
-    // A transfer carries a requester this request already admitted; only task rules apply to it.
     const transfer = "transfer" in basis;
     const principal = snapshot.openclawIdPrincipal;
-    if (!transfer && principal && !isOpenClawIdTunnelPrincipalCurrent(principal)) {
-      throw new GitHubPublicationRequesterUnavailableError();
+    if (!transfer && principal) {
+      const admitted =
+        "stored" in basis
+          ? isOpenClawIdScheduledPrincipalCurrent(principal)
+          : isOpenClawIdTunnelPrincipalCurrent(principal);
+      if (admitted === null) {
+        throw new GitHubPublicationRecoveryPendingError(
+          "GitHub publication owner authority is unavailable; retry recovery after OpenClaw ID starts.",
+        );
+      }
+      if (!admitted) {
+        throw new GitHubPublicationRequesterUnavailableError();
+      }
     }
     const role = openclawIdSubjectRolePolicy(principal, () =>
       current
@@ -527,7 +517,6 @@ export async function admitGitHubPublicationRequester(
       scopes: [...scopes],
     });
     if (participation && !transfer) {
-      // The invitation: send access, github_publish allowed, same source, not archived, may run.
       const { ceiling, target } = participation;
       const { facts } = await readSession({
         agentId: ceiling.source.agentId,
@@ -576,8 +565,6 @@ export async function admitGitHubPublicationRequester(
         throw new GitHubPublicationRequesterUnavailableError();
       }
     }
-    // The selected session and a task's originating conversation are fenced by incarnation
-    // only: a reset or replacement stops the work. Ownership is not read again.
     const fences: Array<{
       prepared: PreparedPublicationSession;
       view: ReturnType<typeof captureSessionEntryView>;
@@ -598,8 +585,6 @@ export async function admitGitHubPublicationRequester(
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
-      // The session creator, or operator.write, may publish; the session's own policy also applies.
-      // A transfer passed that policy on its conversation; another requester's task fails here.
       if (
         current &&
         !participation &&

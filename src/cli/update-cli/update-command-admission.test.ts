@@ -114,7 +114,6 @@ it.each(["package", "staged", "git"] as const)(
       validateCandidate: (root: string) => Promise<unknown>;
     }) => {
       await validateCandidate(dir);
-      // Models the package/Git publisher which follows successful validation.
       events.push("publish");
       return successfulUpdate;
     };
@@ -159,7 +158,6 @@ it.each(["package", "staged", "git"] as const)(
     });
     expect(mocks.serviceStopped).toBe(false);
     expect(mocks.checkCandidate).not.toHaveBeenCalled();
-    // Known target support must not copy live stores merely to rediscover their engines.
     expect(engineReads).not.toHaveBeenCalled();
     expect(physicalEngineReads).not.toHaveBeenCalled();
     if (route === "git") {

@@ -4,12 +4,12 @@ import { roleText } from "./access-text.ts";
 import { grantableRoles, roleOptions } from "./people-roles.ts";
 import type { Role } from "./types.ts";
 
-// The Control UI picker owns listbox navigation, dismissal, and focus restoration.
 export function RolePicker(props: {
   role: MemberRole;
   roles: Role[];
   disabled: boolean;
   onSelect: (role: MemberRole) => void;
+  triggerRef?: (element: HTMLButtonElement) => void;
 }) {
   return (
     <div class="ocid-access__role-picker">
@@ -19,6 +19,7 @@ export function RolePicker(props: {
         label={roleText("role")}
         searchable={false}
         disabled={props.disabled}
+        focusRef={({ trigger }) => props.triggerRef?.(trigger)}
         onChange={(value) => {
           if (grantableRoles(props.roles).some((role) => role.name === value)) {
             props.onSelect(value);

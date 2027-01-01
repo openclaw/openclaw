@@ -1,4 +1,3 @@
-// File-backed TTS output is owned by the canonical media store.
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { resolveGeneratedMediaMaxBytes } from "../media/configured-max-bytes.js";
 import { saveMediaBuffer } from "../media/store.js";
@@ -10,6 +9,7 @@ export const persistTtsAudioToMediaStore: TtsAudioPersistence = async ({
   audioBuffer,
   cfg,
   fileExtension,
+  signal,
 }) => {
   const originalFilename = `voice${fileExtension}`;
   const saved = await saveMediaBuffer(
@@ -18,6 +18,8 @@ export const persistTtsAudioToMediaStore: TtsAudioPersistence = async ({
     TTS_MEDIA_SUBDIR,
     resolveGeneratedMediaMaxBytes(cfg, "audio"),
     originalFilename,
+    undefined,
+    signal ? { assertCommitAllowed: () => signal.throwIfAborted() } : undefined,
   );
   return saved.path;
 };

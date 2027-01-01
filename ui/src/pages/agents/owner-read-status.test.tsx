@@ -11,55 +11,9 @@ import { AgentFiles } from "./panels-files.tsx";
 import { Agents } from "./view.tsx";
 
 describe.each(["roster", "file inventory"] as const)("Agents %s native read", (kind) => {
-  it("disables the initial refresh while a previously admitted read settles", async () => {
-    const pending = createDeferred<AgentReadOutcome<never> | null>();
-    const [listLoading, setListLoading] = createSignal(true);
-    const fixture = createAgentViewTestProps();
-    const view = mountSolid(() =>
-      kind === "roster" ? (
-        <Agents {...fixture} listRead={pending.promise} />
-      ) : (
-        <AgentFiles
-          {...fixture.agentFiles}
-          readData={fixture.readData}
-          presentationRetired={fixture.presentationRetired}
-          agentId="beta"
-          canWrite
-          listRead={pending.promise}
-          listLoading={listLoading()}
-        />
-      ),
-    );
-    const button = view.getByRole("button", { name: /^(Refresh|Loading.*)$/ });
-    expect(button).toHaveProperty("disabled", true);
-    if (kind === "file inventory") {
-      expect(view.container.textContent).not.toContain("Load the agent workspace files");
-    }
-    pending.resolve({ result: null });
-    setListLoading(false);
-    await waitForSolid(() => expect(button).toHaveProperty("disabled", false));
-    if (kind === "file inventory") {
-      expect(view.container.textContent).toContain("Load the agent workspace files");
-    }
-  });
-
-  it("shows current failures, clears them on retry and retains the refresh control", async () => {
-    const first = createDeferred<AgentReadOutcome<never> | null>();
-    const retry = createDeferred<AgentReadOutcome<never> | null>();
-    const [request, setRequest] = createSignal<Promise<AgentReadOutcome<never> | null> | null>(
-      null,
-    );
-    const [listLoading, setListLoading] = createSignal(false);
-    const refresh = vi
-      .fn()
-      .mockImplementationOnce(() => {
-        setListLoading(true);
-        return setRequest(first.promise);
-      })
-      .mockImplementationOnce(() => {
-        setListLoading(true);
-        return setRequest(retry.promise);
-      });
+  function mountRead(initial: Promise<AgentReadOutcome<never> | null> | null, refresh = vi.fn()) {
+    const [request, setRequest] = createSignal(initial);
+    const [listLoading, setListLoading] = createSignal(initial !== null);
     const fixture = createAgentViewTestProps();
     const view = mountSolid(() =>
       kind === "roster" ? (
@@ -77,6 +31,36 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
         />
       ),
     );
+    return { view, setListLoading, setRequest };
+  }
+
+  it("disables the initial refresh while a previously admitted read settles", async () => {
+    const pending = createDeferred<AgentReadOutcome<never> | null>();
+    const { view, setListLoading } = mountRead(pending.promise);
+    const button = view.getByRole("button", { name: /^(Refresh|Loading.*)$/ });
+    expect(button).toHaveProperty("disabled", true);
+    if (kind === "file inventory") {
+      expect(view.container.textContent).not.toContain("Load the agent workspace files");
+    }
+    pending.resolve({ result: null });
+    setListLoading(false);
+    await waitForSolid(() => expect(button).toHaveProperty("disabled", false));
+    if (kind === "file inventory") {
+      expect(view.container.textContent).toContain("Load the agent workspace files");
+    }
+  });
+
+  it("shows current failures, clears them on retry and retains the refresh control", async () => {
+    const first = createDeferred<AgentReadOutcome<never> | null>();
+    const retry = createDeferred<AgentReadOutcome<never> | null>();
+    const refresh = vi.fn();
+    const { view, setListLoading, setRequest } = mountRead(null, refresh);
+    for (const read of [first, retry]) {
+      refresh.mockImplementationOnce(() => {
+        setListLoading(true);
+        return setRequest(read.promise);
+      });
+    }
     const button = view.getByRole("button", { name: "Refresh" });
     button.click();
     await waitForSolid(() => expect(button).toHaveProperty("disabled", true));

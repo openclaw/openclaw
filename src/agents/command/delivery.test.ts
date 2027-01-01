@@ -88,7 +88,6 @@ it.each([false, true])("reports a thinking clamp through local output (json=%s)"
   expect(delivered.meta.requestShaping).toEqual({ thinking: "off", thinkingClamp });
   expect(delivered.payloads).toEqual([{ text: "hello", mediaUrl: null }]);
   if (json) {
-    // The CLI writes the document once the run's outcome is known; delivery prints nothing.
     expect(runtime.log).not.toHaveBeenCalled();
   } else {
     expect(runtime.log).toHaveBeenCalledWith(thinkingClamp);

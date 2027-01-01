@@ -83,8 +83,6 @@ export async function prepareUpdateRestart(
         preManagedServiceStop: params.preManagedServiceStop,
         allowInstallRootChange: true,
       });
-      // commands.restart disables the signal, not the terminal's native service command.
-      // Only select that route on a valid config and after checking actual service membership.
       if (
         params.result.mode === "git" &&
         restartConfigSnapshot.valid &&
@@ -100,8 +98,6 @@ export async function prepareUpdateRestart(
       }
       const original = params.originalManagedServiceRuntime;
       if (original && !original.definition.runtimePin) {
-        // Doctor may have completed the legacy handoff since pre-update capture.
-        // Capture that intent before the existing native rebind owner verifies it.
         original.definition.runtimePin = await withDaemonRuntimePinMigration(serviceState.env, () =>
           readDaemonRuntimePin(
             { kind: "gateway", env: serviceState.env },
@@ -160,7 +156,6 @@ export async function prepareUpdateRestart(
             : undefined,
       });
       const command = serviceState.command;
-      // Only the strict native reader can select Startup after a confirmed missing task.
       if (
         packageUpdate &&
         params.preManagedServiceStop?.stopped &&

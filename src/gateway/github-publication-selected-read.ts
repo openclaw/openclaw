@@ -9,7 +9,6 @@ import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
 import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
-/** Read an already selected target under the native requester's lifetime, never adopt a URL. */
 export async function prepareSelectedGitHubPullRequestReader(params: {
   session: { agentId: string; sessionKey: string; sessionId: string };
   pullRequest: Pick<SessionGitHubPublicationPublished, "url" | "repository" | "branch">;

@@ -22,7 +22,6 @@ export function createFakeStream(params: {
 }
 
 export async function collectStreamEvents(stream: AsyncIterable<unknown>): Promise<unknown[]> {
-  // Drain streams to inspect generated tool-call events after wrapper mutation.
   const events: unknown[] = [];
   for await (const event of stream) {
     events.push(event);

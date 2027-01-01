@@ -11,8 +11,6 @@ import type { Evidence } from "./model.js";
 const CHUNK_BYTES = 64 * 1024;
 const chunkCount = (bytes: number) => Math.max(1, Math.ceil(bytes / CHUNK_BYTES));
 
-/** Paths belong in the Git plan. All paths with the same digest share one
- * verified byte snapshot prepared before the acceptance transaction. */
 export class GroupOriginals {
   readonly paths: Record<string, string> = {};
   private readonly byDigest = new Map<string, Uint8Array>();
@@ -45,7 +43,6 @@ export class GroupOriginals {
     if (!this.chunks) {
       return;
     }
-    // The immediate transaction serializes this reservation across every partition.
     const pending = db.prepare("SELECT count(*) AS n FROM claim_git_originals_v1").get()!;
     if (Number(pending.n) + this.chunks > PENDING_ORIGINAL_CHUNKS) {
       throw new Error(
@@ -62,8 +59,6 @@ export class GroupOriginals {
   }
 }
 
-/** A lost acknowledgement retries the commit's private bytes, even if an editor
- * has since replaced the original. Older path-only jobs still use their hash fence. */
 export function checkpointOriginalReader(db: DatabaseSync, scope: string, token: string) {
   const size = db.prepare(
     "SELECT sum(length(data)) AS n FROM claim_git_originals_v1 WHERE scope=? AND token=? AND hash=?",

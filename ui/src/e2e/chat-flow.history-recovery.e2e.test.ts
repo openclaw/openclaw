@@ -161,8 +161,6 @@ suite.define(() => {
       .poll(() => page.locator(".chat-thinking").textContent())
       .toContain("Checked the persisted session trace.");
     await expect.poll(() => page.locator(".chat-tool-msg-summary").textContent()).toContain("Read");
-    // Prefetch may warm C without reloading either retained pane. Request capture is
-    // append-only, so checking history after the startup window covers the same interval.
     await expectRequestCountStable(gateway, "chat.startup", startupRequestsBeforePeerDelete);
     expect(await retainedHistoryRequests()).toHaveLength(historyRequestsBeforePeerDelete);
   });
@@ -185,12 +183,10 @@ suite.define(() => {
     }));
     const gateway = await installMockGateway(page, {
       subscriptionInitialHistory: false,
-      // A stays fixed while B's shared history/startup snapshot grows below.
       historyMessages: currentSessionMessages,
       sessionTranscripts: {
         "agent:main:session-a": { messages: currentSessionMessages },
       },
-      deferredMethods: ["chat.history"],
       methodResponses: {
         "sessions.list": chatSessionListResponse([
           sessionRow("agent:main:session-a", "Session A", 2, {
@@ -207,14 +203,9 @@ suite.define(() => {
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
     await page.getByText("Current session placeholder").waitFor(wait);
 
-    // Keyboard navigation intent warms the short snapshot before startup expands it.
-    const sessionBLink = sessionLink(page, "agent:main:session-b");
-    await sessionBLink.focus();
-    await waitForRequests(gateway, "chat.history", 1, { sessionKey: "agent:main:session-b" });
-    await gateway.resolveDeferred("chat.history");
     await gateway.deferNext("chat.startup", { sessionKey: "agent:main:session-b" });
     const startupCountBeforeSwitch = (await gateway.getRequests("chat.startup")).length;
-    await sessionBLink.click();
+    await sessionLink(page, "agent:main:session-b").click();
     const startupRequests = await waitForRequests(
       gateway,
       "chat.startup",
@@ -225,7 +216,6 @@ suite.define(() => {
       sessionKey: "agent:main:session-b",
     });
     const activeThread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-    await activeThread.getByText("Current session placeholder").waitFor(wait);
     await gateway.setHistoryMessages(historyMessages);
     await gateway.resolveDeferred("chat.startup");
     await activeThread.getByText("User history question 68").waitFor(wait);
@@ -280,6 +270,9 @@ suite.define(() => {
     const olderMessages = Array.from({ length: 40 }, (_, index) =>
       historyMessage(index + 1, "older retained message"),
     );
+    const sessionInfoB = sessionRow("agent:main:session-b", "Session B", 3, {
+      sessionId: "retained-history-session",
+    });
     const recentHistory = historyCase(
       "agent:main:session-b",
       recentMessages,
@@ -288,6 +281,8 @@ suite.define(() => {
         hasMore: true,
         nextOffset: 100,
         olderCursor: "older-session-b",
+        sessionInfo: sessionInfoB,
+        stateRevision: { sessionInfo: "session-b-v1" },
         thinkingLevel: null,
         totalMessages: 140,
       },
@@ -318,9 +313,7 @@ suite.define(() => {
           ...shortSessions.map(({ key, label, updatedAt, sessionId }) =>
             sessionRow(key, label, updatedAt, { sessionId }),
           ),
-          sessionRow("agent:main:session-b", "Session B", 3, {
-            sessionId: "retained-history-session",
-          }),
+          sessionInfoB,
         ]),
       },
       sessionKey: "agent:main:session-a",
@@ -359,8 +352,6 @@ suite.define(() => {
       )
       .toBe(true);
     await waitForChatScrollIdle(page);
-    // Prepending preserves the visible anchor. A renewed upward gesture
-    // reaches the newly loaded start instead of teleporting the reader.
     await page.mouse.wheel(0, -1_000_000);
     await page.getByText(/^older retained message 1\n/).waitFor(wait);
 
@@ -372,7 +363,9 @@ suite.define(() => {
       await link.click();
       await page.getByText(text).waitFor(wait);
     }
-    const historyRequestsBeforeReturn = (await gateway.getRequests("chat.history")).length;
+    const returnedSession = { sessionKey: "agent:main:session-b" };
+    const historyRequestsBeforeReturn = (await gateway.getRequests("chat.history", returnedSession))
+      .length;
     await page.evaluate(() => {
       const samples: FrameSample[] = [];
       (globalThis as FrameWindow).chatSessionReturnSamples = samples;
@@ -402,8 +395,6 @@ suite.define(() => {
     });
 
     await sessionB.click();
-    // Returning preserves the reading position at the loaded-history start;
-    // the user can still use the normal jump-to-end control for message 140.
     await page.getByText(/^older retained message 1\n/).waitFor(wait);
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 800);
@@ -420,6 +411,12 @@ suite.define(() => {
     for (const sample of returnedSamples) {
       expect(sample).toMatchObject({ minOpacity: 1, hiddenNotice: false, loading: false });
     }
-    await expectRequestCountStable(gateway, "chat.history", historyRequestsBeforeReturn);
+    await expectRequestCountStable(
+      gateway,
+      "chat.history",
+      historyRequestsBeforeReturn,
+      undefined,
+      returnedSession,
+    );
   });
 });

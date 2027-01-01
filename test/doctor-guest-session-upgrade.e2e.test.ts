@@ -39,7 +39,6 @@ it(
       );
       fs.mkdirSync(path.dirname(databasePath), { recursive: true });
       const sessionKey = "agent:main:upgrade-member";
-      // A personal hide must retain its watermark so old mentions cannot become new invitations.
       const expectedInvolvement = {
         key: sessionKey,
         profiles: {
@@ -50,7 +49,6 @@ it(
           },
         },
       };
-      // Seed a complete retained transcript so doctor does not repair a missing header.
       const header = JSON.stringify({
         type: "session",
         version: 3,
@@ -67,7 +65,6 @@ it(
       });
       {
         using database = new DatabaseSync(databasePath);
-        // This frozen fixture is byte-identical to the v2026.10.7 release schema.
         database.exec(OPENCLAW_AGENT_SCHEMA_V25_SQL);
         database.exec(`
         PRAGMA user_version = 25;

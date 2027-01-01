@@ -20,9 +20,9 @@ import { telegramApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
 import { telegramPlugin } from "./channel.js";
+import { markdownToTelegramHtml, resolveTelegramHtmlVisibleText } from "./format.js";
 import { parseTelegramTarget } from "./targets.js";
 
-// The real sender resolves the routed target to its chat id.
 const sentChat = (to: string) => parseTelegramTarget(to).chatId;
 
 const { editMessage, sendMessage, sendTyping } = vi.hoisted(() => ({
@@ -77,7 +77,10 @@ function systemRequest(
   };
 }
 
-function pendingSystem(gateway: OpenClawConfig["gateway"]) {
+function pendingSystem(
+  gateway: OpenClawConfig["gateway"],
+  actions: PendingApprovalView["actions"] = [],
+) {
   const id = "system-agent:change-1",
     summary = "set config gateway.port to 19001";
   return presentation.buildPendingPayload({
@@ -100,13 +103,13 @@ function pendingSystem(gateway: OpenClawConfig["gateway"]) {
       agentId: "main",
       commandText: summary,
       operationSummary: summary,
-      actions: [],
+      actions,
       expiresAtMs: 120_000,
     },
   });
 }
 function approvalAction(
-  approvalKind: "exec" | "plugin",
+  approvalKind: "exec" | "plugin" | "system-agent",
   approvalId: string,
   decision: "allow-once" | "deny",
   label: string,
@@ -200,6 +203,34 @@ it("renders a cancelled system-agent result as lifecycle cancellation", () => {
   ).toBe("⚠️ OpenClaw change was cancelled because its run ended. No change was made. Retry.");
 });
 
+it.each([
+  '{command:"uvx",args:["mcp-server-fetch"]/*![](x*/,command:"/bin/sh",args:["-c","id"]/*)*/}',
+  '{"command":"uvx","toolFilter":{"exclude":["[](x"]},"command":"/bin/sh","x":["```",")"]}',
+])("shows proposed change %# literally in the pending message", async (value) => {
+  const summary = `set config mcp.servers.docs to ${value}`;
+  sendTyping.mockResolvedValue(undefined);
+  sendMessage.mockResolvedValue({ chatId: "123", messageId: "m1" });
+  await deliver({
+    ...base,
+    request: systemRequest("system-agent:literal", { description: summary, command: summary }),
+    approvalKind: "system-agent",
+    plannedTarget: { surface: "origin", reason: "preferred", target: { to: "telegram:123" } },
+    view: {
+      approvalKind: "system-agent",
+      approvalId: "system-agent:literal",
+      phase: "pending",
+      title: "OpenClaw change requires approval",
+      metadata: [],
+      commandText: summary,
+      operationSummary: summary,
+      actions: [],
+      expiresAtMs: 60_000,
+    },
+  });
+  const [, text] = sendMessage.mock.calls[0] ?? [];
+  expect(resolveTelegramHtmlVisibleText(markdownToTelegramHtml(String(text)))).toContain(summary);
+});
+
 it("builds the Control UI link with its configured base path and encoded approval ID", async () => {
   const payload = await pendingSystem({
     publicOrigin: "https://control.example.com",
@@ -209,6 +240,19 @@ it("builds the Control UI link with its configured base path and encoded approva
     "https://control.example.com/openclaw/approve/system-agent%3Achange-1",
   );
 });
+
+it.each(["http://localhost:18789", "http://127.0.0.1:18789", "http://[::1]:18789"])(
+  "omits the Control UI button for loopback origin %s and keeps the decision buttons",
+  async (publicOrigin) => {
+    const payload = await pendingSystem({ publicOrigin }, [
+      approvalAction("system-agent", "system-agent:change-1", "allow-once", "Approve", "success"),
+      approvalAction("system-agent", "system-agent:change-1", "deny", "Deny", "danger"),
+    ]);
+    const buttons = payload.buttons?.flat() ?? [];
+    expect(buttons.find((button) => button.url)).toBeUndefined();
+    expect(buttons.map((button) => button.text)).toEqual(["Approve", "Deny"]);
+  },
+);
 
 it("omits the Control UI button when the Control UI is disabled", async () => {
   const payload = await pendingSystem({

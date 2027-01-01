@@ -1,4 +1,3 @@
-// Control UI tests cover memory engine ordering and serialized config writes.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, expect, it } from "vitest";
@@ -47,7 +46,6 @@ const memoryPlugins = [
   },
   {
     id: "memory-core",
-    // The UI owns this product label; catalog ids/names are implementation detail.
     name: "memory-core",
     installed: true,
     enabled: true,
@@ -215,9 +213,6 @@ suite.define(() => {
       await gateway.deferNext("config.set");
       await gateway.deferNext("plugins.setEnabled");
       await engineGroup.selectOption("");
-      // Select again immediately, before the 800 ms autosave debounce. The
-      // write barrier must flush Off first instead of letting the plugin RPC
-      // race a still-scheduled config.set.
       await engineGroup.selectOption("memory-core");
       expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
 

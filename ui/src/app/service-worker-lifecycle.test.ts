@@ -1,4 +1,3 @@
-// Service-worker activation and notification lifecycle contracts.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -324,6 +323,24 @@ describe("Control UI service worker notification scope", () => {
         expect(worker.clients.openWindow).not.toHaveBeenCalled();
       } else {
         expect(worker.clients.openWindow).toHaveBeenCalledExactlyOnceWith(openedUrl);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "recovers from a closed notification window with another client: %s",
+    async (another) => {
+      const worker = createNotificationServiceWorker(nestedScope, [
+        nestedScope + "chat",
+        ...(another ? [nestedScope + "settings"] : []),
+      ]);
+      worker.windowClients[0]!.focus.mockRejectedValueOnce(new Error("Window closed"));
+      await worker.dispatchNotificationClick({ url: nestedScope, explicitUrl: false });
+      if (another) {
+        expect(worker.windowClients[1]!.focus).toHaveBeenCalledOnce();
+        expect(worker.clients.openWindow).not.toHaveBeenCalled();
+      } else {
+        expect(worker.clients.openWindow).toHaveBeenCalledWith(nestedScope);
       }
     },
   );

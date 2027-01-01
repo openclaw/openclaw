@@ -2,6 +2,7 @@ import { cloneEnvWithPlatformSemantics } from "../../../config/config-env-vars.j
 import { applySessionEntryExactReplacements } from "../../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
 import { acquireTranscriptLease } from "../../../config/sessions/transcript-lease.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -63,7 +64,6 @@ export function prepareSubagentKillSessionReads(
   });
 }
 
-/** Retain the original session generation before native cancellation can yield. */
 export async function prepareSubagentKillSession(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -128,7 +128,6 @@ export async function prepareSubagentKillSession(
           throw read.error;
         }
         const entry = read.value;
-        // An absent child row is missing evidence, not a conflicting incarnation.
         const readLegacySession = prepareLegacySession(entry);
         if (readLegacySession) {
           return readLegacySession;
@@ -174,7 +173,6 @@ export async function prepareSubagentKillSession(
             lifecycleRevision: entry?.lifecycleRevision,
           },
         );
-        // The reader can reject after consumption; custody transfers only when it returns.
         releaseLifetime = lifetime.release;
         owner.assertCurrent();
         const assertCurrent = () => {
@@ -203,7 +201,6 @@ export async function prepareSubagentKillSession(
                   throw error;
                 }
               }
-              // The consumer publishes a truthful revoked-owner outcome under the FIFO.
               assertOwner();
               return run();
             }),
@@ -217,6 +214,7 @@ export async function prepareSubagentKillSession(
 }
 
 export async function persistSubagentAbortedLastRun(params: {
+  runId: string;
   childSessionKey: string;
   session: Pick<SubagentKillSession, "storePath" | "entry">;
   abortedLastRun: boolean;
@@ -250,6 +248,7 @@ export async function persistSubagentAbortedLastRun(params: {
           current &&
           current.sessionId === sessionId &&
           current.lifecycleRevision === lifecycleRevision &&
+          !isIndependentSessionOwnedByAnotherRun(current, params.runId) &&
           params.isCurrent?.(current) !== false;
         if (changed && current.abortedLastRun === params.abortedLastRun) {
           assertCommitAllowed();

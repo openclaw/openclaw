@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -9,6 +10,8 @@ import {
   prepareSqliteQueryTakeFirstSync,
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { readSqliteImageSizeBytes } from "../infra/sqlite-schema-catalog.js";
+import { configureSqliteTemporarySnapshotReadCache } from "../infra/sqlite-snapshot.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
@@ -21,6 +24,7 @@ import {
   type HistoryMatch,
   type HistoryRow,
   type HistoryTextMatch,
+  type HistoryTextMatchTime,
 } from "./cli-session-history-index-policy.js";
 import {
   decodeIndexedHistoryText,
@@ -53,7 +57,6 @@ type HistoryDatabase = {
   coverage_segments: { import_id: number; turn: number };
 };
 
-/** Reconstructible display index; canonical transcript bytes are never changed. */
 export class CliSessionHistoryIndex {
   private readonly database;
   private readonly db;
@@ -64,6 +67,7 @@ export class CliSessionHistoryIndex {
   private readonly insertCoverageSegment;
   private readonly readOrderFloor;
   private readonly advanceOrderFloor;
+  private readonly importedTextChecksums = new Set<number>();
   private readonly pendingImports: HistoryRow[] = [];
   private pendingImportBytes = 0;
   private readonly nativeTurns = new ChatTurnVisibility();
@@ -75,13 +79,13 @@ export class CliSessionHistoryIndex {
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
   count = 0;
+  fileBytes = 0;
 
   constructor() {
     this.database = openNodeSqliteDatabase("");
     this.db = getNodeSqliteKysely<HistoryDatabase>(this.database);
-    // Only imported bodies live here; local rows retain their canonical sequence.
     const columns = `id INTEGER PRIMARY KEY, local_seq INTEGER, import_ref INTEGER, message_id TEXT, payload TEXT, bytes INTEGER NOT NULL, role TEXT,
-      text TEXT, drift_text TEXT, timestamp REAL, external_key TEXT, media_key TEXT,
+      text TEXT, drift_text TEXT, timestamp REAL, record_timestamp REAL, external_key TEXT, media_key TEXT,
       media_prompt INTEGER NOT NULL, metadata TEXT, consumed INTEGER NOT NULL,
       ordinal INTEGER`;
     // sqlite-allow-raw -- Reconstructible temporary schema; no canonical writes or durability.
@@ -188,6 +192,7 @@ export class CliSessionHistoryIndex {
         text: parameter((row) => row.text),
         drift_text: parameter((row) => row.drift_text),
         timestamp: parameter((row) => row.timestamp),
+        record_timestamp: parameter((row) => row.record_timestamp),
         external_key: parameter((row) => row.external_key),
         media_key: parameter((row) => row.media_key),
         media_prompt: parameter((row) => row.media_prompt),
@@ -203,6 +208,7 @@ export class CliSessionHistoryIndex {
 
   close(): void {
     this.coverage.release();
+    this.importedTextChecksums.clear();
     this.pendingImports.length = 0;
     this.nativeToolResultImports.length = 0;
     this.database.close();
@@ -218,12 +224,17 @@ export class CliSessionHistoryIndex {
           const id = seq - 1;
           this.nextLocal = Math.max(this.nextLocal, id + 1);
           const row = createCliHistoryRow(message, id, seq);
-          // Native text cannot replace an attachment-owning canonical row.
           if (
             isCliAssistantAggregateMessage(message, row.role ?? undefined) &&
             !cliAssistantAggregateOwnsCanonicalAttachments(message)
           ) {
             (aggregateIds ??= []).push(id);
+          } else if (
+            row.text !== null &&
+            this.nextImport > 0 &&
+            !this.importedTextChecksums.has(crc32(row.text))
+          ) {
+            row.text = null;
           }
           return row;
         });
@@ -244,6 +255,11 @@ export class CliSessionHistoryIndex {
   appendImported(message: unknown): void {
     this.nativeTurns.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
+    for (const text of [row.text, row.drift_text]) {
+      if (text !== null) {
+        this.importedTextChecksums.add(crc32(text));
+      }
+    }
     this.nativeToolResultImports[row.id] = isNativeToolResultMessage(message);
     if (this.pendingImportBytes + row.bytes > INDEX_INSERT_BATCH_BYTES) {
       this.flushImports();
@@ -259,6 +275,7 @@ export class CliSessionHistoryIndex {
     imported: Pick<HistoryRow, "id" | "role" | "text" | "timestamp" | "metadata" | "external_key">,
     match?: HistoryMatch,
     byIdentity = false,
+    byRecordTime = false,
   ): void {
     const matchedUser = match?.role === "user" ? match : undefined;
     const noted = this.coverage.noteImported({
@@ -269,6 +286,7 @@ export class CliSessionHistoryIndex {
       matchedLocalTurn: matchedUser?.id,
       matchedLocalText: matchedUser ? decodeIndexedHistoryText(matchedUser.text) : undefined,
       matchedByIdentity: byIdentity && matchedUser !== undefined,
+      matchedByRecordTime: byRecordTime,
       excludeExternalIdentity: imported.external_key !== null,
       toolResult: this.nativeToolResultImports[imported.id] === true,
       hasText: imported.text !== null,
@@ -291,9 +309,9 @@ export class CliSessionHistoryIndex {
     this.pendingImportBytes = 0;
   }
 
-  finish(): void {
+  finish(covered?: ReadonlyMap<number, number>): void {
     this.flushImports();
-    // Reserve every existing external identity before text matching can consume it.
+    this.importedTextChecksums.clear();
     executeSqliteQuerySync(
       this.database,
       this.db
@@ -319,7 +337,6 @@ export class CliSessionHistoryIndex {
     if (this.hasAggregates) {
       this.coverage.setLocalUsers(readCliHistoryCoverageUsers(this.database));
     }
-    // Reserve only correlated uploads; unmarked native histories still use the text fallback.
     executeSqliteQuerySync(
       this.database,
       this.db
@@ -361,7 +378,7 @@ export class CliSessionHistoryIndex {
           .limit(1),
     );
     const textMatchers = (external: boolean) => {
-      const create = (time: "any" | "window" | "missing") =>
+      const create = (time: HistoryTextMatchTime) =>
         prepareSqliteQueryTakeFirstSync<HistoryTextMatch, HistoryMatch>(
           this.database,
           (parameter) => {
@@ -387,15 +404,16 @@ export class CliSessionHistoryIndex {
             if (external) {
               query = query.where("external_key", "is", null);
             }
-            if (time === "window") {
+            if (time === "window" || time === "recorded") {
+              const column = time === "window" ? "timestamp" : "record_timestamp";
               query = query
                 .where(
-                  "timestamp",
+                  column,
                   ">=",
                   parameter((row) => (row.timestamp ?? 0) - DEDUPE_TIMESTAMP_WINDOW_MS),
                 )
                 .where(
-                  "timestamp",
+                  column,
                   "<=",
                   parameter((row) => (row.timestamp ?? 0) + DEDUPE_TIMESTAMP_WINDOW_MS),
                 );
@@ -405,7 +423,12 @@ export class CliSessionHistoryIndex {
             return query;
           },
         );
-      return { any: create("any"), window: create("window"), missing: create("missing") };
+      return {
+        any: create("any"),
+        window: create("window"),
+        recorded: create("recorded"),
+        missing: create("missing"),
+      };
     };
     const matchers = { withIdentity: textMatchers(true), withoutIdentity: textMatchers(false) };
     const consume = prepareSqliteQuerySync<Pick<HistoryRow, "id" | "metadata" | "external_key">>(
@@ -432,8 +455,8 @@ export class CliSessionHistoryIndex {
       matchers,
       consume,
       onMatch: this.hasAggregates
-        ? (imported, matched, byIdentity) =>
-            this.noteImportedCoverage(imported, matched, byIdentity)
+        ? (imported, matched, byIdentity, byRecordTime) =>
+            this.noteImportedCoverage(imported, matched, byIdentity, byRecordTime)
         : undefined,
       minimumOrder: (role, text) =>
         this.readOrderFloor({ role: role ?? "", text })?.minimum_order ?? 0,
@@ -456,6 +479,7 @@ export class CliSessionHistoryIndex {
             "text",
             "drift_text",
             "timestamp",
+            "record_timestamp",
             "external_key",
             "media_key",
             "media_prompt",
@@ -469,7 +493,7 @@ export class CliSessionHistoryIndex {
       ).rows;
       runSqliteImmediateTransactionSync(this.database, () => {
         for (const imported of batch) {
-          if (!mergeCliHistoryRow(imported, store)) {
+          if (!mergeCliHistoryRow(imported, store, covered?.get(imported.id))) {
             if (this.hasAggregates) {
               this.noteImportedCoverage(imported);
             }
@@ -486,7 +510,6 @@ export class CliSessionHistoryIndex {
       });
     }
     this.coverage.release();
-    // Local rows keep transcript order. Unmatched imports splice in by timestamp.
     let selected = executeSqliteQuerySync(
       this.database,
       this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
@@ -507,6 +530,8 @@ export class CliSessionHistoryIndex {
       });
     }
     this.count = order.length;
+    configureSqliteTemporarySnapshotReadCache(this.database);
+    this.fileBytes = readSqliteImageSizeBytes(this.database);
   }
 
   get importedCount(): number {

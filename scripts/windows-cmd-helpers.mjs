@@ -1,4 +1,3 @@
-// Windows cmd.exe quoting helpers for npm/pnpm command shims.
 import path from "node:path";
 
 const WINDOWS_UNSAFE_CMD_CHARS_RE = /[&|<>%\r\n]/;
@@ -36,9 +35,6 @@ function normalizeWindowsSystemRoot(raw) {
   return normalized.replace(/[\\/]+$/, "");
 }
 
-/**
- * Resolves the correctly cased PATH key in a Windows-style env object.
- */
 export function resolvePathEnvKey(env) {
   return Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
 }
@@ -88,9 +84,6 @@ function escapeForCmdExe(arg) {
   return `"${escaped.replace(/"/g, '""')}"`;
 }
 
-/**
- * Builds a cmd.exe-safe command line or rejects unsafe shell metacharacters.
- */
 export function buildCmdExeCommandLine(command, args) {
   const escapedCommand = escapeForCmdExe(command);
   const commandLine = [escapedCommand, ...args.map(escapeForCmdExe)].join(" ");

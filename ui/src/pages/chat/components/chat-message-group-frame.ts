@@ -27,6 +27,7 @@ import {
 } from "./chat-message-markdown-view.tsx";
 import {
   isOwnSenderGroup,
+  ownChannelProfile,
   isSourceOnlyUserGroup,
   resolveMessageGroupSenderLabel,
 } from "./chat-message-sender.ts";
@@ -43,10 +44,8 @@ export function prepareGroupMessage(
   opts: NativeMessageGroupOptions,
 ) {
   const source = prepareChatMessageRender(item.message);
-  // Run frames give actions to their answer only; unframed groups apply the same rule per message.
-  const ownsActions =
-    normalizeRoleForGrouping(group.role) !== "assistant" ||
-    assistantMessageCanOwnTurnActions(item.message);
+  const role = normalizeRoleForGrouping(group.role);
+  const ownsActions = role !== "assistant" || assistantMessageCanOwnTurnActions(item.message);
   const details = resolveMessageActionDetails(source, {
     ...opts,
     onReply: ownsActions ? opts.onReply : undefined,
@@ -54,11 +53,23 @@ export function prepareGroupMessage(
     canFetchFullMessage: Boolean(opts.loadFullAssistantMessage && opts.sessionKey),
     senderLabel: resolveMessageGroupSenderLabel(group, opts),
   });
+  // Only persisted group entries, never the transient streaming preview.
+  if (
+    role === "assistant" &&
+    ownsActions &&
+    details?.reactionMessageId &&
+    details.markdown?.trim() &&
+    !group.senderSession &&
+    !hasForwardedSource(group) &&
+    !opts.searchResult &&
+    resolveAssistantReplyPhase(item.message) !== "commentary"
+  ) {
+    details.pluginMessageId = details.reactionMessageId;
+  }
   const fullMessage = details?.fullMessage;
   if (fullMessage) {
     const { messageId } = fullMessage;
     const expansion = opts.getAssistantMessageExpansion?.(messageId);
-    // Retry transient failures on later renders, bounded so a dead loader cannot hot-loop.
     if (
       opts.loadFullAssistantMessage &&
       (!expansion ||
@@ -67,7 +78,8 @@ export function prepareGroupMessage(
       opts.onToggleAssistantMessageExpanded?.(messageId);
     }
   }
-  return { item, source, actions: details, ownsActions };
+  const pendingSend = role === "user" ? readPendingSendStatus(item.message, "footer") : null;
+  return { item, source, actions: details, ownsActions, pendingSend };
 }
 
 export function prepareMessageGroupFrame(
@@ -81,17 +93,16 @@ export function prepareMessageGroupFrame(
   const showAvatar =
     normalizedRole !== "user" || Boolean(group.sender || group.senderLabel?.trim());
   const assistantName = opts.assistantName ?? t("chat.messages.agentName");
-  const isOwnGroup = isOwnSenderGroup(group, opts.userId);
+  const isOwnGroup = isOwnSenderGroup(group, opts);
   const isPeerGroup =
     normalizedRole === "user" && Boolean(opts.userId && group.sender) && !isOwnGroup;
   const forwardedSource = hasForwardedSource(group);
   const isForwarded = normalizedRole === "assistant" && forwardedSource;
-  const replyLine = opts.frameContent
+  const reply = opts.frameContent
     ? (opts.frameReplyLine ?? NO_REPLY_LINE)
-    : resolveGroupReplyLine(group, opts.resolveReplyPreview);
-  // Only a strip naming this same participant replaces the sender label; a
-  // shared display name does not. An assistant group is its agent's identity;
-  // a user group without a typed identity has none to compare, so it keeps its name.
+    : resolveGroupReplyLine(group, opts.resolveReplyPreview, group.messages, opts);
+  const author = ownChannelProfile(reply.sender, opts);
+  const replyLine = author ? { ...reply, sender: author, name: author.name } : reply;
   const ownIdentity =
     group.sender?.identity ??
     (normalizedRole === "assistant"
@@ -109,9 +120,11 @@ export function prepareMessageGroupFrame(
     ) &&
     !isForwarded &&
     !sourceOnly &&
-    // A user group with no recorded sender has no name to show, like its avatar.
     showAvatar &&
-    (normalizedRole !== "user" || !isOwnGroup || opts.showOwnSenderName !== false);
+    (normalizedRole !== "user" ||
+      !isOwnGroup ||
+      ownIdentity?.type === "observation" ||
+      opts.showOwnSenderName !== false);
   const visibleSources = group.sourceClients?.filter((source) => {
     const kind = gatewayClientKind(source);
     return kind !== "web" && kind !== "app";
@@ -135,9 +148,6 @@ export function prepareMessageGroupFrame(
       : undefined;
 
   const ownsRunFrame = opts.frameContent !== undefined;
-  // Tool activity, reasoning-only steps and live narration are blocks of the turn
-  // whose answer follows: no identity, footer or actions of their own, only the
-  // run-block gap.
   const isTurnBlock =
     normalizedRole === "tool" ||
     (normalizedRole === "assistant" &&
@@ -159,24 +169,27 @@ export function prepareMessageGroupFrame(
     : group.messages;
   const preparedMessages = actionOwners.map((item) => prepareGroupMessage(group, item, opts));
   const lastMessageIndex = group.messages.length - 1;
-  // Footer copy stays available (e.g. a commentary search hit); reply was already dropped for non-owners.
-  const footerActionDetails = preparedMessages.at(-1)?.actions ?? null;
-  const footerActionMessageKey = actionOwners.at(-1)?.key;
-  const pendingSteer =
-    normalizedRole === "user" ? opts.pendingSteer?.(group.messages.at(-1)?.message) : undefined;
+  const last = preparedMessages.at(-1);
+  const footerActionDetails = last?.actions ?? null;
+  const footerActionMessageKey = last?.item.key;
   const hasUserFooterActions =
     normalizedRole === "user" &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
-  // Source sessions share stable sender hues; the shared participant palette owns contrast
-  // in each theme. Only peers (left side) take their identity hue: a right-side user turn is
-  // the viewer's, so it keeps the accent skin even when the viewer has no profile to match.
   const senderHue =
     isForwarded && sourceSessionKey
       ? resolveIdentityHue({ id: sourceSessionKey })
       : isPeerGroup && group.sender
         ? resolveIdentityHue(group.sender)
         : null;
-  const sendStatus = readPendingSendStatus(group.messages.at(-1)?.message);
+  const pendingSend = last?.pendingSend ?? null;
+  const waitingForPlacement =
+    opts.queuedMessageAction?.id === pendingSend?.id &&
+    opts.queuedMessageAction?.waitingForPlacement;
+  const sendStatus =
+    (pendingSend?.state === "sending" || pendingSend?.state === "waiting-model") &&
+    !waitingForPlacement
+      ? null
+      : pendingSend;
 
   const inlineUserAvatar =
     normalizedRole === "user" &&
@@ -209,7 +222,7 @@ export function prepareMessageGroupFrame(
     turnDurationMs,
     footerTimestamp:
       normalizedRole === "user"
-        ? (preparedMessages.at(-1)?.source.normalizedMessage.timestamp ?? group.timestamp)
+        ? (last?.source.normalizedMessage.timestamp ?? group.timestamp)
         : group.timestamp,
     ownsRunFrame,
     isTurnBlock,
@@ -224,9 +237,6 @@ export function prepareMessageGroupFrame(
       !isTurnBlock &&
       opts.frameFooter !== false,
     hasUserFooterActions,
-    // An undelivered steer's footer slot holds only its steer row; identity, time and
-    // actions follow delivery.
-    pendingSteer,
     sendStatus,
     inlineUserAvatar,
     hasAvatar,
@@ -242,6 +252,10 @@ export function prepareMessageGroupFrame(
         "chat-group--sender-tint": senderHue !== null,
         "chat-group--reply": holdsReplyRow,
         "chat-group--frame-fragment": opts.frameFooter === false,
+        "chat-group--continued": Boolean(opts.frameGap),
+        "chat-group--block-gap": opts.frameGap === "block",
+        "chat-group--activity-gap": opts.frameGap === "activity",
+        "chat-group--opening-gap": opts.frameGap === "opening",
       },
     ],
     senderHue,

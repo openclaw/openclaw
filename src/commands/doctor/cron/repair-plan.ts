@@ -1,4 +1,3 @@
-// Cron doctor repair planning helpers for previewing and merging legacy rows.
 import { decodeStoredCronJobConfig } from "../../../cron/store/job-config-codec.js";
 import { countLabel as pluralize } from "../../doctor-state-integrity-format.js";
 import {
@@ -15,10 +14,6 @@ function formatJobNameList(names: string[]): string {
   return `: ${preview.join(", ")}${remaining > 0 ? ` (+${remaining} more)` : ""}`;
 }
 
-/**
- * Neither prompt shape is auto-repairable: command prompts lack proven shell access,
- * while supported shell-tool prompts keep running unchanged. Keep both out of --fix previews.
- */
 export function formatUnresolvedPromptAdvisory(
   names: string[],
   kind: "command" | "shell",
@@ -42,7 +37,6 @@ export function formatUnresolvedPromptAdvisory(
   ).join("\n");
 }
 
-/** Report saved authority debt without treating disabled definitions as live failures. */
 export function legacyCronAuthorityAdvisories(normalized: NormalizeCronStoreJobsResult) {
   const reauthorize =
     "Review the complete tool cap and explicitly reauthorize it from a trusted operator shell: `openclaw automations edit <id> --tools <tool,...>`, or recreate the job from a fresh authenticated creator turn.";

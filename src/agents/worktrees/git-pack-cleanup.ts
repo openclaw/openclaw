@@ -18,7 +18,6 @@ export async function cleanTemporaryPacks(
   assertCurrent: () => void,
 ) {
   const files = names
-    // gc.auto is disabled; interrupted index-pack and repack leave different names.
     .filter((name) =>
       /^(?:tmp_[a-z]+_[a-zA-Z0-9_-]+|\.tmp-\d+-pack-[a-f0-9]+\.(?:pack|idx|rev|bitmap|mtimes))$/.test(
         name,

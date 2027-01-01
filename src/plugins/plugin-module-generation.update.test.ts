@@ -26,14 +26,12 @@ it.each(["package", "standalone", "native"])(
     fs.symlinkSync("../../sdk", sdk, "junction");
     expect(fs.realpathSync(sdk)).toBe(fs.realpathSync(path.join(owner, "sdk")));
 
-    // Published Git updaters retain the old runtime beside its final location.
     const staging = gitRuntimeStagingPath(modules);
     fs.mkdirSync(staging);
     fs.renameSync(modules, path.join(staging, "previous"));
     fs.mkdirSync(modules);
     const previousSdk = path.join(staging, "previous", "@fixture", "sdk");
     expect(fs.lstatSync(previousSdk).isSymbolicLink()).toBe(true);
-    // POSIX keeps the relative link; Windows junctions retain their absolute target.
     expect(fs.existsSync(previousSdk)).toBe(process.platform === "win32");
 
     const plugin = host(root, standalone).load("index.mjs") as { read(): string };

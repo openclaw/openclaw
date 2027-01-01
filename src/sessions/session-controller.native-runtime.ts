@@ -22,14 +22,13 @@ function sessionClaimedByOtherRun(sessionId: string, runId: string): boolean {
     return false;
   }
   const claim = getSessionControllerEntryForOperation(resolution.operation).mailbox?.claim;
-  const runIds =
-    claim?.operation === resolution.operation
-      ? claim.inputs.flatMap((input) => (input.protocolRunId ? [input.protocolRunId] : []))
-      : [];
-  return runIds.length > 0 && !runIds.includes(runId);
+  const inputs = claim?.operation === resolution.operation ? claim.inputs : [];
+  const runIds = inputs.flatMap((input) => (input.protocolRunId ? [input.protocolRunId] : []));
+  return runIds.length > 0
+    ? !runIds.includes(runId)
+    : inputs.some((input) => input.sourceAdapter?.optionalMaintenance === true);
 }
 
-/** Starts bounded observation after an effect, retaining the producer captured before it. */
 export async function waitForCapturedSessionNativeAttemptEnd(
   sessionId: string,
   timeoutMs: number | null,
@@ -66,7 +65,6 @@ export async function waitForCapturedSessionNativeAttemptEnd(
   }
 }
 
-/** Joins the exact native attempt and controller owner captured for a session run. */
 export async function waitForSessionRunEnd(
   sessionId: string,
   timeoutMs: number | null = 15_000,

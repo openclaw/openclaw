@@ -15,7 +15,7 @@ export type SessionColdMutationResult = {
   detachedSessions?: number;
   restorePending?: boolean;
   restoreCleanupRows?: number;
-  sweep?: { rows: number; elapsedMs: number; afterSeq?: number };
+  sweep?: { rows: number; elapsedMs: number; afterSeq?: number; phaseComplete?: true };
   sessionKey?: string;
   turnRebound?: SqliteExpectedSessionTranscriptTurnResult;
   refusedSource?: NonNullable<SessionSourceValidation["refusedSource"]>;
@@ -35,6 +35,8 @@ export type SessionColdSource = {
 };
 
 export type SessionColdBatchOptions = SessionColdSource & {
+  signal?: AbortSignal;
+  deferIdlePageReclamation?: boolean;
   databaseOptions: OpenClawAgentDatabaseOptions;
   ownerStorePath: string;
   beforeMs: number;
@@ -42,6 +44,7 @@ export type SessionColdBatchOptions = SessionColdSource & {
   maxTranscripts: number;
   maxBytes: number;
   assertCurrent?: () => void;
+  onCommitted?: (committed: SessionColdMaintenanceResult) => void;
 };
 
 export type SessionColdBatchResult = SessionColdMaintenanceResult & {

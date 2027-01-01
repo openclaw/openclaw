@@ -1,4 +1,3 @@
-// Covers bounded, untrusted channel metadata construction.
 import { describe, expect, it } from "vitest";
 import { buildChannelMetadata, buildUntrustedChannelMetadata } from "./channel-metadata.js";
 

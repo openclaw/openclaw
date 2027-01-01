@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { removeInternalSessionEffectsSession } from "../agents/internal-session-effects.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -392,6 +393,118 @@ it("keeps usage backfill and all-agent totals available while another agent's de
   });
 });
 
+it.for(["turn", "handoff"])("reprices a queued %s after roster exit", async (via, { signal }) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const priced = (input: number): NonNullable<Parameters<typeof costWindow>[0]> => ({
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, ...(input === 1 ? { alpha: {} } : {}) },
+      },
+      models: {
+        providers: {
+          fixture: {
+            baseUrl: "https://pricing.invalid",
+            models: [
+              {
+                id: "estimate",
+                name: "estimate",
+                reasoning: false,
+                input: ["text"],
+                maxTokens: 8192,
+                cost: { input, output: 0, cacheRead: 0, cacheWrite: 0 },
+              },
+            ],
+          },
+        },
+      },
+    });
+    let config = priced(1);
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("reload-pricing", "alpha");
+    const storePath = resolveSessionStorePathForScope(target, config);
+    const sessionFile = formatSqliteSessionFileMarker({ ...target, storePath });
+    const read = (requestRefresh: boolean) =>
+      cacheRuntime.loadSessionCostSummariesFromCache({
+        config,
+        agentId: target.agentId,
+        sessions: [{ sessionId: target.sessionId, sessionFile }],
+        maxPublicationWaitMs: 0,
+        requestRefresh,
+      });
+    const roster = await agentList.listGatewayAgentsBasic(config);
+    expect(roster.agents.map((agent) => agent.id)).toContain(target.agentId);
+    vi.spyOn(agentList, "listGatewayAgentsBasic").mockResolvedValueOnce({ ...roster, agents: [] });
+    const lifetime = startSessionCostUsageProjectionLifetime({
+      getConfig: () => config,
+      warn: vi.fn(),
+    });
+    const started = createDeferred();
+    const actual = aggregation.refreshCostUsageCacheForAgent;
+    const refresh = vi
+      .spyOn(aggregation, "refreshCostUsageCacheForAgent")
+      .mockImplementation((params) => {
+        if (params.agentId === target.agentId) {
+          started.resolve();
+        }
+        return actual(params);
+      });
+    const alphaCalls = () =>
+      refresh.mock.calls.filter(([params]) => params.agentId === target.agentId);
+    vi.useFakeTimers();
+    try {
+      await persistSessionTranscriptTurn(target, {
+        config,
+        messages: [
+          {
+            message: {
+              role: "assistant",
+              content: "Synthetic usage",
+              timestamp,
+              provider: "fixture",
+              model: "estimate",
+              usage: { input: 1_000_000, output: 0, totalTokens: 1_000_000 },
+            },
+          },
+        ],
+        updateMode: via === "turn" ? "inline" : "none",
+        touchSessionEntry: false,
+      });
+      if (via === "handoff") {
+        lifetime.requestBackfill({
+          agentId: target.agentId,
+          config,
+          storePath,
+          sessionFiles: [sessionFile],
+        });
+      }
+      config = priced(2);
+      setRuntimeConfigSnapshot(config);
+      expect(
+        (await agentList.listGatewayAgentsBasic(config)).agents.map((agent) => agent.id),
+      ).not.toContain(target.agentId);
+      if (via === "turn") {
+        expect(await read(true)).toMatchObject({
+          cacheStatus: { status: "refreshing", staleFiles: 1 },
+        });
+        await vi.advanceTimersByTimeAsync(29_999);
+      }
+      expect(alphaCalls()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(via === "turn" ? 1 : 0);
+      await withinTest(started.promise, signal);
+      const index = refresh.mock.calls.findIndex(([params]) => params.agentId === target.agentId);
+      await withinTest(refresh.mock.results[index]!.value, signal);
+      expect(await read(false)).toMatchObject({
+        cacheStatus: { status: "fresh" },
+        summaries: [{ totalTokens: 1_000_000, totalCost: 2 }],
+      });
+      expect(alphaCalls()).toHaveLength(1);
+    } finally {
+      await lifetime.stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
 it("coalesces usage through alias cleanup, flushes exact reads, and recovers deferred appends after restart", async ({
   signal,
 }) => {
@@ -561,6 +674,117 @@ it("projects committed usage after startup preparation without borrowing its exp
   });
 });
 
+it("skips a full usage scan for internal cleanup unless a visible chat inherits history", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const storePath = resolveSessionStorePathForScope({ agentId: "main" }, config);
+    const hidden = seedUsage("temporary", "main", "internal-session-effects:temporary");
+    const retained = seedUsage("retained", "main", "internal-session-effects:retained");
+    const visible = seedUsage("visible");
+    await appendUsage(hidden, timestamp, 100);
+    await appendUsage(retained, timestamp, 20);
+    await appendUsage(visible, timestamp, 10);
+    replaceSessionEntrySync(visible, {
+      sessionId: visible.sessionId,
+      previousSessionId: retained.sessionId,
+      updatedAt: timestamp,
+    });
+    const requested = vi.spyOn(cacheRuntime, "requestCostUsageCacheRefresh");
+    let updated = createDeferred();
+    sessionCostUsageNotifications.onUpdated = () => updated.resolve();
+    const publishedTokens = async () => {
+      await withinTest(updated.promise, signal);
+      updated = createDeferred();
+      const summary = await cacheRuntime.loadCostUsageSummaryFromCache({
+        ...costWindow(config),
+        agentId: "main",
+        requestRefresh: false,
+      });
+      return summary.totals.totalTokens;
+    };
+    const lifetime = startProjection(config);
+    try {
+      expect(await publishedTokens()).toBe(10);
+      requested.mockClear();
+      await removeInternalSessionEffectsSession({ ...hidden, storePath });
+      expect(await readSessionEntryInWorker(hidden)).toBeUndefined();
+      expect.soft(requested).not.toHaveBeenCalled();
+      await removeInternalSessionEffectsSession({ ...retained, storePath });
+      expect(await publishedTokens()).toBe(30);
+      await removeUsage(visible, config, await readSessionEntryInWorker(visible), true);
+      expect(await publishedTokens()).toBe(0);
+      let published = false;
+      sessionCostUsageNotifications.onUpdated = () => {
+        published = true;
+      };
+      await aggregation.refreshCostUsageCacheForAgent({ config, agentId: "main" });
+      expect(published).toBe(false);
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
+it("publishes a removal held by lean startup only for the removed chat's agent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = { agents: { ownership: "explicit" as const, entries: { main: {}, alpha: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const requested = vi
+      .spyOn(cacheRuntime, "requestCostUsageCacheRefresh")
+      .mockImplementation(() => {});
+    const gate = createDeferred<boolean>();
+    const lifetime = startSessionCostUsageProjectionLifetime({
+      getConfig: () => config,
+      warn: vi.fn(),
+      canStartBackfill: gate.promise,
+    });
+    try {
+      sessionChanges.emit({
+        sessionKey: "agent:main:purged",
+        agentId: "main",
+        facts: { kind: "removed" },
+      });
+      expect(requested).not.toHaveBeenCalled();
+      gate.resolve(true);
+      await vi.waitFor(() => expect(requested).toHaveBeenCalledTimes(2));
+      expect(
+        Object.fromEntries(
+          requested.mock.calls.map(([request]) => [request.agentId, request.publish === true]),
+        ),
+      ).toEqual({ main: true, alpha: false });
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
+it("queues usage for visible transcript updates only", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    const visible = seedUsage("visible-usage");
+    const internal = seedUsage("hidden-usage", "main", "internal-session-effects:run");
+    const requested = vi
+      .spyOn(cacheRuntime, "requestCostUsageCacheRefresh")
+      .mockImplementation(() => {});
+    const lifetime = startProjection(config);
+    try {
+      await appendUsage(visible, timestamp, 10);
+      await appendUsage(internal, timestamp, 100);
+      expect(requested.mock.calls.flatMap(([request]) => request.sessionFiles ?? [])).toEqual([
+        formatSqliteSessionFileMarker({
+          ...visible,
+          storePath: resolveSessionStorePathForScope(visible, config),
+        }),
+      ]);
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
 it("routes startup, shared selectors, invalidations, and admitted topology owners", async ({
   signal,
 }) => {
@@ -575,10 +799,8 @@ it("routes startup, shared selectors, invalidations, and admitted topology owner
     const roster = vi.spyOn(agentList, "listGatewayAgentsBasic");
     const waitForRoster = () => withinTest(roster.mock.results.at(-1)!.value, signal);
     const requestedAgents = () => requested.mock.calls.map(([request]) => request.agentId);
-    const lifetime = startSessionCostUsageProjectionLifetime({
-      getConfig: () => config,
-      warn: vi.fn(),
-    });
+    const getConfig = () => config;
+    const lifetime = startSessionCostUsageProjectionLifetime({ getConfig, warn: vi.fn() });
     const topology = { agentId: "alpha", topology: true } as const;
     type Scope = Extract<SessionRowChange, { all: true }>["scope"];
     const cases: [name: string, scope: Scope, store?: string, factsInvalidated?: true][] = [
@@ -596,6 +818,21 @@ it("routes startup, shared selectors, invalidations, and admitted topology owner
     try {
       await waitForRoster();
       expect(requestedAgents()).toEqual(["main", "alpha", "beta"]);
+      requested.mockClear();
+      const scans = roster.mock.calls.length;
+      const target = {
+        agentId: "alpha",
+        config: { agents },
+        storePath: resolveSessionStorePathForScope({ agentId: "alpha" }, config),
+        sessionFiles: ["pending.jsonl"],
+        rebuildRows: [],
+      };
+      lifetime.requestBackfill(target);
+      expect(roster).toHaveBeenCalledTimes(scans);
+      expect(requested).toHaveBeenCalledExactlyOnceWith({ ...target, config: getConfig });
+      config = { agents, session: { store: state.path("moved.sqlite") } };
+      lifetime.requestBackfill(target);
+      expect(requested).toHaveBeenCalledTimes(1);
       for (const [name, scope, store, factsInvalidated] of cases) {
         config = { agents, ...(store === undefined ? {} : { session: { store } }) };
         requested.mockClear();

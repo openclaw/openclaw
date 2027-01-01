@@ -12,8 +12,6 @@ export function authorizeMessageActionSendAgent(params: {
   agentId?: string;
 }) {
   const policy = resolveOperatorRolePolicy(params.client, params.cfg);
-  // ID membership can restrict agents without a local named-role default.
-  // Unrestricted sends must still avoid potentially failing default-agent resolution.
   if (!policy || policy.agents === "*") {
     return undefined;
   }

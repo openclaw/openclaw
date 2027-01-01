@@ -54,7 +54,6 @@ export function createClaudeCliGatewayConfig(
   } satisfies OpenClawConfig;
 }
 
-// Synthetic Claude executable for the Gateway account-continuity scenarios.
 export const createClaudeAuthFixture = (workspaceDir: string, projectDir: string) => String.raw`
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
@@ -103,6 +102,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     send({ type: "control_response", response: {
       subtype: "success", request_id: message.request_id, response: { commands: [], models: [] },
     } });
+  } else if (message.type === "control_request" && message.request.subtype === "mcp_status") {
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id,
+      response: { mcpServers: [{ name: "openclaw", status: "connected" }] } } });
   } else if (message.type === "user") {
     const providerFile = join(nativeRoot, "provider-url.txt");
     if (existsSync(providerFile)) {

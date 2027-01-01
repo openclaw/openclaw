@@ -15,7 +15,6 @@ export type SessionStateEventKind =
   | "upstream_missing"
   | "compacted";
 
-// Future utility-model materiality belongs at this deterministic seam; no config until then.
 export const NOTIFY_BY_SESSION_STATE_EVENT_KIND: Record<SessionStateEventKind, boolean> = {
   created: false,
   human_direct_message: true,

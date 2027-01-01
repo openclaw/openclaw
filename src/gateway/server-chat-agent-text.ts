@@ -18,15 +18,14 @@ export type LivePayloadOptions = {
   dropIfSlow?: boolean;
   liveText?: GatewayBroadcastOpts["liveText"];
   notificationRun?: GatewayBroadcastOpts["notificationRun"];
+  targetConnIds?: ReadonlySet<string>;
 };
 
 export function createAgentTextDelivery({
   chatRunState,
-  pacingMs,
   send,
 }: {
   chatRunState: ChatRunState;
-  pacingMs: number;
   send: (
     sessionKey: string | undefined,
     payload: BufferedAgentEvent["payload"],
@@ -100,7 +99,6 @@ export function createAgentTextDelivery({
       return typeof evt.data.delta === "string" || evt.data.replace === true ? stream : null;
     }
     const { kind, phase, status, itemId, progressText } = evt.data;
-    // Growing previews share text pacing; completion and selection remain ordering barriers.
     return evt.stream === "item" &&
       phase === "update" &&
       (kind === "preamble" || (kind === "answer_candidate" && status === "candidate")) &&
@@ -132,8 +130,18 @@ export function createAgentTextDelivery({
     const state = run && stream ? ((run.agentText ??= {})[stream] ??= {}) : undefined;
     const last = state?.lastSentAt;
     const previous = state?.bufferedEvent;
-    // Even an overdue wake owns delivery; flushing on ingress defeats batching
-    // while a busy event loop is still draining provider notifications.
+    const delta = payload.data.delta;
+    if (state && payload.stream === "assistant") {
+      const { itemId, occurrenceId } = payload.data;
+      if (last === undefined) {
+        state.openingItem = { itemId, occurrenceId };
+      } else if (
+        state.openingItem?.itemId !== itemId ||
+        state.openingItem?.occurrenceId !== occurrenceId
+      ) {
+        delete state.openingItem;
+      }
+    }
     if (
       run &&
       state &&
@@ -146,12 +154,21 @@ export function createAgentTextDelivery({
           previous.controlUiVisible === next.controlUiVisible &&
           previous.isCurrent?.() !== false))
     ) {
-      // Deltas accumulate, while item progress replaces its cumulative snapshot.
       state.bufferedEvent = {
         ...next,
         payload: previous ? mergeAgentTextPayload(previous.payload, payload) : payload,
       };
-      scheduleLiveTextFlush(run, "agent", pacingMs - (now - last), () =>
+      const growth =
+        payload.stream === "assistant" &&
+        typeof delta === "string" &&
+        typeof payload.data.text === "string" &&
+        state.openingItem &&
+        !run.agentText?.thinking &&
+        !run.agentText?.preamble &&
+        !run.agentText?.answer_candidate
+          ? { deltaChars: delta.length, textChars: payload.data.text.length }
+          : undefined;
+      scheduleLiveTextFlush(run, "agent", last, growth, () =>
         flushBufferedAgentDeltaIfNeeded(clientRunId),
       );
       return;

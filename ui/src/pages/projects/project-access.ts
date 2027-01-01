@@ -7,18 +7,11 @@ import type { ConfigPatchOptions } from "../../lib/config/config-gateway-operati
 
 const ROLE_DEFINITIONS_PATH = "gateway.roles.definitions";
 
-/** One `gateway.roles.definitions` entry, as far as project sharing reads it. */
 export type ConfiguredRole = Pick<GatewayOperatorRoleDefinition, "agents" | "projects"> & {
   name: string;
   scopes: readonly string[];
 };
 
-/**
- * Why a role's share is fixed. `null` means the project ID in the role's
- * `projects` list decides it, so an admin can switch it. A role without a share
- * may still use public GitHub repositories through the Gateway's fallback; these
- * values describe explicit shares and full access, not that fallback.
- */
 type RoleAccessReason = "admin" | "write" | "all" | "no-sessions" | "agents" | null;
 
 export type RoleProjectAccess = { role: string; enabled: boolean; reason: RoleAccessReason };
@@ -39,7 +32,6 @@ function roleDefinitions(config: Readonly<Record<string, unknown>> | null) {
   return isRecord(definitions) ? definitions : null;
 }
 
-/** Named roles from the Gateway configuration; `null` when named roles aren't configured. */
 export function readConfiguredRoles(
   config: Readonly<Record<string, unknown>> | null,
 ): ConfiguredRole[] | null {
@@ -60,7 +52,6 @@ export function readConfiguredRoles(
     .toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
-/** Explicit shares and full access per role; the Gateway still decides each request. */
 export function roleProjectAccess(role: ConfiguredRole, project: ProjectRecord): RoleProjectAccess {
   const allows = (scope: string) => operatorScopeSatisfied(scope, role.scopes);
   const access = (enabled: boolean, reason: RoleAccessReason) => ({
@@ -92,11 +83,6 @@ export function roleProjectAccess(role: ConfiguredRole, project: ProjectRecord):
   return access(role.projects?.includes(project.id) ?? false, null);
 }
 
-/**
- * Adds or removes one project ID from a role's `projects` list, built against the
- * snapshot the patch is based on. An emptied list is deleted, restoring the role's
- * default access.
- */
 export function roleProjectsPatch(
   config: Readonly<Record<string, unknown>>,
   roleName: string,
@@ -124,7 +110,6 @@ export function roleProjectsPatch(
         },
       },
       note: `projects: ${enabled ? "share" : "unshare"} ${projectId} with role ${roleName}`,
-      // Removing an ID shrinks the array; the Gateway requires that intent to be explicit.
       ...(next.length < listed.length ? { replacePaths: [path] } : {}),
     },
   };

@@ -22,7 +22,10 @@ it("tells the requester how to collect and keeps the child's collector contract 
   expect(message).toContain("collector wait capability");
   expect(message).not.toContain("agents_wait");
   expect(acceptedNote).toMatch(/agents_wait, passing this receipt's runId in ids/);
-  expect(systemPrompt).toContain("Your final reply is the task result.");
+  expect(systemPrompt).toContain(
+    "- When the task is done, your final reply is the task result. If you are blocked on a fact or decision you cannot get from available information or permitted tools, finish independent work, then stop and say exactly what you need.",
+  );
+  expect(message).not.toContain("the requester can answer it in this session");
   expect(systemPrompt.length).toBeLessThan(4_000);
   expect(stripInternalRuntimeContext(message)).toBe(task);
   expect(`${systemPrompt}\n${message}`.match(/UNIQUE_TASK/g)).toHaveLength(1);
@@ -86,23 +89,41 @@ it("limits cron receipt suppression to announcing runs", () => {
 
 it("keeps per-spawn identity out of the system prompt so prompts stay cacheable", () => {
   const stablePrompt = buildEnvelope().systemPrompt;
+  expect(buildEnvelope({ runTimeoutSeconds: 0 }).message).not.toContain("Run budget:");
   for (const id of ["first", "second"]) {
     const envelope = buildEnvelope({
       childSessionKey: `agent:main:subagent:${id}`,
       requesterSessionKey: `agent:main:dashboard:${id}`,
       requesterOrigin: { channel: "webchat" },
       label: `worker-${id}`,
+      runTimeoutSeconds: 42,
     });
     for (const fact of [
       `- Your session: agent:main:subagent:${id}.`,
       `- Requester session: agent:main:dashboard:${id}.`,
       "- Requester channel: webchat.",
       `- Label: worker-${id}`,
+      "Run budget: at most 42 seconds",
     ]) {
       expect(envelope.systemPrompt).not.toContain(fact);
       expect(envelope.message).toContain(fact);
     }
     expect(stripInternalRuntimeContext(envelope.message)).toBe(task);
     expect(envelope.systemPrompt).toBe(stablePrompt);
+  }
+});
+
+it("promises continuation only to announced children of a non-subagent requester", () => {
+  const note =
+    "If you stop with a question or a missing value, the requester can answer it in this session when it may message this session and the session is kept after your run.";
+  expect(buildEnvelope().message).toContain(note);
+  expect(buildEnvelope({ completionTarget: "parent" }).message).toContain(note);
+  for (const overrides of [
+    { completionMode: "quiet" },
+    { completionMode: "thread-direct" },
+    { childDepth: 2, maxSpawnDepth: 2 },
+    { requesterSessionKey: "agent:main:cron:nightly" },
+  ] as const) {
+    expect(buildEnvelope(overrides).message).not.toContain(note);
   }
 });

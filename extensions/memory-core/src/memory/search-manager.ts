@@ -1,4 +1,3 @@
-// Memory Core owns Gateway indexes for both local and host-provided files.
 import { getAgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -18,6 +17,7 @@ type MemorySearchManagerParams = {
   agentId: string;
   purpose?: MemorySearchManagerPurpose;
   inspectSources?: boolean;
+  signal?: AbortSignal;
   acquireLocalService?: AcquireConfiguredProviderLocalService;
   runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
 };
@@ -39,6 +39,7 @@ export async function getMemorySearchManager(
   const startedAt = Date.now();
   let result: Omit<MemorySearchManagerResult, "debug">;
   try {
+    params.signal?.throwIfAborted();
     const settings = resolveMemorySearchConfig(params.cfg, params.agentId);
     const access = settings?.sources.includes("memory")
       ? getAgentWorkspaceAccess(resolveAgentWorkspaceDir(params.cfg, params.agentId), "memoryFiles")
@@ -48,7 +49,10 @@ export async function getMemorySearchManager(
       manager: await MemoryIndexManager.get({ ...params, memoryFiles: access?.memoryFiles }),
     };
   } catch (err) {
-    result = { manager: null, error: formatErrorMessage(err), code: extractErrorCode(err) };
+    result =
+      params.signal?.aborted && err === params.signal.reason
+        ? { manager: null }
+        : { manager: null, error: formatErrorMessage(err), code: extractErrorCode(err) };
   }
   return {
     ...result,

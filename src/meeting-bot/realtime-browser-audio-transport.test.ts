@@ -55,6 +55,7 @@ async function setup(
   await setImmediate();
   return {
     resolvePull: (result: Record<string, unknown>) => pulls.shift()!.resolve(result),
+    rejectPull: (error: Error) => pulls.shift()!.reject(error),
     pendingPulls: () => pulls.length,
     nativeTransport,
     nativeInput: (audio: Buffer) => startInput.mock.calls.at(-1)?.[0](audio),
@@ -110,7 +111,6 @@ it("preserves G.711 audio across browser pulls including the final filter sample
 
 it("discards a pull after stop and rejects an expired browser capture", async () => {
   const { transport, received, fatal, resolvePull } = await setup();
-  // Retire host input before the serialized page read finishes.
   const stopping = transport.stop();
   resolvePull({ isolated: true, base64: Buffer.from([9, 0]).toString("base64") });
   await stopping;
@@ -126,8 +126,42 @@ it("discards a pull after stop and rejects an expired browser capture", async ()
   await next.transport.stop();
 });
 
+it("keeps the call through one stalled pull and ends it on a second in a row", async () => {
+  const { transport, received, fatal, resolvePull, rejectPull, nativeTransport } = await setup();
+  const stalled = new Error("browser request timed out");
+  rejectPull(stalled);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(fatal).not.toHaveBeenCalled();
+  const remote = Buffer.from([3, 0, 4, 0]);
+  resolvePull({ isolated: true, base64: remote.toString("base64") });
+  await vi.advanceTimersByTimeAsync(50);
+  expect(received.mock.calls).toEqual([[remote]]);
+  expect(fatal).not.toHaveBeenCalled();
+
+  rejectPull(stalled);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(fatal).not.toHaveBeenCalled();
+  rejectPull(stalled);
+  await setImmediate();
+  expect(fatal).toHaveBeenCalledOnce();
+  expect(nativeTransport.stop).toHaveBeenCalledOnce();
+  await transport.stop();
+});
+
+it("ends the call when pulled audio keeps failing to decode", async () => {
+  const { transport, fatal, resolvePull } = await setup();
+  const incomplete = { isolated: true, base64: Buffer.from([1]).toString("base64") };
+  resolvePull(incomplete);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(fatal).not.toHaveBeenCalled();
+  resolvePull(incomplete);
+  await setImmediate();
+  expect(fatal).toHaveBeenCalledOnce();
+  await transport.stop();
+});
+
 it("keeps pulling after the joining request has responded", async () => {
-  vi.useRealTimers(); // Fake timers drop the async context the pull timer inherits.
+  vi.useRealTimers();
   let responded = false;
   const join = {
     isWebchatConnect: () => false,

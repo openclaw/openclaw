@@ -3,11 +3,7 @@ import path from "node:path";
 import { getDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { readEngineAnchorIdentity } from "../../infra/database-engine/physical-store-inspection.js";
 import { ignoreMissingPath } from "../../infra/errno.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { PostgresSyncConnection } from "../../infra/postgres-sync/connection.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
@@ -23,13 +19,13 @@ import {
   SESSION_RESET_COLD_FILES_SCOPE,
   sessionColdResetStoreBinding,
 } from "./session-cold-storage-reset-files.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionResetStorePaths = {
   configured?: readonly string[];
   previouslyReset?: readonly string[];
 };
 
-/** Offline reset can share digest-named files with a separately restored or configured store. */
 export function findSiblingColdFiles(
   databasePath: string,
   names: readonly string[],
@@ -40,7 +36,6 @@ export function findSiblingColdFiles(
     return { protectedNames };
   }
   const directory = resolveSessionArtifactDirectory(databasePath);
-  // Both a DB beside cold/ and the conventional sibling agent/*.sqlite resolve here.
   const directories =
     path.basename(directory) === "sessions"
       ? [directory, path.join(path.dirname(directory), "agent")]
@@ -51,7 +46,7 @@ export function findSiblingColdFiles(
     if (!tableExists(db, "session_transcript_cold_archives")) {
       return;
     }
-    const k = getNodeSqliteKysely<DB>(db);
+    const k = getTranscriptKysely<DB>(db);
     const keep = (rows: readonly { name: string }[]) => {
       for (const { name } of rows) {
         protectedNames.add(name);
@@ -151,7 +146,7 @@ export function findSiblingColdFiles(
       );
       try {
         runSqliteReadSnapshotSync(pg, () => {
-          const k = getNodeSqliteKysely<{
+          const k = getTranscriptKysely<{
             openclaw_schema_meta: { store: string; store_id: string };
           }>(pg);
           const meta = executeSqliteQuerySync(

@@ -101,7 +101,6 @@ export async function commitBindingRecord(params: {
     }
     try {
       const store = openThreadBindingsStoreAsync();
-      // Preserve the namespace's registration order and bounded eviction recency.
       for (const [key, record] of records) {
         assertCurrent();
         await store.register(key, stripUndefinedFields(record), { assertCurrent });
@@ -159,7 +158,6 @@ export async function commitBindingRecord(params: {
   if (!targetCommitted) {
     assertCurrent();
   }
-  // Deprecated synchronous calls overlapping worker writes are best effort.
   if (BINDINGS_BY_THREAD_ID.get(params.bindingKey) !== params.previous) {
     return;
   }
@@ -201,7 +199,6 @@ function persistBindingsSync(update?: {
   return updatedRecord;
 }
 
-/** Public SDK compatibility only; bundled callers await worker mutations. */
 export function updateBindingRecordSync(params: {
   bindingKey: string;
   transform: (record: ThreadBindingRecord) => ThreadBindingRecord;
@@ -236,7 +233,6 @@ export function updateBindingRecordSync(params: {
   return next;
 }
 
-/** Public SDK compatibility only; bundled callers await worker mutations. */
 export function removeBindingRecordSync(bindingKey: string): ThreadBindingRecord | null {
   const record = BINDINGS_BY_THREAD_ID.get(bindingKey);
   if (!record) {

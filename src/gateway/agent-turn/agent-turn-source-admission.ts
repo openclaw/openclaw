@@ -13,10 +13,11 @@ import {
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
-import { AGENT_SESSION_RESET_COMMAND_RE } from "../agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "../server-methods/gateway-personal-caller.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -37,7 +38,6 @@ export function captureAgentTurnRequesterAuthority(params: PrepareAgentRunDispat
   return assertCurrent;
 }
 
-/** Authorize a principal to create or mutate the canonical session an agent turn targets. */
 export async function authorizeAgentTurnSession({
   cfg,
   principal,
@@ -79,7 +79,6 @@ export async function authorizeAgentTurnSession({
   );
 }
 
-/** Transfer live session sharing into the retained caller, releasing any failed handoff. */
 export async function retainAgentTurnOperatorRun({
   assertInputCurrent,
   resolvedSessionKey,
@@ -198,7 +197,6 @@ type AgentTurnRunAbortSource = {
   controllerInput?: SessionControllerInput;
 };
 
-/** Register the turn's abortable source on its physical session target and announce its owner. */
 export function registerAgentTurnRunAbort(
   source: AgentTurnRunAbortSource & {
     onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
@@ -249,11 +247,18 @@ export function registerAgentTurnRunAbort(
   });
   source.onRegistered(registration);
   if (registration.entry) {
+    const queued = readQueuedChatInputAdmission(runId);
+    registration.entry.adapter.stopQueuedInput = queued?.stopQueuedInput;
+    if (inputProvenance?.sourceTool === "sessions_send") {
+      registration.entry.input.sentByChat = true;
+    }
+    if (queued?.recoverQueuedInput) {
+      registration.entry.adapter.initiatingPersonalOperator = queued.operatorAuthority;
+    }
     source.io.emitStartOwner?.(runId, registration.entry);
   }
 }
 
-/** Bind preparation custody to the authorized physical target before attachment work yields. */
 export async function registerAgentTurnSourceAdmission({
   sessionKey,
   agentId: targetAgentId,
@@ -267,8 +272,14 @@ export async function registerAgentTurnSourceAdmission({
   assertRequestCurrent: () => void;
   onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
 }) {
-  // Reset mutation selects the successor incarnation before its turn is reserved.
-  if (!sessionKey || AGENT_SESSION_RESET_COMMAND_RE.test(source.preflight.request.message ?? "")) {
+  if (
+    !sessionKey ||
+    matchAgentSessionResetCommand(
+      source.preflight.request.message,
+      source.preflight.runId,
+      principal,
+    )
+  ) {
     return undefined;
   }
   const loaded = await loadGatewaySessionEntryReadOnlyInWorker({

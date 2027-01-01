@@ -61,7 +61,6 @@ describe.skipIf(Boolean(process.versions.bun))("worker heap limits", () => {
 });
 
 const budgetUrl = new URL("./worker-memory-budget.ts", import.meta.url).href;
-// Short-lived allocation grows new space to its limit; the worker reports the largest size seen.
 const youngProbe = `
   import { once } from "node:events";
   const { createCpuTrackedWorker } = await import(${JSON.stringify(factoryUrl)});
@@ -99,20 +98,77 @@ describe.skipIf(Boolean(process.versions.bun))("lean worker young generation", (
       .trim()
       .split(",")
       .map(Number);
-  // Sampled new-space size runs a few pages over twice the semi-space size.
   const BOUNDED = 12 * 1024 * 1024;
 
   it("bounds workers started under lean and restores the default for standard", () => {
     const [lean, standard] = run([]);
-    // Two 4 MiB semi-spaces plus page overhead, against V8's 64 MiB default.
     expect(lean).toBeLessThan(BOUNDED);
     expect(standard).toBeGreaterThan(BOUNDED);
   });
 
   it("leaves an operator's semi-space size in place", () => {
     const [lean, standard] = run(["--max-semi-space-size=16"]);
-    // The operator's 16 MiB semi-spaces apply under both profiles.
     expect(lean).toBeGreaterThan(BOUNDED);
     expect(standard).toBeGreaterThan(BOUNDED);
   });
 });
+
+it.skipIf(Boolean(process.versions.bun) || !/^(?:13|14)\.6\./u.test(process.versions.v8))(
+  "collects the small heap less often during temporary Buffer allocations",
+  () => {
+    const owner = new URL("../../worker-heap-flag.mjs", import.meta.url).href;
+    const source = `
+      import { PerformanceObserver, constants } from "node:perf_hooks";
+      import { setImmediate } from "node:timers/promises";
+      import { enableGatewayExternalMemoryAccounting } from ${JSON.stringify(owner)};
+      if (process.argv[1] === "enabled") enableGatewayExternalMemoryAccounting();
+      const live = new Array(8 * 1024 * 1024).fill(1);
+      globalThis.gc();
+      let major = 0;
+      let external = 0;
+      const observer = new PerformanceObserver((list) => {
+        for (const { detail } of list.getEntries()) {
+          if (detail.kind !== constants.NODE_PERFORMANCE_GC_MAJOR) continue;
+          major++;
+          if (detail.flags & constants.NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY) external++;
+        }
+      });
+      observer.observe({ entryTypes: ["gc"] });
+      const ring = new Array(256);
+      for (let index = 0; index < 4096; index++) {
+        ring[index % ring.length] = Buffer.allocUnsafeSlow(64 * 1024);
+        if (index % 64 === 63) await setImmediate();
+      }
+      await setImmediate();
+      await setImmediate();
+      observer.disconnect();
+      console.log(JSON.stringify({ major, external, live: live.length }));
+    `;
+    const count = (mode: string, flags: string[] = []): { major: number; external: number } =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            "--expose-gc",
+            "--no-incremental-marking",
+            "--max-old-space-size=1024",
+            ...flags,
+            "--input-type=module",
+            "-e",
+            source,
+            mode,
+          ],
+          { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" }, timeout: 10_000 },
+        ),
+      );
+    const baseline = count("baseline");
+    const candidate = count("enabled");
+    expect(baseline.external).toBeGreaterThan(0);
+    expect(candidate.external).toBe(0);
+    expect(candidate.major).toBeLessThan(baseline.major);
+    expect(
+      count("enabled", ["-no-external-memory-accounted-in-global-limit"]).external,
+    ).toBeGreaterThan(0);
+    expect(count("enabled", ["-freeze-flags-after-init"]).external).toBeGreaterThan(0);
+  },
+);

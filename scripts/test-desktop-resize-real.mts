@@ -104,7 +104,6 @@ const saveReceipt = () =>
   writeFile(path.join(output, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
 
 function recordFailure(error: unknown) {
-  // Record at the child owner, before another error can mask failed process-tree cleanup.
   receipt.cleanup.unjoinedWork ||= hasUnjoinedWork(error);
   if (receipt.cleanup.unjoinedWork) {
     receipt.cleanup.joined = false;
@@ -371,7 +370,6 @@ async function main() {
         "--no-install-recommends",
         ...packages,
       ],
-      // Hosted APT mirrors can exceed five minutes before any desktop assertion runs.
       { timeoutMs: 480_000 },
     );
     for (const name of packages) {
@@ -449,8 +447,6 @@ async function main() {
         XDG_CACHE_HOME: path.join(home, ".cache"),
         XDG_RUNTIME_DIR: home,
       };
-      // Plain Openbox has no session autostart; authentication agents would escape
-      // process-group ownership. The fixture needs only a foreground WM and xterm.
       daemons.push(daemon(`wm-${display}`, "openbox", ["--sm-disable"], env));
       await waitFor(async () =>
         /0x[1-9a-f][a-f0-9]*/iu.test(
@@ -532,7 +528,6 @@ async function main() {
       ].join("\n"),
       { mode: 0o600 },
     );
-    // Ubuntu compiles this privsep path; direct sshd does not create the service runtime directory.
     await run("sshd-runtime-directory", "sudo", [
       "-n",
       "/bin/mkdir",
@@ -545,7 +540,6 @@ async function main() {
       await inspectDesktopSshdRuntimeDirectory("/run/sshd");
     await run("sshd-config", "sudo", ["-n", "/usr/sbin/sshd", "-t", "-f", config]);
     const stop = daemon("sshd", "sudo", ["-n", "/usr/sbin/sshd", "-D", "-e", "-f", config]);
-    // Register teardown before readiness: a failed bootstrap still owns its child.
     sshd = { pid: 0, config, stop };
     await waitFor(() => tcpReady(sshPort));
     sshd.pid = Number((await readFile(pidFile, "utf8")).trim());
@@ -627,11 +621,9 @@ async function main() {
         () =>
           withDesktopProofCleanup(
             async () => {
-              // Terminal JSON may be absent after process termination; collect this independently.
               diagnostic.checkpoint = await readDesktopProofPhase(
                 path.join(diagnosticDirectory, "desktop-phase.json"),
               );
-              // The Gateway owns a detached group; joining Vitest alone cannot retire it.
               const owners = diagnostic.checkpoint.owners;
               const ownersClosed =
                 owners !== null && owners.gateway !== "owned" && owners.endpointTap !== "owned";

@@ -40,10 +40,10 @@ export type VoidHookRunOptions = {
   unrefTimeout?: boolean;
 };
 
-export type VoidHookContextProjection<Context, K extends PluginHookName> = (
+export type VoidHookContextProjection<Context, K extends PluginHookName, Event = unknown> = (
   hook: PluginHookRegistration<K>,
   context: Context,
-) => { context: Context; dispose: () => void };
+) => { context: Context; event?: Event; dispose: () => void };
 
 export type BeforeAgentFinalizeRetry = NonNullable<PluginHookBeforeAgentFinalizeResult["retry"]>;
 
@@ -57,7 +57,6 @@ export type HookRunnerOptions = {
     warn: (message: string) => void;
     error: (message: string) => void;
   };
-  /** If true, errors in hooks will be caught and logged instead of thrown */
   catchErrors?: boolean;
   failurePolicyByHook?: Partial<Record<PluginHookName, HookFailurePolicy>>;
   voidHookTimeoutMsByHook?: Partial<Record<PluginHookName, number>>;

@@ -123,9 +123,7 @@ export async function restoreCredsFromBackupIfNeeded(
       "restored corrupted WhatsApp creds.json from backup",
     );
     return true;
-  } catch {
-    // ignore
-  }
+  } catch {}
   return false;
 }
 
@@ -385,9 +383,7 @@ export async function readWebSelfIdentity(
   if (raw) {
     try {
       return parseWebSelfIdentity(raw, resolvedAuthDir);
-    } catch {
-      // Fall through to the live message identity below when cached creds are corrupt.
-    }
+    } catch {}
   }
   return resolveComparableIdentity(
     {

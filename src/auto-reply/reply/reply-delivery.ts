@@ -13,7 +13,10 @@ import {
 import type { BlockReplyContext, ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { deliverBlockReply } from "./block-reply-delivery.js";
 import type { BlockReplyPipeline } from "./block-reply-pipeline.js";
-import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
+import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
 import { parseReplyDirectives } from "./reply-directives.js";
 import {
   ReplyDispatchDeliveryError,
@@ -24,11 +27,9 @@ import type { TypingSignaler } from "./typing-mode.js";
 
 export type DirectBlockDelivery = Awaited<ReturnType<typeof deliverBlockReply>> & {
   payload: ReplyPayload;
-  /** Captured at settlement; later source-completeness changes do not rewrite this fact. */
   terminalDeliveryConfirmed?: true;
 };
 
-/** Visible progress needs a failure outcome, but retained or suppressed sends are not visibility. */
 export async function resolveReplyFailureVisibility(
   resolveVisibleReplyDelivery: (() => Promise<boolean>) | undefined,
   directBlockDeliveries: readonly DirectBlockDelivery[],
@@ -45,16 +46,16 @@ export async function resolveReplyFailureVisibility(
 
 export function normalizeReplyPayloadDirectives(params: {
   payload: ReplyPayload;
+  providerNotice?: ProviderNoticeOptions;
   currentMessageId?: string;
   trimLeadingWhitespace?: boolean;
   parseMode?: "always" | "auto";
   extractMarkdownImages?: boolean;
 }): { payload: ReplyPayload } {
-  const payload = prepareProviderFailurePayload(params.payload);
+  const payload = prepareProviderFailurePayload(params.payload, params.providerNotice);
   const parseMode = params.parseMode ?? "always";
   const sourceText = payload.text ?? "";
 
-  // A classified failure is rendered by the notice owner, not by the model.
   const shouldParse =
     !payload.failure &&
     (parseMode === "always" ||
@@ -147,8 +148,6 @@ export function createBlockReplyDeliveryHandler(params: {
     payload: ReplyPayload,
     options?: BlockReplyContext & { completed?: boolean },
   ): Promise<{ delivery: Promise<void> } | undefined> => {
-    // Suppressed display lanes must not enter delivery bookkeeping: callers use
-    // that evidence to decide whether an otherwise empty turn needs a fallback.
     if (
       (params.silentExpected && !shouldKeepPayloadDuringSilentTurn(payload)) ||
       (payload.isReasoning === true && params.reasoningPayloadsEnabled !== true) ||
@@ -182,7 +181,6 @@ export function createBlockReplyDeliveryHandler(params: {
       return undefined;
     }
 
-    // Reply-to-current is implicit for block replies unless per-turn threading disables it.
     const implicitCurrentMessageAllowed =
       payload.replyToCurrent ?? params.replyThreading?.implicitCurrentMessage !== "deny";
 
@@ -206,7 +204,6 @@ export function createBlockReplyDeliveryHandler(params: {
       });
     }
 
-    // Let through payloads with audioAsVoice flag even if empty (need to track it).
     if (!isRenderablePayload(normalizedPayload) && !payload.audioAsVoice) {
       return undefined;
     }
@@ -229,7 +226,6 @@ export function createBlockReplyDeliveryHandler(params: {
     }
     const blockHasNonTextContent = hasOutboundReplyContent({ ...blockPayload, text: undefined });
 
-    // Skip empty payloads unless they have audioAsVoice flag (need to track it).
     if (!blockPayload.text && !blockHasNonTextContent && !blockPayload.audioAsVoice) {
       return undefined;
     }
@@ -243,15 +239,12 @@ export function createBlockReplyDeliveryHandler(params: {
       });
     }
 
-    // Independent messages keep their own delivery identity and never join answer chunks.
     if (options?.deliveryIntentId !== undefined) {
       setReplyPayloadMetadata(blockPayload, {
         independentDeliveryIntentId: options.deliveryIntentId,
       });
     } else if (params.blockStreamingEnabled && params.blockReplyPipeline) {
       if (options?.completed) {
-        // A completed answer is a delivery boundary, not another streaming chunk.
-        // Keep prior commentary separate and do not wait for a size/idle threshold.
         await params.blockReplyPipeline.flush({ force: true });
       }
       params.blockReplyPipeline.enqueue(blockPayload);
@@ -266,10 +259,8 @@ export function createBlockReplyDeliveryHandler(params: {
       blockPayload.isReasoning !== true &&
       blockPayload.isCommentary !== true
     ) {
-      // With streaming off, text-only blocks are accumulated in final text.
       return undefined;
     }
-    // Enabled display lanes never merge into final text, even with streaming off.
     return {
       delivery: sendDirectBlockReply(
         blockPayload,
@@ -278,7 +269,6 @@ export function createBlockReplyDeliveryHandler(params: {
     };
   };
   return (payload, options) => {
-    // Order preparation without making a direct send wait for a prior send's receipt.
     const admission = params.normalizeMediaPaths
       ? admissionTail.then(() => deliver(payload, options))
       : deliver(payload, options);

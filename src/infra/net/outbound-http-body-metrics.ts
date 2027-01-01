@@ -26,7 +26,15 @@ export function withOutboundHttpFamily<T>(
   return state.observers && family ? state.context.run(family, fetch) : fetch();
 }
 
-/** Process totals, borrowed synchronously by the stall monitor and the exporter. */
+export function resolveOutboundHttpFamily(): OutboundHttpFamily | undefined {
+  if (!state.observers) {
+    return undefined;
+  }
+  return (
+    state.context.getStore() ?? (getPluginExecutionFrame()?.runtimePluginId ? "plugin" : undefined)
+  );
+}
+
 export function getOutboundHttpBodyMetrics(): readonly Readonly<BodyCounts>[] {
   return state.totals;
 }
@@ -35,7 +43,6 @@ export function observeOutboundHttpBodies(): () => void {
   if (++state.observers === 1) {
     const byFamily = new Map(state.totals.map((total) => [total.family, total]));
     const other = byFamily.get("other")!;
-    // The creation event captures the caller's context. Body events later run in socket context.
     const requests = new WeakMap<DiagnosticsChannel.Request, typeof other>();
     const onRequest = (message: unknown) => {
       // SAFETY: Undici publishes a RequestCreateMessage on this channel.
@@ -43,10 +50,8 @@ export function observeOutboundHttpBodies(): () => void {
       if (request.method === "CONNECT") {
         return;
       }
-      const family =
-        state.context.getStore() ??
-        (getPluginExecutionFrame()?.runtimePluginId ? "plugin" : "other");
-      const total = byFamily.get(family) ?? other;
+      const family = resolveOutboundHttpFamily();
+      const total = (family && byFamily.get(family)) || other;
       total.requests++;
       requests.set(request, total);
     };

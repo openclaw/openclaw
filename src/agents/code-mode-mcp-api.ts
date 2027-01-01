@@ -27,7 +27,6 @@ export type McpApiServerDoc = {
   tools: McpApiToolDoc[];
 };
 
-/** Virtual TypeScript-style API file exposed to code mode. */
 export type CodeModeApiVirtualFile = {
   path: string;
   networkContent?: boolean;
@@ -112,8 +111,6 @@ function renderInlineObjectType(
     (param) => `${tsPropertyName(param.name)}${param.required ? "" : "?"}: ${param.type};`,
   );
   if (extraType !== "never") {
-    // TypeScript index signatures also cover named properties, unlike JSON Schema's
-    // additionalProperties. Include their types so valid named inputs remain expressible.
     const types = new Set([extraType, ...params.map((param) => param.type)]);
     if (params.some((param) => !param.required)) {
       types.add("undefined");
@@ -131,7 +128,6 @@ function schemaType(schema: unknown, depth = 0): string {
   }
   const enumValues = Array.isArray(schema.enum) ? schema.enum : undefined;
   const types = new Set(Array.isArray(schema.type) ? schema.type : [schema.type]);
-  // Ajv widens the declared types with nullable, then independently applies enum.
   const allowsNull =
     (types.has(undefined) || types.has("null") || schema.nullable === true) &&
     (!enumValues || enumValues.includes(null));
@@ -226,7 +222,6 @@ function renderMcpToolSignature(tool: McpApiToolDoc): string[] {
     prompts_list: "McpPromptsListResult",
     prompts_get: "McpPromptsGetResult",
   }[tool.operation];
-  // The invocation mapper supplies defaults only for top-level arguments.
   const inputParams = tool.params.map((param) => ({
     ...param,
     required: param.required && param.defaultValue === undefined,
@@ -372,7 +367,6 @@ export function createMcpApiVirtualFiles(
   }
   const indexServer = servers.find((server) => server.identifier === "index");
   const separateServers = servers.filter((server) => server.identifier !== "index");
-  // Preserve MCP.index and its existing path without overwriting the root API.
   const rootContent = [
     ...separateServers.map((server) => `/// <reference path="./${server.identifier}.d.ts" />`),
     "",

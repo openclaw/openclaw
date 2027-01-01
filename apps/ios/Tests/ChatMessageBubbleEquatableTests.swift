@@ -2,11 +2,50 @@ import Observation
 import SwiftUI
 import Testing
 import UIKit
+@testable import OpenClaw
 @testable import OpenClawChatUI
 
 @Suite("iOS completed chat bubble render gate")
 @MainActor
 struct ChatMessageBubbleEquatableTests {
+    @Test(.timeLimit(.minutes(1)))
+    func `reply keeps its reading block across turns`() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        let question = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "How far?")], timestamp: 1, transcriptRunID: "route")
+        var reply = Self.message(text: "Ten miles.")
+        reply.transcriptRunID = "route"
+        let next = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "And back?")], timestamp: 3, transcriptRunID: "next")
+        model.replaceMessages([question, reply])
+        let window = try Self.host(OpenClawChatView(viewModel: model, loadsOnAppear: false, showsComposer: false)
+            .transaction { $0.disablesAnimations = true })
+        defer { window.isHidden = true }
+        func markers(in view: UIView) -> [ChatReadingPosition.Marker] {
+            if let marker = view as? ChatReadingPosition.Marker, marker.owner != nil { return [marker] }
+            return view.subviews.flatMap { markers(in: $0) }
+        }
+        func answerBlock() -> ChatReadingPosition.Marker? {
+            markers(in: window).first {
+                if case .answerBlock("route", _)? = $0.key { return true }
+                return false
+            }
+        }
+        try await TestWait.state("answer on screen") { answerBlock() != nil }
+        let original = try #require(answerBlock())
+        let key = try #require(original.key)
+        model.replaceMessages([question, reply, next])
+        try await TestWait.state("next question on screen") {
+            markers(in: window).contains { $0.key == .cell(.row(next.id)) }
+        }
+        #expect(answerBlock() === original)
+        reply.content = [.init(type: "text", text: "Eleven miles.")]
+        model.replaceMessages([question, reply, next])
+        try await TestWait.state("edited reply on screen") { answerBlock()?.key.map { $0 != key } == true }
+    }
+
     @Test func `identical render inputs compare equal`() {
         let message = Self.message(text: "A completed answer with **reasoning**.")
 
@@ -45,7 +84,9 @@ struct ChatMessageBubbleEquatableTests {
         func bubble(_ phase: ChatUserSendPresentation.Phase?) -> ChatMessageBubble {
             Self.bubble(message: message) {
                 $0.userBubbleAccessories = ChatUserBubbleAccessories(
-                    menu: { AnyView(EmptyView()) },
+                    message: message,
+                    confirmRewind: {},
+                    menu: { _ in AnyView(EmptyView()) },
                     reactions: { AnyView(EmptyView()) },
                     send: phase.map { ChatUserSendPresentation(phase: $0) })
             }
@@ -71,7 +112,7 @@ struct ChatMessageBubbleEquatableTests {
         #expect(offline != GatewayStateFixture().resources)
     }
 
-    @Test(.timeLimit(.minutes(1))) func `media rows start loading when the Gateway turns healthy`() async {
+    @Test(.timeLimit(.minutes(1))) func `media rows start loading when the Gateway turns healthy`() async throws {
         let gateway = GatewayStateFixture()
         let artifactId = "artifact_managed_image_11111111-1111-4111-8111-111111111111"
         let message = OpenClawChatMessage(
@@ -87,7 +128,7 @@ struct ChatMessageBubbleEquatableTests {
                 playback: nil,
                 content: nil)],
             timestamp: 1)
-        let window = Self.host(Self.bubble(message: message)
+        let window = try Self.host(Self.bubble(message: message)
             .environment(\.openClawChatGateway, gateway.resources))
         defer { window.isHidden = true }
 
@@ -97,30 +138,13 @@ struct ChatMessageBubbleEquatableTests {
         #expect(await loads.next() == "media \(artifactId)")
     }
 
-    @Test(.timeLimit(.minutes(1))) func `a gated row's favicons load when the source context arrives`() async throws {
-        let gateway = GatewayStateFixture()
-        let source = try Self.source()
-        let bubble = Self.bubble(message: Self.message(text: "Answer citing a source.")) {
-            $0.sourcePreviews = [source]
-        }
-        #expect(bubble.canUseIOSRenderGate)
-        let window = Self.host(bubble.equatable()
-            .environment(\.openClawChatGateway, gateway.resources))
-        defer { window.isHidden = true }
-
-        // The gated row stays put; its favicon leaf observes the context itself.
-        gateway.faviconContext = try Self.faviconContext()
-        var loads = gateway.loads.stream.makeAsyncIterator()
-        #expect(await loads.next() == "favicon example.com")
-    }
-
     @Test func `inline link favicons follow gateway context`() async throws {
         let gateway = GatewayStateFixture()
         let message = Self.message(text: """
         [First](https://example.com/one) and [second](https://example.com/two), \
         [GitHub](https://github.com/openclaw/openclaw), [session](https://gateway.example.com/chat/main).
         """)
-        let window = Self.host(Self.bubble(message: message).equatable()
+        let window = try Self.host(Self.bubble(message: message).equatable()
             .environment(\.openClawChatGateway, gateway.resources))
         defer { window.isHidden = true }
         await Task.yield()
@@ -181,8 +205,10 @@ struct ChatMessageBubbleEquatableTests {
             automaticallyFetchFavicons: true)
     }
 
-    private static func host(_ view: some View) -> UIWindow {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 600))
+    private static func host(_ view: some View) throws -> UIWindow {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 600)
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()

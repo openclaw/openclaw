@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
 const USAGE =
   "Usage: node gmail-normalize.mjs triage --account ADDRESS --input THREAD.json [--input ...] [--output PATH|-]\n" +
@@ -19,19 +20,15 @@ const USAGE =
   "          an unchanged message keeps its hash when it is read again. Prints the source key\n" +
   "          gmail:ADDRESS/THREAD_ID and counts to stderr.\n";
 
-/** The rubric a triage row names beside its decision request; change it when the questions change meaning. */
 const RUBRIC = "learn-from-mail-1";
-// How much of each message the decision request shows, and how many of the newest messages.
 const EXCERPT = 300;
 const DECISION_MESSAGES = 3;
 
-// Plain code-unit order, the same on every host.
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const record = (value) =>
   value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 
-// The messages of one saved thread: Composio's answer, or Gmail's own thread shape.
 function messagesOf(data, file) {
   for (const body of [
     record(data),
@@ -47,7 +44,6 @@ function messagesOf(data, file) {
 
 const headerOf = (message, name) => partHeader(record(message.payload), name);
 
-// One header of a payload or MIME part, which carry their headers themselves.
 function partHeader(part, name) {
   const headers = part?.headers;
   const found = (Array.isArray(headers) ? headers : [])
@@ -56,7 +52,6 @@ function partHeader(part, name) {
   return typeof found?.value === "string" ? found.value.trim() : undefined;
 }
 
-// "Ann <ann@x.com>, bo@y.com" as {name, address} pairs, addresses lower-cased.
 function addresses(text) {
   const found = [];
   const pattern = /(?:"([^"]*)"|([^,<>"]*?))\s*<([^<>\s]+@[^<>\s]+)>|([^\s,<>"]+@[^\s,<>"]+)/g;
@@ -68,12 +63,9 @@ function addresses(text) {
   return found;
 }
 
-// The charset a text part declares, as the Gmail API keeps it on the part's Content-Type.
 const charsetOf = (part) =>
   /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(partHeader(part, "content-type") ?? "")?.[1];
 
-// Part bodies arrive as the sender encoded them, not always UTF-8. Decode with the declared
-// charset and fail on invalid bytes rather than writing replacement characters into knowledge.
 class MimeBodyDecodeError extends Error {}
 
 const decode = (data, label = "utf-8") => {
@@ -85,7 +77,6 @@ const decode = (data, label = "utf-8") => {
   }
 };
 
-// Text parts of a Gmail payload of one MIME type, in order.
 function partText(part, mime) {
   if (!part) {
     return "";
@@ -112,7 +103,6 @@ function allParts(part, out = []) {
 const QUOTE_START = "\u0001quote-start\u0001";
 const QUOTE_END = "\u0001quote-end\u0001";
 
-// HTML as text. Quoted replies (<blockquote>) become lines starting with ">", as in plain text.
 function fromHtml(html) {
   const text = flatHtml(
     html
@@ -147,8 +137,6 @@ const flatHtml = (html) =>
 
 const isReadableBody = (text) => text.trim() && !text.includes("\uFFFD") && !text.includes("\0");
 
-// After a decode failure, only an explicit alternative covering the entire body
-// can replace it. Do not infer coverage across mixed body sections or wrappers.
 function fullHtmlAlternative(payload) {
   const bodyParts = (part) =>
     (Array.isArray(part?.parts) ? part.parts : [])
@@ -190,7 +178,6 @@ function fullHtmlAlternative(payload) {
   return "";
 }
 
-// The message body: plain text first, then Composio's text, then HTML, then the preview.
 function bodyOf(message) {
   const payload = record(message.payload);
   const supplied = typeof message.messageText === "string" ? message.messageText : "";
@@ -222,8 +209,6 @@ function bodyOf(message) {
   return String(record(message.preview)?.body ?? message.snippet ?? "");
 }
 
-// Body text without quoted replies: lines starting with ">" and the "On … wrote:" line
-// (possibly wrapped over two lines) that introduces them.
 function withoutQuotes(text) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const quoted = (index) => {
@@ -278,7 +263,6 @@ const CALENDAR_SUBJECT =
   /^(?:Invitation|Updated invitation|Accepted|Declined|Tentative|Canceled event|Cancelled event|Invitation from Google Calendar)(?: \(.*?\))?:/;
 const BULK = new Set(["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]);
 
-// One message in the shape both commands read.
 function parse(message, threadId, account) {
   const id = String(message.messageId ?? message.id ?? "");
   if (!id) {
@@ -338,9 +322,6 @@ function parse(message, threadId, account) {
   };
 }
 
-// The threads in the inputs, by thread ID; a message read more than once keeps the later read.
-// A thread that cannot be read whole — an unsupported charset or invalid body bytes — becomes a
-// failure naming it, so one bad thread does not hide the readable threads beside it in a batch.
 async function readThreads(inputs, account) {
   const threads = new Map();
   const failures = [];
@@ -389,11 +370,11 @@ const link = (account, threadId) =>
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const excerpt = (text) => {
   const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > EXCERPT ? flat.slice(0, EXCERPT) + "…" : flat;
+  const cap = /[\uDC00-\uDFFF]/.test(flat[EXCERPT] ?? "") ? EXCERPT - 1 : EXCERPT;
+  return flat.length > EXCERPT ? flat.slice(0, cap) + "…" : flat;
 };
 const named = (entry) => (entry.name ? entry.name + " <" + entry.address + ">" : entry.address);
 
-/** The questions every decision request asks, and how the scribe reads the answers. */
 const QUESTIONS = {
   ingest: {
     type: "boolean",
@@ -449,7 +430,6 @@ function triage(thread, account) {
   const row = {
     thread_id: thread.id,
     ...(thread.historyId ? { history_id: thread.historyId } : {}),
-    // Which messages the thread holds: it changes when one is added or deleted, not with labels.
     messages_digest: createHash("sha256")
       .update(
         messages
@@ -513,7 +493,6 @@ function messageRows(thread, account) {
     const replyTo = message.inReplyTo && byRfcId.get(message.inReplyTo);
     const payload = {
       account,
-      // Not `thread_id`: chat-transcript.mjs reads that as a reply thread within a channel.
       gmail_thread_id: thread.id,
       message_id: message.id,
       author_id: message.from.address || "unknown",
@@ -556,18 +535,7 @@ async function run(argv) {
     process.stdout.write(USAGE);
     return;
   }
-  const options = new Map();
-  const inputs = [];
-  for (let index = 0; index < rest.length; index += 2) {
-    if (!rest[index]?.startsWith("--") || rest[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    if (rest[index] === "--input") {
-      inputs.push(rest[index + 1]);
-    } else {
-      options.set(rest[index].slice(2), rest[index + 1]);
-    }
-  }
+  const { options, repeated: inputs } = parseIngestOptions(rest, "input");
   const account = (options.get("account") ?? "").trim().toLowerCase();
   if (!account.includes("@")) {
     throw new Error("--account ADDRESS is required");
@@ -578,10 +546,6 @@ async function run(argv) {
   const { threads, failures } = await readThreads(inputs, account);
   let lines;
   if (command === "triage") {
-    // Readable threads triage as usual; a thread that could not be decoded gets an error row
-    // naming it, so the scribe leaves it for a later run instead of marking it complete. A
-    // failed input to a thread that an earlier input read still counts as a failure: the
-    // earlier read may hold only part of the thread, so the error row replaces its success row.
     const failed = new Set(failures.map((failure) => failure.thread_id));
     lines = [
       ...threads
@@ -593,8 +557,6 @@ async function run(argv) {
       process.exitCode = 1;
     }
   } else if (command === "messages") {
-    // A failed input can leave the one thread merged only halfway; publishing an incomplete
-    // export would make a complete manifest reconcile the missing messages as deletions.
     if (failures.length) {
       if (!threads.length && failures.length === 1) {
         throw new Error(failures[0].error);

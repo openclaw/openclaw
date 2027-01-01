@@ -13,7 +13,6 @@ import type {
   WorkerWorkspaceSyncRequest,
 } from "./tunnel-contract.js";
 
-/** Prepare source on the worker and durably accept its initial state before activation. */
 export async function syncSessionRepositoryWorkspace(params: {
   repository: SessionRepositoryWorkspaceRecord;
   tunnel: WorkerTunnelHandle;
@@ -98,8 +97,6 @@ export async function syncSessionRepositoryWorkspace(params: {
     return github ? await github.start(start) : await start();
   };
   params.markPhase?.("repositorySync");
-  // Local immutable imports and remote Git binding have separate filesystems.
-  // Join both before releasing dispatch; only the validated binding may accept.
   const [binding, checkpoint] = await Promise.allSettled([
     repository.checkpointRef
       ? withSessionRepositoryCheckpoint({ workspaceId: repository.workspaceId }, sync)

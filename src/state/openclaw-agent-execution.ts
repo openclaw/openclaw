@@ -8,6 +8,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { assertAgentSessionWriteAdmission } from "../sessions/session-agent-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import * as creationClaims from "./agent-creation-claim.js";
+import { AgentDatabaseExecutionCaptureRetiredError } from "./agent-database-admission-error.js";
 import {
   captureAgentDatabaseAdmission,
   isAgentDatabaseStartupReadReady,
@@ -44,14 +45,12 @@ import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context
 
 export { supportsOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution-scope.js";
 
-// References are derived; the canonical agent and shared resource owners govern retirement.
 const executionState = resolveGlobalSingleton<AgentDatabaseExecutionState>(
   Symbol.for("openclaw.agentDatabaseExecutionOwners"),
   () => ({ owners: new Map(), idle: new Set() }),
 );
 const executions = executionState.owners;
 
-/** Observe initial schema and registry publication through an already-captured physical path. */
 export function getPendingOpenClawAgentDatabasePreparation(
   physicalPath: string,
   admission: "read" | "write" = "write",
@@ -62,14 +61,12 @@ export function getPendingOpenClawAgentDatabasePreparation(
     : pending;
 }
 
-/** Borrow the opener's original file fact without granting read or write admission. */
 export function readPendingOpenClawAgentDatabaseIdentity(pathname: string) {
   const owner = executions.get(pathname);
   const identity = owner?.getOpeningIdentity();
   return owner && identity ? { agentId: owner.agentId, identity } : undefined;
 }
 
-/** Only the deleted agent's store needs a fresh, exclusive cleanup owner. */
 export async function captureAgentDeletionDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
 ): Promise<OpenClawAgentDatabaseExecution> {
@@ -90,7 +87,6 @@ export async function captureAgentDeletionDatabaseExecution(
   return captureOpenClawAgentDatabaseExecutionAsync(options);
 }
 
-/** Finish native initialization and return its admitted physical identity. */
 export async function prepareOpenClawAgentDatabaseIdentity(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: () => void,
@@ -108,8 +104,6 @@ export async function prepareOpenClawAgentDatabaseIdentity(
       options,
       async () => {
         assertPrepared();
-        // Preparation joins the retained creator only after its writer turn begins.
-        // Ordinary borrowers cannot initialize that creator's unpublished target.
         execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
         assertPrepared();
         const source = createSessionWorkerExecutionSource(
@@ -131,7 +125,6 @@ export async function prepareOpenClawAgentDatabaseIdentity(
   }
 }
 
-/** Finish native initialization before publishing a newly available agent to readers. */
 export async function prepareOpenClawAgentDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: () => void,
@@ -140,7 +133,6 @@ export async function prepareOpenClawAgentDatabaseExecution(
   await prepareOpenClawAgentDatabaseIdentity(options, assertCurrent, signal);
 }
 
-/** Borrow before callers yield; native opening stays lazy and release joins owned work. */
 export function captureOpenClawAgentDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
   constraints: AgentDatabaseExecutionCaptureConstraints = {},
@@ -149,7 +141,6 @@ export function captureOpenClawAgentDatabaseExecution(
   return captureAgentDatabaseExecution(options, constraints, inheritCreationIdentity);
 }
 
-/** Warm canonical captures reuse admitted identity; unknown targets are observed asynchronously. */
 export async function captureOpenClawAgentDatabaseExecutionAsync(
   options: OpenClawAgentDatabaseOptions,
   constraints: AgentDatabaseExecutionCaptureConstraints = {},
@@ -218,7 +209,9 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
     creationClaim?.assertCurrent();
     cleanup?.assertCurrentHost();
     if (retired || (previous && executions.get(pathname) !== previous)) {
-      throw new Error("Agent database execution owner retired during capture");
+      throw new AgentDatabaseExecutionCaptureRetiredError(
+        "Agent database execution owner retired during capture",
+      );
     }
     if (
       published &&

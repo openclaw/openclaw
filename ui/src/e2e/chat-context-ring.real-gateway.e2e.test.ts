@@ -12,16 +12,17 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../../test/helpers/openai-responses-sse.ts";
-import {
-  createOpenClawTestInstance,
-  type OpenClawTestInstance,
-} from "../../../test/helpers/openclaw-test-instance.ts";
+import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import {
+  createChatGatewayFixture,
+  createChatGatewayInstance,
+} from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const viewport = { width: 1280, height: 900 };
@@ -30,7 +31,6 @@ const samples = Math.max(1, Number(process.env.RING_SAMPLES ?? 1));
 const historyPairs = Number(process.env.RING_HISTORY_PAIRS ?? 1500);
 const sessions = [
   { key: "agent:main:ring-alpha", label: "Ring alpha", pairs: historyPairs },
-  // A shorter history gives the second session a visibly different total.
   { key: "agent:main:ring-beta", label: "Ring beta", pairs: Math.ceil(historyPairs / 2) },
 ] as const;
 
@@ -39,7 +39,6 @@ type Step =
   | { kind: "exec"; command: string; input: number }
   | { kind: "hold"; release: Promise<void>; next: Step };
 
-/** Each model request takes the next scripted step; an empty script answers briefly. */
 async function startScriptedProvider() {
   const script: Step[] = [];
   let requests = 0;
@@ -50,7 +49,12 @@ async function startScriptedProvider() {
       await write(response, step.next);
       return;
     }
-    const usage = { input_tokens: step.input, output_tokens: 400, total_tokens: step.input + 400 };
+    const usage = {
+      input_tokens: step.input,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens: 400,
+      total_tokens: step.input + 400,
+    };
     if (step.kind === "text") {
       writeOpenAiResponsesText(response, {
         text: step.text,
@@ -115,13 +119,10 @@ async function startScriptedProvider() {
 }
 
 type UsageFrame = { id: string; at: number; key?: string; index: number };
-/** Passes, holds or fails `sessions.usage` at the socket; everything else is untouched. */
 async function controlUsage(page: Page) {
   const state = {
     mode: "pass" as "pass" | "hold" | "fail",
-    // Scales lifetime cost in delivered responses so a refreshed total is visibly new.
     costScale: 1,
-    // Requests from this index on are priced double, so their totals differ from earlier ones.
     doubledFrom: Infinity,
     held: [] as Array<{ id: string; key?: string; deliver: () => void }>,
     requests: [] as UsageFrame[],
@@ -133,7 +134,6 @@ async function controlUsage(page: Page) {
         computing?: boolean;
         totalCost: number | null;
         cacheHitRate: number | null;
-        // Some usage lacks a price, so even a complete total is shown as a lower bound.
         lowerBound: boolean;
         partial: boolean;
       }
@@ -281,7 +281,6 @@ const marks = {
   usageTable: ".context-usage__popover .context-usage__usage",
 } as const;
 
-/** Times each section from the ring click with a mutation observer, independent of polling. */
 function installRingProbe(selectors: Record<string, string>) {
   type Probe = { t0?: number; marks: Record<string, number> };
   const probe: Probe = { marks: {} };
@@ -342,78 +341,49 @@ const firstPaint = (page: Page) =>
 
 let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startScriptedProvider>>;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 const suite = createControlUiE2eSuite({
   name: "Composer context ring through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     provider = await startScriptedProvider();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.stop(),
-      );
-    try {
-      instance = await createOpenClawTestInstance({
-        name: "context-ring",
-        env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
-        config: {
-          update: { checkOnStart: false },
-          gateway: { controlUi: { enabled: true } },
-          cron: { enabled: false },
-          tools: {
-            profile: "full",
-            codeMode: false,
-            toolSearch: false,
-            exec: { host: "gateway", mode: "full" },
-          },
-          agents: {
-            defaults: {
-              workspace: "${OPENCLAW_WORKSPACE_DIR}",
-              model: "ring-fixture/long",
-              modelPolicy: { allow: ["ring-fixture/*"] },
-            },
-            entries: { main: { identity: { name: "Context ring fixture" } } },
-          },
-          models: {
-            catalogRefresh: { enabled: false },
-            providers: {
-              "ring-fixture": {
-                api: "openai-responses",
-                apiKey: "synthetic-ring-fixture-key",
-                baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-                models: [
-                  { id: "long", name: "Long context", contextWindow: 1_000_000, maxTokens: 8_192 },
-                ],
-              },
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "context-ring",
+          provider: "ring-fixture",
+          model: "long",
+          identity: "Context ring fixture",
+          apiKey: "synthetic-ring-fixture-key",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [
+            { id: "long", name: "Long context", contextWindow: 1_000_000, maxTokens: 8_192 },
+          ],
+          defaults: { workspace: "${OPENCLAW_WORKSPACE_DIR}" },
+          config: {
+            update: { checkOnStart: false },
+            tools: {
+              profile: "full",
+              codeMode: false,
+              toolSearch: false,
+              exec: { host: "gateway", mode: "full" },
             },
           },
-          plugins: { allow: [] },
-        },
-      });
-      instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.path("public-workspace");
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+        }),
+      [() => provider.stop()],
+      (gateway) => {
+        gateway.env.OPENCLAW_WORKSPACE_DIR = gateway.state.path("public-workspace");
+      },
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
-/** A long prior history gives the lifetime total real summarization work. */
 async function seedSession(key: string, label: string, pairs: number) {
-  const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+  const { sessionId } = await getClient().request<{ sessionId: string }>("sessions.create", {
     key,
     agentId: "main",
     label,
@@ -472,8 +442,6 @@ async function closeRing(page: Page) {
 }
 
 const totalText = (page: Page) => popover(page).locator("[data-chat-session-cost]").textContent();
-// The session row's cells follow the header order; the cache rate stays withheld ("—") and the
-// cost carries a lower-bound marker until a complete reply for the current token count lands.
 const sessionCell = async (page: Page, column: "Cache" | "Cost") => {
   const headers = await popover(page)
     .locator('[role="table"] [role="columnheader"]')
@@ -489,7 +457,6 @@ const sessionCell = async (page: Page, column: "Cache" | "Cost") => {
   );
 };
 const settledRate = /^\d+\.\d{2}%$/;
-// The fixture's seeded history includes unpriced usage, so totals may carry the `≥` marker.
 const amount = (cell: string) => cell.replace(/^≥ /, "");
 const displayedUsd = (cell: string) =>
   /^\$[\d,]+\.\d+$/.test(amount(cell)) ? Number(amount(cell).slice(1).replaceAll(",", "")) : null;
@@ -512,9 +479,8 @@ suite.define(() => {
         page.screenshot({ path: path.join(outDir(), `${name}.png`) });
       for (const session of sessions) {
         await seedSession(session.key, session.label, session.pairs);
-        // One real turn stores the prompt report the breakdown presents.
         provider.script.push({ kind: "text", text: `Ready in ${session.label}.`, input: 30_000 });
-        await client.request("chat.send", {
+        await getClient().request("chat.send", {
           sessionKey: session.key,
           message: "Get ready.",
           idempotencyKey: `ready-${session.key}`,
@@ -522,7 +488,7 @@ suite.define(() => {
         await expect
           .poll(
             async () => {
-              const history = await client.request<{ messages: unknown[] }>("chat.history", {
+              const history = await getClient().request<{ messages: unknown[] }>("chat.history", {
                 sessionKey: session.key,
                 limit: 4,
               });
@@ -538,7 +504,7 @@ suite.define(() => {
       await expect
         .poll(
           async () => {
-            const result = await client.request<{
+            const result = await getClient().request<{
               sessions: Array<{ key: string; hasContextWeight?: boolean; computing?: boolean }>;
             }>("sessions.usage", { range: "all", timeZone: "utc", key: sessions[0].key });
             const row = result.sessions.find((entry) => entry.key === sessions[0].key);
@@ -657,8 +623,6 @@ suite.define(() => {
         });
         await closeRing(page);
 
-        // Known values must paint while the refreshed usage read is still pending. Spend may have
-        // changed while the session was not observed, so the known cost is only a lower bound.
         let knownCost = alphaCost;
         const heldOpen = async (scenario: string, refreshes: boolean, act: () => Promise<void>) => {
           const prior = new Set(usage.state.held.map(({ id }) => id));
@@ -682,7 +646,6 @@ suite.define(() => {
               expect(await sessionCell(page, "Cost")).toBe(`≥ ${amount(knownCost)}`);
               expect(await sessionCell(page, "Cache")).toBe("—");
             } else {
-              // A retained pane keeps its accepted read, so it may still show it as exact.
               expect([knownCost, `≥ ${amount(knownCost)}`]).toContain(
                 await sessionCell(page, "Cost"),
               );
@@ -725,7 +688,6 @@ suite.define(() => {
 
         await openSession(page, alpha.key);
         {
-          // Tokens advance only once the first usage read is in flight.
           const advance = createDeferred();
           const gate = createDeferred();
           const finalStep = createDeferred();
@@ -753,7 +715,6 @@ suite.define(() => {
           await composer.fill(`Run the steps ${sample}.`);
           await send.click();
           await chatControls(page).stop.waitFor();
-          // The first read stays in flight while the run moves the token count.
           usage.state.mode = "hold";
           const alphaRequests = () =>
             usage.state.requests.filter((request) => request.key === alpha.key).length;
@@ -768,7 +729,6 @@ suite.define(() => {
           if (sample === 0) {
             await shot(page, "run-drift-held");
           }
-          // Both mounted consumers share one read across the token change; any follow-up stays held.
           expect(alphaRequests()).toBe(alphaBefore + 1);
           record({
             sample,
@@ -778,7 +738,6 @@ suite.define(() => {
           expect(heldForAlpha()).toHaveLength(1);
           const released = Date.now();
           const releasedId = usage.releaseOne(alpha.key);
-          // Its release starts exactly one coalesced follow-up while the next step stays gated.
           await expect.poll(alphaRequests).toBe(alphaBefore + 2);
           await page.waitForTimeout(1_000);
           expect(alphaRequests()).toBe(alphaBefore + 2);
@@ -820,13 +779,9 @@ suite.define(() => {
           expect(provisional.cost).toMatch(/^≥ \$/);
           usage.state.costScale += 1;
           gate.resolve();
-          // The last model step is held, so the final count cannot exist before this boundary.
-          // The ring shows the latest model call's prompt plus its 400 output tokens.
           const finalCount = /^70\.4k \//;
           const intermediate = await header();
           expect(intermediate).not.toMatch(finalCount);
-          // Record in the page when the ring first shows the final count; the read for that count
-          // is requested in the same update, so an earlier read can only be for an older count.
           await page.evaluate((source) => {
             const pattern = new RegExp(source);
             const observer = new MutationObserver(() => {
@@ -857,15 +812,11 @@ suite.define(() => {
           expect(finalCountAt).not.toBeNull();
           usage.release();
           await settle(page);
-          // The settled figures must come from a complete reply to the newest read requested after
-          // the boundary, while the ring stays on the final count.
           const settled = () => {
             const last = usage.state.requests
               .slice(finalBoundary)
               .findLast((request) => request.key === alpha.key);
             const reply =
-              // The observer runs as a microtask after the flush that sends the read, so allow
-              // a few milliseconds; an older count's read precedes the final paint by far more.
               last && last.at >= (finalCountAt ?? Infinity) - 50
                 ? usage.state.responses.find((response) => response.id === last.id)
                 : undefined;
@@ -897,7 +848,6 @@ suite.define(() => {
               { timeout: 90_000 },
             )
             .toBe(true);
-          // The shown amount is the final reply's, not one an earlier reply could also explain.
           const shownCost = displayedUsd(await sessionCell(page, "Cost"));
           const earlier = usage.state.responses
             .filter((response) => response.key === alpha.key && response.index < finalBoundary)

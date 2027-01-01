@@ -25,7 +25,6 @@ type WorktreeSource = Pick<
   "id" | "ownerKind" | "ownerId" | "repoRoot" | "repoFingerprint" | "path" | "branch" | "removedAt"
 >;
 
-/** Durable authority only; tokens, transcripts, and unrelated progress never leave the worker. */
 export type GitHubPublicationSourceFacts = {
   entry?: Pick<
     SessionEntry,

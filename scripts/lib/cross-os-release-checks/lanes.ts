@@ -75,6 +75,8 @@ import { installLaneCompanions } from "./lane-companions.ts";
 import { maybeRunDiscordRoundtrip } from "./network-smokes.ts";
 import { runPackagedSelfUpdateTransition } from "./packaged-self-update.ts";
 import {
+  canConnectToLoopbackPort,
+  hasChildExited,
   reserveGatewayPortForLane,
   runCleanup,
   runCommand,
@@ -93,6 +95,14 @@ import {
   waitForGateway,
 } from "./runtime.ts";
 import { formatError, sleep, trimForSummary } from "./shared.ts";
+import {
+  needsCaptureProof,
+  pinWindowsRelease,
+  prepareWindowsCapture,
+  snapshotTree,
+  verifyRestartedGateway,
+  verifyUpgrade,
+} from "./windows-capture.ts";
 
 export async function runFreshLane(params: LaneBaseParams & { build: CandidateBuild }) {
   const lane = createLaneState("fresh");
@@ -147,7 +157,6 @@ export async function runFreshLane(params: LaneBaseParams & { build: CandidateBu
           const config = JSON.parse(readFileSync(authoredConfigPath, "utf8"));
           config.plugins ??= {};
           config.plugins.entries ??= {};
-          // A disabled entry exercises generic path expansion without changing provider setup.
           config.plugins.entries.wiki = {
             enabled: false,
             config: { store: { path: nestedPluginPath } },
@@ -233,6 +242,10 @@ export async function runUpgradeLane(
       version: readInstalledVersion(lane.prefixDir),
     };
 
+    const requireUpgrade = needsCaptureProof(params.build.candidateVersion);
+    if (requireUpgrade) {
+      verifyUpgrade(params.baselineSpec, baseline.version, params.build.candidateVersion);
+    }
     if (baseline.version === "2026.9.2" && params.build.candidateVersion === "2026.9.3") {
       return await runPackagedSelfUpdateTransition({
         ...params,
@@ -278,7 +291,10 @@ export async function runUpgradeLane(
       try {
         updateResult = await runUpdate();
       } catch (error) {
-        if (!isRecoverableWindowsPackagedUpgradeTimeoutError(error, process.platform)) {
+        if (
+          requireUpgrade ||
+          !isRecoverableWindowsPackagedUpgradeTimeoutError(error, process.platform)
+        ) {
           throw error;
         }
         usedWindowsPackagedUpgradeTimeoutFallback = true;
@@ -332,11 +348,15 @@ export async function runUpgradeLane(
       }
     }
     result.updateTimings = parsePackagedUpgradeUpdateTimings(updateResult.stdout);
+    const usedWindowsPackagedUpgradeFallback =
+      updateFallback?.action === "direct-candidate-install";
+    if (requireUpgrade && usedWindowsPackagedUpgradeFallback) {
+      verifyPackagedUpgradeUpdateResult(updateResult);
+      throw new Error("A direct install cannot qualify a Windows upgrade");
+    }
     if (updateFallback) {
       result.updateFallback = updateFallback;
     }
-    const usedWindowsPackagedUpgradeFallback =
-      updateFallback?.action === "direct-candidate-install";
     if (usedWindowsPackagedUpgradeFallback) {
       await runTimedLanePhase(lane, "update-fallback-install", async () => {
         await installPackageSpec({
@@ -360,8 +380,6 @@ export async function runUpgradeLane(
     } else {
       verifyPackagedUpgradeUpdateResult(updateResult);
     }
-    // Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
-    // candidate; the next Gateway start activates it. Older baselines swap in place.
     const preparedRunId = usedWindowsPackagedUpgradeFallback
       ? undefined
       : readPreparedPackagedUpgradeRunId(updateResult.stdout);
@@ -419,6 +437,7 @@ export async function runUpgradeLane(
             );
             installed = activated;
             await installLaneCompanions({ ...params, lane, env, cliPath: activated.cliPath });
+            return activated.cliPath;
           }
         : undefined,
     });
@@ -462,8 +481,6 @@ function readPreparedPackagedUpgradeRunId(stdout: string) {
     : undefined;
 }
 
-// The baseline entry hands the first Gateway start to the resident launcher,
-// which activates the prepared release and settles the same update run.
 async function verifyPreparedReleaseActivation(params: {
   lane: LaneState;
   env: NodeJS.ProcessEnv;
@@ -521,15 +538,18 @@ async function runPackagedGatewaySmoke(
     env: NodeJS.ProcessEnv;
     cleanup: Cleanup[];
     beforeGatewayStart?: () => Promise<void>;
-    afterGatewayReady?: () => Promise<void>;
+    build: CandidateBuild;
+    afterGatewayReady?: () => Promise<void | string>;
   },
 ) {
   const { lane, env, cleanup } = params;
   const gatewayHolder: { current: GatewayHandle | null } = { current: null };
   const logPath = (phase: string) => join(params.logsDir, `${lane.name}-${phase}.log`);
-  // Own the configured port through setup; release only when the gateway can claim it.
   const gatewayPortReservation = await reserveGatewayPortForLane(lane);
   cleanup.push(() => gatewayPortReservation.release());
+  const prefix = needsCaptureProof(params.build.candidateVersion)
+    ? snapshotTree(lane.prefixDir)
+    : undefined;
   await runTimedLanePhase(lane, "onboard", () =>
     runOnboard({
       lane,
@@ -563,15 +583,67 @@ async function runPackagedGatewaySmoke(
       logPath: logPath("gateway-status"),
     }),
   );
-  if (params.afterGatewayReady) {
-    await params.afterGatewayReady();
-  }
+  const activatedCli = await params.afterGatewayReady?.();
   await runTimedLanePhase(lane, "dashboard", () =>
     runDashboardSmoke({ lane, logPath: logPath("dashboard") }),
   );
-  return runTimedLanePhase(lane, "agent-turn", () =>
+  const agent = await runTimedLanePhase(lane, "agent-turn", () =>
     runAgentTurn({ lane, env, label: lane.name, logPath: logPath("agent") }),
   );
+  if (!prefix) {
+    return agent;
+  }
+  async function stopOwnedGateway() {
+    const gateway = gatewayHolder.current;
+    if (!gateway?.child.pid || hasChildExited(gateway.child)) {
+      throw new Error("Expected a running packaged Gateway");
+    }
+    await stopGateway(gateway);
+    if (!hasChildExited(gateway.child)) {
+      throw new Error("Packaged Gateway did not exit");
+    }
+    gatewayHolder.current = null;
+    if (await canConnectToLoopbackPort(lane.gatewayPort)) {
+      throw new Error("Gateway port still occupied after stop");
+    }
+  }
+  await runTimedLanePhase(lane, "capture-restart", async () => {
+    await stopOwnedGateway();
+    const release = pinWindowsRelease(lane, params.build, activatedCli || undefined);
+    const capture = prepareWindowsCapture(
+      lane,
+      params.build,
+      logPath("capture-integrity"),
+      release,
+      prefix,
+    );
+    await runInstalledCli({
+      cwd: lane.homeDir,
+      env,
+      cliPath: release.cliPath,
+      args: ["models", "set", params.providerConfig.model],
+      logPath: logPath("capture-models-set"),
+      timeoutMs: 120_000,
+    });
+    capture.verify("after-models-set");
+    gatewayHolder.current = await startGateway({
+      lane,
+      env,
+      logPath: logPath("capture-restart"),
+      force: false,
+    });
+    await waitForGateway({
+      lane,
+      env,
+      gateway: gatewayHolder.current,
+      logPath: logPath("capture-status"),
+    });
+    await verifyRestartedGateway(lane, env, params.build.candidateVersion, release.buildId);
+    capture.verify("after-restart-session-status");
+    await stopOwnedGateway();
+    capture.verify("after-stop");
+  });
+  return agent;
 }
 
 export async function runInstallerFreshSuite(
@@ -587,7 +659,6 @@ export async function runInstallerFreshSuite(
   let managedHostCliPath = "";
   const run = async () => {
     const installerEnv = buildInstallerEnv(lane, params.providerConfig, params.providerSecretValue);
-    // Drive the public installer against the exact candidate artifact built from the requested ref.
     const candidateServer = await startStaticFileServer({
       filePath: params.build.candidateTgz,
       logPath: join(params.logsDir, "installer-candidate-http-server.log"),
@@ -626,8 +697,6 @@ export async function runInstallerFreshSuite(
       });
     }
 
-    // Host services must use the runner account's real default identity. Keep the
-    // public installer isolated, then switch only the managed-service lifecycle.
     const env = resolveManagedGatewayInstallerEnv({
       env: installerEnv,
       enabled: usesManagedGateway,
@@ -663,8 +732,6 @@ export async function runInstallerFreshSuite(
 
     await installLaneCompanions({ ...params, lane, env, cliPath: freshShell.cliPath });
 
-    // Hold the configured port through onboarding and model setup so another runner process
-    // cannot claim it before the manual gateway starts. Release immediately before spawn.
     const gatewayPortReservation = usesManagedGateway
       ? null
       : await reserveGatewayPortForLane(lane);
@@ -692,10 +759,6 @@ export async function runInstallerFreshSuite(
       });
     }
 
-    // Keep the Windows installer lane validating Scheduled Task registration during
-    // onboarding and lifecycle commands, but use a manual gateway for the runtime
-    // checks after that so the installer validation does not depend on the more
-    // failure-prone managed Windows session state for the remainder of the lane.
     if (usesManagedGateway) {
       logLanePhase(lane, "gateway-stop-managed");
       await runInstalledCli({
@@ -719,8 +782,6 @@ export async function runInstallerFreshSuite(
         logPath: join(params.logsDir, "installer-fresh-gateway-stop-managed-status.log"),
       });
     }
-    // `config set` refuses while a Gateway owns local state, so model setup runs only
-    // after the managed service has stopped and before the manual Gateway starts.
     logLanePhase(lane, "models-set");
     await runInstalledModelsSet({
       cliPath: freshShell.cliPath,
@@ -832,9 +893,6 @@ export async function runDevUpdateSuite(
     logsDir: params.logsDir,
     suiteName: "dev-update",
   });
-  // Keep dev-update on a manual gateway even on Windows. The packaged lanes
-  // already cover the Scheduled Task path, while repaired git installs live in
-  // an ephemeral checkout that has proven flaky as a managed service in CI.
   const requestedRef = resolveExpectedDevUpdateRef(params.ref);
   if (!shouldRunMainChannelDevUpdate(requestedRef)) {
     throw new Error(
@@ -970,7 +1028,6 @@ async function runInstalledGatewaySmoke(
     env,
     logPath: logPath("gateway"),
   });
-  // Managed installer checks retain their host-level cleanup owner.
   params.cleanup?.push(() => stopGateway(gatewayHolder.current));
   logLanePhase(lane, "gateway-status");
   await waitForInstalledGateway({
@@ -1010,7 +1067,6 @@ async function runInstalledGatewaySmoke(
 
 function createLaneState(name: string): LaneState {
   const createdRootDir = mkdtempSync(join(tmpdir(), `openclaw-${name}-`));
-  // Canonicalize before deriving the launcher prefix and state paths, not only its environment.
   const rootDir =
     process.platform === "darwin" || process.platform === "win32"
       ? realpathSync.native(createdRootDir)
@@ -1065,8 +1121,6 @@ function buildLaneEnv(
 function inheritLaneEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   if (process.platform === "win32" || process.platform === "darwin") {
-    // Published updaters cannot be patched: use canonical paths for their
-    // handoff receipts while keeping the runner's physical temp directories.
     for (const key of Object.keys(env)) {
       const value = env[key];
       if (["TEMP", "TMP", "TMPDIR"].includes(key.toUpperCase()) && value) {
@@ -1130,8 +1184,6 @@ export function resolveManagedGatewayInstallerEnv(params: {
     "OPENCLAW_TASK_SCRIPT",
     "OPENCLAW_SERVICE_KIND",
   ]);
-  // Windows environment keys are case-insensitive. Remove every casing variant
-  // so the installed CLI cannot inherit the isolated lane identity.
   for (const key of Object.keys(env)) {
     if (isolatedIdentityKeys.has(key.toUpperCase())) {
       delete env[key];
@@ -1150,8 +1202,6 @@ export function parseManagedGatewayServiceInstalled(result: CommandResult): bool
   } catch {
     throw new Error("Managed gateway preflight did not return JSON status.");
   }
-  // The managed installer lane is Windows-only. Its status `loaded` field is backed by
-  // isScheduledTaskInstalled, which covers both the registered task and Startup fallback.
   const installed =
     parsed && typeof parsed === "object" && "service" in parsed
       ? (parsed.service as { loaded?: unknown }).loaded

@@ -8,7 +8,6 @@ export const page = defineSolidPage<"profile", ApplicationContext, string | null
   {
     loaderDeps: (_context, location) => location.hash,
     loader: (context, { location }) => {
-      // Warm the agents list so the hero identity renders without a flash.
       void context.agents.ensureList();
       return configTargetIdFromHash(location.hash);
     },

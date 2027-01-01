@@ -20,11 +20,9 @@ import type { SessionEntry } from "./types.js";
 export type { SessionGoalOperation, SessionGoalOperationResult } from "./goals-operations.types.js";
 export { SessionGoalOperationError } from "./goals-operations.types.js";
 
-/** Goal changes are plain writes to the session row; chat turns stay with chat.send. */
 export async function mutateSessionGoal(
   options: SessionAccessScope &
     SessionGoalManagementInput & {
-      /** Revalidate the Gateway-owned authorization after waiting for the writer queue. */
       assertCurrent?: SessionSourceAssertion;
     },
 ): Promise<{ result: SessionGoalOperationResult; sessionEntry?: SessionEntry }> {
@@ -91,7 +89,6 @@ export async function mutateSessionGoal(
   return runExclusiveSqliteSessionWrite(
     resolved,
     async () => {
-      // The existing writer owns durable Goal changes and publishes them before FIFO release.
       const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
       const client = await import("./goals-management.js").catch(async (error: unknown) => {
         await execution.release();

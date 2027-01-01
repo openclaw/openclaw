@@ -1,4 +1,3 @@
-// Agent-specific English strings stay split from the oversized source locale.
 export const agentChip = {
   menuLabel: "Agent menu",
   agents: "Agents",
