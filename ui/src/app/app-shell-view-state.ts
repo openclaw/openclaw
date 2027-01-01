@@ -12,7 +12,6 @@ import { resolveGatewayStatus } from "../lib/gateway-status.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { hasSessionRightDock, rightDockWidthWithBrowser } from "../lib/right-dock-width.ts";
 import { sectionListsItems } from "../lib/section-navigation.ts";
-import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { accessPageBack, settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
@@ -42,7 +41,6 @@ import {
   type NavigationAutoCollapse,
 } from "./navigation-auto-collapse.ts";
 import {
-  floatingSidebarAttentionVisible,
   navigationSurfaceIsHidden,
   NAVIGATION_RAIL_WIDTH,
   type NavDrawerCloseOptions,
@@ -258,14 +256,6 @@ export function readShellView(host: ShellViewHost) {
       mobileNavLayout,
       railAvailable,
     });
-  const floatingAttentionVisible = () =>
-    !nativeEmbed &&
-    floatingSidebarAttentionVisible({
-      navigationSurfaceHidden: navigationSurfaceHidden(),
-      mobileNavLayout,
-      onboarding,
-      compact: mergedChatChrome,
-    });
   const requestedRouteAgentId = host.shellNavigation.newSessionRouteAgentId();
   const routeAgentId = requestedRouteAgentId ? normalizeAgentId(requestedRouteAgentId) : null;
   const routeAgentIsKnown =
@@ -276,13 +266,6 @@ export function readShellView(host: ShellViewHost) {
   const selectedAgentId = routeAgentIsKnown
     ? routeAgentId
     : normalizeAgentId(context.agentSelection.state.selectedId ?? gatewaySnapshot.assistantAgentId);
-  const newSessionAccess = readSessionMethodAccess(gatewaySnapshot, {
-    method: "sessions.create",
-    params: {},
-    sessionScope: true,
-    missingScopeReasonKey: "sessionsView.createPermissionDenied",
-  });
-  const newSessionDisabledReason = newSessionAccess.allowed ? undefined : newSessionAccess.reason;
   const workspacePluginsEnabled =
     activeRoute !== "plugins" &&
     activeRoute !== "plugin-settings" &&
@@ -495,14 +478,10 @@ export function readShellView(host: ShellViewHost) {
     get navigationSurfaceHidden() {
       return navigationSurfaceHidden();
     },
-    get floatingAttentionVisible() {
-      return floatingAttentionVisible();
-    },
     get shellWidth() {
       return Math.max(globalThis.innerWidth || 0, NAV_WIDTH_MAX);
     },
     selectedAgentId,
-    newSessionDisabledReason,
     workspacePluginsEnabled,
     uiSettings,
     chatLikeRoute,

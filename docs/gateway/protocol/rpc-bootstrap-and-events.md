@@ -111,6 +111,12 @@ With `initialHistory`, the response adds `initialHistory: { ok: true, payload }`
 retry the history read. It requires a Gateway that supports it and does not change wire
 protocol v4.
 
+With `chat-subscription-tail-v1`, cursorless browser subscriptions cap saved rows at 8 KiB or a
+smaller `maxBytes`. Sessions that import Claude CLI history keep the ordinary page budget.
+Retry a failed `boundedTail: true` receipt with `retryInitialHistory: true`
+on `chat.startup` for the same session. Gap fill, paging, `chat.message.get`, and permitted
+`commands.list` remain available. Live replies, approvals, cursors, and other clients are unaffected.
+
 Connect capabilities that narrow event delivery (they change delivery, not permissions):
 
 | Capability                     | Effect                                                                                                                                                                                                                            |

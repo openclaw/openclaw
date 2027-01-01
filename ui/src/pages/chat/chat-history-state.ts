@@ -49,6 +49,10 @@ type ChatHistoryLoadRequest = {
 
 type ChatHistoryConnection = Pick<ChatState, "client" | "sessions" | "connectionEpoch">;
 
+export type HistoryGap = (host: ChatState, live: () => boolean, stop: AbortSignal) => Promise<void>;
+type PendingGap = () => HistoryGap | undefined;
+export const pendingHistoryGaps = new WeakMap<AbortSignal, PendingGap>();
+
 type ChatHistoryLoadState =
   | { phase: "idle" }
   | ({ phase: "pending-connection" } & ChatHistoryLoadRequest)
@@ -73,6 +77,8 @@ type ChatHistoryLoadState =
     } & ChatHistoryLoadRequest)
   | {
       phase: "committed";
+      recoveryScope?: GatewayBrowserClient["recoveryScope"];
+      resumeTail?: { current: () => boolean; gap?: PendingGap; selected?: Array<() => void> };
       sessions: ChatHistorySessions;
       client: GatewayBrowserClient;
       connectionEpoch: number;
@@ -86,6 +92,7 @@ type ChatHistoryLoadState =
       phase: "failed";
       message: string;
       retryable: boolean;
+      resumeEntries?: boolean;
       outcome: ReturnType<typeof classifyControlUiErrorOutcome>;
     } & ChatHistoryLoadRequest);
 
@@ -119,6 +126,7 @@ type ChatHistoryPaneRequests = {
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
+  historyReaders: number;
   historyRead?: AbortController;
   ownInputLookup?: {
     current: () => boolean;
@@ -150,6 +158,7 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
   if (!requests) {
     requests = {
       historyVersion: 0,
+      historyReaders: 0,
       branchVersion: 0,
       branchQuery: undefined,
       branchDataScope: undefined,
@@ -241,10 +250,31 @@ export function isChatHistoryLoading(load: ChatHistoryLoadState): boolean {
   );
 }
 
+export function acquireHistoryRead(requests: ChatHistoryPaneRequests) {
+  if (!requests.historyRead || requests.historyRead.signal.aborted) {
+    requests.historyRead = new AbortController();
+    requests.historyReaders = 0;
+  }
+  const read = requests.historyRead;
+  requests.historyReaders += 1;
+  return {
+    read,
+    release: () => {
+      if (requests.historyRead === read && --requests.historyReaders === 0) {
+        delete requests.historyRead;
+      }
+    },
+  };
+}
+
 export function retireChatHistoryRead(state: ChatState, resume = false): void {
   const requests = chatHistoryRequests(state);
   const read = requests.historyRead;
   const load = requests.historyLoad;
+  const accepted = requests.acceptedHistory;
+  if (!resume && accepted) {
+    delete accepted.resumeTail;
+  }
   if (!read && (resume || !isChatHistoryLoading(load))) {
     return;
   }
@@ -254,7 +284,24 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   if (view) {
     delete view.ownCancellationRuns;
   }
-  requests.historyVersion += 1;
+  const version = ++requests.historyVersion;
+  const selected = load.phase === "failed" && load.resumeEntries;
+  if (resume && read && accepted && (load === accepted || selected)) {
+    const leaf = state.chatDisplayedLeafEntryId;
+    accepted.resumeTail = {
+      selected: selected ? [] : undefined,
+      gap: pendingHistoryGaps.get(read.signal),
+      current: () =>
+        requests.historyVersion === version &&
+        requests.historyLoad === load &&
+        requests.acceptedHistory === accepted &&
+        state.connected &&
+        matchesChatSendTarget(state, accepted) &&
+        state.chatDisplayedLeafEntryId === leaf &&
+        !accepted.client.offlineRecoveryRetired &&
+        accepted.recoveryScope === accepted.client.recoveryScope,
+    };
+  }
   if (!resume && isChatHistoryLoading(load)) {
     setChatHistoryLoad(state, { phase: "idle" });
     state.chatLoading = false;
@@ -282,6 +329,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
+    load.recoveryScope = load.client.recoveryScope;
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {

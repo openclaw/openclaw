@@ -11,7 +11,8 @@ declare global {
 }
 
 export function configuredUiDevGateway(): ControlUiDevGateway | undefined {
-  return isRemoteControlUiIngress() ? undefined : globalThis.OPENCLAW_UI_DEV_GATEWAY;
+  const configured = globalThis.OPENCLAW_UI_DEV_GATEWAY;
+  return configured && !isRemoteControlUiIngress() ? configured : undefined;
 }
 
 export function isConfiguredUiDevGateway(url: string): boolean {

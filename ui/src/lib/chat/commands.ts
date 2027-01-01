@@ -2,7 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { CommandEntry } from "../../../../packages/gateway-protocol/src/index.js";
 import type { CommandArgValues } from "../../../../src/auto-reply/commands-args.types.js";
 import {
-  buildBuiltinChatCommands,
+  buildDisplayChatCommands,
   canRunWithoutModel,
   shouldForwardModelCommandToServer,
 } from "../../../../src/auto-reply/commands-registry.shared.js";
@@ -286,7 +286,7 @@ function normalizeSlashIdentifier(raw: string): string | null {
 }
 
 export function buildFallbackSlashCommands(): SlashCommandDef[] {
-  const builtins = buildBuiltinChatCommands()
+  const builtins = buildDisplayChatCommands()
     .map((command) =>
       toSlashCommand(
         {

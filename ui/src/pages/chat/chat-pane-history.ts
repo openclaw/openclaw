@@ -224,7 +224,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       void syncSelectedSessionMessageSubscription(state, { force: true });
     }
     const resumed = state && resumePendingChatHistoryLoad(state);
-    if (state && resumed) {
+    if (state && resumed && load?.phase !== "committed") {
       this.deferSessionHydrationUntilTranscript(
         state.sessionKey,
         resumed.then(() => getChatHistoryLoadState(state).phase === "committed"),
@@ -382,6 +382,8 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       return;
     }
     this.transcriptEndDistance ??= transcriptEndDistance(readTranscriptViewport(root));
+    const page = state.chatHistoryPagination;
+    const bounded = page.hasMore && page.boundedTail;
     if (readerIntent) {
       const reach = this.#olderReadByReader
         ? CHAT_HISTORY_PREFETCH_SCREENS * root.clientHeight
@@ -399,11 +401,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         return;
       }
       this.#historyViewportFillAttempted = true;
+      if (bounded && transcript.hasMessageRows) {
+        return false;
+      }
     }
     this.historyReaderIntent = false;
     if (readerIntent) {
       this.showEarlier();
-    } else if (compact) {
+    } else if (compact || bounded) {
       void this.loadOlderMessages(false, true, background);
     } else {
       void this.loadOlderMessages(false);

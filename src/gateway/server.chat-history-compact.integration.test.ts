@@ -1,15 +1,31 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
+import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, test } from "vitest";
+import { sleepWithAbort } from "@openclaw/retry";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
-import { loadChatHistory } from "../../ui/src/pages/chat/chat-history.ts";
+import type { SessionsMessagesSubscribeParams } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import { GatewayRequestError } from "../../ui/src/api/gateway-connect-errors.ts";
+import { buildSlashCommandsFromEntries } from "../../ui/src/lib/chat/commands.ts";
+import { refreshSlashCommands } from "../../ui/src/lib/chat/slash-command-catalog.ts";
+import { retireChatHistoryRead } from "../../ui/src/pages/chat/chat-history-state.ts";
+import { syncSelectedSessionMessageSubscription as syncSubscription } from "../../ui/src/pages/chat/chat-history-subscription.ts";
+import {
+  loadChatHistory,
+  resumePendingChatHistoryLoad,
+} from "../../ui/src/pages/chat/chat-history.ts";
 import { makeChatHost } from "../../ui/src/pages/chat/chat-host.test-support.ts";
+import { signedText, text } from "../../ui/src/pages/chat/chat-thread-fixtures.test-support.ts";
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
 } from "../../ui/src/pages/chat/session-message-cache.ts";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.js";
+import { appendTranscriptMessages } from "../config/sessions/session-accessor.transcript-turn.js";
+import * as auth from "./server.auth.test-helpers.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
+import { readChatHistoryMessageId } from "./session-history-tail.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
 import { installGatewayTestHooks, rpcReq } from "./test-helpers.js";
 
@@ -98,4 +114,275 @@ test("reconnects over the Gateway with legacy and compact cursor envelopes", asy
   expect(compactUi.chatMessages).toEqual(legacyUi.chatMessages);
   expect(compactUi.chatMessages).toHaveLength(3);
   expect(compactUi.currentSessionId).toBe(scope.sessionId);
+});
+
+test("bounds only the opted-in browser subscription and pages back complete rows", async () => {
+  const block = (n: number, i: number) => text(`Row ${i + 1} ${"sample ".repeat(n)}end`);
+  const rows = (...sizes: number[]) =>
+    sizes.map((n, i) => ({ role: i % 2 ? "assistant" : "user", content: [block(n, i)] }));
+  const web = { client: auth.CONTROL_UI_CLIENT, browserOrigin: auth.originForPort(harness.port) };
+  const caps = [GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL, GATEWAY_CLIENT_CAPS.APPROVALS];
+  const { ws, hello } = await harness.openClient({ ...web, caps });
+  const key = "agent:main:browser-history";
+  const read = async (method: string, params: unknown) => {
+    const { ok, payload } = await rpcReq(ws, method, params);
+    assert(ok && payload);
+    return payload;
+  };
+  const { sessionId } = await read("sessions.create", { key, agentId: "main" });
+  assert(typeof sessionId === "string");
+  const scope = { agentId: "main", sessionKey: key, sessionId };
+  const save = (items: ReturnType<typeof rows>) =>
+    appendTranscriptMessages(scope, { messages: items.map((message) => ({ message })) });
+  await read("chat.metadata", { sessionKey: key });
+  const expected = rows(...Array<number>(19).fill(570), 1040);
+  await save(expected);
+  const request = { limit: 80, maxBytes: 256 * 1024 };
+  const direct = await read("chat.startup", { sessionKey: key, ...request });
+  expect(direct.messages).toMatchObject(expected);
+  const frames = new Map<unknown, number>();
+  ws.on("message", (data) => {
+    const raw = rawDataToString(data);
+    frames.set(asOptionalRecord(JSON.parse(raw))?.id, Buffer.byteLength(raw));
+  });
+  type Page = Record<string, unknown> & { messages: unknown[] };
+  type Receipt = { initialHistory: { ok: boolean; payload: Page }; approvalReplay?: unknown };
+  const foreground = { subscriptionId: "foreground", includeApprovals: true };
+  type Opening = SessionsMessagesSubscribeParams["initialHistory"];
+  const subscribe = async (input: Opening, socket = ws, options?: typeof foreground) => {
+    const body = { key, ...options, initialHistory: { ...request, ...input } };
+    const { id, ok, payload } = await rpcReq<Receipt>(socket, "sessions.messages.subscribe", body);
+    assert(ok && payload?.initialHistory.ok === true);
+    const page = payload.initialHistory.payload;
+    assert(page.kind === "reset" || Array.isArray(page.messages));
+    return { page, bytes: frames.get(id) ?? Infinity, replay: payload.approvalReplay };
+  };
+  const { IOS_APP, ANDROID_APP } = auth.GATEWAY_CLIENT_NAMES;
+  for (const [platform, id] of Object.entries({ ios: IOS_APP, android: ANDROID_APP })) {
+    const client = { id, platform, mode: auth.GATEWAY_CLIENT_MODES.UI, version: "1.0.0" };
+    const native = await harness.openClient({ client });
+    const { page } = await subscribe({ limit: undefined }, native.ws);
+    expect(page, id).toMatchObject({ messages: expected, hasMore: false });
+    expect(page.boundedTail).toBeUndefined();
+  }
+  const { ws: legacy } = await harness.openClient(web);
+  const { page: base } = await subscribe({ knownState: {} }, legacy, foreground);
+  expect(base.messages).toMatchObject(expected);
+  expect(base.boundedTail).toBeUndefined();
+  const revision = asOptionalRecord(base.stateRevision)?.commands;
+  const catalog = asOptionalRecord(base.metadata)?.commands;
+  assert(typeof revision === "string" && Array.isArray(catalog) && catalog.length > 0);
+  expect(asOptionalRecord(direct.metadata)?.commands).toEqual(catalog);
+  const current = { commands: revision };
+  let tail: Page | undefined;
+  for (const knownState of [undefined, current, { commands: "stale" }, {}]) {
+    const { page, bytes, replay } = await subscribe({ knownState }, ws, foreground);
+    expect(replay).toMatchObject({ sessionKey: key, approvals: [], truncated: false });
+    const tailBytes = Buffer.byteLength(JSON.stringify(page.messages));
+    expect(tailBytes).toBeLessThan(8192);
+    expect(bytes).toBeLessThan(12000);
+    expect(bytes - tailBytes).toBeLessThan(12000 - 8192);
+    expect(page).toMatchObject({ messages: expected.slice(-1), boundedTail: true, hasMore: true });
+    expect(page.activeLeafEntryId).toBe(base.activeLeafEntryId);
+    expect(page.pendingInputs).toEqual(base.pendingInputs);
+    expect(asOptionalRecord(page.metadata)?.commands).toBeUndefined();
+    const retained = knownState === current ? revision : undefined;
+    expect(asOptionalRecord(page.stateRevision)?.commands).toBe(retained);
+    tail = page;
+  }
+  assert(typeof tail?.deltaCursor === "string" && typeof tail.olderCursor === "string");
+  const { deltaCursor: cursor, olderCursor } = tail;
+  const older = await read("chat.history", { sessionKey: key, cursor: olderCursor });
+  assert(Array.isArray(older.messages));
+  expect([...older.messages, ...tail.messages]).toMatchObject(expected);
+  const ui = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  const error = { code: "UNAVAILABLE", message: "busy", retryable: true };
+  const failure = { ok: false as const, error, boundedTail: true };
+  const hydrate = async (payload?: Page, host = ui, lateCursor?: typeof ui.chatHistoryCursor) => {
+    const initialHistory = payload ? { ok: true as const, payload } : failure;
+    const receipt = sleepWithAbort(payload ? 0 : 2700).then(() => ({ key, initialHistory }));
+    vi.spyOn(host.sessions, "subscribeMessages").mockReturnValueOnce(receipt);
+    host.chatHistoryCursor = payload?.kind ? host.chatHistoryCursor : undefined;
+    const ready = syncSubscription(host, { initialHistory: true, force: true });
+    host.chatHistoryCursor ??= lateCursor;
+    await loadChatHistory(host, { startup: true, deferBranches: true });
+    expect(await ready).toBe(true);
+  };
+  await hydrate(tail);
+  expect(ui.chatHistoryPagination).toMatchObject({ hasMore: true, boundedTail: true });
+  expect(ui.request).not.toHaveBeenCalled();
+  ui.request.mockImplementation(read);
+  Object.defineProperty(ui.client, "hello", { value: hello });
+  const onResolved = vi.fn();
+  await refreshSlashCommands({ client: ui.client, agentId: "main", sessionKey: key, onResolved });
+  const labels = buildSlashCommandsFromEntries(catalog).map(({ name, description }) =>
+    expect.objectContaining({ name, description }),
+  );
+  expect(onResolved).toHaveBeenCalledExactlyOnceWith(labels);
+  const commands = { sessionKey: key, agentId: "main", includeArgs: true };
+  expect(ui.request.mock.calls).toMatchObject([["commands.list", commands]]);
+  const note = { runId: "active", itemId: "progress" };
+  const user = { role: "user", content: [730, 730].map(block) };
+  const openclawStreamFallback = { ...note, source: "segment" };
+  const segment = { role: "assistant", content: [block(40, 1)], openclawStreamFallback };
+  const newest = { role: "user", content: [block(1100, 2)] };
+  await save([user]);
+  const { page: delta } = await subscribe({ cursor, knownState: current });
+  expect(delta).toMatchObject({ kind: "delta", messages: [{ message: user }] });
+  await hydrate(delta);
+  expect(ui.chatHistoryPagination.totalMessages).toBe(20);
+  await save([segment, newest]);
+  const { page: next } = await subscribe(request);
+  const inFlightRun = { runId: "active", text: "Live reply", events: [] };
+  const running = { status: "running", hasActiveRun: true, activeRunIds: [inFlightRun.runId] };
+  const sessionInfo = { ...asOptionalRecord(next.sessionInfo), ...running };
+  const active = { ...next, sessionInfo, inFlightRun };
+  const gap = { cursor: next.olderCursor, limit: 2, maxBytes: 8192 };
+  const lookup = ["chat.history", gap, expect.anything()];
+  const live = { chatMessages: [newest], chatStream: inFlightRun.text };
+  const chatMessages = [...expected.slice(-1), user, segment, newest];
+  const chatHistoryPagination = { olderCursor, boundedTail: true };
+  ui.request.mockClear().mockImplementationOnce((method, params) => {
+    expect.soft(ui).toMatchObject(live);
+    expect.soft(ui.chatHistoryPagination).toMatchObject({ olderCursor: next.olderCursor });
+    ui.chatStreamSegments = [{ ...note, text: block(40, 1).text, ts: 1 }];
+    return read(method, params);
+  });
+  await hydrate(active);
+  await vi.waitFor(() => expect(ui.chatMessages).toMatchObject(chatMessages));
+  expect(ui).toMatchObject({ chatHistoryPagination, chatStreamSegments: [] });
+  expect(ui.request.mock.calls).toMatchObject([lookup]);
+  const pane = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  await hydrate(tail, pane);
+  await hydrate(delta, pane);
+  const stale = Promise.withResolvers<unknown>();
+  const rpc = pane.request.mockClear().mockReturnValueOnce(stale.promise);
+  await hydrate(active, pane);
+  expect(rpc.mock.calls).toMatchObject([lookup]);
+  expect(pane).toMatchObject(live);
+  retireChatHistoryRead(pane, true);
+  expect(rpc.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
+  rpc.mockImplementationOnce(async (method, params) => {
+    const page = await read(method, params);
+    stale.resolve(page);
+    await setImmediate();
+    expect.soft(pane).toMatchObject(live);
+    return page;
+  });
+  await resumePendingChatHistoryLoad(pane);
+  expect(rpc.mock.calls).toMatchObject([lookup, lookup]);
+  expect(pane).toMatchObject({ chatMessages, chatHistoryPagination, chatStream: inFlightRun.text });
+  const { page: reset } = await subscribe({ cursor: "stale" });
+  expect(reset.kind).toBe("reset");
+  const summary = [
+    signedText("Checking the museum schedule.".padEnd(6144, "a"), "commentary", "checking"),
+    signedText("Use the north entrance.".padEnd(5120, "b"), "final_answer", "answer"),
+  ];
+  await save([{ role: "assistant", content: summary }]);
+  const parts = (await subscribe(request, legacy)).page.messages.slice(-2);
+  const progressRow = { openclawStreamFallback: { itemId: "checking" } };
+  expect(parts).toMatchObject([progressRow, { role: "assistant" }]);
+  await hydrate((await subscribe(request)).page);
+  await vi.waitFor(() => expect(ui.chatMessages.slice(-2)).toEqual(parts));
+  for (const row of [user, segment]) {
+    const message = { role: row.role, content: [650, 650, 650].map(block) };
+    await save([{ ...row, ...message }]);
+    const { page: ordinary } = await subscribe(request, legacy);
+    const restored = () => expect(ui.chatMessages.at(-1)).toEqual(ordinary.messages.at(-1));
+    for (const maxBytes of [request.maxBytes, 2048]) {
+      const { page, bytes } = await subscribe({ maxBytes });
+      expect(bytes).toBeLessThan(12000);
+      const budget = Math.min(maxBytes, 8192);
+      expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(budget);
+      const meta = asOptionalRecord(asOptionalRecord(page.messages.at(-1))?.["__openclaw"]);
+      assert(page.hasMore === true && meta?.reason === "oversized" && typeof meta.id === "string");
+      await hydrate(page, ui, maxBytes === request.maxBytes ? ui.chatHistoryCursor : undefined);
+      const marked = { ...meta, truncated: true, boundedTail: true };
+      expect(ui.chatMessages.at(-1)).toMatchObject({ role: row.role, __openclaw: marked });
+      await vi.waitFor(restored);
+      const full = await read("chat.message.get", { sessionKey: key, messageId: meta.id });
+      expect(full.message).toMatchObject(message);
+    }
+    const { page: clipped } = await subscribe(request);
+    assert(typeof clipped.deltaCursor === "string");
+    const promptLast = row.role === "user";
+    const entries = clipped.messages.slice(promptLast ? -2 : -3).map(readChatHistoryMessageId);
+    const order = promptLast ? entries : [entries[2], entries[0], entries[1]];
+    for (const interrupt of [false, true]) {
+      const stalled = Promise.withResolvers<void>();
+      ui.request.mockClear().mockImplementationOnce(read);
+      ui.request.mockImplementationOnce(async (method, params) => {
+        if (promptLast) {
+          expect.soft(ui.chatMessages.slice(-3, -1)).toEqual(parts);
+        }
+        await stalled.promise;
+        return interrupt ? {} : read(method, params);
+      });
+      try {
+        await hydrate({ ...clipped, windowReset: true });
+        await vi.waitFor(() => expect(ui.request).toHaveBeenCalledTimes(2));
+        const calls = ui.request.mock.calls;
+        const requested = calls.map(([, params]) => asOptionalRecord(params)?.messageId);
+        expect(requested).toEqual(order.slice(0, 2));
+        if (promptLast) {
+          expect(ui.chatMessages.slice(-1)).toMatchObject(clipped.messages.slice(-1));
+        } else {
+          restored();
+          expect(ui.chatMessages).not.toContainEqual(parts[0]);
+        }
+        if (interrupt) {
+          retireChatHistoryRead(ui, true);
+          await resumePendingChatHistoryLoad(ui);
+          expect(calls[2]?.slice(0, 2)).toEqual(calls[1]?.slice(0, 2));
+        }
+      } finally {
+        stalled.resolve();
+      }
+      await vi.waitFor(() =>
+        expect(ui.chatMessages.slice(-3)).toEqual(ordinary.messages.slice(-3)),
+      );
+      expect(ui.chatMessages).toEqual(expect.arrayContaining(parts));
+      expect(ui.request.mock.calls.at(-1)?.[1]).toMatchObject({ messageId: order.at(-1) });
+    }
+    if (promptLast) {
+      const other = makeChatHost({ sessionKey: key, requestHandlers: {} });
+      other.request.mockImplementation(read);
+      const messages = [...clipped.messages, segment];
+      await hydrate({ ...clipped, messages, windowReset: true }, other);
+      const full = [...ordinary.messages.slice(-3), segment];
+      await vi.waitFor(() => expect(other.chatMessages.slice(-4)).toEqual(full));
+      expect(other.request.mock.calls[0]?.[1]).toMatchObject({ messageId: order[0] });
+      ui.request.mockImplementationOnce(read);
+    }
+    ui.request.mockRejectedValueOnce(new GatewayRequestError(error));
+    await hydrate(clipped);
+    await vi.waitFor(() => expect(ui.chatMessages).toEqual(expect.arrayContaining(parts)));
+    expect(ui.chatMessages.slice(-1)).toMatchObject(clipped.messages.slice(-1));
+    const { page: resumed } = await subscribe({ cursor: clipped.deltaCursor });
+    expect(resumed.kind).toBe("delta");
+    await hydrate(resumed);
+    await vi.waitFor(restored);
+    if (row.role === "assistant") {
+      const leaf = asOptionalRecord(clipped.sessionInfo)?.activeLeafEntryId;
+      assert(typeof leaf === "string" && leaf);
+      expect(ui).toMatchObject({ currentSessionId: sessionId, chatDisplayedLeafEntryId: leaf });
+      ui.connectionEpoch += 1;
+      ui.request.mockClear();
+      await hydrate(clipped);
+      restored();
+      expect(ui.request).not.toHaveBeenCalled();
+    }
+  }
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  ui.request.mockClear().mockResolvedValue(next);
+  const opening = hydrate();
+  await vi.advanceTimersByTimeAsync(2700);
+  expect(await syncSubscription(ui)).toBe(true);
+  await vi.advanceTimersByTimeAsync(500);
+  await opening;
+  await hydrate(reset);
+  const calls = ui.request.mock.calls;
+  expect(calls.map(([method]) => method)).toEqual(["chat.startup", "chat.startup"]);
+  expect(calls.map(([, p]) => asOptionalRecord(p)?.retryInitialHistory)).toEqual([true, undefined]);
 });

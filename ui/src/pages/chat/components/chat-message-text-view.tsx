@@ -135,6 +135,7 @@ export function MessageMarkdown(props: MessageMarkdownProps) {
           <button
             type="button"
             class="chat-message-load-error__retry"
+            aria-label={props.options.assistantMessageDisclosure?.retryLabel?.()}
             onClick={() => props.options.assistantMessageDisclosure?.onRetryFullMessage?.()}
           >
             {t("common.retry")}

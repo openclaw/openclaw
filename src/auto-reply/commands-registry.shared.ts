@@ -65,7 +65,7 @@ function defineCommandArgument(
 function choiceMenu(
   name: string,
   description: string,
-  choices: NonNullable<BuiltinCommandArgument["choices"]>,
+  choices: BuiltinCommandArgument["choices"],
 ): Pick<BuiltinCommandOptions, "args" | "argsMenu"> {
   return { args: [defineCommandArgument(name, description, { choices })], argsMenu: "auto" };
 }
@@ -135,6 +135,52 @@ export function buildBuiltinChatCommands(
     const levels = configuredThinkingLevels(provider, model, catalog, agentRuntime);
     return ["default", ...levels.filter((level) => level !== "default")];
   };
+  return buildDisplayChatCommands({
+    think: ({ provider, model, catalog, agentRuntime }) =>
+      listThinkingLevelChoices(provider, model, catalog, agentRuntime),
+    goal: (args) => splitCommandAction(args.trim(), "status").action === "status",
+    login: (args) => /^cancel$/iu.test(args),
+    acp: (args) => {
+      const { action } = splitCommandAction(args.trim(), "help");
+      return action === "cancel" || action === "sessions" || action === "help";
+    },
+    fast: ({ cfg, provider, model, fastAutoOnSeconds }) => [
+      "on",
+      "off",
+      {
+        value: "auto",
+        label: formatFastModeAutoLabel({
+          fastAutoOnSeconds:
+            fastAutoOnSeconds ?? resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
+        }),
+      },
+      "default",
+      "status",
+    ],
+    tts: {
+      arg: "action",
+      title:
+        "TTS Actions:\n" +
+        "• On – Enable TTS for responses\n" +
+        "• Off – Disable TTS\n" +
+        "• Status – Show current settings\n" +
+        "• Provider – Show or set the voice provider\n" +
+        "• Limit – Set max characters for TTS\n" +
+        "• Summary – Toggle AI summary for long texts\n" +
+        "• Audio – Generate TTS from custom text\n" +
+        "• Help – Show usage guide",
+    },
+  });
+}
+
+export function buildDisplayChatCommands(native?: {
+  think: BuiltinCommandArgument["choices"];
+  fast: BuiltinCommandArgument["choices"];
+  tts: ChatCommandDefinition["argsMenu"];
+  goal: ChatCommandDefinition["activeRunSafe"];
+  login: ChatCommandDefinition["activeRunSafe"];
+  acp: ChatCommandDefinition["activeRunSafe"];
+}): ChatCommandDefinition[] {
   return [
     defineBuiltinCommand("help", "Show available commands.", "status", "essential", {
       activeRunSafe: true,
@@ -187,7 +233,7 @@ export function buildBuiltinChatCommands(
       modelIndependent: "always",
     }),
     defineBuiltinCommand("goal", "Show or control the current goal.", "status", "standard", {
-      activeRunSafe: (args) => splitCommandAction(args.trim(), "status").action === "status",
+      activeRunSafe: native?.goal,
       modelIndependent: (args) => {
         const { action, args: rest } = splitCommandAction(args.trim(), "status");
         return (
@@ -220,7 +266,7 @@ export function buildBuiltinChatCommands(
     ),
     defineBuiltinCommand("login", "Connect a model provider.", "management", "standard", {
       modelIndependent: "always",
-      activeRunSafe: (args) => /^cancel$/iu.test(args),
+      activeRunSafe: native?.login,
       nativeProviders: ["discord", "slack", "telegram"],
       args: [defineCommandArgument("provider", "Provider or connection method")],
     }),
@@ -334,19 +380,7 @@ export function buildBuiltinChatCommands(
         }),
         defineCommandArgument("value", "Provider, limit, or text", { captureRemaining: true }),
       ],
-      argsMenu: {
-        arg: "action",
-        title:
-          "TTS Actions:\n" +
-          "• On – Enable TTS for responses\n" +
-          "• Off – Disable TTS\n" +
-          "• Status – Show current settings\n" +
-          "• Provider – Show or set the voice provider\n" +
-          "• Limit – Set max characters for TTS\n" +
-          "• Summary – Toggle AI summary for long texts\n" +
-          "• Audio – Generate TTS from custom text\n" +
-          "• Help – Show usage guide",
-      },
+      argsMenu: native?.tts,
     }),
     defineBuiltinCommand("whoami", "Show your sender id.", "status", "power", {
       textAliases: ["/whoami", "/id"],
@@ -394,10 +428,7 @@ export function buildBuiltinChatCommands(
         const { action, args: rest } = splitCommandAction(args.trim(), "help");
         return action !== "steer" || !rest;
       },
-      activeRunSafe: (args) => {
-        const { action } = splitCommandAction(args.trim(), "help");
-        return action === "cancel" || action === "sessions" || action === "help";
-      },
+      activeRunSafe: native?.acp,
       args: [
         defineCommandArgument("action", "Action to run", {
           preferAutocomplete: true,
@@ -535,9 +566,7 @@ export function buildBuiltinChatCommands(
       modelIndependent: "always",
       textAliases: ["/think", "/thinking", "/t"],
       activeRunSafe: true,
-      ...choiceMenu("level", "Thinking level", ({ provider, model, catalog, agentRuntime }) =>
-        listThinkingLevelChoices(provider, model, catalog, agentRuntime),
-      ),
+      ...choiceMenu("level", "Thinking level", native?.think),
     }),
     defineBuiltinCommand("verbose", "Toggle verbose mode.", "options", "standard", {
       modelIndependent: "always",
@@ -550,23 +579,7 @@ export function buildBuiltinChatCommands(
     }),
     defineBuiltinCommand("fast", "Toggle fast mode.", "options", "standard", {
       modelIndependent: "always",
-      ...choiceMenu(
-        "mode",
-        "on, off, ultrafast, auto, default, or status",
-        ({ cfg, provider, model, fastAutoOnSeconds }) => [
-          "on",
-          "off",
-          {
-            value: "auto",
-            label: formatFastModeAutoLabel({
-              fastAutoOnSeconds:
-                fastAutoOnSeconds ?? resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
-            }),
-          },
-          "default",
-          "status",
-        ],
-      ),
+      ...choiceMenu("mode", "on, off, ultrafast, auto, default, or status", native?.fast),
     }),
     defineBuiltinCommand("reasoning", "Toggle reasoning visibility.", "options", "standard", {
       modelIndependent: "directive",

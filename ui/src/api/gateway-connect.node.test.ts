@@ -54,6 +54,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const onHello = vi.fn(() => getLatestWebSocket().sent.length);
       client = createClient({ onHello });
       const first = await startConnect(client);
+      expect(first.connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
       const held = client.request("sessions.list").catch(() => undefined);
       first.ws.emitMessage(
         gatewaySuccessFrame(first.connectFrame.id, {
@@ -547,6 +548,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
       "google-live-interactions-webrtc",
+      GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL,
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
       "chat-history-compact-delta-v1",
@@ -606,6 +608,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       createClient({ clientName: "openclaw-browser-copilot" }),
     );
     expect(connectFrame.params.client.id).toBe("openclaw-browser-copilot");
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
   });
 
@@ -613,6 +616,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
     const { connectFrame } = await startConnect(createClient());
     expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO);
   });
 
@@ -625,6 +629,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const { connectFrame } = await startConnect(createClient({ token: "shared-auth-token" }));
 
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+      expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
       expect(connectFrame.params.caps).not.toContain(
         GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
       );
@@ -647,6 +652,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     const { connectFrame } = await startConnect(client);
     expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
     expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL);
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);

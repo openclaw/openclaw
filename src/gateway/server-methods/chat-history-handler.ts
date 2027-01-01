@@ -5,6 +5,7 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
   isControlUiClient,
+  supportsSubscriptionTail,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
@@ -85,6 +86,7 @@ import { handleChatMetadataRequest } from "./chat-metadata-handler.js";
 import { withChatStartupDiagnostics } from "./chat-server-timing.js";
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
@@ -101,7 +103,7 @@ export async function handleChatHistoryRequest({
   acceptsDeflatedSegments,
   req,
 }: Omit<GatewayRequestHandlerOptions, "params"> & {
-  params: ChatHistoryParams;
+  params: ChatHistoryParams & { recentTail?: boolean; sessionOnly?: boolean };
   method: ChatHistoryMethod;
   retainedTranscript?: {
     sessionId: string;
@@ -109,12 +111,17 @@ export async function handleChatHistoryRequest({
     verifyRetainedState?: () => Promise<boolean>;
   };
 }) {
+  const commandsOnDemand =
+    params.recentTail &&
+    !params.sessionOnly &&
+    !context.unavailableGatewayMethods?.has("commands.list") &&
+    context.getGatewayMethodRegistry?.().getDescriptor("commands.list")?.scope === "operator.read";
   const {
     sessionKey,
     limit,
     offset,
     cursor,
-    knownState,
+    knownState = commandsOnDemand ? {} : undefined,
     messageId: wireMessageId,
     sessionId: wireSessionId,
     maxChars,
@@ -207,6 +214,7 @@ export async function handleChatHistoryRequest({
     const max = limit ?? 200;
     const maxHistoryBytes = Math.min(maxBytes ?? Infinity, getMaxChatHistoryMessagesBytes());
     const maxResponseBytes = Math.min(maxBytes ?? 512 * 1024, maxHistoryBytes);
+    const boundedTail = params.recentTail && !resolveClaudeCliHistoryBinding(historyEntry);
     const effectiveMaxChars = resolveEffectiveChatHistoryMaxChars(maxChars);
     const projectMentions = createChannelMentionProjector(context, client, canonicalKey);
     const encodeResponse = acceptsSerializedJson === true && method === req.method;
@@ -214,8 +222,8 @@ export async function handleChatHistoryRequest({
       encodeResponse &&
       acceptsDeflatedSegments &&
       !resolveOperatorRolePolicy(client, context.getCommittedRuntimeConfig?.() ?? cfg)?.modelPolicy;
-    const readPage = (responseHistoryBytes: number) =>
-      readChatHistoryRequestPage(
+    const readPage = async (budget: number) => {
+      const page = await readChatHistoryRequestPage(
         {
           encodeResponse: encodeResponse && !pendingFailure,
           deflateResponse,
@@ -241,7 +249,7 @@ export async function handleChatHistoryRequest({
           canonicalKey,
           max,
           maxHistoryBytes,
-          responseHistoryBytes,
+          responseHistoryBytes: boundedTail ? Math.min(budget, 8192) : budget,
           effectiveMaxChars,
           toolResultMaxChars,
           offset,
@@ -250,6 +258,8 @@ export async function handleChatHistoryRequest({
         },
         { cfg, method, respond, signal, deltaCursor, projectMentions, pendingFailure },
       );
+      return page && { ...page, responseHistoryBytes: budget };
+    };
     const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const readInFlightRun = captureHistoryRunCut({
       ...runtimeScope,
@@ -301,7 +311,7 @@ export async function handleChatHistoryRequest({
       if (knownState === undefined) {
         return projected;
       }
-      const deferCommands =
+      const deferDeltaCommands =
         controlUi &&
         projected.kind === "delta" &&
         projected.metadata !== undefined &&
@@ -310,6 +320,11 @@ export async function handleChatHistoryRequest({
           client?.connect.caps,
           GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
         );
+      const deferCommands =
+        deferDeltaCommands ||
+        (commandsOnDemand &&
+          projected.metadata !== undefined &&
+          (!knownState.commands || knownState.commands !== startupProjection?.commandsRevision));
       const rowReferences =
         projected.messages &&
         cursor === undefined &&
@@ -363,9 +378,15 @@ export async function handleChatHistoryRequest({
     type PreparedPage = NonNullable<Awaited<ReturnType<typeof readPage>>>;
     let runReserve = 0;
     let preambleSource: TranscriptPreambleSource | undefined;
-    const presentRead = (read: SessionRowReadView, { historyPage, responsePage }: PreparedPage) => {
-      const { messages, messagesBytes, responseHistoryBytes, omission, ...responseFields } =
-        responsePage;
+    const presentRead = (read: SessionRowReadView, page: PreparedPage) => {
+      const { historyPage, responsePage: saved, responseHistoryBytes } = page;
+      const {
+        messages,
+        messagesBytes,
+        responseHistoryBytes: cap,
+        omission,
+        ...responseFields
+      } = saved;
       const currentSharing = readCurrentSharing(read);
       if (!currentSharing) {
         return undefined;
@@ -627,7 +648,7 @@ export async function handleChatHistoryRequest({
       if (omission) {
         reportOmittedChatHistory({
           ...omission,
-          maxHistoryBytes: responseHistoryBytes,
+          maxHistoryBytes: cap,
           logDebug: (message) => context.logGateway.debug(message),
         });
       }
@@ -664,6 +685,7 @@ export async function handleChatHistoryRequest({
         sessionId,
         messages,
         ...responseFields,
+        ...(boundedTail ? { boundedTail: true } : {}),
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
         ...(supportsDelta && historyPage.deltaCursor
@@ -760,7 +782,13 @@ export const chatHistoryHandlers: GatewayRequestHandlers = {
       return;
     }
     if ("sessionKey" in opts.params) {
-      await handleChatHistoryRequest({ ...opts, params: opts.params, method: "chat.startup" });
+      const { retryInitialHistory: retry, cursor, offset, messageId, sessionId } = opts.params;
+      const opening = [cursor, offset, messageId, sessionId].every((value) => value === undefined);
+      const recentTail = retry && opening && supportsSubscriptionTail(opts.client?.connect);
+      const { sessionScope } = readGatewayRequestMutationAuthority(opts);
+      const sessionOnly = sessionScope === "operator.sessions.read";
+      const params = { ...opts.params, recentTail, sessionOnly };
+      await handleChatHistoryRequest({ ...opts, params, method: "chat.startup" });
       return;
     }
     let startupAgentId = opts.params.agentId;

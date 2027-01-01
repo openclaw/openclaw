@@ -40,6 +40,7 @@ export type ChatHistoryResult = {
   nextOffset?: number;
   olderCursor?: string;
   hasMore?: boolean;
+  boundedTail?: true;
   totalMessages?: number;
   completeSnapshot?: boolean;
   sessionId?: string;
@@ -133,6 +134,7 @@ export function resolveChatHistoryPagination(
   if (result?.hasMore === true || olderCursor) {
     return {
       hasMore: true,
+      ...(result?.boundedTail === true ? { boundedTail: true as const } : {}),
       ...(olderCursor ? { olderCursor } : {}),
       ...(nextOffset !== undefined ? { nextOffset } : {}),
       ...(validTotal !== undefined ? { totalMessages: validTotal } : {}),

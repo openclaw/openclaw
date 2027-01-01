@@ -1,14 +1,22 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { useFakeClock } from "../../test-helpers/fake-clock.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { invalidateChatBranches, loadChatBranches } from "./chat-history-branches.ts";
+import { pendingTailEntry, tailEntryRetries } from "./chat-history-pagination.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
+  createTestChatPane,
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { applyChatCacheSnapshot } from "./session-message-cache.ts";
 import { contact } from "./test-helpers/chat-transcript-native.tsx";
 
 const page = (seq: number, nextOffset: number, hasMore = true): ChatHistoryResult => ({
@@ -43,6 +51,136 @@ function setup() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it.each([
+  ["automatic", 1],
+  ["Retry", 2],
+  ["Retry after a failed refresh", 3],
+  ["Retry across a failed refresh", 4],
+] as const)(
+  "keeps Details and branches available during a resumed saved message read (%s)",
+  async (mode, count) => {
+    const transcriptPosition = { source: "history", rawSeq: 1 };
+    const entry = { id: "entry-1", seq: 1, transcriptPosition };
+    const saved = { ...nativeHistoryMessage(1), __openclaw: entry };
+    const clipped = {
+      ...nativeHistoryMessage(1, "Preview"),
+      __openclaw: { ...entry, truncated: true, reason: "oversized" },
+    };
+    const pending = Promise.withResolvers<ChatHistoryResult>();
+    const retired = Promise.withResolvers<ChatHistoryResult>();
+    const lookup = vi.fn<(signal?: AbortSignal) => Promise<ChatHistoryResult>>(
+      () => pending.promise,
+    );
+    const interrupted = mode === "Retry across a failed refresh";
+    const failedRefresh = interrupted || mode === "Retry after a failed refresh";
+    if (mode !== "automatic") {
+      lookup.mockRejectedValueOnce(
+        new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again", retryable: true }),
+      );
+    }
+    if (failedRefresh) {
+      lookup.mockReturnValueOnce(retired.promise);
+    }
+    if (interrupted) {
+      lookup.mockRejectedValueOnce(
+        new GatewayRequestError({ code: "INVALID_REQUEST", message: "Refresh failed" }),
+      );
+    }
+    lookup.mockReturnValueOnce(retired.promise);
+    const client = createTestGatewayClient((method, _params, options) => {
+      if (method === "chat.startup") {
+        return { sessionId: "current", messages: [clipped], boundedTail: true };
+      }
+      if (method === "models.list") {
+        return { models: [] };
+      }
+      if (method === "sessions.list") {
+        return sessionsResult([]);
+      }
+      return method === "chat.history" ? lookup(options?.signal) : {};
+    });
+    const { pane, state } = createTestChatPane({ client });
+    try {
+      await loadChatHistory(state, { startup: true, deferBranches: true });
+      const retry = () => {
+        const row = state.chatMessages[0];
+        assert(pendingTailEntry(row));
+        const action = tailEntryRetries.get(row);
+        assert(action);
+        action.onRetryFullMessage();
+      };
+      if (mode !== "automatic") {
+        await vi.waitFor(() => expect(chatHistoryRequests(state).historyRead).toBeUndefined());
+        if (failedRefresh) {
+          if (interrupted) {
+            retry();
+          } else {
+            useFakeClock();
+          }
+          const previous = lookup.mock.calls.at(-1)?.[0];
+          const refresh = loadChatHistory(state, { fresh: true, deferBranches: true });
+          if (!interrupted) {
+            await vi.advanceTimersByTimeAsync(60_000);
+          }
+          await refresh;
+          if (interrupted) {
+            expect(previous?.aborted).toBe(true);
+          }
+        }
+        retry();
+      }
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(count));
+      await loadChatBranches(state);
+      expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+      invalidateChatBranches(state);
+      const signal = lookup.mock.calls.at(-1)?.[0];
+      expect(signal?.aborted).toBe(false);
+      pane.presented = false;
+      expect.soft(signal?.aborted).toBe(true);
+      const resumed = vi.spyOn(client, "request");
+      pane.presented = true;
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(count + 1));
+      expect(resumed.mock.calls.find(([method]) => method === "chat.history")?.[1]).toMatchObject({
+        messageId: "entry-1",
+        limit: 1,
+      });
+      expect(pane.transcriptReady).toBe(true);
+      expect.soft(pane.deferredSessionHydration).toBeNull();
+      expect.soft(state.sessions.listBranches).toHaveBeenCalledTimes(2);
+    } finally {
+      retired.resolve({ sessionId: "current", messages: [{ ...saved, content: "Stale" }] });
+      pending.resolve({ sessionId: "current", messages: [saved] });
+    }
+    await vi.waitFor(() => expect(state.chatMessages).toEqual([saved]));
+  },
+);
+
+it.each(["wheel", "keyboard", "touch"] as const)("pages a bounded tail on %s", async (input) => {
+  const { pane, state, thread, request, evaluate, setHeight } = setup();
+  const pagination = { hasMore: true, olderCursor: "older-2", boundedTail: true } as const;
+  applyChatCacheSnapshot(state, { messages: state.chatMessages, sessionId: "current", pagination });
+  chatHistoryRequests(state).compactOpeningSessionKey = state.sessionKey;
+  vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+  expect(pane.evaluateHistoryEdge(true)).toBeFalsy();
+  setHeight(450);
+  await evaluate();
+  expect(request).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce({ ...page(2, 1, false), sessionId: "current" });
+  const touch = (y: number) => ({ touches: [contact(1, thread, 0, y)] });
+  const events = {
+    wheel: [new WheelEvent("wheel", { deltaY: -10 })],
+    keyboard: [new KeyboardEvent("keydown", { key: "PageUp" })],
+    touch: [new TouchEvent("touchstart", touch(100)), new TouchEvent("touchmove", touch(112))],
+  };
+  for (const event of events[input]) {
+    thread.addEventListener(event.type, pane.handleTranscriptHistoryIntent.bind(pane));
+    thread.dispatchEvent(event);
+  }
+  expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
+  await pane.loadOlderMessages();
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("waits until the reader comes near the start of the loaded history", async () => {

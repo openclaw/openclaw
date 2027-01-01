@@ -13,6 +13,7 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "../chat-assistant-reply.ts";
+import { pendingTailEntry } from "../chat-history-pagination.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
 import { hasForwardedSource } from "../chat-turn-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
@@ -66,8 +67,9 @@ export function prepareGroupMessage(
   ) {
     details.pluginMessageId = details.reactionMessageId;
   }
+  const tailEntry = pendingTailEntry(item.message) ? item.message : undefined;
   const fullMessage = details?.fullMessage;
-  if (fullMessage) {
+  if (fullMessage && !tailEntry) {
     const { messageId } = fullMessage;
     const expansion = opts.getAssistantMessageExpansion?.(messageId);
     if (
@@ -79,7 +81,7 @@ export function prepareGroupMessage(
     }
   }
   const pendingSend = role === "user" ? readPendingSendStatus(item.message, "footer") : null;
-  return { item, source, actions: details, ownsActions, pendingSend };
+  return { item, source, actions: details, ownsActions, pendingSend, tailEntry };
 }
 
 export function prepareMessageGroupFrame(

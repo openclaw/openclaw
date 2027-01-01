@@ -74,7 +74,10 @@ export const ChatHistoryParamsSchema = closedObject({
 });
 
 export const ChatStartupParamsSchema = Type.Union([
-  ChatHistoryParamsSchema,
+  closedObject({
+    ...ChatHistoryParamsSchema.properties,
+    retryInitialHistory: Type.Optional(Type.Literal(true)),
+  }),
   closedObject({
     shortId: NonEmptyString,
     slugHint: Type.Optional(NonEmptyString),

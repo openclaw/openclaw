@@ -1,10 +1,27 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 
+type TailRetry = { expanded: false; retryLabel: () => string; onRetryFullMessage: () => void };
+export const tailEntryRetries = new WeakMap<object, TailRetry>();
+
+const historyMetadata = (message: unknown) =>
+  asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
+
+export const pendingTailEntry = (row: unknown): row is object =>
+  historyMetadata(row)?.boundedTail === true;
+
+export function boundedHistoryRow(message: unknown) {
+  const meta = historyMetadata(message);
+  const row = asNullableRecord(message);
+  return meta?.truncated === true &&
+    meta.reason === "oversized" &&
+    (row?.role === "user" || row?.role === "assistant")
+    ? { ...row, __openclaw: { ...meta, boundedTail: true } }
+    : message;
+}
+
 export function nativeHistoryMessagePosition(message: unknown) {
-  return readTranscriptDisplayPosition(
-    asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.transcriptPosition,
-  );
+  return readTranscriptDisplayPosition(historyMetadata(message)?.transcriptPosition);
 }
 
 export function chatHistoryTrimOrder(messages: readonly unknown[]): Uint32Array | undefined {
@@ -44,6 +61,7 @@ export type ChatHistoryPagination =
   | { hasMore: false; totalMessages?: number; completeSnapshot?: true }
   | {
       hasMore: true;
+      boundedTail?: true;
       olderCursor?: string;
       needsBoundary?: true;
       nextOffset?: number;
@@ -62,6 +80,7 @@ export function trimmedChatHistoryPagination(
   return {
     hasMore: true,
     needsBoundary: true,
+    ...(pagination.hasMore && pagination.boundedTail ? { boundedTail: true } : {}),
     ...(pagination.totalMessages !== undefined ? { totalMessages: pagination.totalMessages } : {}),
   };
 }
@@ -77,7 +96,8 @@ export function sameChatHistoryPagination(
     return (
       left.nextOffset === right.nextOffset &&
       left.olderCursor === right.olderCursor &&
-      left.needsBoundary === right.needsBoundary
+      left.needsBoundary === right.needsBoundary &&
+      left.boundedTail === right.boundedTail
     );
   }
   return !left.hasMore && !right.hasMore && left.completeSnapshot === right.completeSnapshot;

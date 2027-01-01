@@ -1,3 +1,4 @@
+import { supportsSubscriptionTail } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -138,6 +139,10 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       }
       const { agentId: requestedAgentId, sessionKey: canonicalKey } = requestedAgent.value;
       const subscriptionKey = resolveSessionSubscriptionKey(canonicalKey, requestedAgentId);
+      const sessionOnly =
+        readGatewayRequestMutationAuthority(options).sessionScope === "operator.sessions.read";
+      const recentHistory = params.initialHistory?.cursor === undefined &&
+        supportsSubscriptionTail(client?.connect) && { recentTail: true, sessionOnly };
       let read: Awaited<ReturnType<typeof retainSessionScopedRead>>;
       let prepared: PreparedSessionApprovalReplay | undefined;
       try {
@@ -145,8 +150,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
         sessionMutationAuthorization?.assertCurrent();
         read = await retainSessionScopedRead(options, canonicalKey, requestedAgentId, {
           allowMetadataChanges: true,
-          requireMaterialized:
-            readGatewayRequestMutationAuthority(options).sessionScope === "operator.sessions.read",
+          requireMaterialized: sessionOnly,
           allowStartableMain: true,
         });
         options.sessionMutationCommitGuard?.();
@@ -188,6 +192,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             const historyParams = {
               ...params.initialHistory,
               sessionKey: canonicalKey,
+              ...recentHistory,
               agentId: requestedAgentId,
             };
             try {
@@ -218,6 +223,9 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             if (signal?.aborted) {
               throw new Error("session approval replay was stopped; subscribe again");
             }
+          }
+          if (recentHistory && initialHistory?.ok === false) {
+            Object.assign(initialHistory, { boundedTail: true });
           }
           mark?.("observerCommit");
           rollback?.commit();

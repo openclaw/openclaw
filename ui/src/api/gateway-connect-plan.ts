@@ -309,6 +309,9 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-upload-path-style",
           "tool-events",
           ...(webClient ? ["compact-tool-events", "google-live-interactions-webrtc"] : []),
+          ...(inlineVideo && client.mode === GATEWAY_CLIENT_MODES.WEBCHAT
+            ? ["chat-subscription-tail-v1"]
+            : []),
           "chat-only-assistant-text",
           "chat-queue-status",
           ...(!nativeAuth ? ["chat-history-compact-delta-v1"] : []),

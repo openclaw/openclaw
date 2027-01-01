@@ -9,10 +9,7 @@ import { Icon } from "../components/solid/icon.tsx";
 import { InlineAlert } from "../components/solid/inline-alert.tsx";
 import { ShortcutHint } from "../components/solid/kbd.tsx";
 import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
-import {
-  ContextNewSessionAction,
-  renderNewSessionLink as NewSessionLink,
-} from "../components/solid/new-session-link.tsx";
+import { ContextNewSessionAction } from "../components/solid/new-session-link.tsx";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
@@ -42,10 +39,8 @@ import {
   beginNativeWindowDragFromTitlebar,
 } from "./native-window-drag.ts";
 import { FloatingUpdateCard } from "./navigation-surface-view.tsx";
-import { floatingSidebarAttentionVisible } from "./navigation-surface.ts";
 import { RouterOutlet } from "./router-outlet.tsx";
 import { NAV_WIDTH_MAX, NAV_WIDTH_MIN, patchSettings } from "./settings.ts";
-import { CollapsedHomeToggle } from "./shell-assistant-toggles.tsx";
 import { ShellLayoutProvider } from "./shell-layout-traits-solid.tsx";
 
 export type { ShellViewHost } from "./app-shell-view-state.ts";
@@ -267,9 +262,6 @@ export function ApplicationShell(props: {
             "shell--embed": view().nativeEmbed,
             "shell--embed-settings": view().embedSettings,
             "shell--settings": view().settingsTakeover,
-            "shell--home-control":
-              view().collapsedControls && view().homePanelAvailable && !view().railAvailable,
-            "shell--floating-attention": floatingSidebarAttentionVisible(view().floatingUpdateCard),
             "shell--nav-resizing": navResizing(),
           },
         ]}
@@ -359,18 +351,7 @@ export function ApplicationShell(props: {
                 </button>
               </openclaw-tooltip>
             </Show>
-            <Show when={!view().railAvailable}>
-              <NewSessionLink
-                basePath={view().context.basePath}
-                agentId={view().selectedAgentId}
-                class="shell-chrome-controls__button shell-chrome-controls__new-thread"
-                label={t("chat.runControls.newSession")}
-                showShortcut
-                disabledReason={view().newSessionDisabledReason}
-                onOpen={props.host.viewCallbacks.requestOpenNewSession}
-              />
-            </Show>
-            <Show when={!view().railAvailable || legacyMacChrome()}>
+            <Show when={legacyMacChrome()}>
               <openclaw-tooltip>
                 <span slot="content">
                   <ShortcutHint
@@ -387,9 +368,6 @@ export function ApplicationShell(props: {
                   <Icon name="search" />
                 </button>
               </openclaw-tooltip>
-            </Show>
-            <Show when={view().homePanelAvailable && !view().railAvailable}>
-              <CollapsedHomeToggle />
             </Show>
           </div>
         </Show>
@@ -497,12 +475,7 @@ export function ApplicationShell(props: {
           onMouseDown={beginNativeWindowDragFromTopInset}
           inert={view().mobileNavLayout && view().navDrawerOpen}
         >
-          <Show
-            when={
-              floatingSidebarAttentionVisible(view().floatingUpdateCard) ||
-              (!view().floatingUpdateCard.compact && view().floatingUpdateCard.refreshRequired)
-            }
-          >
+          <Show when={view().floatingUpdateCard.refreshRequired}>
             <FloatingUpdateCard {...view().floatingUpdateCard} />
           </Show>
           <Show when={view().embedNavigation}>

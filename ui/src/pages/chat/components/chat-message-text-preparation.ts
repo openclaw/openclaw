@@ -22,6 +22,7 @@ export type AssistantMessageDisclosure = {
   markdown?: string;
   message?: unknown;
   onRetryFullMessage?: () => void;
+  retryLabel?: () => string;
 };
 
 export function resolveMessageMarkdownRender(

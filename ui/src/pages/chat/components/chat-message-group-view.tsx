@@ -10,6 +10,7 @@ import { participantPalette } from "../../../lib/reactive/participant-palette.ts
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { formatSessionChannelLabel } from "../../../lib/session-display.ts";
 import { ChatAvatar, ForwardedAvatar } from "../chat-avatar.ts";
+import { tailEntryRetries } from "../chat-history-pagination.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
 import { listResumedHandoffSessions } from "../chat-subagent-wait.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
@@ -124,10 +125,12 @@ function PreparedMessage(props: {
   const isStreaming = () =>
     props.group.isStreaming && props.index === props.group.messages.length - 1;
   const options = createMemo(() => {
-    const { actions: actionDetails } = prepared();
+    const { actions: actionDetails, tailEntry } = prepared();
     let assistantMessageDisclosure: AssistantMessageDisclosure | undefined;
     const fullMessage = actionDetails?.fullMessage;
-    if (fullMessage) {
+    if (tailEntry) {
+      assistantMessageDisclosure = tailEntryRetries.get(tailEntry);
+    } else if (fullMessage) {
       const { messageId, state: expansion } = fullMessage;
       const retriesExhausted =
         expansion?.status === "error" && expansion.revision >= FULL_MESSAGE_RETRY_REVISION_LIMIT;

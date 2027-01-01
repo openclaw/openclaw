@@ -186,13 +186,15 @@ export function requestSharedHistory(
     compactOpening,
     commandRevision,
   );
+  const receipt = initialHistory?.result;
+  const bounded = receipt?.ok === false && "boundedTail" in receipt && receipt.boundedTail === true;
   const requestKey = baseRequestKey + JSON.stringify([params.limit, params.knownState]);
   let owners = sharedChatHistoryRequests.get(client);
   if (!owners) {
     owners = new WeakMap();
     sharedChatHistoryRequests.set(client, owners);
   }
-  const owner = sessions ?? client;
+  const owner = bounded ? {} : (sessions ?? client);
   const requests = owners.get(owner) ?? new Map<string, SharedChatHistoryRequest>();
   owners.set(owner, requests);
   let shared = requests.get(requestKey);
@@ -223,6 +225,8 @@ export function requestSharedHistory(
     const controller = new AbortController();
     const deadline = new AbortController();
     const subscribers = new Set([consumer]);
+    const retryTail = bounded && prepared && cursor === undefined;
+    const wire = retryTail ? { ...params, retryInitialHistory: true } : params;
     const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
       const initial = prepared;
       prepared = undefined;
@@ -257,9 +261,7 @@ export function requestSharedHistory(
         ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
         : await client.request<ChatHistoryResponse>(
             method,
-            held
-              ? { ...params, knownState: { ...params.knownState, messages: held.digests } }
-              : params,
+            held ? { ...wire, knownState: { ...wire.knownState, messages: held.digests } } : wire,
             {
               signal: retain ? controller.signal : signal,
               timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
@@ -392,7 +394,7 @@ export async function requestOlderChatHistoryPage(
       controller: new AbortController(),
       signal,
       timeoutMs: compactFill ? COMPACT_FILL_TIMEOUT_MS : undefined,
-      isCurrent,
+      isCurrent: "limit" in selector ? () => false : isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(
           "chat.history",

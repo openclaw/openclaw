@@ -77,6 +77,7 @@ export const GATEWAY_CLIENT_CAPS = {
   APPROVALS: "approvals",
   APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
   CHAT_CURSOR_COMMANDS_ON_DEMAND: "chat-cursor-commands-on-demand",
+  CHAT_SUBSCRIPTION_TAIL: "chat-subscription-tail-v1",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
   CHAT_SEND_TIMING: "chat-send-timing",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
@@ -151,6 +152,14 @@ export function normalizeGatewayClientName(raw?: string | null): GatewayClientNa
 
 export function normalizeGatewayClientMode(raw?: string | null): GatewayClientMode | undefined {
   return GATEWAY_CLIENT_MODE_BY_VALUE.get(normalizeOptionalLowercaseString(raw) ?? "");
+}
+
+export function supportsSubscriptionTail(connect?: { client: GatewayClientInfo; caps?: string[] }) {
+  return (
+    connect?.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    connect.client.mode === GATEWAY_CLIENT_MODES.WEBCHAT &&
+    hasGatewayClientCap(connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SUBSCRIPTION_TAIL)
+  );
 }
 
 export function hasGatewayClientCap(
