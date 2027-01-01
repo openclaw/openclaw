@@ -1,4 +1,5 @@
 import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
+import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { resolveEnvelopeFormatOptions } from "../envelope.js";
@@ -57,9 +58,11 @@ export function bindQueuedMessageRefresh(
       const abort = resolveFollowupAbortSignal(source);
       const timeout = AbortSignal.timeout(remaining);
       const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
-      latest = await racePromiseWithAbortSignal(() => message.read(readSignal), readSignal).catch(
-        () => undefined,
-      );
+      latest = await racePromiseWithAbortSignal(async () => {
+        await prepareChildSessionPublication(source.run);
+        readSignal.throwIfAborted();
+        return await message.read(readSignal);
+      }, readSignal).catch(() => undefined);
     }
     if (signal.aborted || isFollowupRunAborted(source)) {
       return undefined;

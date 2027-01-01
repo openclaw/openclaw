@@ -3,6 +3,10 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import {
+  bindChildSessionPublication,
+  prepareChildSessionPublication,
+} from "../../channels/message-access/child-session-publication.js";
+import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
@@ -310,6 +314,51 @@ describe("followup queue durable input consumption", () => {
     expect((await pending()).items).toEqual([]);
     expectWrites(first, second);
   });
+
+  it.each([true, false])(
+    "admits the source before reading or staging an edit (allowed: %s)",
+    async (allowed) => {
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "Thursday", idempotencyKey: "source-edit:user" },
+        target: { ...scope(), sessionEntry: undefined, config },
+        updateMode: "none",
+      });
+      recorders.push(recorder);
+      const prepare = vi.fn(async () => (allowed ? () => {} : null));
+      const read = vi.fn(async () => "Friday");
+      const run = createQueueTestRun(
+        {
+          prompt: "Thursday",
+          transcriptPrompt: "Thursday",
+          userTurnTranscriptRecorder: recorder,
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            onAdopted() {},
+            queuedMessage: { original: "Thursday", read },
+          },
+        },
+        { agentId: "main", sessionKey, sessionId, config },
+      );
+      bindChildSessionPublication(run.run, sessionKey, () => {}, prepare);
+      bindQueuedMessageRefresh(run, {});
+      const refresh = await recorder.prepareQueuedMessage?.(new AbortController().signal);
+      expect(read).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(await recorder.stageApproved?.({ runId: "source-edit", assertCurrent() {} })).toBe(
+        true,
+      );
+      refresh?.finish(true);
+      expect((await pending()).items[0]?.message.content).toBe(allowed ? "Friday" : "Thursday");
+      if (allowed) {
+        await expect(prepareChildSessionPublication(run.run)).resolves.toBeUndefined();
+      } else {
+        await expect(prepareChildSessionPublication(run.run)).rejects.toMatchObject({
+          name: "ChannelRunAuthorizationError",
+          disposition: "denied",
+        });
+      }
+      expect(prepare).toHaveBeenCalledOnce();
+    },
+  );
 
   it.for([
     ["/updated", false],

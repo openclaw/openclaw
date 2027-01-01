@@ -181,10 +181,15 @@ describe("processDiscordMessage draft streaming final delivery", () => {
         expect(queued?.original).toBe("Reply with the word Thursday");
         const signal = new AbortController().signal;
         expect(await queued?.read(signal)).toBe("Reply with the word Friday");
+        expect(get).toHaveBeenCalledWith("/channels/c1/messages/1001");
         expect(createDiscordRestClientForTest).toHaveBeenLastCalledWith(
           expect.objectContaining({ signal }),
         );
         get.mockResolvedValue({ ...latest, author: { ...latest.author, id: "other-user" } });
+        expect(await queued?.read(signal)).toBeUndefined();
+        get.mockResolvedValue({ ...latest, channel_id: "other-channel" });
+        expect(await queued?.read(signal)).toBeUndefined();
+        get.mockResolvedValue({ ...latest, id: "1002" });
         expect(await queued?.read(signal)).toBeUndefined();
         await runProcessDiscordMessage({ ...ctx, sourceMessageIds: ["1000", "1001"] });
         expect(getLastDispatchReplyOptions()?.turnAdoptionLifecycle?.queuedMessage).toBeUndefined();
