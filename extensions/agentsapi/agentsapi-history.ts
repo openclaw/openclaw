@@ -299,8 +299,10 @@ export function buildAgentsApiHistoryContext(
   const messages = projectTranscriptForModel(transcript, currentTurn);
   const prefix = nativeSessionId && `agentsapi:${nativeSessionId}:`;
   let start = -1;
+  let selectedMessages: (typeof messages)[number][] | undefined;
   if (prefix && completedCheckpoint) {
     let sourceStart = -1;
+    let filteredMessages: (typeof messages)[number][] | undefined;
     if (completedCheckpoint.afterEntryIds.length && modelEntries?.length) {
       const transcriptSourceIds = resolveTranscriptSourceIds(transcript, modelEntries);
       if (transcriptSourceIds) {
@@ -313,37 +315,66 @@ export function buildAgentsApiHistoryContext(
         sourceStart = projectedSourceIds.findIndex(
           (id) => id !== undefined && afterEntryIds.has(id),
         );
+        if (sourceStart >= 0) {
+          filteredMessages = messages.filter((_, index) => {
+            const id = projectedSourceIds[index];
+            return id !== undefined ? afterEntryIds.has(id) : index >= sourceStart;
+          });
+        }
       }
     }
-    if (sourceStart >= 0) {
-      start = sourceStart;
+    if (filteredMessages) {
+      let first = 0;
+      while (
+        first < filteredMessages.length &&
+        [prefix, "agentsapi:tool:"].some((own) => savedKey(filteredMessages[first]).startsWith(own))
+      ) {
+        first += 1;
+      }
+      selectedMessages = filteredMessages.slice(first);
     } else {
-      const exact = messages.findLastIndex(
-        (message) => savedKey(message) === completedCheckpoint.key,
-      );
-      if (exact >= 0) {
-        start = exact + 1;
+      const after = new Set(completedCheckpoint.after);
+      const matchedMessages = after.size
+        ? messages.filter((message) => messageAliases(message).some((alias) => after.has(alias)))
+        : [];
+      if (matchedMessages.length) {
+        let first = 0;
+        while (
+          first < matchedMessages.length &&
+          [prefix, "agentsapi:tool:"].some((own) =>
+            savedKey(matchedMessages[first]).startsWith(own),
+          )
+        ) {
+          first += 1;
+        }
+        selectedMessages = matchedMessages.slice(first);
       } else {
-        const after = new Set(completedCheckpoint.after);
-        const firstAfter = messages.findIndex((message) =>
-          messageAliases(message).some((alias) => after.has(alias)),
+        const exact = messages.findLastIndex(
+          (message) => savedKey(message) === completedCheckpoint.key,
         );
-        start = firstAfter >= 0 ? firstAfter : messages.length;
+        if (exact >= 0) {
+          start = exact + 1;
+        } else {
+          start = messages.length;
+        }
       }
     }
   }
-  if (start < 0) {
-    const checkpoint = prefix
-      ? messages.findLastIndex((message) => isCompletedAssistantCheckpoint(message, prefix))
-      : -1;
-    start = checkpoint + 1;
-  }
-  if (prefix && start > 0) {
-    while ([prefix, "agentsapi:tool:"].some((own) => savedKey(messages[start]).startsWith(own))) {
-      start += 1;
+  if (!selectedMessages) {
+    if (start < 0) {
+      const checkpoint = prefix
+        ? messages.findLastIndex((message) => isCompletedAssistantCheckpoint(message, prefix))
+        : -1;
+      start = checkpoint + 1;
     }
+    if (prefix && start > 0) {
+      while ([prefix, "agentsapi:tool:"].some((own) => savedKey(messages[start]).startsWith(own))) {
+        start += 1;
+      }
+    }
+    selectedMessages = messages.slice(start);
   }
-  const records = messages.slice(start).flatMap(projectHistoryMessage);
+  const records = selectedMessages.flatMap(projectHistoryMessage);
   if (!records.length) {
     return "";
   }

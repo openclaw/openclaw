@@ -549,13 +549,17 @@ describe("Agents API completed reply settlement", () => {
     expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
 
     const manager = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+    const kept = manager
+      .getBranch()
+      .find((entry) => entry.type === "message" && entry.message.role === "user");
+    assert(kept);
     const otherId = await manager.appendMessageAsync({
       role: "user",
       content: "Other runtime work",
       timestamp: Date.now(),
     });
     assert(otherId);
-    await manager.appendCompactionAsync("Summary after native checkpoint", otherId, 100);
+    await manager.appendCompactionAsync("Summary after native checkpoint", kept.id, 100);
 
     const nextRecorder = await fixture.recorder("Next request", "next-user");
     await nextRecorder.persistApproved();

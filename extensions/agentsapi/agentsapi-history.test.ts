@@ -218,12 +218,25 @@ it("keeps a projected scheduler notice after a hidden checkpoint", () => {
   expect(history).not.toContain("Consumed request");
 });
 
-it("keeps a compaction summary created after the native checkpoint", () => {
+it("keeps a compaction summary created after the native checkpoint without retained pre-checkpoint rows", () => {
   const compactionTimestamp = "2027-01-01T00:00:02.000Z";
+  const oldMessage = {
+    role: "user" as const,
+    content: "Consumed retained request",
+    timestamp: 1,
+  };
   const otherMessage = {
     role: "user" as const,
     content: "Other runtime work",
     timestamp: 2,
+  };
+  const checkpointMessage = {
+    ...createAgentHarnessAssistantMessage(
+      { api: "openai-responses", provider: "openai", modelId: "fixture" },
+      "First answer",
+      { aborted: false, timestamp: 20 },
+    ),
+    idempotencyKey: "agentsapi:session-1:turn-1",
   };
   const summaryMessage = {
     role: "compactionSummary" as const,
@@ -236,18 +249,13 @@ it("keeps a compaction summary created after the native checkpoint", () => {
       id: "old",
       type: "message",
       timestamp: "2027-01-01T00:00:00.000Z",
-      message: { role: "user", content: "Consumed request", timestamp: 1 },
+      message: oldMessage,
     },
     {
       id: "checkpoint",
       type: "message",
       timestamp: "2027-01-01T00:00:01.000Z",
-      message: {
-        role: "assistant",
-        idempotencyKey: "agentsapi:session-1:turn-1",
-        stopReason: "stop",
-        timestamp: 20,
-      },
+      message: checkpointMessage,
     },
     {
       id: "other",
@@ -260,7 +268,7 @@ it("keeps a compaction summary created after the native checkpoint", () => {
       type: "compaction",
       timestamp: compactionTimestamp,
       summary: "Summary after native checkpoint",
-      firstKeptEntryId: "other",
+      firstKeptEntryId: "old",
       tokensBefore: 100,
     },
   ];
@@ -270,10 +278,9 @@ it("keeps a compaction summary created after the native checkpoint", () => {
     after: [`row:user:2`, `compactionSummary:${Date.parse(compactionTimestamp)}:100`],
     afterEntryIds: ["other", "compaction"],
   });
-  const modelEntries = [entries[2], entries[3]];
-  for (const projectedEntries of [undefined, modelEntries]) {
+  for (const projectedEntries of [undefined, entries]) {
     const history = buildAgentsApiHistoryContext(
-      [summaryMessage, otherMessage],
+      [summaryMessage, oldMessage, checkpointMessage, otherMessage],
       "session-1",
       8192,
       undefined,
@@ -282,7 +289,8 @@ it("keeps a compaction summary created after the native checkpoint", () => {
     );
     expect(history).toContain("Summary after native checkpoint");
     expect(history).toContain("Other runtime work");
-    expect(history).not.toContain("Consumed request");
+    expect(history).not.toContain("Consumed retained request");
+    expect(history).not.toContain("First answer");
   }
 });
 
