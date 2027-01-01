@@ -288,7 +288,6 @@ describe("syncWorkspaceSkills", () => {
               sandboxRuntime: {
                 contextKey: "a".repeat(64),
                 guestSkillsDir: "/workspace/skills",
-                usesDefaultImage: true,
                 onPending: () => {
                   throw new Error("Ordinary skills must not probe a helper runtime");
                 },

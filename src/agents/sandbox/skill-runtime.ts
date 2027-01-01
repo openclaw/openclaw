@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import {
@@ -26,6 +27,7 @@ type ContainerSkillRuntimeOwner = {
   targetKey: string;
   mountPlan: SandboxMountPlan;
   containerOnlyMounts: readonly string[];
+  runInstalledProbe: SandboxBackendHandle["runShellCommand"];
   assertCurrent: () => void;
 };
 
@@ -62,20 +64,26 @@ export type SandboxSkillRuntimeAdmission =
 
 const MINIMUM_BUN_VERSION = "1.3.3";
 const INSTALLED_RUNTIME = `Node or Bun ${MINIMUM_BUN_VERSION} or later`;
-const RUNTIME_PENDING =
-  "Bundled skill runtime is pending sandbox admission. Resume a sandboxed turn to qualify it. " +
-  `For a custom image, provide ${INSTALLED_RUNTIME}; preserve needed data before using openclaw sandbox recreate.`;
+const RUNTIME_PENDING = `Resume a sandboxed turn to qualify bundled helpers. If the runtime is incompatible, provide ${INSTALLED_RUNTIME} in the image.`;
+
+export type SkillRuntimeBudget = { signal: AbortSignal; timeoutMs: number };
+
+export function createSkillRuntimeBudget(parent?: AbortSignal): SkillRuntimeBudget {
+  const timeoutMs = resolveTimeoutMs("sandbox.skill-runtime-admission", 30_000);
+  const deadline = AbortSignal.timeout(timeoutMs);
+  return { signal: parent ? AbortSignal.any([parent, deadline]) : deadline, timeoutMs };
+}
 
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
   guestSkillsDir: string;
-  usesDefaultImage: boolean;
   rootIdentity: string;
   signal?: AbortSignal;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
-  stage?: (arch: LinuxNodeRuntimeArch) => Promise<VerifiedSandboxNode>;
+  stage?: (arch: LinuxNodeRuntimeArch, budget: SkillRuntimeBudget) => Promise<VerifiedSandboxNode>;
   verifyExisting?: (
     arch: LinuxNodeRuntimeArch,
+    budget: SkillRuntimeBudget,
     cachedStamp?: string,
   ) => Promise<VerifiedSandboxNode>;
 }): Promise<SandboxSkillRuntimeAdmission> {
@@ -86,8 +94,8 @@ export async function admitSandboxSkillRuntime(params: {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
   owner.assertCurrent();
-  const deadline = AbortSignal.timeout(30_000);
-  const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+  const budget = createSkillRuntimeBudget(params.signal);
+  const { signal } = budget;
   const admissionKey = JSON.stringify([
     owner.targetKey,
     owner.containerId,
@@ -96,7 +104,7 @@ export async function admitSandboxSkillRuntime(params: {
     params.rootIdentity,
     params.guestSkillsDir,
   ]);
-  const cached = params.usesDefaultImage ? admittedRuntimes.get(admissionKey) : undefined;
+  const cached = admittedRuntimes.get(admissionKey);
   if (
     cached &&
     params.verifyExisting &&
@@ -106,7 +114,7 @@ export async function admitSandboxSkillRuntime(params: {
         params.requiredRuntime.executable === cached.runtime.executable))
   ) {
     const verified = await params
-      .verifyExisting(cached.runtime.arch, cached.stamp)
+      .verifyExisting(cached.runtime.arch, budget, cached.stamp)
       .catch((error: unknown) => {
         if (isMissingPathError(error)) {
           return undefined;
@@ -175,14 +183,20 @@ probe() {
   [ -z "$required" ] || [ "$required" = "$family" ] || return 3
   "$runtime" "$@" -e '${installedProbe}' openclaw-skill-probe "$runtime" "$family"
 }`;
-    const installed = await backend.runShellCommand({
+    const installed = await owner.runInstalledProbe({
       script: `${probeInstalled}\n${
         params.requiredRuntime
           ? 'probe "$1" "$2"'
           : `for name in node bun; do
-  runtime=$(command -v "$name") || continue
-  case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac
-  result=$(probe "$runtime" "" 2>/dev/null) && { printf '%s' "$result"; exit 0; }
+  previous=
+  for search in "$PATH" "\${imagePath:-}"; do
+    [ -n "$search" ] || continue
+    runtime=$(PATH="$search" command -v "$name") || continue
+    case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac
+    [ "$runtime" != "$previous" ] || continue
+    previous=$runtime
+    result=$(probe "$runtime" "" 2>/dev/null) && { printf '%s' "$result"; exit 0; }
+  done
 done
 exit 3`
       }`,
@@ -219,11 +233,7 @@ exit 3`
       }
     }
   }
-  if (
-    params.requiredRuntime?.kind === "installed" ||
-    !params.usesDefaultImage ||
-    (!params.requiredRuntime && !params.stage)
-  ) {
+  if (params.requiredRuntime?.kind === "installed" || (!params.requiredRuntime && !params.stage)) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
   const platform = await execContainer(
@@ -272,7 +282,8 @@ exit 3`
   if (!prepare) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
-  const verified = await prepare(arch);
+  signal.throwIfAborted();
+  const verified = await prepare(arch, budget);
   owner.assertCurrent();
   signal.throwIfAborted();
   const executable = path.posix.join(params.guestSkillsDir, verified.executable);
@@ -290,7 +301,7 @@ exit 3`
   if (probe.code !== 0) {
     return {
       kind: "pending",
-      reason: `The packaged helper runtime could not execute in this sandbox. Preserve its data, then rebuild the default image and use openclaw sandbox recreate; custom images must provide ${INSTALLED_RUNTIME}.`,
+      reason: `Packaged Node could not run. Preserve sandbox data, add ${INSTALLED_RUNTIME} to your image, then use openclaw sandbox recreate.`,
     };
   }
   const actual = parseReply(probe.stdout);

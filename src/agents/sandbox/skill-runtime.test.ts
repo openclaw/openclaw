@@ -16,6 +16,7 @@ import * as mounts from "./mount-plan.js";
 import { admitSandboxSkillRuntime, bindContainerSkillRuntimeOwner } from "./skill-runtime.js";
 
 afterEach(() => vi.restoreAllMocks());
+afterEach(() => vi.unstubAllEnvs());
 const temps = useAutoCleanupTempDirTracker(afterEach);
 
 function setup() {
@@ -61,6 +62,7 @@ function setup() {
       tmpfs: [],
     },
     containerOnlyMounts: ["/", "/proc"],
+    runInstalledProbe: run,
     assertCurrent: vi.fn(),
   };
   bindContainerSkillRuntimeOwner(backend, owner);
@@ -72,7 +74,6 @@ function setup() {
   const input = {
     backend,
     guestSkillsDir: "/workspace/skills",
-    usesDefaultImage: true,
     rootIdentity: randomUUID(),
     stage,
     verifyExisting: vi.fn(async () => verified),
@@ -80,17 +81,37 @@ function setup() {
   return { input, owner, run, exec, compare, stage };
 }
 
-it("qualifies the actual guest architecture once per protected container and root identity", async () => {
-  const f = setup();
-  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
-  expect(f.stage).toHaveBeenCalledExactlyOnceWith("x64");
-  const nativeCalls = f.exec.mock.calls.length;
-  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
-  expect(f.run).toHaveBeenCalledTimes(2);
-  expect(f.exec).toHaveBeenCalledTimes(nativeCalls);
-  expect(f.stage).toHaveBeenCalledTimes(1);
-  expect(f.input.verifyExisting).toHaveBeenCalledExactlyOnceWith("x64", "original");
-});
+it.each([
+  [undefined, 30_000],
+  [0, 30_000],
+  [3_000, 3_000],
+  [240_000, 240_000],
+] as const)(
+  "qualifies the guest once and shares the admission budget of %s ms with staging and reuse",
+  async (configured, timeoutMs) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "sandbox.skill-runtime-admission": configured }),
+    );
+    using timer = vi.spyOn(AbortSignal, "timeout");
+    const f = setup();
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
+    expect(timer).toHaveBeenCalledWith(timeoutMs);
+    const signal = f.run.mock.calls[0]![0].signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(f.stage).toHaveBeenCalledExactlyOnceWith("x64", { signal, timeoutMs });
+    const nativeCalls = f.exec.mock.calls.length;
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled", arch: "x64" });
+    expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.exec).toHaveBeenCalledTimes(nativeCalls);
+    expect(f.stage).toHaveBeenCalledTimes(1);
+    expect(f.input.verifyExisting).toHaveBeenCalledExactlyOnceWith(
+      "x64",
+      { signal: expect.any(AbortSignal), timeoutMs },
+      "original",
+    );
+  },
+);
 
 it.each(["missing", "replaced", "retained", "refused"])(
   "rechecks a cached sandbox runtime when its files are %s",
@@ -132,12 +153,14 @@ it.each(["missing", "replaced", "retained", "refused"])(
   },
 );
 
-it.each(["custom", "writable", "covered", "unavailable"] as const)(
+it.each(["wrong-platform", "writable", "covered", "unavailable"] as const)(
   "does not publish an unqualified %s runtime",
   async (mode) => {
     const f = setup();
-    if (mode === "custom") {
-      f.input.usesDefaultImage = false;
+    if (mode === "wrong-platform") {
+      f.exec
+        .mockResolvedValueOnce({ stdout: `${"a".repeat(64)} true false`, stderr: "", code: 0 })
+        .mockResolvedValueOnce({ stdout: "linux s390x", stderr: "", code: 0 });
     }
     if (mode === "writable") {
       f.owner.mountPlan.binds = ["/owned/skills:/workspace/skills:rw"];
@@ -155,7 +178,7 @@ it.each(["custom", "writable", "covered", "unavailable"] as const)(
     } else {
       expect(result).toMatchObject({ kind: "pending" });
     }
-    if (mode === "custom") {
+    if (mode === "wrong-platform") {
       expect(f.stage).not.toHaveBeenCalled();
     }
   },
@@ -194,7 +217,7 @@ it.each(["node", "bun"] as const)(
         }),
       ),
     });
-    expect(await admitSandboxSkillRuntime({ ...f.input, usesDefaultImage: false })).toMatchObject({
+    expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({
       kind: "installed",
       family,
       executable: `/usr/bin/${family}`,
@@ -203,15 +226,17 @@ it.each(["node", "bun"] as const)(
   },
 );
 
-it("leaves an incapable custom runtime pending", async () => {
+it("leaves an incompatible guest pending after testing the packaged interpreter", async () => {
   const f = setup();
   f.run
     .mockReset()
     .mockResolvedValue({ code: 3, stderr: Buffer.alloc(0), stdout: Buffer.alloc(0) });
-  expect(await admitSandboxSkillRuntime({ ...f.input, usesDefaultImage: false })).toMatchObject({
+  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({
     kind: "pending",
+    reason: expect.stringContaining("Packaged Node could not run"),
   });
-  expect(f.stage).not.toHaveBeenCalled();
+  expect(f.stage).toHaveBeenCalledOnce();
+  expect(f.run).toHaveBeenCalledTimes(2);
 });
 
 it.each(["node", "bun"] as const)(
@@ -331,7 +356,10 @@ it.each([
   if (mode === "valid") {
     expect(result).toMatchObject({ kind: "bundled", executable: requiredRuntime.executable });
     expect(f.compare).toHaveBeenCalledTimes(2);
-    expect(verifyExisting).toHaveBeenCalledExactlyOnceWith("x64");
+    expect(verifyExisting).toHaveBeenCalledExactlyOnceWith("x64", {
+      signal: f.run.mock.calls[0]![0].signal,
+      timeoutMs: 30_000,
+    });
   } else if (mode === "path" || mode === "missing") {
     expect(result).toMatchObject({ kind: "pending" });
   } else {
@@ -396,7 +424,7 @@ it.skipIf(process.platform !== "linux").for([
       }
       return { code: result.status, stdout: result.stdout, stderr: result.stderr };
     });
-    const input = { ...f.input, usesDefaultImage: false };
+    const input = { ...f.input, stage: undefined };
     const admission = await admitSandboxSkillRuntime(input);
     const requiredRuntime = {
       kind: "installed" as const,

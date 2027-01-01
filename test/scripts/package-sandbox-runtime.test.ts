@@ -38,6 +38,7 @@ const { runRuntimePostBuild, listCoreRuntimePostBuildOutputs } =
 const { cleanTsdownOutputRoots } = await import("../../scripts/tsdown-build.mts");
 const directories = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllGlobals());
+afterEach(() => vi.unstubAllEnvs());
 const prefix = "node-v24.24.0-linux-x64/";
 const executable = Buffer.from("node-fixture");
 const license = Buffer.from("license-fixture\n");
@@ -270,14 +271,31 @@ it("refuses corrupt declared assets without downloading or replacing the prior m
   expect(await fs.readFile(manifestFile)).toEqual(original);
 });
 
-it("refuses unavailable declared assets and settles preparation without publishing a manifest", async () => {
-  const directory = await packageFixture(true);
-  const fetchSource = vi.fn(async () => new Response(null, { status: 503 }));
-  vi.stubGlobal("fetch", fetchSource);
-  await expect(preparePackagedSandboxRuntime(directory)).rejects.toThrow("HTTP 503");
-  expect(fetchSource).toHaveBeenCalledOnce();
-  expect(await fs.readdir(path.join(directory, SANDBOX_NODE_ASSETS))).toEqual([]);
-});
+it.each([
+  [undefined, 120_000],
+  [0, 120_000],
+  [5_000, 5_000],
+  [240_000, 240_000],
+] as const)(
+  "bounds asset downloads (%s ms) without publishing a manifest on failure",
+  async (configured, expected) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "sandbox.skill-runtime-download": configured }),
+    );
+    const directory = await packageFixture(true);
+    using timer = vi.spyOn(AbortSignal, "timeout");
+    const fetchSource = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      expect(timer).toHaveBeenCalledWith(expected);
+      expect(init?.signal).toBe(timer.mock.results.at(-1)?.value);
+      return new Response(null, { status: 503 });
+    });
+    vi.stubGlobal("fetch", fetchSource);
+    await expect(preparePackagedSandboxRuntime(directory)).rejects.toThrow("HTTP 503");
+    expect(fetchSource).toHaveBeenCalledOnce();
+    expect(await fs.readdir(path.join(directory, SANDBOX_NODE_ASSETS))).toEqual([]);
+  },
+);
 
 it("does not publish or acquire assets for already canceled preparation", async () => {
   const directory = await packageFixture(true);

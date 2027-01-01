@@ -72,7 +72,6 @@ async function createFixture(skillDirectory = "demo") {
   const selection: {
     contextKey: string;
     backend?: SandboxBackendHandle;
-    usesDefaultImage?: boolean;
   } = {
     contextKey: "a".repeat(64),
   };
@@ -88,7 +87,6 @@ async function createFixture(skillDirectory = "demo") {
     config,
     readOnlyTarget: true,
     sandboxRuntime: {
-      usesDefaultImage: selection.usesDefaultImage ?? true,
       guestSkillsDir: "/workspace/skills",
       contextKey: selection.contextKey,
       backend: selection.backend,
@@ -180,9 +178,21 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("keeps ordinary copies and previously published generations usable without native moves", async () => {
+it("publishes and upgrades a helper beside ordinary and legacy copies without native moves", async () => {
   const f = await createFixture();
   await writeSkillFixture(path.join(f.workspace, "skills", "ordinary"), "ordinary", "Plain helper");
+  const legacy = path.join(f.target, "skills", "demo");
+  await fs.mkdir(legacy, { recursive: true });
+  await fs.writeFile(path.join(legacy, "helper.py"), "previous helper");
+  await fs.writeFile(
+    path.join(f.target, "skills", ".openclaw-sync.json"),
+    JSON.stringify({
+      destinations: { '["demo","demo"]': "demo" },
+      skillRootsFingerprint: "old",
+      skillsVersion: 0,
+      sourceVersion: 0,
+    }),
+  );
   f.admission.mockResolvedValue({
     kind: "installed",
     image: "image",
@@ -194,23 +204,29 @@ it("keeps ordinary copies and previously published generations usable without na
   try {
     configureFsSafeNative({ mode: "off" });
     const first = await f.sync();
-    expect(first.map((entry) => entry.skillName)).toEqual(["ordinary"]);
-    expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("native fs-safe"), "demo");
-    expect(await fs.readFile(first[0]!.readPath, "utf8")).toContain("Plain helper");
-    configureFsSafeNative(native);
-    const available = await f.sync();
-    expect(available.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
-    f.pending.mockClear();
-    configureFsSafeNative({ mode: "off" });
-    expect(await f.sync()).toEqual(available);
+    const ordinary = first.find((entry) => entry.skillName === "ordinary")!;
+    const demo = first.find((entry) => entry.skillName === "demo")!;
+    expect(demo.sourceRevision).toBe(f.revision);
+    expect(await fs.readFile(ordinary.readPath, "utf8")).toContain("Plain helper");
+    expect(await f.sync()).toEqual(first);
     await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("new version");\n');
     const next = await f.publish();
     expect(next).not.toBe(f.revision);
-    expect(await f.sync()).toEqual(available);
+    const upgraded = await f.sync();
+    expect(upgraded).toContainEqual(ordinary);
+    const replacement = upgraded.find((entry) => entry.skillName === "demo")!;
+    expect(replacement.sourceRevision).toBe(next);
+    expect(replacement.readPath).not.toBe(demo.readPath);
+    expect(
+      await fs.readFile(path.join(path.dirname(replacement.readPath), "helper.mjs"), "utf8"),
+    ).toContain("new version");
+    expect(
+      await fs.readFile(path.join(path.dirname(demo.readPath), "helper.mjs"), "utf8"),
+    ).toContain("original");
+    expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toBe("previous helper");
     expect(f.pending).not.toHaveBeenCalled();
     configureFsSafeNative(native);
-    const upgraded = await f.sync();
-    expect(upgraded.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(next);
+    expect(await f.sync()).toEqual(upgraded);
   } finally {
     configureFsSafeNative(native);
   }
@@ -410,7 +426,8 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
     assertCurrent: () => {},
     retire: async (run) => run(() => {}),
   });
-  await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
+  await fs.access(usage!.readPath);
 });
 
 it.each(["node", "bun"] as const)(
@@ -1516,7 +1533,7 @@ it("does not assign a fresh pending runtime helper an ordinary destination", asy
   expect((await readManifest()).runtime.legacyRetirements).toBeUndefined();
 });
 
-it("keeps verified siblings usable when a published helper generation is incomplete", async () => {
+it("repairs a damaged helper beside the active copy without moving its healthy sibling", async () => {
   const f = await createFixture();
   const sibling = path.join(f.packageRoot, "skills", "sibling");
   await fs.cp(f.skill, sibling, { recursive: true });
@@ -1543,14 +1560,26 @@ it("keeps verified siblings usable when a published helper generation is incompl
   const bytes = await fs.readFile(script);
   await fs.rm(script);
   f.pending.mockClear();
-  expect(await f.sync()).toEqual([healthy]);
-  expect(f.pending).toHaveBeenCalledWith(expect.stringMatching(/incomplete|changed/u), "demo");
+  const repaired = await f.sync();
+  const replacement = repaired.find((row) => row.skillName === "demo")!;
+  expect(replacement.readPath).not.toBe(damaged.readPath);
+  expect(repaired).toContainEqual(healthy);
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(path.dirname(replacement.readPath), "helper.mjs"))).toEqual(
+    bytes,
+  );
   await expect(fs.access(script)).rejects.toMatchObject({ code: "ENOENT" });
   await fs.access(damaged.readPath);
   expect(await f.sync(["sibling"])).toEqual([healthy]);
   expect(await f.sync([])).toEqual([]);
-  await fs.writeFile(script, bytes);
-  expect(await f.sync()).toEqual(initial);
+  expect(await f.sync()).toEqual(repaired);
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
+  await expect(fs.access(damaged.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await f.sync()).toEqual(repaired);
 });
 
 it.each(["post-publication", "stage-mismatch"])(
@@ -1684,11 +1713,14 @@ it("maps explicit bundled selections through ready and retained source identitie
   }
 });
 
-it.each(["bin/node", "LICENSE"])(
-  "identifies a partial runtime containing only %s and leaves it intact",
-  async (remaining) => {
+it.each([
+  ["bin/node", "x64"],
+  ["LICENSE", "arm64"],
+] as const)(
+  "identifies a partial runtime containing only %s and leaves it intact on %s",
+  async (remaining, arch) => {
     const f = await createFixture();
-    const relative = path.posix.dirname(path.posix.dirname(sandboxNodeExecutable("x64")));
+    const relative = path.posix.dirname(path.posix.dirname(sandboxNodeExecutable(arch)));
     const directory = path.join(f.target, "skills", relative);
     const retained = path.join(directory, remaining);
     await fs.mkdir(path.dirname(retained), { recursive: true });
@@ -1697,14 +1729,13 @@ it.each(["bin/node", "LICENSE"])(
       if (!stage) {
         throw new Error("Expected a runtime staging request");
       }
-      await stage("x64");
+      await stage(arch, { signal: new AbortController().signal, timeoutMs: 30_000 });
       throw new Error("Unexpected replacement of the retained runtime");
     });
     expect(await f.sync()).toEqual([]);
-    expect(f.pending).toHaveBeenCalledWith(
-      expect.stringContaining(`move ${relative} outside it`),
-      "demo",
-    );
+    const reason = `Node incomplete. Stop Gateway and guests. Move ${relative} out of skills. Restart, retry.`;
+    expect(f.pending).toHaveBeenCalledWith(reason, "demo");
+    expect(reason.length).toBeLessThanOrEqual(180);
     expect(await fs.readFile(retained, "utf8")).toBe("retained");
   },
 );
@@ -1725,13 +1756,16 @@ it("does not advertise missing packaged Node during a prompt-only sync", async (
   const operations = vi.spyOn(refresh, "syncSkillsFilesystem");
   expect(await f.sync()).toEqual([]);
   expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
-  expect(operations.mock.calls.map(([request]) => request.operation)).toContain("verify-node");
+  const verification = operations.mock.calls.find(
+    ([request]) => request.operation === "verify-node",
+  );
+  expect(verification?.[4]).toMatchObject({ signal: expect.any(AbortSignal), timeoutMs: 30_000 });
   expect(operations.mock.calls.map(([request]) => request.operation)).not.toContain("stage-node");
   expect(await fs.readFile(original!.readPath, "utf8")).toContain(executable);
 });
 
 it.each(["bundled", "installed"] as const)(
-  "applies explicit image policy to prompt-only retained %s runtime selection",
+  "requires a recognized packaged path for prompt-only retained %s runtime selection",
   async (kind) => {
     const f = await createFixture();
     f.admission.mockResolvedValue(
@@ -1753,7 +1787,6 @@ it.each(["bundled", "installed"] as const)(
           },
     );
     const [original] = await f.sync();
-    f.selection.usesDefaultImage = false;
     f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
     f.pending.mockClear();
     const selected = await f.sync();

@@ -177,16 +177,20 @@ describe("resolveSandboxContext", () => {
   );
 
   it.each([
-    ["docker", undefined, undefined, true],
-    ["docker", "openclaw-sandbox:trixie-slim", undefined, true],
-    ["docker", "custom-sandbox:task", "openclaw-sandbox:trixie-slim", true],
-    ["docker", "openclaw-sandbox:trixie-slim", "custom-sandbox:task", false],
-    ["podman", "openclaw-sandbox:trixie-slim", undefined, true],
-    ["podman", undefined, "openclaw-sandbox:trixie-slim", true],
-    ["podman", "custom-sandbox:task", undefined, false],
+    ["docker", undefined, undefined],
+    ["docker", "openclaw-sandbox:trixie-slim", undefined],
+    ["docker", "openclaw-sandbox-common:trixie-slim", undefined],
+    ["docker", "openclaw-sandbox-common:trixie-slim", "custom-sandbox:task"],
+    ["docker", "custom-sandbox:task", "openclaw-sandbox:trixie-slim"],
+    ["docker", "openclaw-sandbox:trixie-slim", "custom-sandbox:task"],
+    ["podman", "openclaw-sandbox:trixie-slim", undefined],
+    ["podman", undefined, "openclaw-sandbox:trixie-slim"],
+    ["podman", "custom-sandbox:task", "openclaw-sandbox-common:trixie-slim"],
+    ["podman", "openclaw-sandbox-common:custom", undefined],
+    ["podman", "custom-sandbox:task", undefined],
   ] as const)(
-    "uses the effective %s image for helper policy (global=%s, agent=%s)",
-    async (backend, globalImage, agentImage, usesDefaultImage) => {
+    "qualifies helpers on the effective %s image (global=%s, agent=%s)",
+    async (backend, globalImage, agentImage) => {
       syncSkillsToWorkspaceMock.mockClear();
       const workspaceDir = await createSandboxFixtureDir("image-policy");
       const config = sandboxConfig(backend, {
@@ -206,9 +210,15 @@ describe("resolveSandboxContext", () => {
       });
       try {
         expect(context?.backendId).toBe(backend);
+        expect(context?.docker.image).toBe(
+          agentImage ?? globalImage ?? "openclaw-sandbox:trixie-slim",
+        );
         expect(syncSkillsToWorkspaceMock).toHaveBeenCalled();
         for (const [options] of syncSkillsToWorkspaceMock.mock.calls) {
-          expect(options.sandboxRuntime).toMatchObject({ usesDefaultImage });
+          expect(options.sandboxRuntime).toMatchObject({
+            contextKey: expect.stringMatching(/^[a-f0-9]{64}$/u),
+            guestSkillsDir: expect.stringMatching(/\/skills$/u),
+          });
         }
       } finally {
         context?.[Symbol.dispose]?.();
