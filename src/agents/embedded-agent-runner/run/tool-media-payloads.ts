@@ -262,11 +262,15 @@ function mergeToolMediaBatches(
   });
   type Group = { index: number; batch: ToolMediaBatch; kind: File["kind"]; files: File[] };
   const groups: Group[] = [];
+  const producedPosition = (file: File) => {
+    const position = normalizeUniqueTrimmedStringList(file.batch.toolMediaUrls).indexOf(file.raw);
+    return position < 0 ? Number.MAX_SAFE_INTEGER : position;
+  };
   for (const batch of batches) {
-    for (const file of files.values()) {
-      if (file.batch !== batch) {
-        continue;
-      }
+    const batchFiles = [...files.values()]
+      .filter((file) => file.batch === batch)
+      .toSorted((left, right) => producedPosition(left) - producedPosition(right));
+    for (const file of batchFiles) {
       let group = groups.find(
         (candidate) =>
           candidate.index === file.index &&

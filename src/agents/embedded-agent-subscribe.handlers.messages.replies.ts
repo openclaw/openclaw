@@ -35,6 +35,9 @@ export function consumePendingToolMediaIntoReply(
   if (!pendingMedia) {
     return payload;
   }
+  if (options?.selectedOnly && !(payload.mediaUrls ?? []).some((url) => url.trim().length > 0)) {
+    return payload;
+  }
   let mergedPayload: BlockReplyPayload;
   if ((payload.mediaUrls ?? []).some((url) => url.trim().length > 0)) {
     const metadataByUrl = new Map(
@@ -85,7 +88,9 @@ export function consumePendingToolMediaIntoReply(
       state.pendingToolMediaAttachments = kept.map((entry) => entry.attachment);
       for (const url of sent) {
         state.pendingToolMediaTrustByUrl.delete(url);
-        state.pendingToolVoiceUrls?.delete(url);
+        if (state.pendingToolVoiceUrls?.delete(url)) {
+          state.pendingToolAudioAsVoice = state.pendingToolVoiceUrls.size > 0;
+        }
       }
       return mergedPayload;
     }

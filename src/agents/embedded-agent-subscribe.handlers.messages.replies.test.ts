@@ -230,3 +230,39 @@ describe("pending tool-media reply ownership", () => {
     expect(state.pendingToolMediaDeliveryFailed).toBe(true);
   });
 });
+
+describe("selected-only pending tool media", () => {
+  const voice = "/tmp/voice.opus";
+  const recording = "/tmp/recording.mp3";
+  const pendingVoiceAndRecording = () => ({
+    pendingToolMediaUrls: [voice, recording],
+    pendingToolMediaTrustByUrl: new Map<string, boolean>(),
+    pendingToolAudioAsVoice: true,
+    pendingToolVoiceUrls: new Set([voice]),
+  });
+
+  it("leaves the pending batch when a pre-tool voice reply names no file", () => {
+    const state = pendingVoiceAndRecording();
+    const payload = { text: "Reading the files.", audioAsVoice: true };
+    expect(consumePendingToolMediaIntoReply(state, payload, { selectedOnly: true })).toEqual(
+      payload,
+    );
+    expect(state.pendingToolMediaUrls).toEqual([voice, recording]);
+    expect(state.pendingToolAudioAsVoice).toBe(true);
+    expect([...state.pendingToolVoiceUrls]).toEqual([voice]);
+  });
+
+  it("clears the voice flag when a pre-tool reply takes the last voice file", () => {
+    const state = pendingVoiceAndRecording();
+    consumePendingToolMediaIntoReply(
+      state,
+      { text: "Voice note.", mediaUrls: [voice] },
+      { selectedOnly: true },
+    );
+    expect(state.pendingToolMediaUrls).toEqual([recording]);
+    expect(state.pendingToolAudioAsVoice).toBe(false);
+    const next = consumePendingToolMediaIntoReply(state, { text: "Recording." });
+    expect(next.mediaUrls).toEqual([recording]);
+    expect(next.audioAsVoice).toBeFalsy();
+  });
+});

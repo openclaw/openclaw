@@ -400,6 +400,27 @@ it("keeps unselected pending media after a pre-tool message attaches one file", 
   expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/b.png"]);
 });
 
+it("keeps pending media through a pre-tool voice directive that names no file", async () => {
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    internalEvents: [completion("subagent", "/tmp/a.png"), completion("subagent", "/tmp/b.png")],
+    isYieldDetected: () => false,
+  });
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_end",
+    message: {
+      ...textAssistant("[[audio_as_voice]]Reading both files now."),
+      stopReason: "toolUse",
+    },
+  });
+  emit({ type: "agent_end" });
+  await subscription.waitForPendingEvents();
+  expect(onBlockReply).toHaveBeenCalledTimes(1);
+  expect(onBlockReply.mock.calls.map(([payload]) => payload.mediaUrls)).toEqual([undefined]);
+  expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+});
+
 it("counts orphaned tool media emitted through block replies", async () => {
   const { emit, subscription, onBlockReply } = createDeliveryHarness({
     blockReplyBreak: undefined,

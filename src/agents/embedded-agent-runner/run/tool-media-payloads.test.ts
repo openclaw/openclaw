@@ -1561,3 +1561,30 @@ it("keeps authored attachment order when the tool batch repeats one of them", ()
   expect(output).toHaveLength(1);
   expect(output[0]).toMatchObject({ mediaUrl: front, mediaUrls: [front, back] });
 });
+
+it.each(["core TTS", "auto delivery"] as const)(
+  "keeps the tool batch order on an ordinary completed reply with a %s file",
+  (producer) => {
+    const operationalRunInstance = {};
+    const recording = "/tmp/recording.mp3";
+    const narration = "/tmp/narration.opus";
+    const batch =
+      producer === "core TTS"
+        ? markCoreTtsAttemptResult(
+            { toolMediaUrls: [recording, narration] },
+            [narration],
+            operationalRunInstance,
+          )
+        : { toolMediaUrls: [recording, narration] };
+    const output =
+      mergeAttemptToolMediaPayloads({
+        ...batch,
+        payloads: [{ text: "Done." }],
+        toolAutoDeliveryMediaUrls:
+          producer === "core TTS"
+            ? getCoreTtsAttemptResultMediaUrls(batch, [narration], operationalRunInstance)
+            : [narration],
+      }) ?? [];
+    expect(output.flatMap((reply) => reply.mediaUrls ?? [])).toEqual([recording, narration]);
+  },
+);
