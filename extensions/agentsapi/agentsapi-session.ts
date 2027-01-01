@@ -368,6 +368,22 @@ export function createAgentsApiSession(options: {
         }
         return { done: true, value: undefined };
       };
+      const hasNewSessionInput = async (readSignal: AbortSignal) => {
+        if (!baselineTurnId && !joinsRunningTurn) {
+          return true;
+        }
+        const turns = await client.turns(sessionId, readSignal, baselineTurnId);
+        readSignal.throwIfAborted();
+        assertCurrent();
+        if (!joinsRunningTurn || turns.length !== 1) {
+          return turns.length > 0;
+        }
+        const items = await client.items(sessionId, turns[0]!.id, readSignal);
+        return items.some(
+          (item) =>
+            item.type === "message" && item.role === "user" && !priorInputItemIds.has(item.id),
+        );
+      };
       const awaitReceipt = async (receipt: Promise<void>) => {
         const acknowledged = receipt.then(
           () => ({ kind: "acknowledged" as const }),
@@ -392,19 +408,24 @@ export function createAgentsApiSession(options: {
             continue;
           }
           const event = chunk.value;
+          const pending = submitted && onFirstEvent && event.type !== "agent.session.idle";
           const admission =
-            submitted && onFirstEvent && event.type !== "agent.session.idle"
+            pending && (event.turn || event.turn_id || event.item || event.item_id)
               ? admitEvent(event, true)
               : undefined;
           bufferedEvents.push({ event, admission });
-          if (admission) {
+          if (admission || (pending && event.type === "agent.session.in_progress")) {
+            const probe = new AbortController();
+            const progress =
+              admission ?? hasNewSessionInput(AbortSignal.any([signal, probe.signal]));
             const beforeReceipt = await Promise.race([
               admittedSubmission.then(
                 () => false,
                 () => false,
               ),
-              admission.then(Boolean, () => false),
+              progress.then(Boolean, () => false),
             ]);
+            probe.abort();
             if (beforeReceipt) {
               markFirstEvent();
             }

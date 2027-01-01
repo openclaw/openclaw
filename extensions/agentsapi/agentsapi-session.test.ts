@@ -501,9 +501,13 @@ describe("Agents API native session receipts", () => {
     },
   );
 
-  it.each(["idle", "in_progress"])(
-    "does not count queued %s as progress on a pending message",
-    async (status) => {
+  it.each(
+    ["idle", "in_progress"].flatMap((status) =>
+      [false, true].map((immediate) => ({ status, immediate })),
+    ),
+  )(
+    "does not count queued $status as progress on a pending message (immediate persistence: $immediate)",
+    async ({ status, immediate }) => {
       const previous = createTurn({ id: "prior" });
       savedTurns = [previous];
       const persist = deferred<void>();
@@ -532,9 +536,11 @@ describe("Agents API native session receipts", () => {
         await persist.promise;
         void stream.send({ type: "agent.session.turn.completed", turn: previous });
         void stream.send({ type: "agent.session." + status });
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
+        if (!immediate) {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+        }
         persisted.resolve();
         await posted.promise;
         await new Promise<void>((resolve) => {
