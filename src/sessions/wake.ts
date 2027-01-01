@@ -242,7 +242,7 @@ function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undef
     outcome.status !== "failed" ||
     outcome.retryable === false ||
     outcome.delivered === true ||
-    outcome.deliveryAttempted === true ||
+    outcome.deliveryAmbiguous === true ||
     outcome.interruptedByRestart === true ||
     outcome.errorReason === "auth_permanent" ||
     outcome.errorReason === "billing" ||

@@ -1764,12 +1764,20 @@ test("a yielded wait without a live card still sends its acknowledgment", async 
 });
 
 test.for([
-  { reason: "rejected", route: { ok: false, delivered: false, error: "chat unavailable" } },
-  { reason: "withheld", route: { ok: true, delivered: false } },
-  { reason: "unconfirmed", route: { ok: true, delivered: false, ambiguous: true } },
-  { reason: "partly withheld", route: { ok: true, delivered: false }, firstDelivered: true },
+  { reason: "withheld", route: { ok: true, delivered: false }, says: "Couldn’t deliver" },
+  {
+    reason: "unconfirmed",
+    route: { ok: true, delivered: false, ambiguous: true },
+    says: "may not have reached you",
+  },
+  {
+    reason: "partly withheld",
+    route: { ok: true, delivered: false },
+    firstDelivered: true,
+    says: "Couldn’t deliver",
+  },
 ])("a live card reports a $reason answer", async (testCase, { signal }) => {
-  const { reason, route, firstDelivered } = testCase;
+  const { reason, route, firstDelivered, says } = testCase;
   const wait = await startYieldedWait(reason, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   wait.finalRoute.mockResolvedValue(route);
@@ -1787,10 +1795,7 @@ test.for([
   await wait.exit("only");
   await wait.settled();
   await vi.waitFor(
-    () =>
-      expect(wait.draft.fail.mock.calls).toEqual([
-        [expect.stringContaining("may not have reached you")],
-      ]),
+    () => expect(wait.draft.fail.mock.calls).toEqual([[expect.stringContaining(says)]]),
     WAKE_WAIT,
   );
   expect(wait.draft.retire).not.toHaveBeenCalled();
@@ -2017,6 +2022,30 @@ test.for([
     await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
   },
 );
+
+test("an answer the chat app refused is sent again", async ({ signal }) => {
+  const wait = await startYieldedWait("refused", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  wait.finalRoute.mockResolvedValueOnce({
+    ok: false,
+    delivered: false,
+    error: "chat unavailable",
+  });
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await vi.waitFor(() => expect(wait.sent).toEqual([expect.stringContaining("Finished.")]), {
+    timeout: 15_000,
+  });
+  await wait.settled();
+  expect(wait.draft.fail).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
+});
 
 test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
   const wait = await startYieldedWait("sibling", ["only"], signal);

@@ -630,7 +630,13 @@ export function enqueueSessionEventForHost(
         !answered &&
         (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
       waitProgress?.leave(
-        status === "failed" || unconfirmed ? "failed" : answered ? "answered" : undefined,
+        delivery.deliveryAmbiguous || (unconfirmed && sourceReplyDelivery === "pending")
+          ? "unclear"
+          : status === "failed" || unconfirmed
+            ? "failed"
+            : answered
+              ? "answered"
+              : undefined,
       );
       if (
         options.scheduledAutomation &&
