@@ -75,7 +75,10 @@ import {
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import { findUnseenImageMessages } from "./image-omission.js";
-import { sessionManagerReadCompactionBranch } from "./session-manager-current-turn.js";
+import {
+  sessionManagerReadCompactionBranch,
+  sessionManagerReadInitialContext,
+} from "./session-manager-current-turn.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
 import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
@@ -929,7 +932,18 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           estimateTokensAfter,
           onContextReplaced,
           recovered?.messages ??
-            (selected ? projectReplacement(reported, reported.summary) : undefined),
+            (selected
+              ? (
+                  await this.sessionManager[sessionManagerReadInitialContext]({
+                    modelToolMaxChars: resolveLiveToolResultMaxChars({
+                      contextWindowTokens:
+                        options.requestBudget?.contextWindow ??
+                        model.contextWindow ??
+                        DEFAULT_CONTEXT_TOKENS,
+                    }),
+                  })
+                ).messages
+              : undefined),
         ),
       };
     });
