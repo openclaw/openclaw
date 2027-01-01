@@ -96,9 +96,10 @@ it.skipIf(!process.geteuid)(
     const directory = await fs.stat(root);
     const bus = await fs.stat(`${root}/container`);
     const readdir = fs.readdir;
-    vi.spyOn(fs, "readdir").mockImplementation((...args: Parameters<typeof fs.readdir>) =>
-      readdir(root, args[1]),
-    );
+    vi.spyOn(fs, "readdir").mockImplementation((...args: Parameters<typeof fs.readdir>) => {
+      args[0] = root;
+      return readdir(...args);
+    });
     const env = { ...serviceEnv("bus"), DBUS_SESSION_BUS_ADDRESS: undefined };
     const runtimeBus = `${env.XDG_RUNTIME_DIR}/bus`;
     let present = `/run/user/${process.geteuid?.()}/bus`;
