@@ -1,4 +1,4 @@
-import { StateField } from "@codemirror/state";
+import { EditorState, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { findMarkdownLinkSourceSpans } from "../../../../../packages/markdown-core/src/link-spans.js";
 import { findMarkdownCodeSpans } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
@@ -73,6 +73,21 @@ export function webLinkDecorations(text: string, editingAt?: number) {
   return { ranges, editing };
 }
 
+export function outsideWebLinks(
+  links: ReturnType<typeof webLinkDecorations>,
+  from: number,
+  to: number,
+) {
+  if (!links) {
+    return true;
+  }
+  if (links.editing && from < links.editing.to && to > links.editing.from) {
+    return false;
+  }
+  const link = links.ranges.iter(from);
+  return !link.value || link.to <= from || link.from >= to;
+}
+
 export const composerWebLinkExtension = StateField.define<ReturnType<typeof webLinkDecorations>>({
   create: (state) => webLinkDecorations(state.doc.toString()),
   update(previous, tr) {
@@ -103,9 +118,17 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       }
     }
     const editing =
-      reveal || tr.isUserEvent("input.type") || tr.isUserEvent("delete") || !tr.docChanged;
+      reveal ||
+      tr.isUserEvent("input.type") ||
+      tr.isUserEvent("delete") ||
+      !tr.docChanged ||
+      (tr.isUserEvent("input.paste") &&
+        previous?.editing &&
+        tr.startState.selection.main.from > previous.editing.from);
     return webLinkDecorations(tr.newDoc.toString(), editing ? head : undefined);
   },
   provide: (field) =>
-    EditorView.decorations.from(field, (value) => value?.ranges ?? Decoration.none),
+    EditorView.decorations.compute([field, EditorState.readOnly], (state) =>
+      state.readOnly ? Decoration.none : (state.field(field)?.ranges ?? Decoration.none),
+    ),
 });

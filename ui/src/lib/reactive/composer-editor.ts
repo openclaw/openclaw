@@ -178,6 +178,9 @@ export function createReferenceComposerBinding(
       "beforeinput",
       (event) => {
         skillProbe?.beforeInput(event);
+        if (!composing && event.inputType === "insertFromPaste") {
+          entryHistory = snapshot();
+        }
         const copied = dropped;
         dropped = undefined;
         if (event.inputType === "insertFromDrop") {

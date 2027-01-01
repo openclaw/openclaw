@@ -97,6 +97,25 @@ it.each(["positional edit", "controlled rewrite"] as const)(
 describe.each(["chat", "new-session"] as const)(
   "%s rich composer controller integration",
   (kind) => {
+    it("undoes a first URL paste over selected prose with the original selection", async () => {
+      const initial = "Review the draft today";
+      const f = composerFixture(kind, initial, []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      selectComposerInput(input, 7, 16);
+      input.dispatchEvent(
+        new InputEvent("beforeinput", { bubbles: true, inputType: "insertFromPaste" }),
+      );
+      input.setRangeText("https://example.org/notes", 7, 16, "end");
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      f.expectValue(initial);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([7, 16]);
+    });
+
     it("keeps real rich scrolling without synthetic native scroll or unused fades", async () => {
       const f = composerFixture(kind, "@Alex\n" + "A long draft line.\n".repeat(40), [
         mention("alex-one", 0, 5),

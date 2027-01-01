@@ -117,6 +117,53 @@ it("detects a web scheme joined by deletion in a rich draft", async () => {
     .toBe("example.org");
 });
 
+it("keeps a URL revealed across paste while the caret is inside it", async () => {
+  const raw = "https://example.org/releases";
+  const f = fixture(raw);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  const at = raw.indexOf("releases");
+  selectComposerInput(f.input, at, at);
+  const data = new DataTransfer();
+  data.setData("text/plain", "stable/");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  expect(f.input.value).toBe("https://example.org/stable/releases");
+  expect(chip()).toBeNull();
+  await userEvent.keyboard("v2/");
+  expect(f.input.value).toBe("https://example.org/stable/v2/releases");
+});
+
+it("shows raw text instead of edit buttons for a read-only draft", async () => {
+  const raw = "https://example.org/releases";
+  const f = fixture(raw);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  f.input.readOnly = true;
+  syncComposerInput(f.input);
+  await expect.poll(chip).toBeNull();
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  f.input.readOnly = false;
+  syncComposerInput(f.input);
+  await expect.poll(chip).not.toBeNull();
+});
+
+it("treats skill names inside a URL as literal text even while editing", async () => {
+  const raw = "https://example.org/?ref=$clawhub&mode=1";
+  const f = fixture(`${raw} $clawhub`);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  expect(f.surface.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
+  const at = raw.indexOf("hub");
+  selectComposerInput(f.input, at, at);
+  await userEvent.keyboard("x");
+  expect(f.input.value).toBe(`${raw.replace("hub", "xhub")} $clawhub`);
+});
+
 it("reveals the URL under the cursor without expanding an earlier chip", async () => {
   const f = fixture("https://example.org ");
   const chips = () => f.surface.querySelectorAll(".chat-composer-web-link");
