@@ -555,6 +555,14 @@ describe("resolvePluginSkillRoots", () => {
             description: "Secondary",
           });
           await expect(readPluginSkill(plugin, "reviewer")).rejects.toThrow("ambiguous");
+          const losingFlat = path.join(agents, "losing.md");
+          await fs.writeFile(losingFlat, body);
+          expect(inspectSkills(plugin).skillDetails).toContainEqual({
+            name: "reviewer",
+            description: "Secondary",
+          });
+          await expect(readPluginSkill(plugin, "reviewer")).rejects.toThrow("ambiguous");
+          await fs.rm(losingFlat);
         }
       }
     },
