@@ -2,6 +2,7 @@ import { createDeferred } from "@solidjs/signals";
 import { createMemo, createSignal, Errored, For, isPending, Loading, Show } from "solid-js";
 import "../../styles/plugins.css";
 import "../../styles/hub-tabs.css";
+import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -44,8 +45,7 @@ type CatalogEntry = {
   icon?: string;
   authChoice?: string;
   prepareChoice?: string;
-  candidateKind?: string;
-  saved?: { status: string; detail: string };
+  candidate?: SystemAgentSetupDetectResult["candidates"][number];
   custom?: boolean;
   absent?: boolean;
 };
@@ -260,10 +260,7 @@ export function ProviderCatalog(props: {
       rows.push({
         ...candidate,
         id: `candidate:${candidate.kind}:${candidate.modelRef}`,
-        candidateKind: candidate.kind,
-        saved: candidate.kind.startsWith("saved-auth:")
-          ? { status: candidateStatus(candidate), detail: formatUiExternalText(candidate.detail) }
-          : undefined,
+        candidate,
         hint: candidate.modelRef,
         action: t(
           candidate.modelTarget === "utility"
@@ -399,12 +396,10 @@ export function ProviderCatalog(props: {
               }}
               data-auth-choice={entry().absent ? undefined : entry().authChoice}
               data-prepare-choice={entry().absent ? undefined : entry().prepareChoice}
-              data-candidate-kind={entry().absent ? undefined : entry().candidateKind}
+              data-candidate-kind={entry().absent ? undefined : entry().candidate?.kind}
               aria-label={t("modelProviders.actionNamed", {
                 action: entry().action,
-                name: entry().candidateKind
-                  ? (entry().hint ?? optionLabel(entry()))
-                  : optionLabel(entry()),
+                name: entry().candidate?.modelRef ?? optionLabel(entry()),
               })}
               disabled={entry().disabled}
               onClick={(event) => {
@@ -417,10 +412,14 @@ export function ProviderCatalog(props: {
             </button>
           </div>
         </div>
-        <Show when={entry().saved}>
-          {(saved) => (
+        <Show when={entry().candidate}>
+          {(candidate) => (
             <div class="settings-row__desc">
-              <span class="model-setup__chip">{saved().status}</span> {saved().detail}
+              <span class="model-setup__chip">{candidateStatus(candidate())}</span>{" "}
+              {formatUiExternalText(candidate().detail)}
+              <Show when={candidate().modelTarget === "utility"}>
+                <div>{t("modelSetup.utility.hint")}</div>
+              </Show>
             </div>
           )}
         </Show>
