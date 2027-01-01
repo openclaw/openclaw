@@ -21,9 +21,13 @@ import type {
   SessionEntrySummary,
   SessionEntryTargetPatchScope,
 } from "./session-accessor.sqlite-contract.js";
+import { selectConversationRowsFromDatabase } from "./session-accessor.sqlite-conversation-read.js";
 import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
 import { listSqliteSessionEntriesFromDatabase } from "./session-accessor.sqlite-entry-list.read.js";
-import { applySessionEntryPatchInDatabase } from "./session-accessor.sqlite-entry-mutation.js";
+import {
+  applySessionEntryPatchInDatabase,
+  readTitlePrimaryInDatabase,
+} from "./session-accessor.sqlite-entry-mutation.js";
 import {
   readSessionEntryRow,
   readLifecycleTargetSnapshot,
@@ -349,17 +353,7 @@ async function patchSqliteSessionEntrySnapshot(
     const writeIntent: SessionEntryPatchWriteIntent = {};
     const next =
       typeof params.update !== "function"
-        ? projectSessionEntryPatch({
-            ...options,
-            existing,
-            writeBase,
-            writeIntent,
-            sessionKey,
-            operation: params.update,
-            onLifecycleProjection: (effects) => {
-              lifecycleEffects = effects;
-            },
-          })
+        ? undefined
         : mergeSessionEntryPatch({
             ...options,
             existing,
@@ -492,6 +486,7 @@ async function patchSqliteSessionEntrySnapshot(
             return null;
           }
           return withDatabase(async () => {
+            let next = input.next;
             let result: SessionEntry | null = null;
             let committedSource: CapturedSessionEntryReadSource | undefined;
             let transcriptPredicate: SessionEntryPatchCommitted["transcriptPredicate"];
@@ -510,8 +505,29 @@ async function patchSqliteSessionEntrySnapshot(
                 if (!predicate.matches) {
                   return undefined;
                 }
+                // Like the worker, project closed operations inside the write transaction.
+                // A new registry owner need not change the session snapshot.
+                const writeIntent: SessionEntryPatchWriteIntent = {};
+                if (typeof params.update !== "function") {
+                  next = projectSessionEntryPatch({
+                    ...options,
+                    readTitlePrimary: () => readTitlePrimaryInDatabase(writeDatabase, prepared[0]),
+                    readPrivateTitleOwners: (query) =>
+                      selectConversationRowsFromDatabase(writeDatabase, query),
+                    existing: prepared[0]?.entry,
+                    writeBase: input.writeBase,
+                    writeIntent,
+                    sessionKey,
+                    operation: params.update,
+                    onLifecycleProjection: (effects) => {
+                      lifecycleEffects = effects;
+                    },
+                  });
+                }
                 const mutation = applySessionEntryPatchInDatabase(writeDatabase, {
                   ...input,
+                  ...writeIntent,
+                  next,
                   readSnapshot: (current) => params.readSnapshot(current, true),
                   options: {
                     ...options,
@@ -556,7 +572,7 @@ async function patchSqliteSessionEntrySnapshot(
               { operationLabel: params.operationLabel },
             );
             try {
-              if (input.next && result) {
+              if (next && result) {
                 if (lifecycleEffects) {
                   options.onCommitted?.(result, transcriptPredicate, lifecycleEffects);
                 } else if (transcriptPredicate) {

@@ -9,6 +9,7 @@ export async function recordTelegramPrivateTopicTitle(params: {
   accountId: string;
   chatId: number | string;
   threadId: number;
+  threadOwnerId?: string | null;
   name: string;
 }) {
   await recordSessionMetaFromInbound({
@@ -17,6 +18,7 @@ export async function recordTelegramPrivateTopicTitle(params: {
     createIfMissing: false,
     keepDeliveryRoute: true,
     ctx: {
+      ConversationRouteThreadOwnerId: params.threadOwnerId,
       Provider: "telegram",
       ChatType: "direct",
       AccountId: params.accountId,

@@ -196,6 +196,12 @@ function addressRecord(value: SessionActorMemoryConversationAddress): Conversati
   };
 }
 
+export function readMemoryPrimaryConversation(context: SessionActorMemoryStorageContext) {
+  const ref = context.state.primaryConversationRef;
+  const primary = ref && context.conversations.catalog.get(ref);
+  return primary ? addressRecord(primary) : undefined;
+}
+
 type ConversationReadContext = Pick<
   SessionActorMemoryStorageContext,
   "conversations" | "entries" | "get"
