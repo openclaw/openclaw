@@ -338,7 +338,11 @@ function tryActionlintBuild(prepare: () => string | undefined, cached = false) {
     if (
       types.isNativeError(error) &&
       "code" in error &&
-      (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM") &&
+      (error.code === "EACCES" ||
+        error.code === "EROFS" ||
+        error.code === "EPERM" ||
+        error.code === "EDQUOT" ||
+        error.code === "ENOSPC") &&
       (!cached || ("syscall" in error && error.syscall === "access"))
     ) {
       return null;
