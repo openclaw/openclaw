@@ -108,7 +108,7 @@ function syncDirectory(directory) {
   }
 }
 
-function publish(file, data, attempt = "") {
+function publish(file, data, attempt = "." + randomUUID()) {
   const temporary = file + attempt + ".partial";
   const fd = fs.openSync(temporary, "wx", 0o600);
   try {
@@ -372,7 +372,7 @@ async function main() {
       "Reconcile interrupted publication of " + manifest,
     );
     assert(!fs.readdirSync(output).length, "Use an empty directory for a new series");
-    publish(manifest, identity);
+    publish(manifest, identity, "");
     syncDirectory(output);
   }
 
@@ -408,18 +408,17 @@ async function main() {
     const ready = result + ".ready";
     const commitArm = () => {
       const { summary, receipt } = readJson(ready);
-      const attempt = "." + randomUUID();
       const facts = receiptFacts(JSON.parse(receipt), run, stage);
       reference = validate(summary, fixture, facts, reference);
       if (fs.existsSync(receiptPath)) {
         assert.equal(readText(receiptPath), receipt, "Saved receipt changed");
       } else {
-        publish(receiptPath, receipt, attempt);
+        publish(receiptPath, receipt);
       }
       if (fs.existsSync(result)) {
         assert.deepEqual(readJson(result), summary, "Saved result changed");
       } else {
-        publish(result, summary, attempt);
+        publish(result, summary);
       }
       syncDirectory(output);
       fs.unlinkSync(ready);

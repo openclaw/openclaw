@@ -262,7 +262,11 @@ it.runIf(process.platform === "darwin").each(["AA1-receipt.json", "AA1.json"])(
     expect(fs.existsSync(path.join(output, "AA1.json"))).toBe(false);
     const interrupted = path.join(output, file + ".partial");
     fs.writeFileSync(interrupted, "incomplete", { flag: "wx" });
+    const priorRecord = path.join(output, "AA2.json.ready.partial");
+    fs.writeFileSync(priorRecord, "interrupted", { flag: "wx" });
     const next = run(1, { FAILED_ARM: "AA1" }, disk);
+    expect(fs.readFileSync(priorRecord, "utf8")).toBe("interrupted");
+    fs.unlinkSync(priorRecord);
     expect(fs.readFileSync(interrupted, "utf8")).toBe("incomplete");
     fs.unlinkSync(interrupted);
     expect(next.stderr).toContain("fixture volume busy");
