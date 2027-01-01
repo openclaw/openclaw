@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptMaintenanceCheckpoint } from "./session-transcript-hydration.types.js";
 import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
+import { resolveCanonicalParentId } from "./transcript-tree.js";
 
 export function selectTranscriptMaintenanceSuffix(
   rows: Iterable<{ event: unknown; bytes: number }>,
@@ -68,4 +69,29 @@ export function selectTranscriptRewritePage<Row extends { id: string; bytes: num
     }
   }
   return { rewrite: { parentId, order }, omitted };
+}
+
+export function resolveRewriteKeptTargets(
+  retained: readonly string[] | undefined,
+  omitted: readonly unknown[],
+  controlParent: (id: string) => string | null | undefined,
+) {
+  const ids = new Set(retained);
+  for (const event of omitted) {
+    const entry = asOptionalRecord(event);
+    if (
+      (entry?.type === "compaction" || entry?.type === "reset") &&
+      typeof entry.firstKeptEntryId === "string"
+    ) {
+      ids.add(entry.firstKeptEntryId);
+    }
+  }
+  const targets: [string, string][] = [];
+  for (const id of ids) {
+    const kept = resolveCanonicalParentId(id, controlParent);
+    if (kept && kept !== id) {
+      targets.push([id, kept]);
+    }
+  }
+  return targets;
 }

@@ -234,6 +234,101 @@ function rewrite(sessionManager: SessionManager, entryId: string, message: Agent
   });
 }
 
+it.each(["resident", "bounded"] as const)(
+  "keeps a compaction anchored through a leaf selection on the repaired branch (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget(`rewrite-kept-selection-${mode}`);
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("before", 1)),
+      "kept message",
+    );
+    await seed.appendMessageAsync(makeUserMessage("abandoned", 2));
+    const control = await seed.appendLeafControlAsync({ targetId: first, appendParentId: first });
+    await seed.appendMessageAsync(makeUserMessage("second", 3));
+    await seed.appendCompactionAsync("summary", control.id, 10);
+    await waitForSessionTranscriptProjection(target);
+    const view =
+      mode === "bounded" ? await SessionManager.openAsync(target, directory, boundedOptions) : seed;
+    expect(getBranchMessages(view)).toMatchObject([{ content: "before" }, { content: "second" }]);
+    await expect(rewrite(view, first, makeUserMessage("after", 1))).resolves.toMatchObject({
+      changed: true,
+    });
+    await waitForSessionTranscriptProjection(target);
+    for (const reader of [view, await SessionManager.openAsync(target, directory)]) {
+      const repaired = reader.getBranch();
+      expect(repaired[0]!.id).not.toBe(first);
+      expect(repaired.at(-1)).toMatchObject({
+        type: "compaction",
+        firstKeptEntryId: repaired[0]!.id,
+      });
+      expect(
+        reader.buildSessionContext().messages.filter((message) => message.role === "user"),
+      ).toMatchObject([{ content: "after" }, { content: "second" }]);
+    }
+  },
+);
+
+it("remaps the boundary itself when a checkpoint keeps no earlier messages", async () => {
+  const manager = SessionManager.inMemory();
+  const first = expectDefined(
+    await manager.appendMessageAsync(makeUserMessage("earlier", 1)),
+    "earlier",
+  );
+  await manager.appendCompactionAsync(
+    "summary",
+    "checkpoint",
+    10,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "checkpoint",
+  );
+  await expect(rewrite(manager, first, makeUserMessage("edited", 1))).resolves.toMatchObject({
+    changed: true,
+  });
+  const boundary = expectDefined(manager.getBranch().at(-1), "checkpoint");
+  expect(boundary.id).not.toBe("checkpoint");
+  expect(boundary).toMatchObject({ type: "compaction", firstKeptEntryId: boundary.id });
+});
+
+it("keeps a hidden start from pulling an earlier turn into the live context", async () => {
+  const { target, directory } = await persistedTarget("rewrite-hidden-start");
+  const seed = await SessionManager.openAsync(target, directory);
+  const first = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("earlier", 1)),
+    "earlier",
+  );
+  const hidden = expectDefined(
+    await seed.appendMessageAsync(
+      asAppendMessage({ role: "user", content: "/status", timestamp: 2, excludeFromContext: true }),
+    ),
+    "hidden",
+  );
+  const control = await seed.appendLeafControlAsync({ targetId: hidden, appendParentId: hidden });
+  await seed.appendMessageAsync(makeUserMessage("kept", 3));
+  await seed.appendCompactionAsync("summary", control.id, 10);
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, boundedOptions);
+  expect(getBranchMessages(view)).toMatchObject([{ content: "earlier" }, { content: "kept" }]);
+  await expect(rewrite(view, first, makeUserMessage("edited", 1))).resolves.toMatchObject({
+    changed: true,
+  });
+  const branch = view.getBranch();
+  expect(branch.at(-1)).toMatchObject({ firstKeptEntryId: branch[1]!.id });
+  const full = await SessionManager.openAsync(target, directory);
+  expect(full.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: full.getBranch()[1]!.id });
+  expect(full.getBranch()[1]).toMatchObject({
+    message: { content: "/status", excludeFromContext: true },
+  });
+  for (const reader of [view, full]) {
+    expect(reader.buildSessionContext().messages).not.toContainEqual(
+      expect.objectContaining({ content: "edited" }),
+    );
+  }
+});
+
 it("keeps the stored compaction start even when the window starts later", async () => {
   const { target, directory } = await persistedTarget("rewrite-truncated-retention");
   const seed = await SessionManager.openAsync(target, directory);

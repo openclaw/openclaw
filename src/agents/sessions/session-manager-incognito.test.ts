@@ -526,6 +526,32 @@ it.each(["new root", "earlier leaf"])(
   },
 );
 
+it("remaps the selected compaction start when the memory view omits its leaf control", async () => {
+  const { target } = await create("selection-kept");
+  const manager = await SessionManager.openAsync(target);
+  const first = expectDefined(
+    await manager.appendMessageAsync(makeUserMessage("before", 1)),
+    "first",
+  );
+  await manager.appendMessageAsync(makeUserMessage("abandoned", 2));
+  const selection = await manager.appendLeafControlAsync({
+    targetId: first,
+    appendParentId: first,
+  });
+  await manager.appendCompactionAsync("summary", selection.id, 10);
+  const view = await SessionManager.openAsync(target, undefined, { maxEvents: 20, maxBytes: 8192 });
+  await expect(
+    rewriteTranscriptEntriesInSessionManager({
+      sessionManager: view,
+      replacements: [{ entryId: first, message: makeUserMessage("after", 1) }],
+    }),
+  ).resolves.toMatchObject({ changed: true });
+  const branch = (await SessionManager.openAsync(target)).getBranch();
+  expect(branch).toHaveLength(2);
+  expect(branch[0]).toMatchObject({ message: { content: "after" } });
+  expect(branch[1]).toMatchObject({ type: "compaction", firstKeptEntryId: branch[0]!.id });
+});
+
 it("records the replaced entry id on repeated incognito rewrites", async () => {
   const { target } = await create("rewrite-markers");
   const manager = await SessionManager.openAsync(target);

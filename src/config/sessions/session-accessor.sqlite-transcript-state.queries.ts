@@ -126,7 +126,7 @@ export function selectTranscriptAppendState(
     ]);
 }
 
-export function selectTranscriptAppendParentIdentity(
+export function selectTranscriptNavigationIdentity(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
 ) {
@@ -142,7 +142,14 @@ export function selectTranscriptAppendParentIdentity(
         transcriptEventNavigationSql(database.db, "te"),
       ).as("event_json"),
     ])
-    .where("ti.session_id", "=", sessionId)
+    .where("ti.session_id", "=", sessionId);
+}
+
+export function selectTranscriptAppendParentIdentity(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+) {
+  return selectTranscriptNavigationIdentity(database, sessionId)
     .where("ti.seq", "=", (eb) =>
       eb
         .selectFrom("transcript_event_identities")

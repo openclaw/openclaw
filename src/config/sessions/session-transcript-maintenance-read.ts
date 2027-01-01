@@ -34,8 +34,12 @@ import {
   loadTranscriptSuffixEventsBoundedFromDatabase,
   readPreviousIndexedTranscriptEventSync,
 } from "./session-accessor.sqlite-suffix-read.js";
-import { resolveTranscriptMessageAppendParent } from "./session-accessor.sqlite-transcript-parent.js";
+import {
+  resolveTranscriptMessageAppendParent,
+  readTranscriptNavigationEvents,
+} from "./session-accessor.sqlite-transcript-parent.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { selectTranscriptNavigationIdentity } from "./session-accessor.sqlite-transcript-state.queries.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { readWithCanonicalSessionAdmission } from "./session-canonical-key.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
@@ -48,6 +52,7 @@ import {
   REWRITE_PAGE_ROWS,
   selectTranscriptMaintenanceSuffix,
   selectTranscriptRewritePage,
+  resolveRewriteKeptTargets,
 } from "./session-transcript-maintenance-suffix.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import {
@@ -61,6 +66,54 @@ import {
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import {
+  getTranscriptControlParent,
+  parseSessionTranscriptTreeEntry,
+  scanSessionTranscriptTree,
+} from "./transcript-tree.js";
+
+function readKeptControlTarget(
+  database: OpenClawAgentReadOnlyDatabase,
+  sessionId: string,
+  id: string,
+) {
+  const leaf = executeSqliteQueryTakeFirstSync(
+    database.db,
+    selectTranscriptNavigationIdentity(database, sessionId)
+      .select("ti.seq")
+      .select((eb) =>
+        eb
+          .exists(
+            eb
+              .selectFrom("transcript_event_identities as reset")
+              .select("reset.seq")
+              .whereRef("reset.session_id", "=", "ti.session_id")
+              .where("reset.event_type", "=", "reset")
+              .whereRef("reset.seq", "<", "ti.seq"),
+          )
+          .as("after_reset"),
+      )
+      .where("ti.event_id", "=", id)
+      .where("ti.event_type", "=", "leaf"),
+  );
+  if (!leaf) {
+    return undefined;
+  }
+  if (leaf.after_reset) {
+    const tree = scanSessionTranscriptTree(
+      readTranscriptNavigationEvents(database, sessionId, leaf.seq),
+    );
+    if (tree.hasInvalidLeafControl) {
+      throw new Error("Invalid transcript rewrite selection");
+    }
+    return getTranscriptControlParent(tree.byId.get(id));
+  }
+  const control = parseSessionTranscriptTreeEntry(JSON.parse(leaf.event_json));
+  if (control?.id !== id || control.leafId === undefined) {
+    throw new Error("Invalid transcript rewrite selection");
+  }
+  return control.leafId;
+}
 
 export function readSessionTranscriptMaintenance(
   database: OpenClawAgentReadOnlyDatabase,
@@ -245,17 +298,21 @@ export function readSessionTranscriptMaintenance(
           request.retainedIds,
           start > 0 ? rows[0]!.id : null,
         );
+        const events = [
+          ...readTranscriptReportEvents(
+            database,
+            resolved.sessionId,
+            omitted.map((row) => row.seq),
+          ),
+        ];
+        const keptTargets = resolveRewriteKeptTargets(request.firstKeptIds, events, (id) =>
+          readKeptControlTarget(database, resolved.sessionId, id),
+        );
         return {
           kind: "transcript-maintenance" as const,
           version,
-          rewrite,
-          events: [
-            ...readTranscriptReportEvents(
-              database,
-              resolved.sessionId,
-              omitted.map((row) => row.seq),
-            ),
-          ],
+          rewrite: { ...rewrite, keptTargets },
+          events,
         };
       });
       if (snapshot.kind !== "value") {

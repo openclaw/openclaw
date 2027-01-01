@@ -67,6 +67,7 @@ import {
   REWRITE_PAGE_ROWS,
   selectTranscriptMaintenanceSuffix,
   selectTranscriptRewritePage,
+  resolveRewriteKeptTargets,
 } from "./session-transcript-maintenance-suffix.js";
 import {
   shouldProjectActiveEvent,
@@ -77,6 +78,7 @@ import { projectSessionTranscriptReportFacts } from "./session-transcript-report
 import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 import {
+  getTranscriptControlParent,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
@@ -328,12 +330,16 @@ function maintenance(
       request.retainedIds,
       selected[start - 1]?.id ?? null,
     );
+    const events = omitted.map((row) => row.event);
+    const keptTargets = resolveRewriteKeptTargets(request.firstKeptIds, events, (id) =>
+      getTranscriptControlParent(tree.byId.get(id)),
+    );
     return {
       kind,
       version,
       appendParentId: tree.appendParentId,
-      rewrite,
-      events: omitted.map((row) => row.event),
+      rewrite: { ...rewrite, keptTargets },
+      events,
     };
   }
 

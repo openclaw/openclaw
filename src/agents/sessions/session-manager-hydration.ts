@@ -52,6 +52,7 @@ function isPreparedCheckpoint(event: unknown, entryId: string): event is Compact
 
 export type TranscriptRewriteSuffix = {
   order: ReadonlySet<string>;
+  keptTargets: ReadonlyMap<string, string>;
   appendParentId?: string | null;
   parentId: string | null;
   omitted: ReadonlyMap<string, SessionEntry>;
@@ -76,17 +77,25 @@ export class SessionManagerHydration extends SessionManagerCore {
     }
     const reader = prepareSessionManagerHydration(target, { manager: this });
     const order = new Set<string>();
+    const keptTargets = new Map<string, string>();
     const omitted = new Map<string, SessionEntry>();
     let appendParentId: string | null | undefined;
     let parentId: string | null = null;
     let previous: string | undefined;
     let entryId: string | undefined = firstId;
     while (entryId !== undefined) {
+      const retained = visible.slice(cursor, cursor + REWRITE_PAGE_ROWS);
       const page = await reader.readMaintenance({
         operation: "rewrite",
         version,
         entryId,
-        retainedIds: visible.slice(cursor, cursor + REWRITE_PAGE_ROWS).map((entry) => entry.id),
+        retainedIds: retained.map((entry) => entry.id),
+        firstKeptIds: retained.flatMap(({ id }) => {
+          const entry = this.byId.get(id);
+          return (entry?.type === "compaction" || entry?.type === "reset") && entry.firstKeptEntryId
+            ? [entry.firstKeptEntryId]
+            : [];
+        }),
       });
       assertCurrent();
       reader.assertCurrent();
@@ -101,6 +110,9 @@ export class SessionManagerHydration extends SessionManagerCore {
       if (previous === undefined) {
         parentId = rewrite.parentId;
         appendParentId = page.appendParentId;
+      }
+      for (const [control, targetId] of rewrite.keptTargets) {
+        keptTargets.set(control, targetId);
       }
       const missing = freezeTranscriptEvents(page.events ?? []).values();
       for (const id of rewrite.order) {
@@ -124,7 +136,7 @@ export class SessionManagerHydration extends SessionManagerCore {
     if (cursor !== visible.length) {
       throw new Error("Incomplete transcript rewrite path");
     }
-    return { order, parentId, omitted, appendParentId };
+    return { order, parentId, omitted, appendParentId, keptTargets };
   }
 
   async [sessionManagerReadPersistedCompaction](entryId: string, signal?: AbortSignal) {

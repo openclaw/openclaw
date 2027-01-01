@@ -472,6 +472,7 @@ export class SessionManager extends SessionManagerBranching {
     leaf: SessionLeafControl,
   ) {
     const hidden = new Map<string, string | null>();
+    const nextVisible = new Map<string | null, string>();
     let previous: string | null = null;
     for (const source of suffix.order) {
       const id = ids.get(source);
@@ -484,8 +485,19 @@ export class SessionManager extends SessionManagerBranching {
         this.boundedParentIds.delete(entry.id);
       } else {
         this.boundedParentIds.set(entry.id, entry.parentId);
+        nextVisible.set(previous, entry.id);
         const range = original.boundedFirstKeptById.get(source);
-        if (range) {
+        const kept =
+          entry.type === "compaction" || entry.type === "reset"
+            ? entry.firstKeptEntryId
+            : undefined;
+        const prior = kept ? hidden.get(kept) : undefined;
+        if (prior !== undefined) {
+          this.boundedFirstKeptById.set(entry.id, {
+            entryId: nextVisible.get(prior)!,
+            truncated: false,
+          });
+        } else if (range) {
           this.boundedFirstKeptById.set(entry.id, {
             ...range,
             entryId: ids.get(range.entryId) ?? range.entryId,
@@ -588,8 +600,12 @@ export class SessionManager extends SessionManagerBranching {
             (original?.type === "compaction" || original?.type === "reset") &&
             original.firstKeptEntryId !== undefined
           ) {
-            entry.firstKeptEntryId =
-              rewrittenEntryIds.get(original.firstKeptEntryId) ?? original.firstKeptEntryId;
+            const kept = original.firstKeptEntryId;
+            const start = suffix?.keptTargets.get(kept) ?? kept;
+            const copy = rewrittenEntryIds.get(start);
+            if (copy || suffix) {
+              entry.firstKeptEntryId = copy ?? start;
+            }
           }
           if (
             original?.type === "custom_message" &&

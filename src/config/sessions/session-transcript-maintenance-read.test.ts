@@ -74,6 +74,13 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
       message("prefix", null, large),
       message("start", "prefix", large),
       { ...message("abandoned", "start", large), appendMode: "side" },
+      {
+        type: "leaf",
+        id: "kept",
+        parentId: "abandoned",
+        targetId: "start",
+        appendParentId: "start",
+      },
       ...gap,
       message("end", "gap-129", large),
     ]);
@@ -86,6 +93,7 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
         version,
         entryId,
         retainedIds: ["start", "end"],
+        firstKeptIds: ["kept", "prefix"],
       });
     const reads = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
@@ -95,6 +103,7 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
     try {
       const first = read("start");
       expect(first.rewrite?.parentId).toBe("prefix");
+      expect(first.rewrite?.keptTargets).toEqual([["kept", "start"]]);
       expect(first.rewrite?.nextEntryId).toBe("gap-127");
       const last = read("gap-127");
       expect(last.rewrite).toMatchObject({
@@ -115,7 +124,12 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
       retainedIds: [],
       version,
     });
-    expect(bytesPage.rewrite).toEqual({ order: ["prefix"], parentId: null, nextEntryId: "start" });
+    expect(bytesPage.rewrite).toEqual({
+      keptTargets: [],
+      order: ["prefix"],
+      parentId: null,
+      nextEntryId: "start",
+    });
     expect(bytesPage.events).toHaveLength(1);
     const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "end" });
     assert(anchor);
@@ -127,6 +141,30 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
     const manager = await SessionManager.openAsync(scope);
     await manager.appendMessageAsync(makeUserMessage("concurrent", 2));
     expect(() => read("gap-127")).toThrow("Session transcript changed");
+  }));
+
+it("uses the effective selection after a reset when resolving a kept range", () =>
+  withSessionState("rewrite-stale-selection", async ({ scope }) => {
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      messageEvent("stale", null, makeUserMessage("old", 1)),
+      { type: "reset", id: "reset", parentId: "stale", reason: "new" },
+      messageEvent("selected", "reset", makeUserMessage("new", 2)),
+      { type: "leaf", id: "kept", parentId: "selected", targetId: "stale" },
+      messageEvent("next", "selected", makeUserMessage("next", 3)),
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    expect(
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        entryId: "selected",
+        version,
+        retainedIds: ["selected", "next"],
+        firstKeptIds: ["kept"],
+      }).rewrite?.keptTargets,
+    ).toEqual([["kept", "selected"]]);
   }));
 
 it("reads only nested activity candidates while preserving selected corruption failures", () =>
