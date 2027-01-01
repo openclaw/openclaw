@@ -598,6 +598,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         assertCurrent: assertRunCurrent,
       })
     : undefined;
+  const deliveredNotes = new Set<unknown>();
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => {
@@ -617,14 +618,22 @@ export async function prepareEmbeddedAttemptTransport(input: {
       }
       return fork;
     },
-    async ({ context, ...provider }) => {
+    async ({ context, deferredNames, ...provider }) => {
       assertRunCurrent?.();
+      const admittedInputs = supportsNativeAudio ? input.getAdmittedInputs?.() : undefined;
+      const pendingInputs =
+        attempt.thinkLevel === "persistent"
+          ? admittedInputs
+          : admittedInputs?.filter(
+              (item) => !deliveredNotes.has(item.projectionId ?? item.runtimeMessage),
+            );
       const prepared = await materializeProviderContext({
         ...provider,
         context,
         inputTransforms: providerTextTransforms?.input,
         preserveAudioHistory: attempt.thinkLevel === "persistent",
-        admittedInputs: supportsNativeAudio ? input.getAdmittedInputs?.() : undefined,
+        admittedInputs: pendingInputs,
+        catalogRead: input.codeModeControlsEnabled && deferredNames?.has("read") === true,
         sendOggVoiceNotes:
           supportsNativeAudio &&
           mayReceiveOggVoiceNotes({
@@ -660,6 +669,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : undefined,
       });
       assertRunCurrent?.();
+      if (attempt.thinkLevel !== "persistent") {
+        for (const item of pendingInputs ?? []) {
+          deliveredNotes.add(item.projectionId ?? item.runtimeMessage);
+        }
+      }
       return prepared;
     },
   );

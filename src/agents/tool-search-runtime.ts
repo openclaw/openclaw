@@ -442,7 +442,17 @@ export class ToolSearchRuntime {
     }
     const images: AgentToolResult<unknown>["content"] = [];
     for (const delivery of this.valueDeliveryImages) {
-      images.push(...delivery.images);
+      for (const block of delivery.images) {
+        if (block.type === "text" && isReadAudioBlock(block)) {
+          // Transcript normalization copies frozen catalog blocks. Hand the marker to
+          // the live result, keeping the frozen snapshot free of playback authority.
+          const live = { ...block };
+          settleReadAudioMarker(block, live);
+          images.push(live);
+        } else {
+          images.push(block);
+        }
+      }
       delivery.bindFrame?.(toolCallId, delivery.images);
     }
     this.valueDeliveryImages.length = 0;

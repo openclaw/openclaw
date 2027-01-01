@@ -53,6 +53,8 @@ beforeAll(() => {
 });
 
 type Options = {
+  catalog?: "allowed" | "denied";
+  ordinaryTool?: boolean;
   replaceCopy?: boolean;
   stageCase?: "workspace" | "expired" | "control";
   knownAddress?: boolean;
@@ -112,19 +114,29 @@ async function requestsFor(options: Options): Promise<string[]> {
                 : (observed ?? (options.knownAddress ? "media://inbound/note.ogg" : undefined));
               const call =
                 options.relisten &&
-                requests.length === 3 &&
+                requests.length === (options.ordinaryTool ? 1 : 3) &&
                 ref &&
-                JSON.parse(bodyText).tools?.some((tool: { name?: string }) => tool.name === "read");
+                JSON.parse(bodyText).tools?.some(
+                  (tool: { name?: string }) => tool.name === (options.catalog ? "exec" : "read"),
+                );
               const { response } = providerResponse({
                 api: "openai-responses",
                 model: "voice",
                 id: `resp_${requests.length}`,
                 messageId: `msg_${requests.length}`,
                 text: call ? "" : "ok",
-                calls: call ? [{ id: "call_relisten", name: "read" }] : [],
+                calls: call
+                  ? [{ id: "call_relisten", name: options.catalog ? "exec" : "read" }]
+                  : [],
               });
               reply.writeHead(200, { "content-type": "text/event-stream" });
-              const args = JSON.stringify(JSON.stringify({ path: ref }));
+              const args = options.catalog
+                ? JSON.stringify(
+                    JSON.stringify({ code: `json(await read({path:${JSON.stringify(ref)}}));` }),
+                  )
+                : JSON.stringify(
+                    JSON.stringify({ path: options.ordinaryTool ? "context.txt" : ref }),
+                  );
               void response
                 .text()
                 .then((body) => reply.end(call ? body.replaceAll('"{}"', args) : body));
@@ -181,9 +193,13 @@ async function requestsFor(options: Options): Promise<string[]> {
             },
           },
           tools: {
+            ...(options.catalog ? { codeMode: true } : {}),
             fs: { workspaceOnly: options.stageCase === "workspace" },
             ...(options.relisten
-              ? { profile: "minimal" as const, alsoAllow: ["read"] }
+              ? {
+                  profile: "minimal" as const,
+                  alsoAllow: options.catalog === "denied" ? ["session_status"] : ["read"],
+                }
               : { deny: ["*"] }),
             media: {
               ...(options.audio ? { audio: options.audio } : {}),
@@ -199,6 +215,9 @@ async function requestsFor(options: Options): Promise<string[]> {
           },
         };
         await state.writeConfig(cfg);
+        if (options.ordinaryTool) {
+          await fs.writeFile(path.join(state.workspaceDir, "context.txt"), "ordinary tool proof");
+        }
         setRuntimeConfigSnapshot(cfg);
         const inbound = path.join(state.stateDir, "media", "inbound");
         await fs.mkdir(inbound, { recursive: true });
@@ -292,6 +311,7 @@ async function requestsFor(options: Options): Promise<string[]> {
         }
         if (
           options.relisten &&
+          !options.ordinaryTool &&
           (options.knownAddress || requests[2]?.includes("media://inbound/note.ogg"))
         ) {
           await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(4), 30_000);
@@ -655,7 +675,9 @@ it("limits workspace verification to the read that requested it", async () => {
   ).toThrow("read failed");
   expect(reader.allowsOgg!(copy)).toBe(false);
 });
-it.skipIf(!ffmpeg).each(["whole", "repeated", "missing", "changed", "control"] as const)(
+it
+  .skipIf(!ffmpeg)
+  .each(["whole", "repeated", "missing", "changed", "control", "directory"] as const)(
   "workspace replay contract %s",
   async (mode) => {
     const { createReadAudioReceiver } = await import("../../agents/read-audio.js");
@@ -704,9 +726,11 @@ it.skipIf(!ffmpeg).each(["whole", "repeated", "missing", "changed", "control"] a
       const workspaceDir = state.workspaceDir;
       const note = async (index: number, kind: string) => {
         const dir = stagedInputDirectory(String(index).repeat(64));
-        await ensureStagedInputDirectory(workspaceDir, dir);
+        if (kind !== "directory") {
+          await ensureStagedInputDirectory(workspaceDir, dir);
+        }
         const file = path.join(workspaceDir, dir, "note.ogg");
-        if (kind !== "missing") {
+        if (kind !== "missing" && kind !== "directory") {
           await fs.writeFile(file, kind === "changed" ? Buffer.from("changed") : bytes);
         }
         return {
@@ -748,14 +772,14 @@ it.skipIf(!ffmpeg).each(["whole", "repeated", "missing", "changed", "control"] a
       );
       const call = tool.execute("listen", {
         path: uri,
-        optional: mode === "missing" || mode === "changed",
+        optional: mode === "missing" || mode === "changed" || mode === "directory",
       });
       if (mode === "changed") {
         await expect(call).rejects.toThrow("Recording is no longer available");
         return;
       }
       const result = await call;
-      if (mode === "missing") {
+      if (mode === "missing" || mode === "directory") {
         expect(result.details).toMatchObject({
           kind: "not_found",
           status: "not_found",
@@ -768,4 +792,43 @@ it.skipIf(!ffmpeg).each(["whole", "repeated", "missing", "changed", "control"] a
     });
   },
   60000,
+);
+
+it.skipIf(!ffmpeg)(
+  "ordinary tool continuation does not upload the original twice",
+  async () => {
+    const requests = await requestsFor({
+      ogg: true,
+      relisten: true,
+      knownAddress: true,
+      ordinaryTool: true,
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain("function_call_output");
+    expect(requests[1]).toContain("ordinary tool proof");
+    expect(requests.map(heard)).toEqual([1, 0]);
+  },
+  180000,
+);
+
+it.skipIf(!ffmpeg).each(["allowed", "denied"] as const)(
+  "catalog voice note %s",
+  async (catalog) => {
+    const requests = await requestsFor({
+      ogg: true,
+      relisten: true,
+      knownAddress: true,
+      catalog,
+      turns: ["Listen.", "Repeat.", "Listen again."],
+    });
+    const body = JSON.parse(requests[2]!.split("\n").slice(1).join("\n"));
+    const tools = body.tools.map((t: { name: string }) => t.name);
+    const visible = JSON.stringify(body.input).includes("media://inbound/note.ogg");
+    expect(tools).toContain("exec");
+    expect(tools).not.toContain("read");
+    expect(visible).toBe(catalog === "allowed");
+    expect(requests[3]).toContain("function_call_output");
+    expect(requests.map(heard)).toEqual([1, 0, 0, catalog === "allowed" ? 1 : 0]);
+  },
+  180000,
 );

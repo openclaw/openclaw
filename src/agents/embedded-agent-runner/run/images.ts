@@ -702,19 +702,15 @@ async function resolveWorkspaceRecording(
 ) {
   const { root } = await import("../../../infra/fs-safe.js");
   const { FsSafeError } = await import("@openclaw/fs-safe/errors");
-  const { createStagedInputPathMatcher } = await import("../../../media/staged-inputs.js");
+
   const workspace = await root(options.workspaceDir);
-  const staged = createStagedInputPathMatcher(workspace);
+
   let missing = true;
   for (const fact of notes.toReversed()) {
     if ((await voiceNoteUri(fact, options)) === uri) {
       return fact.path;
     }
     const relative = path.relative(options.workspaceDir, fact.path!).split(path.sep).join("/");
-    if (!(await staged(relative))) {
-      missing = false;
-      continue;
-    }
     try {
       await workspace.stat(relative);
       missing = false;
@@ -1061,6 +1057,7 @@ export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
     readAudioOwner?: AbortSignal;
+    catalogRead?: boolean;
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
   },
 ): Promise<ProviderContext> {
@@ -1069,7 +1066,7 @@ export async function materializeProviderContext(
   const readableNotes =
     params.readAudioOwner &&
     params.sendOggVoiceNotes &&
-    params.context.tools?.some((tool) => tool.name === "read")
+    (params.context.tools?.some((tool) => tool.name === "read") || params.catalogRead)
       ? new Map<string, string | (() => Promise<string | undefined>)>()
       : undefined;
   const messages = await materializePromptMediaMessages(

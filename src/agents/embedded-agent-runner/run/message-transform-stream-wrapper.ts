@@ -1,5 +1,6 @@
 import {
   PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderContext,
   type ProviderStreamOptions,
 } from "@openclaw/ai/provider-types";
@@ -18,6 +19,7 @@ type MessageTransform = (
 type ProviderContextMaterializer = (input: {
   context: Parameters<StreamFn>[1];
   signal?: AbortSignal;
+  deferredNames?: ReadonlySet<string>;
 }) => Promise<ProviderContext>;
 
 export function wrapStreamFnWithMessageTransform(
@@ -43,6 +45,9 @@ export function wrapStreamFnWithMessageTransform(
       options?.signal?.throwIfAborted();
       return (providerContext ??= materializeProviderContext({
         context: nextContext,
+        deferredNames: (options as ProviderStreamOptions | undefined)?.[
+          PROVIDER_DEFERRED_TOOL_NAMES
+        ],
         signal: options?.signal,
       }));
     };
