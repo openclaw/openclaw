@@ -463,6 +463,13 @@ export function bindMountedWriter(
   mountedWriters.set(bridge, canReplace);
 }
 
+export function forwardMountedWriter(bridge: object, owner: () => object) {
+  bindMountedWriter(
+    bridge,
+    (file, workspaceOnly) => mountedWriters.get(owner())?.(file, workspaceOnly) ?? false,
+  );
+}
+
 export function observeWorkspaceWriter(writer: WorkspaceWriter, operation: object) {
   if (writer.signal?.aborted || process.platform === "win32") {
     return;
@@ -569,10 +576,14 @@ export async function verifyGatewayShellFile(file: string) {
   let writes: Awaited<ReturnType<typeof readRestrictedShellWrites>>;
   try {
     writes = await readRestrictedShellWrites();
-    if (writes.length) {
-      writes = await reconcileRestrictedShellWrites(writes, file);
+    if (writes.some((write) => write.pending)) {
+      const { realPath } = checkGatewayShellFile(file);
+      writes = await reconcileRestrictedShellWrites(writes, realPath);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof GatewayShellError) {
+      throw error;
+    }
     throw new GatewayShellError(
       "Cannot verify file tool changes to the Gateway shell. Check Gateway storage and retry.",
     );

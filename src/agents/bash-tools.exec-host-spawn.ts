@@ -94,7 +94,7 @@ export async function prepareHostExecSpawn(
     }
     const commandWithShellSnapshot = await maybeWrapCommandWithShellSnapshot({
       enabled: params.execCommand === undefined,
-      assertShell: params.shellBinding?.assertCurrent,
+      shellBinding: params.shellBinding,
       command: commandWithPathPrepend,
       shell,
       shellArgs,

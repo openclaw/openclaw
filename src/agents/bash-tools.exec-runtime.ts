@@ -670,37 +670,28 @@ export async function runExecProcess({
     secretEgressGrant = grant;
     const assertHostPolicyCurrent = () => assertHostPolicy(grant?.env);
     input.env = resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env);
+    input.assertCurrent = assertCurrent;
+    input.beforeSpawn = assertHostPolicyCurrent;
+    input.initiateSpawn = launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent);
     const run = async () => {
       if (durable) {
         const { startDurableExecProcess } = await import("./bash-process-durable.js");
         return await startDurableExecProcess(
           session,
-          {
-            ...input,
-            assertCurrent,
-            beforeSpawn: assertHostPolicyCurrent,
-            initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
-          },
+          input,
           { ...durable, operatorSource },
           opts.spillOwner,
         );
       }
-      return await withChildProcessOperation("agent.exec", () =>
-        supervisor.spawn({
-          ...input,
-          onCancel: (reason) => {
-            cancelReason ??= reason;
-            beginSandboxTermination();
-            grant?.revoke();
-          },
-          assertCurrent,
-          ...(input.mode === "child" && prepareSandboxCurrent
-            ? { prepareTargetSpawn: async () => prepareSandboxCurrent?.() }
-            : {}),
-          beforeSpawn: assertHostPolicyCurrent,
-          initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
-        }),
-      );
+      input.onCancel = (reason) => {
+        cancelReason ??= reason;
+        beginSandboxTermination();
+        grant?.revoke();
+      };
+      if (input.mode === "child" && prepareSandboxCurrent) {
+        input.prepareTargetSpawn = async () => prepareSandboxCurrent?.();
+      }
+      return await withChildProcessOperation("agent.exec", () => supervisor.spawn(input));
     };
     try {
       return await runInProcessContext(() => (launchAdmission ? launchAdmission.run(run) : run()));

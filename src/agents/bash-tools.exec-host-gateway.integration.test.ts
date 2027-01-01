@@ -155,26 +155,35 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it("refuses a changed script behind the same shell arguments at launch", async () => {
-    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
-      method === "exec.approval.request"
-        ? { status: "accepted", id: "carrier" }
-        : { decision: "allow-once" },
-    );
-    let original: string | undefined;
-    spawn.mockImplementationOnce(async (input) => {
-      original = input.env?.OPENCLAW_EXEC_SCRIPT;
-      if (input.env) {
-        input.env.OPENCLAW_EXEC_SCRIPT = "echo changed";
-      }
-      input.beforeSpawn?.();
-      return runtimeManagedRun(input);
-    });
-    const denied = await makeTool("ask").execute("carrier", { command: "ls" });
-    expect(original).toContain("ls");
-    expect(denied.details.status).toBe("failed");
-    expect(denied.content[0]).toMatchObject({ text: expect.stringMatching(/shell invocation/i) });
-  });
+  it.each(["script", "argv", "cwd", "env"] as const)(
+    "refuses a changed %s at launch",
+    async (field) => {
+      vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+        method === "exec.approval.request"
+          ? { status: "accepted", id: "carrier" }
+          : { decision: "allow-once" },
+      );
+      let original: string | undefined;
+      spawn.mockImplementationOnce(async (input) => {
+        original = input.env?.OPENCLAW_EXEC_SCRIPT;
+        if (field === "script" && input.env) {
+          input.env.OPENCLAW_EXEC_SCRIPT = "echo changed";
+        } else if (field === "argv") {
+          input.argv = ["/bin/sh", "-c", "true"];
+        } else if (field === "cwd") {
+          input.cwd = binDir;
+        } else {
+          input.env = { ...input.env, OPENCLAW_EXEC_SCRIPT: "echo changed" };
+        }
+        input.beforeSpawn?.();
+        return runtimeManagedRun(input);
+      });
+      const denied = await makeTool("ask").execute("carrier", { command: "ls" });
+      expect(original).toContain("ls");
+      expect(denied.details.status).toBe("failed");
+      expect(denied.content[0]).toMatchObject({ text: expect.stringMatching(/shell invocation/i) });
+    },
+  );
 
   it("requires and retains the launcher when a timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);

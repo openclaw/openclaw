@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -29,6 +28,7 @@ export type PinnedDockerBind = BindMapping & {
   identity: string;
   directory: boolean;
   ordinaryDirectory?: boolean;
+  covers?: string[];
 };
 
 export function unverifiedDockerBind({ source, destination }: BindMapping): Error {
@@ -54,6 +54,34 @@ function bindIdentity(file: string) {
   }
 }
 
+function crossesCover(file: string, covers: readonly string[] | undefined) {
+  if (!covers?.length) {
+    return false;
+  }
+  let current = path.parse(file).root;
+  const remaining = file.slice(current.length).split(path.sep).toReversed();
+  let links = 0;
+  while (remaining.length) {
+    const next = path.join(current, remaining.pop() ?? "");
+    if (covers.some((cover) => isPathInside(cover, next))) {
+      return true;
+    }
+    if (!fs.lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    if (++links > 40) {
+      throw new Error("Too many symbolic links in Docker bind source.");
+    }
+    const target = fs.readlinkSync(next);
+    if (path.isAbsolute(target)) {
+      current = path.parse(target).root;
+    }
+    remaining.push(...target.split(path.sep).toReversed());
+  }
+  return false;
+}
+
 export function resolvePinnedDockerBinds(
   binds: ReadonlyMap<string, string>,
   namespace?: readonly InspectedSandboxMount[],
@@ -67,48 +95,39 @@ export function resolvePinnedDockerBinds(
     }
     const source = normalizeSandboxHostPath(bind.host);
     const mapping = { source, destination };
-    let visible: PinnedDockerBind | undefined;
+    const visible: PinnedDockerBind[] = [];
     let hidden = false;
     for (const view of namespace ?? [{ type: "bind", source, destination: source }]) {
       if (view.type !== "bind" || !isPathInside(view.source, source)) {
         continue;
       }
       const file = path.join(view.destination, path.relative(view.source, source));
-      const covers = namespace?.filter(
-        (other) =>
-          other.destination !== view.destination &&
-          isPathInside(view.destination, other.destination),
-      );
-      if (covers?.length && covers.some((other) => isPathInside(other.destination, file))) {
+      const covers = namespace
+        ?.filter(
+          (other) =>
+            other.destination !== view.destination &&
+            isPathInside(view.destination, other.destination),
+        )
+        .map((other) => other.destination);
+      if (crossesCover(file, covers)) {
         hidden = true;
         continue;
-      }
-      if (covers?.length) {
-        const { existingPath, unresolvedSegments } = resolvePathPrefixSync(file);
-        const resolved = path.resolve(existingPath, ...unresolvedSegments);
-        if (covers.some((other) => isPathInside(other.destination, resolved))) {
-          hidden = true;
-          continue;
-        }
       }
       const current = bindIdentity(file);
       if (!current) {
         continue;
       }
-      if (
-        visible &&
-        visible.identity !== current.identity &&
-        !(visible.directory && current.directory)
-      ) {
+      const first = visible[0];
+      if (first && first.identity !== current.identity && !(first.directory && current.directory)) {
         throw unverifiedDockerBind(mapping);
       }
-      visible = { ...mapping, file, ...current };
+      visible.push({ ...mapping, file, ...current, ...(covers?.length ? { covers } : {}) });
     }
-    if (visible) {
-      if (!visible.directory || hidden || customTargets?.has(destination)) {
-        pinned.push(
-          visible.directory && !hidden ? { ...visible, ordinaryDirectory: true } : visible,
-        );
+    if (visible.length) {
+      for (const view of visible) {
+        if (!view.directory || hidden || customTargets?.has(destination)) {
+          pinned.push(view.directory && !hidden ? { ...view, ordinaryDirectory: true } : view);
+        }
       }
     } else if (hidden) {
       throw unverifiedDockerBind(mapping);
@@ -127,6 +146,7 @@ export function assertDockerBindsCurrent(
       (mounts &&
         !bind.ordinaryDirectory &&
         (actual?.type !== "bind" || !actual.writable || actual.source !== bind.source)) ||
+      crossesCover(bind.file, bind.covers) ||
       bindIdentity(bind.file)?.identity !== bind.identity
     ) {
       throw unverifiedDockerBind(bind);

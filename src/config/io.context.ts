@@ -1,4 +1,3 @@
-import { checkSynchronousLoginShell } from "../agents/workspace-write-scope.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import {
   loadShellEnvFallback,
@@ -11,12 +10,10 @@ import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metad
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { readConfigMachineState } from "../state/config-machine-state.js";
 import {
   isArtifactPreservingStateRead,
   withSynchronousArtifactPreservingStateSnapshot,
 } from "../state/openclaw-state-db-readonly.js";
-import { RESTRICTED_SHELL_WRITES, decodeShellWrites } from "../state/restricted-shell-write.js";
 import { DuplicateAgentDirError, findDuplicateAgentDirs } from "./agent-dirs.js";
 import { applyConfigEnvVars, cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import { applyImplicitAgentRosterDefaults } from "./implicit-agent-roster.js";
@@ -140,13 +137,7 @@ export function createConfigIoContext(
     applyConfigEnvVars(cfg, deps.env);
     if (shouldLoadShellEnv(cfg, deps.env)) {
       loadShellEnvFallback({
-        assertShell:
-          assertShell ??
-          ((file) =>
-            checkSynchronousLoginShell(
-              file,
-              decodeShellWrites(readConfigMachineState(RESTRICTED_SHELL_WRITES, { env: deps.env })),
-            )),
+        assertShell,
         env: deps.env,
         expectedKeys: resolveShellEnvExpectedKeys(deps.env, cfg),
         logger: deps.logger,

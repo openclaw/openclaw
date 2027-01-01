@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { statSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolvePathPrefix } from "@openclaw/fs-safe/advanced";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isNotFoundPathError } from "../infra/path-guards.js";
@@ -9,33 +10,39 @@ import { getProcessInstanceStartTime, isPidDefinitelyDead } from "../shared/pid-
 
 export const RESTRICTED_SHELL_WRITES = "exec.restrictedShellWrites";
 
-type ShellWrite = {
+type PendingWrite = {
   id: string;
   location: string;
   object: string;
-  aliased?: boolean;
-  pending?: { pid: number; start: number | null; digest: string };
+  pending: { pid: number; start: number | null; digest?: string; depth?: number };
 };
 
+type ShellWrite = PendingWrite | { object: string; pending?: never };
+
 export type ShellWriteChange = {
-  remove: string[];
+  remove?: string;
   add?: ShellWrite;
-  previous?: { object: string; linked: boolean };
+  unlinked?: string;
 };
 
 function isShellWrite(value: unknown): value is ShellWrite {
   const hash = (field: unknown) => typeof field === "string" && /^[a-f0-9]{64}$/.test(field);
+  if (!isRecord(value) || !hash(value.object)) {
+    return false;
+  }
+  const pending = value.pending;
   return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    hash(value.location) &&
-    hash(value.object) &&
-    (value.aliased === undefined || typeof value.aliased === "boolean") &&
-    (value.pending === undefined ||
-      (isRecord(value.pending) &&
-        Number.isSafeInteger(value.pending.pid) &&
-        (value.pending.start === null || Number.isSafeInteger(value.pending.start)) &&
-        hash(value.pending.digest)))
+    pending === undefined ||
+    (typeof value.id === "string" &&
+      hash(value.location) &&
+      isRecord(pending) &&
+      Number.isSafeInteger(pending.pid) &&
+      (pending.start === null || Number.isSafeInteger(pending.start)) &&
+      (pending.depth === undefined ||
+        (typeof pending.depth === "number" &&
+          Number.isSafeInteger(pending.depth) &&
+          pending.depth > 0)) &&
+      (pending.digest === undefined || hash(pending.digest)))
   );
 }
 
@@ -71,27 +78,25 @@ export function restrictedShellObjectKey(stat: BigIntStats) {
   return sha256Hex([stat.dev, stat.ino, stat.birthtimeNs].join(":"));
 }
 
-function entryKey(realPath: string) {
-  const parent = statSync(path.dirname(realPath), { bigint: true });
-  return sha256Hex(JSON.stringify([restrictedShellObjectKey(parent), path.basename(realPath)]));
-}
-
-function installedWrite(location: string, stat: BigIntStats) {
-  return {
-    id: randomUUID(),
-    location,
-    object: restrictedShellObjectKey(stat),
-    aliased: stat.nlink > 1n,
-  };
+function entryKey(file: string, depth = 1) {
+  let parent = path.dirname(file);
+  for (let i = 1; i < depth; i++) {
+    const next = path.dirname(parent);
+    if (next === parent) {
+      return undefined;
+    }
+    parent = next;
+  }
+  const stat = statSync(parent, { bigint: true, throwIfNoEntry: false });
+  return (
+    stat && sha256Hex(JSON.stringify([restrictedShellObjectKey(stat), path.relative(parent, file)]))
+  );
 }
 
 export async function recordWritableShellBind(file: string, identity: string) {
   const stat = await fs.stat(file, { bigint: true });
   if (stat.isFile() && restrictedShellObjectKey(stat) === identity) {
-    await changeShellWrites({
-      remove: [],
-      add: installedWrite(entryKey(await fs.realpath(file)), stat),
-    });
+    await changeShellWrites({ add: { object: identity } });
   }
 }
 
@@ -110,85 +115,109 @@ async function statIfPresent(file: string) {
   }
 }
 
-async function settleWrite(
-  write: ShellWrite,
-  file: string,
-  previous?: ShellWriteChange["previous"],
-) {
+async function settleWrite(write: PendingWrite, file: string, unlinked?: string) {
   const stat = await statIfPresent(file);
   const installed =
-    stat !== undefined &&
-    stat.isFile() &&
+    stat?.isFile() &&
     (stat.mode & 0o111n) !== 0n &&
     revisionKey(stat) !== write.object &&
-    sha256Hex(await fs.readFile(file)) === write.pending?.digest;
+    (write.pending.digest === undefined ||
+      sha256Hex(await fs.readFile(file)) === write.pending.digest);
   await changeShellWrites({
-    remove: [write.id],
-    previous,
-    add: installed ? installedWrite(write.location, stat) : undefined,
+    remove: write.id,
+    unlinked,
+    add: installed && stat ? { object: restrictedShellObjectKey(stat) } : undefined,
   });
 }
 
-export async function withRestrictedShellWrite<T>(
-  file: string,
-  contents: string | Buffer,
-  write: () => Promise<T>,
-): Promise<T> {
-  const before = process.platform === "win32" ? undefined : await statIfPresent(file);
-  if (!before?.isFile() || !(before.mode & 0o111n)) {
-    return await write();
-  }
-  const record = {
-    id: randomUUID(),
-    location: entryKey(await fs.realpath(file)),
-    object: revisionKey(before),
-    pending: {
-      pid: process.pid,
-      start: getProcessInstanceStartTime(process.pid),
-      digest: sha256Hex(contents),
-    },
-  };
-  const previous = await fs.open(file, "r").catch(() => undefined);
+async function withPreviousFile<T>(file: string, run: () => Promise<T>, record?: PendingWrite) {
+  const previous = await fs
+    .open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
+    .catch(() => undefined);
   try {
-    await changeShellWrites({ remove: [], add: record });
+    if (record) {
+      await changeShellWrites({ add: record });
+    }
     try {
-      return await write();
+      return await run();
     } finally {
       const old = await previous?.stat({ bigint: true });
-      await settleWrite(
-        record,
-        file,
-        old ? { object: restrictedShellObjectKey(old), linked: old.nlink > 0n } : undefined,
-      );
+      const unlinked = old?.nlink === 0n ? restrictedShellObjectKey(old) : undefined;
+      if (record) {
+        await settleWrite(record, file, unlinked);
+      } else if (unlinked) {
+        await changeShellWrites({ unlinked });
+      }
     }
   } finally {
     await previous?.close();
   }
 }
 
+export async function withRestrictedShellRemoval<T>(file: string, remove: () => Promise<T>) {
+  const stat =
+    process.platform === "win32"
+      ? undefined
+      : await fs.lstat(file, { bigint: true }).catch(() => undefined);
+  if (
+    !stat?.isFile() ||
+    !(await readRestrictedShellWrites()).some(
+      (entry) => !entry.pending && entry.object === restrictedShellObjectKey(stat),
+    )
+  ) {
+    return await remove();
+  }
+  return await withPreviousFile(file, remove);
+}
+
+export async function withRestrictedShellWrite<T>(
+  file: string,
+  contents: string | Buffer | undefined,
+  write: () => Promise<T>,
+): Promise<T> {
+  if (process.platform === "win32") {
+    return await write();
+  }
+  const before = await statIfPresent(file);
+  if (
+    (before && !before.isFile()) ||
+    (contents !== undefined && (!before || !(before.mode & 0o111n)))
+  ) {
+    return await write();
+  }
+  const selected = before ? await fs.realpath(file) : file;
+  const depth = before
+    ? 1
+    : (await resolvePathPrefix(path.dirname(selected))).unresolvedSegments.length + 1;
+  const location = entryKey(selected, depth);
+  if (!location) {
+    throw new Error("Cannot verify the destination directory. Check the path and retry.");
+  }
+  return await withPreviousFile(file, write, {
+    id: randomUUID(),
+    location,
+    object: before ? revisionKey(before) : sha256Hex("missing"),
+    pending: {
+      pid: process.pid,
+      start: getProcessInstanceStartTime(process.pid),
+      ...(contents === undefined ? {} : { digest: sha256Hex(contents) }),
+      ...(depth === 1 ? {} : { depth }),
+    },
+  });
+}
+
 export async function reconcileRestrictedShellWrites(writes: ShellWrite[], file: string) {
-  const location = entryKey(await fs.realpath(file));
-  const obsolete: string[] = [];
   let changed = false;
-  const current = restrictedShellObjectKey(await fs.stat(file, { bigint: true }));
   for (const write of writes) {
-    if (write.location !== location) {
+    if (!write.pending || write.location !== entryKey(file, write.pending.depth)) {
       continue;
     }
-    if (write.pending) {
-      const { pid, start } = write.pending;
-      const active = getProcessInstanceStartTime(pid);
-      if (isPidDefinitelyDead(pid) || (start !== null && active !== null && start !== active)) {
-        await settleWrite(write, file);
-        changed = true;
-      }
-    } else if (!write.aliased && write.object !== current) {
-      obsolete.push(write.id);
+    const { pid, start } = write.pending;
+    const active = getProcessInstanceStartTime(pid);
+    if (isPidDefinitelyDead(pid) || (start !== null && active !== null && start !== active)) {
+      await settleWrite(write, file);
+      changed = true;
     }
-  }
-  if (obsolete.length) {
-    await changeShellWrites({ remove: obsolete });
-    changed = true;
   }
   return changed ? await readRestrictedShellWrites() : writes;
 }
@@ -199,8 +228,9 @@ export function matchRestrictedShellWrite(
   stat: BigIntStats,
 ) {
   const object = restrictedShellObjectKey(stat);
-  const location = writes.some((write) => write.pending) ? entryKey(file) : undefined;
   return writes.some((write) =>
-    write.pending ? write.location === location : write.object === object,
+    write.pending
+      ? write.location === entryKey(file, write.pending.depth)
+      : write.object === object,
   );
 }

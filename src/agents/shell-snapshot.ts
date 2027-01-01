@@ -49,7 +49,10 @@ const SECRET_SHELL_STATE_PATTERNS = [
 ] as const;
 
 type ShellSnapshotWrapOptions = {
-  assertShell?: (env: NodeJS.ProcessEnv) => Promise<void>;
+  shellBinding?: {
+    assertCurrent: (env: NodeJS.ProcessEnv) => Promise<void>;
+    assertPinned: () => void;
+  };
   enabled?: boolean;
   command: string;
   shell: string;
@@ -217,7 +220,7 @@ async function validateSnapshot(
   snapshotPath: string,
 ): Promise<boolean> {
   const exitCode = await runShell({
-    assertShell: opts.assertShell,
+    shellBinding: opts.shellBinding,
     shell: opts.shell,
     shellArgs: opts.shellArgs,
     cwd: opts.cwd,
@@ -264,7 +267,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
 
     const captureEnv = buildTrustedSnapshotCaptureEnv(opts);
     const exitCode = await runShell({
-      assertShell: opts.assertShell,
+      shellBinding: opts.shellBinding,
       shell: opts.shell,
       shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
       cwd: opts.cwd,
@@ -452,7 +455,7 @@ function shQuote(value: string): string {
 }
 
 async function runShell(opts: {
-  assertShell?: ShellSnapshotWrapOptions["assertShell"];
+  shellBinding?: ShellSnapshotWrapOptions["shellBinding"];
   shell: string;
   shellArgs: string[];
   command: string;
@@ -460,8 +463,9 @@ async function runShell(opts: {
   env: Record<string, string | undefined>;
   timeoutMs: number;
 }): Promise<number | null> {
-  await opts.assertShell?.(opts.env);
-  return await new Promise((resolve) => {
+  const binding = opts.shellBinding;
+  await binding?.assertCurrent(opts.env);
+  return await new Promise((resolve, reject) => {
     const child = withChildProcessOperation("shell.snapshot", () =>
       spawnPlacedAgentShell(
         opts.shell,
@@ -473,7 +477,19 @@ async function runShell(opts: {
           stdio: "ignore",
           windowsHide: true,
         },
-        undefined,
+        binding
+          ? (launch) => {
+              try {
+                binding.assertPinned();
+              } catch (error) {
+                if (error instanceof GatewayShellError) {
+                  reject(error);
+                }
+                throw error;
+              }
+              return launch();
+            }
+          : undefined,
       ),
     );
     let settled = false;

@@ -448,7 +448,10 @@ describe("shell env fallback", () => {
       const trustedShell =
         hostPlatform === "win32"
           ? "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-          : "/usr/bin/zsh-trusted";
+          : path.join(tempDirs.make("openclaw-login-"), "zsh-trusted");
+      if (hostPlatform !== "win32") {
+        fs.writeFileSync(trustedShell, "", { mode: 0o700 });
+      }
       const requested =
         kind === "relative"
           ? "zsh"
@@ -568,7 +571,10 @@ describe("shell env fallback", () => {
     syncExec.mockImplementation(() => framedShellEnv("PATH=/usr/bin\0"));
     withEtcShells([shell], () => {
       const probe = () => api.getShellPathFromLoginShell({ env, assertShell });
-      expect(probe).toThrow("unavailable shell");
+      expect(() =>
+        api.resolveExecutableFromUserShellPath("sh", { env, strategy: "prefer", assertShell }),
+      ).toThrow("unavailable shell");
+
       expect(syncExec).not.toHaveBeenCalled();
       expect(probe()).toBe("/usr/bin");
       expect(probe()).toBe("/usr/bin");

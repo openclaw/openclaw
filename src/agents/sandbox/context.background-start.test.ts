@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
 import { prepareCronStreamExecPolicy } from "../tools/cron-tool-write.js";
+import { checkSynchronousLoginShell, observeWorkspaceWriter } from "../workspace-write-scope.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
@@ -109,6 +110,32 @@ async function open(
 
 const pending = async (work: Promise<unknown>) =>
   (await Promise.race([work.then(() => "done"), nextTurn("waiting")])) === "waiting";
+
+it.skipIf(process.platform === "win32")(
+  "checks the active writer before and after the mount transition",
+  async () => {
+    const { bridge, workspaceDir } = await open();
+    const controller = new AbortController();
+    const check = (file: string) => checkSynchronousLoginShell(path.join(workspaceDir, file), []);
+    await fs.mkdir(path.join(workspaceDir, "masked"));
+    for (const file of ["sh", "masked/sh"]) {
+      await fs.writeFile(path.join(workspaceDir, file), "fixture", { mode: 0o700 });
+    }
+    const writer = { bridge, root: workspaceDir, signal: controller.signal, workspaceOnly: true };
+    observeWorkspaceWriter(writer, bridge);
+    try {
+      expect(() => check("sh")).toThrow(/file tool/);
+      expect(() => check("masked/sh")).toThrow(/file tool/);
+      start.resolve(startedBackend());
+      await getSandboxStart(bridge)!();
+      expect(() => check("sh")).toThrow(/file tool/);
+      check("masked/sh");
+    } finally {
+      controller.abort();
+    }
+    check("sh");
+  },
+);
 
 it("returns before the container runs, and commands wait for it", async () => {
   const { sandbox, backend, bridge, workspaceDir } = await open();

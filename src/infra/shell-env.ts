@@ -10,7 +10,14 @@ import {
   parseStrictNonNegativeInteger,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
+import {
+  checkSynchronousLoginShell,
+  GatewayShellError,
+  verifyGatewayShellFile,
+} from "../agents/workspace-write-scope.js";
 import { killProcessTree } from "../process/kill-tree.js";
+import { readConfigMachineState } from "../state/config-machine-state.js";
+import { RESTRICTED_SHELL_WRITES, decodeShellWrites } from "../state/restricted-shell-write.js";
 import { isTruthyEnvValue } from "./env.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveExecutableFromPathEnv } from "./executable-path.js";
@@ -242,6 +249,14 @@ function prepareLoginShellEnvProbe(
   return { request, cacheKey };
 }
 
+function loginShellCheck(env: NodeJS.ProcessEnv) {
+  return (file: string) =>
+    checkSynchronousLoginShell(
+      file,
+      decodeShellWrites(readConfigMachineState(RESTRICTED_SHELL_WRITES, { env })),
+    );
+}
+
 function probeLoginShellEnv(
   params: Parameters<typeof getShellPathFromLoginShell>[0] & { purpose: LoginShellEnvProbePurpose },
 ): LoginShellEnvProbeResult {
@@ -256,12 +271,13 @@ function probeLoginShellEnv(
     return { ok: true, shellEnv: new Map(cached) };
   }
 
+  const assertShell = params.assertShell ?? loginShellCheck(params.env);
   if (params.purpose === "path") {
-    params.assertShell?.(request.shell);
+    assertShell(request.shell);
   }
   try {
     if (params.purpose === "environment-import") {
-      params.assertShell?.(request.shell);
+      assertShell(request.shell);
     }
     const spec = createLoginShellExecSpec(request);
     const stdout = execFileSync(spec.shell, spec.args, spec.options);
@@ -339,8 +355,6 @@ export async function prepareLoginShellCheck(
     return undefined;
   }
   const shell = resolveShell(env);
-  const { verifyGatewayShellFile, GatewayShellError } =
-    await import("../agents/workspace-write-scope.js");
   try {
     const { stat } = await verifyGatewayShellFile(shell);
     return (file: string) => {
@@ -407,7 +421,7 @@ export function prepareShellPathFromLoginShell(
   const probe = async () => {
     const assertShell = opts.prepareShell
       ? await opts.prepareShell(opts.env, "path")
-      : opts.assertShell;
+      : (opts.assertShell ?? loginShellCheck(opts.env));
     assertShell?.(request.shell);
     try {
       const shellEnv = parseShellEnv(await execLoginShellEnvZeroAsync(request));
@@ -446,10 +460,7 @@ export function resolveExecutableFromUserShellPath(
   if (direct && opts.strategy === "fallback") {
     return { executable: direct };
   }
-  const shellPath = getShellPathFromLoginShell({
-    env: opts.env,
-    timeoutMs: opts.timeoutMs,
-  });
+  const shellPath = getShellPathFromLoginShell(opts);
   if (!shellPath) {
     return direct ? { executable: direct } : undefined;
   }

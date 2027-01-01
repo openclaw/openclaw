@@ -3,7 +3,10 @@ import { resolvePathPrefix } from "@openclaw/fs-safe/advanced";
 import { resolveRootPath } from "../infra/boundary-path.js";
 import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../infra/fs-safe.js";
-import { withRestrictedShellWrite } from "../state/restricted-shell-write.js";
+import {
+  withRestrictedShellRemoval,
+  withRestrictedShellWrite,
+} from "../state/restricted-shell-write.js";
 import { prepareHostFileMutation, type HostFileMutationPreparer } from "./host-file-write.js";
 import { toRelativeWorkspacePath } from "./path-policy.js";
 import { runWorkspaceFilesystemOperation } from "./workspace-filesystem.js";
@@ -41,12 +44,11 @@ export async function mutateWorkspaceToolFile(
       undefined,
       signal,
     );
+  const file = path.resolve(root.canonical, input.relativePath);
   if (input.effect.type === "write") {
-    await withRestrictedShellWrite(
-      path.resolve(root.canonical, input.relativePath),
-      input.effect.content,
-      run,
-    );
+    await withRestrictedShellWrite(file, input.effect.content, run);
+  } else if (input.effect.type === "remove") {
+    await withRestrictedShellRemoval(file, run);
   } else {
     await run();
   }

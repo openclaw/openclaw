@@ -108,9 +108,32 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
   });
 
-  it("recognizes a covering mount after following a source alias to a missing leaf", async () => {
+  it("retains the parent view when a second mount pins the same file", async () => {
+    const agent = path.join(root, "agent");
+    const file = path.join(agent, "runner");
+    const held = path.join(root, "held");
+    fs.writeFileSync(file, "first");
+    fs.linkSync(file, held);
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      namespaceBind("/host/state", root),
+      namespaceBind("/host/agent", agent),
+      namespaceBind("/host/agent/runner", held),
+      namespaceBind("/host/materialized skills", path.join(root, "materialized")),
+    ]);
+    const plan = await prepare("rw", { binds: ["/host/agent/runner:/extra:rw"] });
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.unlinkSync(file);
+    fs.writeFileSync(file, "second");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
+  });
+
+  it.each(["missing", "redirected"])("recognizes a cover on the way to a %s leaf", async (leaf) => {
     const agent = path.join(root, "agent");
     fs.symlinkSync("data", path.join(agent, "link"), "dir");
+    if (leaf === "redirected") {
+      fs.writeFileSync(path.join(agent, "neighbor"), "unrelated");
+      fs.symlinkSync("../neighbor", path.join(agent, "data/runner"));
+    }
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
       namespaceBind("/host/state", root),
       namespaceBind("/host/agent", agent),

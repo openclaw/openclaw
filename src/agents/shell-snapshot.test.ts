@@ -133,24 +133,30 @@ describe("exec shell snapshots", () => {
       const { home, cwd } = setup(shell);
       writeRc(home, "alias oc_retry='printf recovered'");
       const env = { ...process.env };
-      const wrap = (dir: string, assertShell: () => Promise<void>) =>
+      const wrap = (dir: string, assertCurrent: () => Promise<void>, assertPinned = () => {}) =>
         maybeWrapCommandWithShellSnapshot({
           shell,
           shellArgs: ["--noprofile", "--norc", "-c"],
           cwd: dir,
           env,
           command: "oc_retry",
-          assertShell,
+          shellBinding: { assertCurrent, assertPinned },
         });
       const other = makeDir();
       const valid = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
       const cached = await wrap(other, valid);
       expect(cached).toContain("shell-snapshots/");
-      const refuse = vi
-        .fn<() => Promise<void>>()
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new GatewayShellError("shell changed"));
-      await expect(wrap(cwd, refuse)).rejects.toThrow("shell changed");
+      for (const stage of [1, 2]) {
+        let calls = 0;
+        await expect(
+          wrap(cwd, valid, () => {
+            if (++calls === stage) {
+              throw new GatewayShellError("shell changed");
+            }
+          }),
+        ).rejects.toThrow("shell changed");
+        expect(calls).toBe(stage);
+      }
       const files = fs.readdirSync(resolveShellSnapshotDirForTest());
       expect(files.some((entry) => entry.endsWith(".tmp"))).toBe(false);
       valid.mockClear();
