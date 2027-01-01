@@ -8,7 +8,7 @@ import {
   createAgentPluginRuntimeRefresh,
 } from "./plugin-runtime-refresh.js";
 import { captureTurnHandoverRequest } from "./plugin-turn-handover.js";
-import { retainRuntimePluginWork } from "./runtime-plugin-work.js";
+import { createRuntimePluginWork, retainRuntimePluginWork } from "./runtime-plugin-work.js";
 
 function addPlugin(registry: PluginRegistry, id: string, turnHandover = false) {
   const record = createPluginRecord({ id });
@@ -52,13 +52,19 @@ describe("plugin turn handover", () => {
   });
 
   it("tells work retained while a reload is already pending", async () => {
-    const { registry, instance } = createRegistryWithInstance();
+    const { instance } = createRegistryWithInstance();
     instance.reserveReplacement();
     const requested = vi.fn();
-    retainRuntimePluginWork([registry], "unknown", requested);
+    const work = createRuntimePluginWork("unknown", requested);
+    work.retain(instance);
 
     await settle();
     expect(requested).toHaveBeenCalledWith("swap", expect.any(Function));
+    requested.mock.calls[0]![1]();
+    work.retain(instance);
+    await settle();
+    expect(requested).toHaveBeenCalledTimes(2);
+    work.release();
   });
 
   it("releases only the work count of a hold that yields", () => {

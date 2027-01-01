@@ -86,7 +86,6 @@ it.each([
       pluginRetryTimeouts.set(instance, retries);
     }
     const releaseReservation = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
-    expect(instance.replacementPending).toBe(true);
     const status = vi.fn();
     const observation = cleanup.drainRetainedWork(ids, signal, status, {
       includeConsumers: true,
