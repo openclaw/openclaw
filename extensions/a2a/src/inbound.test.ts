@@ -226,16 +226,21 @@ describe("A2A channel inbound dispatch", () => {
     fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
     await fixture.run();
     const deliver = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
-    const receipt = await deliver({
-      kind: "queued-followup",
-      runId: "queued-run",
-      originatingChannel: "a2a",
-      payloads: [{ text: "answer" }],
-      completion: { kind: "completed" },
-    });
+    const receipt = vi.fn();
+    const delivery: Promise<void> | void = deliver(
+      {
+        kind: "queued-followup",
+        runId: "queued-run",
+        originatingChannel: "a2a",
+        payloads: [{ text: "answer" }],
+        completion: { kind: "completed" },
+      },
+      receipt,
+    );
+    await delivery;
     expect(fixture.task.status.state).toBe("TASK_STATE_FAILED");
     expect(fixture.terminalStore.rows.size).toBe(0);
-    expect(receipt).toEqual({ visibleReplySent: false });
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ visibleReplySent: false });
   });
 
   it.each([
@@ -280,9 +285,9 @@ describe("A2A channel inbound dispatch", () => {
       };
       await deliver?.({ ...batch, completion: { kind: "progress" } });
       expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
-      expect(await deliver?.({ ...batch, completion })).toEqual({
-        visibleReplySent: Boolean(text),
-      });
+      const receipt = vi.fn();
+      await deliver?.({ ...batch, completion }, receipt);
+      expect(receipt).toHaveBeenCalledExactlyOnceWith({ visibleReplySent: Boolean(text) });
       expect(fixture.task.status.state).toBe(state);
       expect(fixture.task.artifacts).toEqual(
         text ? [{ artifactId: expect.any(String), parts: [{ text }] }] : [],

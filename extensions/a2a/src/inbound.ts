@@ -143,14 +143,14 @@ export async function dispatchA2aInbound(params: {
   };
   const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
     batch,
+    reportDelivery,
   ) => {
     if (batch.completion.kind !== "progress") {
       run.finals.push(...batch.payloads);
       const receipt = await settle(batch.payloads, batch.completion);
       await finishRun(batch.completion);
-      return receipt;
+      reportDelivery?.(receipt);
     }
-    return undefined;
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
   deliverQueuedReply.onYielded = () => {

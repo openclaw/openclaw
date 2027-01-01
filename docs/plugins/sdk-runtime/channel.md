@@ -22,10 +22,11 @@ Set the callback's `ownsCompletion(channel)` predicate so matching replies go to
 this callback instead of a new outbound message. Leave it unset for ordinary
 channel replies.
 
-The callback can return `{ visibleReplySent: boolean }` after settlement. For a
-reply joined to a running session event, this receipt determines whether the
-event confirms delivery. Return `{ visibleReplySent: false }` when storage declines
-the result or the channel accepts no visible reply. Callbacks returning nothing
+The callback can receive an optional second argument, `reportDelivery`. After
+settlement, call `reportDelivery?.({ visibleReplySent: true })` for an accepted
+visible reply. A running session event uses this receipt to confirm a joined
+reply. Report `false` when storage declines the result or no visible reply is
+accepted. The callback still returns nothing; existing one-argument callbacks
 remain supported.
 
 ## Channel namespaces

@@ -244,14 +244,20 @@ export async function finishSteeredReplyCompletion(
     sources.map(async ({ delivery, run, payloads, release, delivered }) => {
       const visible = terminal.kind === "completed" && delivery.sendPolicy !== "deny";
       try {
-        const receipt = await delivery.deliver({
-          kind: "queued-followup",
-          runId: state.runId,
-          originatingChannel: run.originatingChannel,
-          payloads: visible ? payloads : [],
-          completion: terminal,
-        });
-        delivered.resolve(visible && (receipt?.visibleReplySent ?? payloads.length > 0));
+        let visibleReplySent: boolean | undefined;
+        await delivery.deliver(
+          {
+            kind: "queued-followup",
+            runId: state.runId,
+            originatingChannel: run.originatingChannel,
+            payloads: visible ? payloads : [],
+            completion: terminal,
+          },
+          (receipt) => {
+            visibleReplySent = receipt.visibleReplySent;
+          },
+        );
+        delivered.resolve(visible && (visibleReplySent ?? payloads.length > 0));
       } catch (error) {
         delivered.reject(error);
         throw error;

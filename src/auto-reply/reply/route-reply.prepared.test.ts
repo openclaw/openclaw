@@ -186,17 +186,20 @@ describe("prepared reply routing", () => {
       });
       setRuntimeConfigSnapshot({});
       const deliver = Object.assign(
-        async (batch: QueuedFollowupReplyBatch) => {
+        async (
+          batch: QueuedFollowupReplyBatch,
+          reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
+        ) => {
           writeStarted.resolve();
           await writeGate.promise;
           if (writeOutcome === "rejected") {
             throw new Error("task write rejected");
           }
           if (writeOutcome === "declined") {
-            return { visibleReplySent: false };
+            reportDelivery?.({ visibleReplySent: false });
+            return;
           }
           taskWrites.push(batch.payloads.map((payload) => payload.text ?? ""));
-          return undefined;
         },
         { ownsCompletion: (channel: string | undefined) => channel === "matrix" },
       );
