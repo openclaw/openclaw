@@ -128,10 +128,15 @@ it.each([false, true])(
       if (args[0] === "info") {
         return commandResult("true\ttrue\t\t5.0.0\n");
       }
+      const containerOnly = args[0] === "container" && args[1] === "inspect";
+      if (containerOnly) {
+        args.shift();
+      }
       if (args[0] === "inspect") {
         const id = containers.get(args.at(-1)!);
         if (!id) {
-          return commandResult("", `no container with name or id ${args.at(-1)} found`);
+          const message = containerOnly ? "no such container" : "no such object:";
+          return commandResult("", `Error: ${message} "${args.at(-1)}"`);
         }
         if (args[2]?.includes('"State":{{json .State}}')) {
           return commandResult(

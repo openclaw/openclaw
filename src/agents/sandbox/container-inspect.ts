@@ -205,10 +205,14 @@ export async function recordedPodmanContainerState(
   name: string,
   signal?: AbortSignal,
 ) {
-  const result = await execContainer(engine, ["inspect", "-f", "{{.State.Running}}", name], {
-    allowFailure: true,
-    signal,
-  });
+  const result = await execContainer(
+    engine,
+    ["container", "inspect", "-f", "{{.State.Running}}", name],
+    {
+      allowFailure: true,
+      signal,
+    },
+  );
   if (result.code === 0) {
     return { exists: true };
   }

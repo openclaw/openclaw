@@ -47,7 +47,7 @@ type ManagementParams = Parameters<SandboxBackendManager["describeRuntime"]>[0];
 
 async function verifiedSharedConfig({ entry, config, agentId }: ManagementParams) {
   if (!entry.configHash || !entry.workspaceDir) {
-    return;
+    return undefined;
   }
   for (const id of agentId ? [agentId] : listAgentIds(config)) {
     const cfg = resolveSandboxConfigForAgent(config, id);

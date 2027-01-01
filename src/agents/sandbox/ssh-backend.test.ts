@@ -344,24 +344,26 @@ describe("ssh sandbox backend", () => {
     const agentWorkspaceDir = await fs.realpath(tempDirs.make("ssh-verified-"));
     config.agents!.defaults!.workspace = agentWorkspaceDir;
     const sandbox = config.agents!.defaults!.sandbox!;
-    sandbox.workspaceRoot = path.join(agentWorkspaceDir, "sandboxes");
+    sandbox.workspaceRoot = await fs.realpath(tempDirs.make("ssh-sandboxes-"));
     sandbox.workspaceAccess = "ro";
     const cfg = resolveSandboxConfigForAgent(config, "main");
-    const layout = resolveSandboxWorkspaceLayoutPaths({
+    const { scopeKey, workspaceDir } = resolveSandboxWorkspaceLayoutPaths({
       cfg,
       workspaceDir: agentWorkspaceDir,
       rawSessionKey: "shared",
       agentId: "main",
     });
-    await fs.mkdir(layout.workspaceDir, { recursive: true });
+    await fs.mkdir(workspaceDir, { recursive: true });
     const entry = {
       ...runtimeEntry("shared"),
       containerName: resolveSshRuntimePaths(cfg.ssh.workspaceRoot, "shared").runtimeId,
-      workspaceDir: layout.workspaceDir,
+      workspaceDir,
       configHash: "",
     };
     await createSshSandboxBackend({
-      ...layout,
+      agentWorkspaceDir,
+      scopeKey,
+      workspaceDir,
       sessionKey: "shared",
       cfg,
       registeredRuntimeIds: [entry.containerName],

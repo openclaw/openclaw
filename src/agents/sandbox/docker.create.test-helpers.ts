@@ -113,6 +113,9 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
   if (command !== "docker" && command !== "podman") {
     return result(1, "", `unexpected command: ${command}`);
   }
+  if (command === "podman" && args[0] === "container" && args[1] === "inspect") {
+    args = args.slice(1);
+  }
   if (args[0] === "inspect") {
     const format = args[2];
     if (args[1] === "-f" && format === "{{.State.Running}}") {
