@@ -1100,7 +1100,7 @@ function dispatchDiagnosticEvent(
         continue;
       }
       const otel = isTrustedOtelDiagnosticListener(listener);
-      if (options.otelListenersOnly && !otel) {
+      if (options.otelListenersOnly !== undefined && options.otelListenersOnly !== otel) {
         continue;
       }
       try {
@@ -1287,7 +1287,7 @@ type EmitDiagnosticEventOptions = {
   privateData?: DiagnosticEventPrivateData;
   trustedTraceContext?: boolean;
   queuedPhase?: true;
-  otelListenersOnly?: true;
+  otelListenersOnly?: boolean;
 };
 
 type IngressRunTraceListener = (runId: string, trace: DiagnosticTraceContext | undefined) => void;
@@ -1474,7 +1474,7 @@ function emitDiagnosticEventWithTrust(
       workerDatabase: options.workerDatabase,
       privateData,
       hostPluginId,
-      ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
+      otelListenersOnly: options.otelListenersOnly,
     };
     const postgres = options.hostPostgres;
     if (postgres) {
@@ -1617,6 +1617,24 @@ export function emitWorkerRequestDiagnosticEvent(
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"],
 ) {
   emitDiagnosticEventWithTrust(event, true, { hostPostgres, workerDatabase });
+}
+
+export function emitDiagnosticPhaseCompleted(
+  phase: DiagnosticPhaseSnapshot,
+  destination: "all" | "local" | DiagnosticTraceContext,
+): void {
+  const event = { type: "diagnostic.phase.completed" as const, ...phase };
+  if (typeof destination === "string") {
+    emitDiagnosticEventWithTrust(
+      event,
+      false,
+      destination === "local" ? { otelListenersOnly: false } : {},
+    );
+  } else {
+    emitDiagnosticEventWithTrust({ ...event, trace: destination }, true, {
+      otelListenersOnly: true,
+    });
+  }
 }
 
 export function createQueuedDiagnosticPhaseEmitter() {
