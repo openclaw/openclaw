@@ -44,6 +44,10 @@ only calls whose `action` argument is listed.
 
 ## Configuration
 
+Only Gateway-hosted embedded turns support `recoveryAttempts`. Worker-hosted turns
+honor `enabled` but ignore `recoveryAttempts`. With the guard on, a worker ends the
+turn with `tool_repeat_limit` when every call in a batch is blocked.
+
 Global setting:
 
 ```json5
@@ -77,12 +81,13 @@ Per-agent override (optional, at `agents.entries.*.tools.loopDetection`):
 
 Each per-agent field overrides the matching global field.
 
-| Field              | Type             | Default | Effect                                                                       |
-| ------------------ | ---------------- | ------- | ---------------------------------------------------------------------------- |
-| `enabled`          | boolean          | `true`  | Set `false` to turn the tool repeat guard off.                               |
-| `recoveryAttempts` | integer (0 to 2) | `0`     | Extra model requests per user message when every call in a batch is blocked. |
+| Field              | Type             | Default | Effect                                                                        |
+| ------------------ | ---------------- | ------- | ----------------------------------------------------------------------------- |
+| `enabled`          | boolean          | `true`  | Set `false` to turn the tool repeat guard off.                                |
+| `recoveryAttempts` | integer (0 to 2) | `0`     | Extra model requests per user message for Gateway-hosted embedded turns only. |
 
-Set `recoveryAttempts: 1` to give the model a chance to answer from earlier results.
+Set `recoveryAttempts: 1` to give the model a chance to answer from earlier results
+when the guard blocks every call in a batch.
 Blocked calls still do not run. Each assistant response uses at most one attempt,
 even if it contains several blocked calls. Retries and compaction share the same
 budget. A new user message starts a fresh budget. If the model repeats the call
