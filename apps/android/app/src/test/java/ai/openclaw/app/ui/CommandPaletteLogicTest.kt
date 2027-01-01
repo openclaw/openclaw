@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
@@ -50,13 +49,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -186,7 +187,7 @@ class CommandPaletteLogicTest {
       listOf(CommandAction.Settings(SettingsRoute.Desktop)),
       commandItems(query = query, desktopObserveAvailable = true, providerSubtitle = "Ready").map { it.action },
     )
-    assertTrue(commandItems(query = nativeString("Sign Out"), desktopObserveAvailable = true, providerSubtitle = "Ready").isEmpty())
+    assertTrue(commandItems(query = nativeString("Sign out"), desktopObserveAvailable = true, providerSubtitle = "Ready").isEmpty())
   }
 
   @Test
@@ -194,13 +195,13 @@ class CommandPaletteLogicTest {
   @Config(qualifiers = "fr-w320dp-h800dp-420dpi")
   fun settingsRowsKeepLocalizedTitlesAndStatusesReadable() {
     val fontScale = mutableStateOf(1f)
-    val title = nativeString("Providers & Models")
-    val value = nativeString("Connect to manage providers")
-    assertTrue(title.startsWith("Fournisseurs"))
+    val title = nativeString("Appearance")
+    val value = nativeString("Dark")
+    assertEquals("Apparence", title)
     withShell(HomeDestination.Settings, Modifier.width(320.dp), { fontScale.value }) { backDispatcher, assertRuntimeUnchanged ->
       for (scale in listOf(1f, 2f)) {
         composeRule.runOnIdle { fontScale.value = scale }
-        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(title))
+        composeRule.onNode(hasText(title) and hasClickAction()).performScrollTo()
         for (label in listOf(title, value)) {
           val layouts = mutableListOf<TextLayoutResult>()
           composeRule
@@ -217,21 +218,13 @@ class CommandPaletteLogicTest {
         }
         assertRuntimeUnchanged()
       }
-      composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(nativeString("Appearance")))
-      composeRule.onNodeWithContentDescription(settingsRowDisclosureDescription(nativeString("Appearance"), opensRoute = true)).performClick()
+      composeRule.onNode(hasText(title) and hasClickAction()).performScrollTo().performClick()
       composeRule.onNodeWithText(nativeString("Theme family")).assertIsDisplayed()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
-      composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(nativeString("Licenses")))
-      val licensesRow = composeRule.onNodeWithContentDescription(settingsRowDisclosureDescription(nativeString("Licenses"), opensRoute = true))
-      assertEquals(
-        listOf(nativeString("Licenses")),
-        licensesRow
-          .fetchSemanticsNode()
-          .config[SemanticsProperties.Text]
-          .map { it.text },
-      )
-      licensesRow.performScrollTo().performClick()
-      composeRule.onNodeWithText(nativeString("OpenClaw appreciates its partners in the open-source community.")).assertIsDisplayed()
+      composeRule.onNode(hasText(nativeString("Licenses")) and hasClickAction()).assertDoesNotExist()
+      composeRule.onNode(hasText(nativeString("About")) and hasClickAction()).performScrollTo().performClick()
+      composeRule.onNode(hasText(nativeString("Licenses")) and hasClickAction()).performScrollTo().performClick()
+      composeRule.onNodeWithText("AndroidX Compose").performScrollTo().assertIsDisplayed()
       assertRuntimeUnchanged()
     }
   }
@@ -249,7 +242,7 @@ class CommandPaletteLogicTest {
         "Talk or dictate with OpenClaw",
         "Browse Threads",
         "Find previous conversations",
-        "Providers & Models",
+        "Providers & models",
         "Connect Gateway to view providers",
         "Settings",
         "Gateway, voice, notifications, privacy",
@@ -357,6 +350,15 @@ class CommandPaletteLogicTest {
       actions.assertDoesNotExist()
       composeRule.onNode(hasText("Activity idle") and outsideDrawer).assertIsDisplayed()
       assertEquals("agent:main:selected-elsewhere", model.chatSessionKey.value)
+      query.performTextReplacement("Research")
+      val archived = hasText("Research notes") and hasClickAction() and hasAnyAncestor(searchResults)
+      composeRule.waitUntil(10_000) { composeRule.onAllNodes(archived).fetchSemanticsNodes().isNotEmpty() }
+      composeRule
+        .onNode(archived)
+        .performScrollTo()
+        .assertIsDisplayed()
+        .performClick()
+      composeRule.waitUntil(5_000) { model.chatSessionKey.value == "agent:main:research" }
     }
 
   @Test
@@ -428,6 +430,15 @@ class CommandPaletteLogicTest {
           val original = field.get(controller) as suspend (String, String, String?) -> String
           val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
             when (method) {
+              "sessions.list" -> {
+                val query = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+                if (query["archived"] == JsonPrimitive(true) && query["search"] == JsonPrimitive("Research")) {
+                  """{"sessions":[{"key":"agent:main:research","agentId":"main","sessionId":"research","label":"Research notes","archived":true,"updatedAt":1700000000000}]}"""
+                } else {
+                  """{"sessions":[]}"""
+                }
+              }
+
               "chat.history" -> {
                 historyReads.incrementAndGet()
                 history()

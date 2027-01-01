@@ -264,18 +264,22 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
-      const mode = options?.onHistoryWindow ?? options?.initialHistoryResponseWindow;
+      const onHistoryWindow = options?.onHistoryWindow;
+      const mode =
+        requestMs === undefined
+          ? options?.initialHistoryResponseWindow
+          : (onHistoryWindow ?? options?.initialHistoryResponseWindow);
       const cursorWindow = deferUntilHello === "cursor" && mode !== false;
       const split = cursorWindow || (mode !== undefined && typeof mode !== "boolean");
       const armTimeout = (timeoutMs?: number, start = this.deadlineNow(), notify = true) => {
         clearTimeout(timeout);
         pending.unbounded = timeoutMs === undefined;
-        if (pending.expireIfDue?.(start) || timeoutMs === undefined) {
+        if (pending.expireIfDue?.(start)) {
           deadline = undefined;
           return;
         }
-        deadline = start + timeoutMs;
-        const expire = (budget = timeoutMs) => {
+        deadline = timeoutMs === undefined ? undefined : start + timeoutMs;
+        const expire = (budget: number) => {
           if (!retire("CLIENT_TIMEOUT")) {
             return false;
           }
@@ -286,12 +290,19 @@ export class GatewayPendingRequests {
           );
           return true;
         };
-        pending.expireIfDue = split ? (at) => at >= (deadline ?? Infinity) && expire() : undefined;
-        timeout = setTimeout(expire, Math.ceil(deadline - this.deadlineNow()));
-        timeout.unref?.();
-        if (notify && typeof mode === "function") {
+        if (timeoutMs !== undefined) {
+          pending.expireIfDue = split
+            ? (at) => at >= (deadline ?? Infinity) && expire(timeoutMs)
+            : undefined;
+          timeout = setTimeout(
+            () => expire(timeoutMs),
+            Math.ceil(start + timeoutMs - this.deadlineNow()),
+          );
+          timeout.unref?.();
+        }
+        if (notify && onHistoryWindow) {
           this.#invoke("deadline", () =>
-            mode(
+            onHistoryWindow(
               expire,
               (ms) => isPending() && armTimeout(resolveSafeTimeoutDelayMs(ms), start, false),
             ),

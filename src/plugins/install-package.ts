@@ -44,8 +44,6 @@ const PLUGIN_ARCHIVE_ROOT_MARKERS = [
   "plugin.json",
 ];
 
-const MACOS_ARCHIVE_METADATA_DIR = "__MACOSX";
-
 const PLUGIN_ARCHIVE_SUFFIX =
   /\.(?:zip|tgz|tar\.gz|tar|tbz2|tbz|tar\.bz2|tzst|tar\.zst|tar\.zstd)$/iu;
 
@@ -73,21 +71,11 @@ async function resolvePluginArchiveRootDir(params: {
   if (runtime.detectBundleManifestFormat(extractDir) === "claude") {
     return await stageFlatBundleRootUnderArchiveName(params);
   }
-  packedRootDir ??= await resolveWrapperBesideMacOSMetadata(extractDir);
+  packedRootDir ??= await runtime.resolveWrapperBesideMacOSMetadata(extractDir);
   if (packedRootDir) {
     return packedRootDir;
   }
   throw layoutError;
-}
-
-async function resolveWrapperBesideMacOSMetadata(extractDir: string): Promise<string | undefined> {
-  const entries = await fs.readdir(extractDir, { withFileTypes: true });
-  const dirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  const wrapper = dirs.find((name) => name !== MACOS_ARCHIVE_METADATA_DIR);
-  if (dirs.length !== 2 || !wrapper || !dirs.includes(MACOS_ARCHIVE_METADATA_DIR)) {
-    return undefined;
-  }
-  return path.join(extractDir, wrapper);
 }
 
 async function claimsPluginArchiveRoot(

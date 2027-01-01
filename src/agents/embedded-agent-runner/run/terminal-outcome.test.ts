@@ -1,10 +1,20 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
+import { addSession, type ProcessSession } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
+import {
+  createMediaGenerationOperation,
+  supersedeMediaGenerationOperation,
+  updateMediaGenerationOperation,
+} from "../../media-generation-activity.js";
+import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
 import {
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
 } from "../../run-termination.js";
+import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import {
   isEmbeddedRunTerminalAbort,
@@ -12,6 +22,7 @@ import {
   isEmbeddedRunTerminalTimeout,
   resolveEmbeddedRunAttemptTerminalOutcome,
   resolveEmbeddedRunAttemptTerminalState,
+  yieldSilentTurnToOwedResult,
 } from "./terminal-outcome.js";
 
 type EmbeddedRunAttemptTerminalInput = Parameters<
@@ -426,5 +437,119 @@ describe("embedded run attempt terminal outcome", () => {
     expect(outcome.error).toContain("request failed");
     expect(outcome.error).toContain("database is locked");
     expect(outcome.error).not.toContain(credential);
+  });
+});
+
+describe("silent model with background work", () => {
+  afterEach(() => {
+    resetGeneratedMediaTaskActivityForTests();
+    resetProcessRegistryForTests();
+  });
+
+  const startPicture = (requesterRunId: string) =>
+    createMediaGenerationOperation({
+      taskId: "picture",
+      runId: "picture",
+      taskKind: "image_generation",
+      requesterSessionKey: "agent:main:main",
+      requesterRunId,
+      status: "running",
+    });
+  const startCommand = (facts: Partial<ProcessSession>) =>
+    addSession(
+      Object.assign(createProcessSessionFixture({ id: "command", backgrounded: true }), {
+        sessionKey: "agent:main:main",
+        startedByRunId: "run-1",
+        notifyOnExit: true,
+        ...facts,
+      }),
+    );
+  const child = {
+    runId: "child",
+    childSessionKey: "agent:main:subagent:child",
+    expectsCompletionMessage: true,
+  };
+  const idle = { kind: "timeout", phase: "prompt", source: "idle" } as const;
+
+  it.each([
+    { name: "a picture", start: () => startPicture("run-1"), yields: true },
+    { name: "a command", start: () => startCommand({ replyOnExit: true }), yields: true },
+    {
+      name: "a service the user is waiting for",
+      start: () => startCommand({ replyOnExit: true, independentService: true }),
+      yields: true,
+    },
+    { name: "a sub-agent", spawns: [child], yields: true },
+    { name: "nothing", yields: false },
+    { name: "another run's picture", start: () => startPicture("run-0"), yields: false },
+    {
+      name: "a settled picture",
+      start: () => {
+        startPicture("run-1");
+        updateMediaGenerationOperation("picture", { status: "succeeded", endedAt: 1 });
+      },
+      yields: false,
+    },
+    {
+      name: "a superseded picture",
+      start: () => {
+        startPicture("run-1");
+        supersedeMediaGenerationOperation("picture");
+      },
+      yields: false,
+    },
+    {
+      name: "a command whose silent success is not reported",
+      start: () => startCommand({ replyOnExit: true, notifyOnExitEmptySuccess: false }),
+      yields: false,
+    },
+    {
+      name: "a command that only wakes a yielded run",
+      start: () =>
+        startCommand({
+          replyOnExit: true,
+          exitWakeAfterYield: true,
+          requiredSubagentHandoff: true,
+        }),
+      yields: false,
+    },
+    {
+      name: "a sub-agent's own child",
+      spawns: [child],
+      run: { sessionKey: "agent:main:subagent:worker" },
+      yields: false,
+    },
+    { name: "a command nobody is waiting for", start: () => startCommand({}), yields: false },
+    { name: "a one-shot CLI run", spawns: [child], run: { oneShotCliRun: true }, yields: false },
+    {
+      name: "an automation's command",
+      start: () => startCommand({ replyOnExit: true }),
+      run: { jobId: "job-1" },
+      yields: false,
+    },
+    {
+      name: "a run-budget timeout",
+      spawns: [child],
+      terminal: { ...idle, source: "run_budget" } as const,
+      yields: false,
+    },
+  ])("with $name: waits for the result=$yields", (row) => {
+    row.start?.();
+    const attempt = makeEmbeddedRunnerAttempt({
+      terminal: row.terminal ?? idle,
+      promptTimeoutOutcome: { message: "silent", timeoutPhase: "provider" },
+      acceptedSessionSpawns: row.spawns ?? [],
+    });
+    const terminalState = resolveEmbeddedRunAttemptTerminalState({
+      attempt,
+      assistant: undefined,
+    });
+    const resolved = yieldSilentTurnToOwedResult(attempt, terminalState, {
+      runId: "run-1",
+      ...row.run,
+    });
+
+    expect(resolved.attempt.yieldDetected === true).toBe(row.yields);
+    expect(resolved.terminalState.outcome.status).toBe(row.yields ? "ok" : "timeout");
   });
 });

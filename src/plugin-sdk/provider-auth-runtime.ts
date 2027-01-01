@@ -59,7 +59,7 @@ export type ProviderAuthProfileMetadata = {
   accountId?: string;
 };
 
-/** @deprecated Use resolveProviderAuthProfileMetadataAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveProviderAuthProfileMetadataAsync. Removal is pending until published plugins have migrated. */
 export function resolveProviderAuthProfileMetadata(params: {
   provider: string;
   cfg?: OpenClawConfig;

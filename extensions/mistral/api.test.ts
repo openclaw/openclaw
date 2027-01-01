@@ -50,6 +50,14 @@ const bundledReasoningEffortMap = {
   max: "high",
 } as const;
 
+function large4WithPublishedEfforts() {
+  return {
+    id: "mistral-large-4",
+    reasoning: true,
+    compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
+  };
+}
+
 describe("applyMistralModelCompat", () => {
   it("applies the Mistral request-shape compat flags", () => {
     expect(applyMistralModelCompat({})).toEqual({
@@ -239,11 +247,7 @@ describe("applyMistralModelCompat", () => {
   });
 
   it("keeps only bundled efforts a published effort list accepts", () => {
-    const normalized = normalizedModel({
-      id: "mistral-large-4",
-      reasoning: true,
-      compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
-    });
+    const normalized = normalizedModel(large4WithPublishedEfforts());
     expect(normalized.compat).toEqual({
       ...transportCompat,
       supportsReasoningEffort: true,
@@ -292,23 +296,26 @@ describe("applyMistralModelCompat", () => {
 });
 
 describe("mistral reasoning_effort request shape", () => {
+  const models = buildMistralProvider().models;
+  const requiredEfforts = [
+    ["off", "low"],
+    ["low", "low"],
+    ["medium", "high"],
+    ["high", "high"],
+    ["xhigh", "max"],
+    ["max", "max"],
+  ] as const;
+
   it.each(["mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"])(
     "omits temperature and maps required reasoning for %s",
     (id) => {
-      const model = buildMistralProvider().models.find((row) => row.id === id);
+      const model = models.find((row) => row.id === id);
       expect(model).toMatchObject({
         reasoning: true,
         input: ["text", "image"],
         contextWindow: 1_048_576,
       });
-      for (const [level, effort] of [
-        ["off", "low"],
-        ["low", "low"],
-        ["medium", "high"],
-        ["high", "high"],
-        ["xhigh", "max"],
-        ["max", "max"],
-      ] as const) {
+      for (const [level, effort] of requiredEfforts) {
         const params = mistralRequestParams({ ...model }, level);
         expect(params).not.toHaveProperty("temperature");
         expect(params.reasoning_effort).toBe(effort);
@@ -334,14 +341,7 @@ describe("mistral reasoning_effort request shape", () => {
   });
 
   it("sends the clamped effort for a hosted row that publishes its accepted efforts", () => {
-    const params = mistralRequestParams(
-      {
-        id: "mistral-large-4",
-        reasoning: true,
-        compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
-      },
-      "high",
-    );
+    const params = mistralRequestParams(large4WithPublishedEfforts(), "high");
     expect(params).toMatchObject({ model: "mistral-large-4", reasoning_effort: "high" });
   });
 
@@ -357,14 +357,7 @@ describe("mistral reasoning_effort request shape", () => {
   });
 
   it("omits the parameter for off on a hosted row that does not accept none", () => {
-    const params = mistralRequestParams(
-      {
-        id: "mistral-large-4",
-        reasoning: true,
-        compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
-      },
-      "off",
-    );
+    const params = mistralRequestParams(large4WithPublishedEfforts(), "off");
     expect(params).not.toHaveProperty("reasoning_effort");
   });
 
