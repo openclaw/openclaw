@@ -2,6 +2,7 @@ import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "
 import { isSessionRouteId, pathForAgentPanel, pathForRoute } from "../app-route-paths.ts";
 import { togglePinnedAgent } from "../app/bootstrap-navigation-preferences.ts";
 import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
+import { registerUsageEnglish } from "../i18n/locales/en-usage.ts";
 import { canDeleteAgent, deleteAgent } from "../lib/agents/delete-agent.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
@@ -32,6 +33,7 @@ import {
 import "../styles/sidebar-agent-roster.css";
 
 registerEnglishCatalog(registerAgentsHomeEnglish);
+registerEnglishCatalog(registerUsageEnglish);
 type RosterHost = AppSidebarRenderHost & SessionListHost;
 type AgentMenuCard = { id: string; name: string };
 type AgentContextMenu = { id: string; x: number; y: number; anchor: HTMLElement | null };
@@ -296,7 +298,7 @@ export function SidebarAgentRoster(props: {
                 />
                 <Show when={truncated() && snapshot()?.membershipReady && !error()}>
                   <div class="sidebar-session-empty-hint" role="status">
-                    {t("agentsHome.partialRunningSessions")}
+                    {t("usage.partialShort")}
                     <br />
                     <a
                       href={pathForRoute("sessions", host().basePath)}

@@ -81,7 +81,7 @@ it("links to Sessions instead of claiming no matches in a partial running roster
       <SidebarAgentRoster host={owner} active={true} roster={partial} sections={[]} />
     </ApplicationProvider>
   ));
-  await waitForSolid(() => expect(mounted.container.textContent).toContain("Only loaded sessions"));
+  await waitForSolid(() => expect(mounted.container.textContent).toContain("Partial results"));
   expect(mounted.container.textContent).not.toContain("No active sessions match this filter");
   expect(mounted.container.querySelector("a")?.getAttribute("href")).toMatch(/\/sessions$/);
 });

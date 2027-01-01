@@ -17,6 +17,7 @@ import {
   renderSessionFilterEmpty,
   renderSessionListError,
 } from "./app-sidebar-session-filter-summary.tsx";
+import { runningChildFeedback } from "./app-sidebar-session-projection.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
@@ -157,19 +158,7 @@ export function SessionListFeedback(props: {
   empty: boolean;
   settled: boolean;
 }) {
-  const checks = createMemo(() => {
-    const data = props.host.sessionData;
-    const failed: [string, string][] = [];
-    let pending = false;
-    for (const [key, label] of props.parents ?? []) {
-      if (data.childSessionErrorsByParent.has(key)) {
-        failed.push([key, label]);
-      } else if (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)) {
-        pending = true;
-      }
-    }
-    return { failed, pending };
-  });
+  const checks = createMemo(() => runningChildFeedback(props.host.sessionData, props.parents));
   return (
     <>
       <For each={checks().failed}>

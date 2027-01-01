@@ -111,9 +111,10 @@ export class AppSidebarOwner
     return (
       !this.sidebarSnapshot &&
       this.sessionProjection.shouldPublishSessionData(this, {
-        sections: () =>
-          this.zonedVisibleSections(this.selectedAgentSessionRows(this.getSessionNavigationState()))
-            .sections,
+        groups: () =>
+          this.zonedVisibleSections(
+            this.selectedAgentSessionRows(this.getSessionNavigationState()),
+          ),
         tree: () => this.visibleSessionTreeInOrder(),
         catalogs: () => this.sidebarSessionCatalogs(),
         ownerOptions: () => this.ownerOptions,

@@ -167,11 +167,30 @@ type SidebarHomeHost<Navigation> = SidebarPresentationHost & {
   ): SidebarRecentSession;
 };
 type SidebarPresentationReaders = {
-  sections(): SidebarVisibleSections["sections"];
+  groups(): SidebarVisibleSections;
   tree(): SidebarRecentSession[];
   catalogs(): SidebarSessionCatalog[];
   ownerOptions(): readonly SessionOwnerOption[];
 };
+
+export function runningChildFeedback(
+  data: Pick<
+    SessionDataOwner,
+    "childSessionErrorsByParent" | "loadingChildSessionKeys" | "loadedChildSessionKeys"
+  >,
+  parents?: SidebarVisibleSections["runningChildParents"],
+) {
+  const failed: [string, string][] = [];
+  let pending = false;
+  for (const [key, label] of parents ?? []) {
+    if (data.childSessionErrorsByParent.has(key)) {
+      failed.push([key, label]);
+    } else if (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)) {
+      pending = true;
+    }
+  }
+  return { failed, pending };
+}
 
 function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly SidebarRecentSession[]) {
   return (
@@ -233,7 +252,8 @@ export class SidebarSessionProjection {
     const menu = host.sidebarMenus.agentMenuPosition ? (chip ?? host.activeChipAgent()) : null;
     const replacement =
       sessionsVisible && host.sessionDataContext?.plugins.selectedReplacement("session-list");
-    const sections = sessionsVisible ? readers.sections() : [];
+    const groups = sessionsVisible ? readers.groups() : undefined;
+    const sections = groups?.sections ?? [];
     const roster =
       sessionsVisible && host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
     const rosterSnapshot =
@@ -308,6 +328,8 @@ export class SidebarSessionProjection {
           sameSidebarPresentation,
         ),
         rosterSnapshot.loading,
+        rosterSnapshot.membershipReady,
+        rosterSnapshot.result?.hasMore,
         rosterSnapshot.error,
         rosterSnapshot.subscriptionError,
       ],
@@ -321,6 +343,7 @@ export class SidebarSessionProjection {
       data.sessionCatalogRefreshStatus,
       data.loadingMoreSessionCatalogIds,
       data.childSessionErrorsByParent,
+      groups?.runningChildParents && runningChildFeedback(data, groups.runningChildParents),
       catalogs &&
         this.#catalogPresentation.readRevision(
           () => [

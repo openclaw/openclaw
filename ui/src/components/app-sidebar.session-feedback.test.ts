@@ -1288,29 +1288,26 @@ describe("sidebar session feedback", () => {
   );
 
   it.each([
-    { parent: "idle", status: "queued" },
-    { parent: "idle", status: "running" },
-    { parent: "queued", status: "queued" },
-    { parent: "queued", status: "running" },
+    { parent: "idle", status: "queued", mode: "chip" },
+    { parent: "idle", status: "running", mode: "chip" },
+    { parent: "queued", status: "queued", mode: "chip" },
+    { parent: "queued", status: "running", mode: "chip" },
+    { parent: "idle", status: "queued", mode: "roster" },
+    { parent: "idle", status: "missing", mode: "roster" },
+    { parent: "idle", status: "missing", mode: "chip" },
   ] as const)(
-    "checks an unloaded $status subagent before showing its $parent parent",
-    async ({ parent, status }) => {
+    "settles the $mode list after checking a $status subagent (parent: $parent)",
+    async ({ parent, status, mode }) => {
       const key = "agent:main:project";
-      const child = {
-        key: "agent:main:subagent:review",
-        kind: "direct",
-        spawnedBy: key,
-        hasActiveRun: true,
-        status,
-      } as const;
-      const { sidebar, sessions } = await mountRoster(
+      const childKey = "agent:main:subagent:review";
+      const { sidebar, sessions, context } = await mountRoster(
         undefined,
         [
           {
             key,
             kind: "direct",
             agentId: "main",
-            childSessions: [child.key],
+            childSessions: [childKey],
             hasActiveSubagentRun: true,
             ...(parent === "queued" ? { status: parent, hasActiveRun: true } : {}),
           },
@@ -1318,8 +1315,11 @@ describe("sidebar session feedback", () => {
         undefined,
         [],
         [],
-        [child],
+        status === "missing"
+          ? []
+          : [{ key: childKey, kind: "direct", spawnedBy: key, hasActiveRun: true, status }],
       );
+      await useSidebarMode(sidebar, context, mode);
       sidebar.toggleRunningSessions();
       await vi.waitFor(() =>
         expect(sessions.list).toHaveBeenCalledWith(expect.objectContaining({ spawnedBy: key })),
@@ -1329,6 +1329,8 @@ describe("sidebar session feedback", () => {
       );
       await settleLitElement(sidebar);
       expect(sessionKeys(sidebar)).toEqual(status === "running" ? [key] : []);
+      await expectHint(sidebar, status !== "running");
+      expect(sidebar.textContent).not.toContain("Loading");
     },
   );
 
