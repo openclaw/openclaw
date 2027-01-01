@@ -160,6 +160,63 @@ const finalization = (status: "completed" | "failed", token: unknown) => ({
   token,
 });
 
+it.each(["probe", "failed probe", "Stop", "failed Stop"])(
+  "settles a tracked worker after its workspace owner retires: %s",
+  async (mode) => {
+    const probe = vi.fn(async () => mode === "Stop" || mode === "failed Stop");
+    const terminate = vi.fn(async () => true);
+    if (mode === "failed probe") {
+      probe.mockRejectedValueOnce(new Error("container offline"));
+    } else if (mode === "failed Stop") {
+      terminate.mockRejectedValueOnce(new Error("container offline"));
+    }
+    let current = true;
+    const assertOwner = () => {
+      if (!current) {
+        throw new Error("Local sandbox workspace changed");
+      }
+    };
+    const release = vi.fn();
+    const checkpoint = vi.fn();
+    const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+      prepareProcessCleanup: (env) => ({
+        env,
+        [sandboxSurvivors]: { probe, terminate },
+        terminate: async () => {},
+        interrupt: async () => false,
+      }),
+    });
+    bind({
+      assertOwnerCurrent: assertOwner,
+      retainCleanup: () => {
+        assertOwner();
+        return release;
+      },
+      probeCleanup: async (run) => {
+        assertOwner();
+        return await run();
+      },
+      terminate: async (run) => {
+        assertOwner();
+        await run();
+        checkpoint();
+      },
+    });
+    const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+    survivors.retain!();
+    current = false;
+    const stop = mode.endsWith("Stop");
+    const settle = async () => (stop ? await survivors.terminate() : !(await survivors.probe()));
+    if (mode.startsWith("failed")) {
+      await expect(settle()).rejects.toThrow("container offline");
+    }
+    await expect(settle()).resolves.toBe(true);
+    await expect(survivors.probe()).resolves.toBe(false);
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(terminate).toHaveBeenCalledTimes(stop ? (mode === "Stop" ? 1 : 2) : 0);
+  },
+);
+
 it("keeps scanning after a best-effort Stop that confirmed nothing", async () => {
   const probe = vi.fn(async () => true);
   const terminate = vi.fn(async () => true).mockResolvedValueOnce(false);

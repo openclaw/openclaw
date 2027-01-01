@@ -282,6 +282,7 @@ export async function prepareLocalSandboxWorkspace(params: {
           { provision: true, signal },
         );
       },
+      assertOwnerCurrent: () => owner.assertCurrent(),
       retainCleanup: retainOwner,
       probeCleanup: async (run: () => Promise<boolean | undefined>) => {
         const release = retainOwner();
@@ -461,13 +462,14 @@ export function bindLocalSandboxWorkspace(
     | "reuseChecked"
     | "unsaved"
     | "leftUnsaved"
+    | "assertOwnerCurrent"
     | "retainCleanup"
     | "probeCleanup"
   > &
     Partial<
       Pick<
         NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
-        "leftUnsaved" | "retainCleanup" | "probeCleanup"
+        "leftUnsaved" | "assertOwnerCurrent" | "retainCleanup" | "probeCleanup"
       >
     >,
 ) {
@@ -506,6 +508,19 @@ export function bindLocalSandboxWorkspace(
       let adopted = false;
       let groupFinished = false;
       let settlement: Promise<boolean> | undefined;
+      // A reset can retire the owner under a live session. Nothing can checkpoint for it again,
+      // but its processes still need an exit check against the original container.
+      const ownerRetired = () => {
+        if (!adopted) {
+          return false;
+        }
+        try {
+          projection.assertOwnerCurrent?.();
+          return false;
+        } catch {
+          return true;
+        }
+      };
       const settle = (stopGroup: () => Promise<boolean>) =>
         (settlement ??= projection
           .terminate(async () => {
@@ -529,6 +544,10 @@ export function bindLocalSandboxWorkspace(
           ? {
               [sandboxSurvivors]: {
                 probe: async () => {
+                  if (ownerRetired()) {
+                    groupFinished ||= (await probe()) === false;
+                    return !groupFinished;
+                  }
                   const running =
                     !groupFinished &&
                     (await (projection.probeCleanup
@@ -542,7 +561,13 @@ export function bindLocalSandboxWorkspace(
                   }
                   return running;
                 },
-                terminate: () => settle(survivors.terminate),
+                terminate: async () => {
+                  if (ownerRetired()) {
+                    groupFinished ||= await survivors.terminate();
+                    return groupFinished;
+                  }
+                  return await settle(survivors.terminate);
+                },
                 retain: () => {
                   const release = (projection.retainCleanup ?? projection.retain)();
                   adopted = true;

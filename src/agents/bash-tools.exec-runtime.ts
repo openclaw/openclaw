@@ -452,6 +452,7 @@ export async function runExecProcess({
   let prepareSandboxCurrent: (() => Promise<void>) | undefined;
   let sandboxPrepared = false;
   let sandboxSurvivors: SandboxSurvivors | undefined;
+  let sandboxGroup: ProcessSession | undefined;
   let sandboxProbe: Promise<boolean | undefined> | undefined;
   let terminateSandboxProcess: (() => Promise<unknown>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
@@ -487,12 +488,12 @@ export async function runExecProcess({
   };
   const adoptSandboxSurvivors = () => {
     const { probe, terminate, retain } = sandboxSurvivors!;
-    const group = adoptSandboxGroup(session, probe, terminate, retain?.());
+    sandboxGroup = adoptSandboxGroup(session, probe, terminate, retain?.());
     // The group owns cleanup from here, including a Stop that arrives while artifacts settle.
     terminateSandboxProcess = undefined;
     unregisterSandboxStop?.();
     unregisterSandboxStop = undefined;
-    return group;
+    return sandboxGroup;
   };
   const finalizeSandboxExec = async (params: {
     status: "completed" | "failed";
@@ -678,7 +679,10 @@ export async function runExecProcess({
     onRequestCancelled();
   }
   const launchLifecycle = createExecLaunchLifecycle(initialInitiateSpawn, initialReleaseSpawn);
-  const onOperatorRevoked = () => managedRun?.cancel("manual-cancel");
+  const onOperatorRevoked = () => {
+    managedRun?.cancel("manual-cancel");
+    void sandboxGroup?.adopted?.stop();
+  };
   const releaseExecutionContext = () => {
     onSettledBeforeNotify = undefined;
     operatorSignal?.removeEventListener("abort", onOperatorRevoked);

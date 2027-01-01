@@ -713,6 +713,51 @@ it.each([
   });
 });
 
+it("stops a tracked worker when operator access is revoked during finalization", async () => {
+  const scopeKey = "sandbox-revoked";
+  const { controller, authority } = createExecOperatorSource("revoked");
+  const artifacts = createEnteredGate();
+  const terminate = vi.fn(async () => true);
+  queueRun(async () => createRunExit());
+  const run = await withGatewayToolCallerIdentity(
+    { agentId: "main", sessionKey: "agent:main:revoked", operatorAuthority: authority },
+    () =>
+      runTestExecProcess({
+        scopeKey,
+        sandbox: {
+          containerName: "shared-fixture",
+          workspaceDir: "/workspace",
+          containerWorkdir: "/workspace",
+          prepareProcessCleanup: (env) => ({
+            env,
+            terminate: async () => {},
+            [sandboxSurvivors]: { probe: async () => true, terminate },
+            interrupt: async () => false,
+          }),
+          buildExecSpec: async ({ env }) => ({
+            argv: ["sandbox-fixture"],
+            env,
+            stdinMode: "pipe-closed",
+          }),
+          finalizeExec: async () => {
+            await artifacts.wait();
+          },
+        },
+      }),
+  );
+  try {
+    await artifacts.waitForEntry(run.promise, "launcher did not finalize");
+    expect(terminate).not.toHaveBeenCalled();
+    controller.abort(new Error("access revoked"));
+    await nextEventLoopTurn();
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(listRunningSessions().filter((item) => item.adopted)).toEqual([]);
+  } finally {
+    artifacts.release();
+    await run.promise;
+  }
+});
+
 it.each([false, true])(
   "joins a Stop that overlaps an empty scan through workspace settlement (fails=%s)",
   async (fails) => {

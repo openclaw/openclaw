@@ -2,6 +2,7 @@ import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
 
+const SCAN_TIMEOUT_MS = 4_500;
 const SCAN_UNSUPPORTED_EXIT_CODE = 69;
 
 export const sandboxSurvivors = Symbol("sandboxSurvivors");
@@ -25,9 +26,10 @@ export function createContainerProcessCleanup(
   runTermination: SandboxBackendHandle["runShellCommand"] = runShellCommand,
 ): ReturnType<typeof createSandboxProcessCleanup> & { [sandboxSurvivors]: SandboxSurvivors } {
   const cleanup = createSandboxProcessCleanup(runShellCommand, env, runTermination);
-  let empty = false;
-  const run = async (script: string) => {
-    const signal = AbortSignal.timeout(resolveTimeoutMs("sandbox.process-scan", 4_500));
+  const run = async (script: string, minimumMs = 1) => {
+    const signal = AbortSignal.timeout(
+      Math.max(minimumMs, resolveTimeoutMs("sandbox.process-scan", SCAN_TIMEOUT_MS)),
+    );
     try {
       return await runTermination({
         script,
@@ -52,14 +54,11 @@ export function createContainerProcessCleanup(
         if (result.code !== 0 || (verdict && verdict !== "running")) {
           throw new Error("Could not check sandbox process completion");
         }
-        empty = verdict !== "running";
-        return !empty;
+        return verdict === "running";
       },
       terminate: async () => {
-        if (empty) {
-          return true;
-        }
-        const result = await run(STRICT_TERMINATE);
+        // Stop waits two seconds between signals, so a shorter scan budget must not cut it off.
+        const result = await run(STRICT_TERMINATE, SCAN_TIMEOUT_MS);
         if (result.code === SCAN_UNSUPPORTED_EXIT_CODE) {
           await cleanup.terminate();
           return false;
@@ -82,7 +81,7 @@ has_marker() {
   entries="$(tr '\n\0' '\001\n')" || return 2
   printf '%s\n' "$entries" | grep -Fqx "$1"
 }
-find_owned_pids() {
+list_owned_pids() {
   for pid_dir in /proc/[0-9]*; do
     [ "$pid_dir" != '/proc/[0-9]*' ] || return 1
     env_file="$pid_dir/environ"
@@ -97,6 +96,12 @@ find_owned_pids() {
     esac
   done
   return 0
+}
+# A parent can fork and exit after the directory listing, so confirm an empty result once.
+find_owned_pids() {
+  found_pids="$(list_owned_pids "$1")" || return 1
+  [ -n "$found_pids" ] || found_pids="$(list_owned_pids "$1")" || return 1
+  printf '%s' "$found_pids"
 }
 owned="$(find_owned_pids "$1")" || exit 1
 `.trim();

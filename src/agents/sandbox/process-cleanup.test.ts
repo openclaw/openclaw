@@ -25,6 +25,11 @@ it("uses the configured budget for sandbox scans", async () => {
     setRuntimeTimeoutDefaults({ "sandbox.process-scan": 20_000 });
     await cleanup[sandboxSurvivors].probe();
     expect(timeout).toHaveBeenLastCalledWith(20_000);
+    setRuntimeTimeoutDefaults({ "sandbox.process-scan": 1_000 });
+    await cleanup[sandboxSurvivors].probe();
+    expect(timeout).toHaveBeenLastCalledWith(1_000);
+    await cleanup[sandboxSurvivors].terminate();
+    expect(timeout).toHaveBeenLastCalledWith(4_500);
   } finally {
     setRuntimeTimeoutDefaults(undefined);
     timeout.mockRestore();
@@ -119,6 +124,32 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup[sandboxSurvivors].probe()).resolves.toBe(true);
     await cleanup[sandboxSurvivors].terminate();
     expect(signals).toEqual(["running", "-TERM 123", "-KILL 123"]);
+  });
+
+  it("finds a worker forked while the first listing was being read", async () => {
+    const { cleanup } = fixture(
+      [
+        'marker="$1"',
+        "rm ./proc/123/environ",
+        `tr() { mkdir -p ./proc/789; printf '%s\\0' "$marker" > ./proc/789/environ; command tr "$@"; }`,
+      ].join("\n"),
+    );
+    await expect(cleanup[sandboxSurvivors].probe()).resolves.toBe(true);
+  });
+
+  it("runs a real Stop after an empty scan", async () => {
+    const scripts: string[] = [];
+    const cleanup = createContainerProcessCleanup(async ({ script }) => {
+      scripts.push(script);
+      return {
+        code: script.includes("kill -TERM") ? 1 : 0,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from("Sandbox process IDs survived SIGKILL: 42"),
+      };
+    }, {});
+    await expect(cleanup[sandboxSurvivors].probe()).resolves.toBe(false);
+    await expect(cleanup[sandboxSurvivors].terminate()).rejects.toThrow("survived SIGKILL");
+    expect(scripts).toHaveLength(2);
   });
 
   it("confirms an empty group despite an unreadable entry", async () => {
