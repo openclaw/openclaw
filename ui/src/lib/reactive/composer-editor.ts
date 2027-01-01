@@ -1,4 +1,7 @@
-import type { NativeComposerEdit } from "../../pages/chat/components/composer-editor-references.ts";
+import type {
+  NativeComposerEdit,
+  NativeComposerPaste,
+} from "../../pages/chat/components/composer-editor-references.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
 import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "../chat/human-mentions.ts";
 import { registerComposerActivation } from "../composer-input.ts";
@@ -25,11 +28,11 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
-    let pasteOrigin: typeof entryHistory;
+    let pasteOrigin: NativeComposerPaste | undefined;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
-    let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>;
+    let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>["editor"];
     let skillProbe:
       | ReturnType<typeof import("../chat/skill-references.ts").createNativeSkillProbe>
       | undefined;
@@ -43,7 +46,7 @@ export function createReferenceComposerBinding(
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
     function mount(feature: ReferenceComposerFeature, reason?: "transfer" | "completion") {
       if (!native.signal.aborted && !composing) {
-        editor = feature.mountReferenceComposerEditor(
+        ({ editor, pasteOrigin } = feature.mountReferenceComposerEditor(
           node,
           getMentions,
           application,
@@ -51,10 +54,11 @@ export function createReferenceComposerBinding(
           avatarUrls,
           reason,
           editing,
-          pasteOrigin ?? previousInput,
-        );
+          previousInput,
+          pasteOrigin,
+        ));
         if (editor) {
-          entryHistory = previousInput = pasteOrigin = undefined;
+          entryHistory = previousInput = undefined;
           editing = undefined;
           native.abort();
           skillsLoader.dispose();
@@ -102,8 +106,8 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
-          if (event.inputType === "insertFromPaste") {
-            pasteOrigin ??= entryHistory;
+          if (event.inputType === "insertFromPaste" && entryHistory) {
+            pasteOrigin ??= { before: entryHistory, end: node.selectionStart };
           }
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
