@@ -255,7 +255,7 @@ Gateway stops and restarts preserve plugin session state and call cleanup hooks 
 
 ### Reload-safe plugins
 
-`openclaw plugins reload` waits for running turns. With `reload.turnHandover`, saved updates retry when blocking work finishes. New turns wait up to 20s (`timeouts["gateway.plugin-drain"]`), or 45s after two automatic timeouts (`timeouts["gateway.plugin-retry-drain"]`). Configure both in milliseconds. `--wait` allows 10 minutes. New bundled code requires a Gateway restart.
+With `reload.turnHandover`, saved updates retry as blockers finish. Running work gets 20s (`timeouts["gateway.plugin-drain"]`), or 45s on the third automatic retry (`timeouts["gateway.plugin-retry-drain"]`). Both settings use milliseconds. New turns also wait through replacement. After three automatic timeouts, retries wait for plugin inactivity. `--wait` allows 10 minutes. New bundled code requires a Gateway restart.
 
 ```json
 {

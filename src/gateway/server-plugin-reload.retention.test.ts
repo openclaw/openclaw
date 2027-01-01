@@ -8,7 +8,6 @@ import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.j
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
-import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { withPluginRetentionOwner } from "../plugins/plugin-retention-diagnostics.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -16,7 +15,7 @@ import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   createPluginReloadCleanup,
   PluginAdmittedWorkDeferredError,
-  PluginAdmittedWorkTimeoutError,
+  pluginRetryTimeouts,
 } from "./server-plugin-reload-cleanup.js";
 
 const logPaths = createSuiteLogPathTracker("plugin-reload-retention-");
@@ -36,7 +35,7 @@ it.each([
   ["timeout", 0, undefined, 20_000],
   ["timeout", 1, 2_000, 2_000],
   ["timeout", 2, undefined, 45_000],
-  ["timeout", 3, 55_000, 55_000],
+  ["timeout", 2, 55_000, 55_000],
 ] as const)(
   "logs acquisition owners through %s after %i timeouts without releasing work, with redaction at egress",
   async (outcome, retries, override, budget) => {
@@ -79,12 +78,9 @@ it.each([
       retainRetirement: vi.fn(),
     });
     const ids = new Set([pluginRecord.id]);
-    const cause = new PluginHostCleanupTimeoutError();
-    for (let i = 0; i < retries; i++) {
-      new PluginAdmittedWorkTimeoutError(ids, [instance], cause, 20_000).recordAutomaticRetry();
-    }
-    const handoff = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
-    expect(instance.replacementPending).toBe(retries < 2);
+    if (retries) pluginRetryTimeouts.set(instance, retries);
+    const releaseReservation = cleanup.assertResourceHandoff(ids, retries > 0, new Set([instance]));
+    expect(instance.replacementPending).toBe(true);
     const status = vi.fn();
     const observation = cleanup.drainRetainedWork(new Set([pluginRecord.id]), signal, status, {
       includeConsumers: true,
@@ -108,7 +104,7 @@ it.each([
       expect(instance.acceptingCalls).toBe(true);
       expect(instance.retentionSnapshot().references[0]!.referenceId).toBe(referenceId);
     }
-    handoff.release();
+    releaseReservation();
     release();
     if (outcome === "release") {
       await expect(observation).resolves.toBeUndefined();

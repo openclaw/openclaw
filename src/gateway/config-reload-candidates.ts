@@ -22,8 +22,8 @@ import type {
   VerifiedSshDestinations,
 } from "./config-reload.types.js";
 import {
-  hasTimedOutPluginRetry,
   PluginAdmittedWorkDeferredError,
+  pluginRetryTimeouts,
   PluginAdmittedWorkTimeoutError,
 } from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
@@ -76,6 +76,8 @@ export async function promoteAcceptedConfigSnapshot(
   }
 }
 
+const MAX_HELD_RETRIES = 3;
+
 export function reportConfigReloadFailure(params: {
   error: unknown;
   candidate: GatewayConfigReloadCandidate | null;
@@ -101,11 +103,19 @@ export function reportConfigReloadFailure(params: {
   if (retry) {
     return retry;
   }
-  if (automatic && deferred instanceof PluginAdmittedWorkTimeoutError) {
-    deferred.recordAutomaticRetry();
+  const held = automatic && deferred instanceof PluginAdmittedWorkTimeoutError;
+  for (const instance of held ? deferred.instances : []) {
+    const holds = (pluginRetryTimeouts.get(instance) ?? 0) + 1;
+    pluginRetryTimeouts.set(instance, holds);
+    if (holds === MAX_HELD_RETRIES) {
+      log.warn(
+        `plugin updates waited three times for running work; plugin ${instance.pluginId} now updates once it is unused`,
+      );
+    }
   }
   const handsOver = (instance: PluginInstanceHandle) =>
-    pluginHandsOverTurns(instance.owner?.record);
+    pluginHandsOverTurns(instance.owner?.record) &&
+    (pluginRetryTimeouts.get(instance) ?? 0) < MAX_HELD_RETRIES;
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
   const busy = deferred.instances.filter(
@@ -116,7 +126,7 @@ export function reportConfigReloadFailure(params: {
       handsOver(instance)
         ? instance.waitForCurrentWork(retrySignal, {
             beforeReservation:
-              !hasTimedOutPluginRetry(instance) &&
+              !pluginRetryTimeouts.has(instance) &&
               !(deferred instanceof PluginAdmittedWorkTimeoutError),
           })
         : instance.waitForIdle(retrySignal),

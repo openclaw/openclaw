@@ -8,6 +8,7 @@ export type PluginReplacementOutcome = Readonly<{
 }>;
 export type PluginReplacementOperation = Readonly<{
   operationId: string;
+  waitForUsedTurns?: boolean;
   settled: Promise<PluginReplacementOutcome>;
 }>;
 const replacementOperations = new WeakMap<object, PluginReplacementOperation>();

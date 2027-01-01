@@ -34,10 +34,7 @@ import {
 import { formatPluginReloadDrainReason } from "./plugin-reload-drain-reason.js";
 import type { GatewayPluginReloadStatus } from "./server-plugin-reload-status.types.js";
 
-const retryTimeouts = new WeakMap<PluginInstanceHandle, number>();
-export function hasTimedOutPluginRetry(instance: PluginInstanceHandle) {
-  return retryTimeouts.has(instance);
-}
+export const pluginRetryTimeouts = new WeakMap<PluginInstanceHandle, number>();
 const PLUGIN_RELOAD_EXTENDED_WAIT_MS = 10 * 60_000;
 const PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS = 60_000;
 
@@ -67,14 +64,6 @@ export class PluginAdmittedWorkDeferredError extends Error {
 }
 
 export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredError {
-  recordAutomaticRetry() {
-    for (const instance of this.instances) {
-      if (instance.retainedWorkCount || instance.ordinaryCallCount) {
-        retryTimeouts.set(instance, (retryTimeouts.get(instance) ?? 0) + 1);
-      }
-    }
-  }
-
   constructor(
     pluginIds: ReadonlySet<string>,
     instances: readonly PluginInstanceHandle[],
@@ -607,28 +596,27 @@ export function createPluginReloadCleanup({
           (instance) =>
             drainedPluginInstances?.has(instance) &&
             pluginHandsOverTurns(instance.owner?.record) &&
-            (retryTimeouts.get(instance) ?? 0) >= 2,
+            (pluginRetryTimeouts.get(instance) ?? 0) >= 2,
         );
-      const release = () => releases.splice(0).forEach((stop) => stop());
-      const reserve = () => {
-        try {
-          for (const instance of previousInstances(pluginIds)) {
-            releases.push(instance.reserveReplacement(replacementOperation));
-          }
-        } catch (error) {
-          release();
-          throw error;
-        }
-      };
       if (waitForTurns) {
         admittedWorkTimeoutMs = resolveTimeoutMs("gateway.plugin-retry-drain", 45_000);
         log.info(
-          `Plugin update still waiting for running work; new turns wait up to ${admittedWorkTimeoutMs / 1_000}s for it to finish.`,
+          `Plugin update still waiting for running work; drain budget is ${admittedWorkTimeoutMs / 1_000}s.`,
         );
-      } else {
-        reserve();
       }
-      return { release, reserveAfterDrain: waitForTurns ? reserve : undefined };
+      const operation =
+        waitForTurns && replacementOperation
+          ? { ...replacementOperation, waitForUsedTurns: true }
+          : replacementOperation;
+      try {
+        for (const instance of previousInstances(pluginIds)) {
+          releases.push(instance.reserveReplacement(operation));
+        }
+      } catch (error) {
+        releases.forEach((release) => release());
+        throw error;
+      }
+      return () => releases.forEach((release) => release());
     },
     drainInstances,
     drainMemory: async (drain: () => Promise<{ errors: readonly unknown[] }>) => {
