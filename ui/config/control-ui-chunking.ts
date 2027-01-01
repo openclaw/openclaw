@@ -25,7 +25,6 @@ const chatPresentationModules = new Set([
   "ui/src/pages/chat/components/chat-composer-dom.ts",
   "ui/src/components/markdown-blocks-owner.ts",
   "ui/src/components/markdown.ts",
-  "ui/src/components/markdown-live.ts",
   "ui/src/components/solid/markdown-html.tsx",
   "ui/src/pages/chat/components/chat-message-images-solid.tsx",
   "src/shared/assistant-display-content.ts",
@@ -116,6 +115,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";
+    case "ui/src/lib/chat/source-previews.ts":
+    case "ui/src/pages/chat/components/chat-source-previews.tsx":
+      return "chat-source-previews-runtime";
     case "ui/src/pages/chat/components/chat-transcript-search-content.tsx":
       return "chat-search-runtime";
     case "ui/src/pages/chat/composer-library-session.ts":
@@ -386,6 +388,16 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "gateway-confirmation-runtime";
     case "ui/src/pages/chat/route-entry.ts":
       return "chat-route-entry";
+    case "ui/src/components/markdown-live.ts":
+    case "ui/src/components/markdown-streaming.ts":
+    case "ui/src/components/markdown-tokens.ts":
+      return "markdown-streaming-runtime";
+    case "ui/src/pages/chat/chat-gateway.ts":
+    case "ui/src/pages/chat/chat-live-events.runtime.ts":
+    case "ui/src/pages/chat/tool-stream.ts":
+    case "ui/src/pages/chat/tool-stream-preamble.ts":
+    case "ui/src/pages/chat/tool-stream-status.ts":
+      return "chat-live-runtime";
     case "ui/src/i18n/locales/en-command-palette.ts":
       return "command-discovery-english";
     case "ui/src/i18n/locales/en-model-accounts.ts":
@@ -494,6 +506,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
   if (moduleIdIncludesPackage(id, "katex")) {
     return MARKDOWN_MATH_CHUNK;
   }
+  if (moduleIdIncludesPackage(id, "remend")) {
+    return "markdown-streaming-runtime";
+  }
   if (moduleIdIncludesPackage(id, "zod")) {
     return "config-runtime";
   }
@@ -546,7 +561,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 ),
               );
               if (route === "chat") {
-                modules.add("ui/src/pages/chat/chat-live-events.runtime.ts");
                 modules.add("ui/src/pages/chat/chat-send-delivery.runtime.ts");
                 modules.add("ui/src/pages/chat/chat-send-queue-runtime.ts");
                 modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");

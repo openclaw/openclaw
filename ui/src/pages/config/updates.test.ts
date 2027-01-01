@@ -818,6 +818,21 @@ describe("renderUpdates", () => {
     );
   });
 
+  it("names the release when a Git checkout on Stable is current", () => {
+    renderUpdates({
+      update: {
+        updateSchedule: {
+          channel: "stable",
+          autoEnabled: false,
+          install: { kind: "git", git: { status: "current" } },
+        },
+        updateAvailable: null,
+      },
+    });
+    expect(now().textContent).toContain("2026.8.1 is the latest Stable release.");
+    expect(now().textContent).not.toContain("No new commits");
+  });
+
   it.each([
     [{ status: "current" }, "Up to date"],
     [{ status: "behind", commitsBehind: 3 }, "3 new commits on main"],
