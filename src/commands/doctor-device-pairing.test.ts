@@ -450,28 +450,45 @@ describe("collectDevicePairingHealthFindings", () => {
           await withEnvAsync(
             { OPENCLAW_CONFIG_PATH: state.path("other-gateway", "openclaw.json") },
             async () => {
-              callGatewayMock.mockResolvedValueOnce({
+              const otherGatewayToken = {
+                role: "operator",
+                scopes: ["operator.admin"],
+                createdAtMs: otherGatewayIssuedAtMs,
+              };
+              callGatewayMock.mockResolvedValue({
                 pending: [pendingDevice()],
                 paired: [
                   pairedDevice({
                     deviceId,
                     scopes: ["operator.admin"],
-                    tokens: [
-                      {
-                        role: "operator",
-                        scopes: ["operator.admin"],
-                        createdAtMs: otherGatewayIssuedAtMs,
-                      },
-                    ],
+                    tokens: [otherGatewayToken],
                   }),
                 ],
               });
-              expect(
-                await collectDevicePairingHealthFindings({
+              const collectOtherGateway = () =>
+                collectDevicePairingHealthFindings({
                   cfg: { gateway: { mode: "local", port: 18790 } },
                   healthOk: true,
+                });
+              expect(await collectOtherGateway()).toEqual([
+                expect.objectContaining({ requirement: "first-time" }),
+              ]);
+              otherGatewayToken.scopes = ["operator.read"];
+              using _ = vi
+                .spyOn(await import("../infra/device-pairing.js"), "getPairedDevice")
+                .mockRejectedValueOnce(new Error("synthetic local pairing read failure"));
+              expect(await collectOtherGateway()).toEqual([
+                expect.objectContaining({ requirement: "first-time" }),
+                expect.objectContaining({
+                  requirement: "local-scopes-mismatch",
+                  target: `${deviceId}:operator`,
                 }),
-              ).toEqual([expect.objectContaining({ requirement: "first-time" })]);
+                expect.objectContaining({
+                  requirement: "local-device-auth-unreadable",
+                  message: expect.stringContaining("synthetic local pairing read failure"),
+                  fixHint: expect.stringContaining(await fs.realpath(state.stateDir)),
+                }),
+              ]);
             },
           );
           await clearDeviceAuthToken({ deviceId, role: "operator" });
