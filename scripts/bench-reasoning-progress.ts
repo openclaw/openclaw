@@ -19,7 +19,7 @@ const chunks = [
 
 function run(count: number, snapshot: boolean) {
   const progress = createReasoningProgressAccumulator();
-  const format = progress.format ?? formatReasoningProgressDisplayLine;
+  const format = progress.format?.bind(progress) ?? formatReasoningProgressDisplayLine;
   let raw = "";
   let preview = "";
   const start = performance.now();
