@@ -3,7 +3,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
-import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
@@ -24,17 +23,10 @@ import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { transformCliResultText } from "../cli-output-results.js";
-import {
-  claudeBlockStart,
-  claudeMessageStart,
-  claudeTextDelta,
-  createClaudeParser,
-  finishCliFrames,
-  joinJsonlFrames,
-} from "../cli-output.test-helpers.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { resolveCliAssistantRows, resolveCliRestartRows } from "./assistant-rows.js";
+import { resolveCliAssistantRows } from "./assistant-rows.js";
 import {
   buildCliAssistantTranscriptUsage,
   collectCliNativeReplies,
@@ -451,285 +443,56 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "excludes recovered commentary from the next model turn (native: %s)",
-  async (native) => {
-    const { runParams, target, persist } = await transcriptFixture("restart-note");
-    const collector = collectCliNativeReplies(runParams, "fixture-model");
-    const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
-    finishCliFrames(
-      parser,
-      claudeMessageStart("note"),
-      claudeTextDelta("Reading the file."),
-      ...(native
-        ? [
-            {
-              type: "assistant",
-              session_id: "native",
-              uuid: "native-note",
-              message: {
-                id: "note",
-                role: "assistant",
-                content: [{ type: "text", text: "Reading the file." }],
-              },
-            },
-          ]
-        : []),
-      claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
-      claudeMessageStart("answer"),
-      claudeTextDelta("Done."),
-    );
-    const output = parser.getOutput();
-    if (!output) {
-      throw new Error("Expected restart snapshot");
-    }
-    const rows = resolveCliRestartRows(output, collector.replies);
-    await persist({ ...rows, stopReason: "aborted" });
-    await persist({ ...rows, stopReason: "aborted" });
-    const context = await loadCliSessionContextEngineMessages({ sessionTarget: target });
-    expect(context.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
-      "Done.",
-    ]);
-    expect(await transcriptMessages(target)).toMatchObject([
-      {
-        endTurn: false,
-        excludeFromContext: true,
-        ...(native
-          ? { __openclaw: { externalId: "native-note", cliSessionId: "native" } }
-          : { idempotencyKey: expect.stringContaining(":restart:") }),
-        content: [
-          {
-            text: "Reading the file.",
-            textSignature: expect.stringContaining('"phase":"commentary"'),
-          },
-        ],
-      },
-      { content: [{ text: "Done." }] },
-    ]);
-  },
-);
-
-it.each(["partial", "overlap", "after"] as const)(
-  "binds the delivered paragraph checkpoint: %s",
-  async (kind) => {
-    const { target, runParams, persist } = await transcriptFixture("bound-" + kind);
-    const text = "Delivered.";
-    const whole = text + "\n\nWorking.";
-    const receipts = [
-      ...(kind === "overlap"
-        ? [{ text: whole, idempotencyKey: "long", transcriptOwner: true as const }]
-        : []),
-      { text, idempotencyKey: "sent", transcriptOwner: true as const },
-    ];
-    for (const receipt of receipts) {
-      const saved = await appendAssistantMessageToSessionTranscript({
-        ...target,
-        expectedSessionId: target.sessionId,
-        runId: runParams.runId,
-        ...receipt,
-      });
-      expect(saved.ok).toBe(true);
-    }
-    const collector = collectCliNativeReplies(runParams, "fixture-model");
-    const parser = createClaudeParser(collector.callbacks);
-    const native = (uuid: string, value: string) => ({
-      type: "assistant",
-      session_id: "native",
-      uuid,
-      message: {
-        id: uuid,
-        role: "assistant",
-        stop_reason: null,
-        content: [{ type: "text", text: value }],
-      },
-    });
-    const held = (result: string) => ({ type: "result", result, openclaw_interim_result: true });
-    finishCliFrames(
-      parser,
-      native("earlier", text),
-      held(text),
-      ...(kind === "after"
-        ? [
-            native("later", text),
-            {
-              type: "assistant",
-              uuid: "send-row",
-              session_id: "native",
-              message: {
-                id: "send",
-                role: "assistant",
-                content: [
-                  {
-                    type: "tool_use",
-                    id: "send",
-                    name: "mcp__openclaw__message",
-                    input: { action: "send", message: text },
-                  },
-                ],
-              },
-            },
-          ]
-        : [
-            ...(kind === "partial"
-              ? [native("later", whole)]
-              : [native("later", text), native("tail", "Working.")]),
-            held(whole),
-          ]),
-      {
-        type: "user",
-        uuid: "result-id",
-        message: {
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: "send", content: "sent" }],
-        },
-      },
-      ...(kind === "after" ? [claudeMessageStart("post-send"), claudeTextDelta(text)] : []),
-    );
-    const output = parser.getOutput();
-    if (!output) {
-      throw new Error("Expected a restart snapshot");
-    }
-    const rows = resolveCliRestartRows(
-      {
-        ...output,
-        messagingToolSourceReplyPayloads: receipts,
-        sourceReplyCheckpoint: { mirrorKey: "sent", resultId: "result-id" },
-      },
-      collector.replies,
-    );
-    await persist({ ...rows, stopReason: "aborted" });
-    const stored = await transcriptMessages(target);
-    expect(stored).toContainEqual(
-      expect.objectContaining({
-        idempotencyKey: "sent",
-        __openclaw: expect.objectContaining({
-          externalId: "result-id",
-          cliSessionId: "native",
-          cliCoveredExternalIds: kind === "partial" ? [] : ["later"],
-        }),
-      }),
-    );
-    expect(stored).toContainEqual(
-      expect.objectContaining({
-        __openclaw: expect.objectContaining({ externalId: "earlier" }),
-        content: [expect.objectContaining({ text })],
-      }),
-    );
-    if (kind === "overlap") {
-      expect(stored).toContainEqual(
-        expect.objectContaining({
-          idempotencyKey: "long",
-          __openclaw: expect.objectContaining({ cliCoveredExternalIds: ["tail"] }),
-        }),
-      );
-    }
-    if (kind === "after") {
-      expect(stored.at(-1)).toMatchObject({
-        idempotencyKey: expect.stringContaining(":restart:"),
-        content: [{ text }],
-      });
-    }
-    if (kind === "partial") {
-      expect(stored).toContainEqual(
-        expect.objectContaining({
-          __openclaw: expect.objectContaining({ externalId: "later" }),
-          content: [expect.objectContaining({ text: "Working." })],
-        }),
-      );
-    }
-  },
-);
-
-it("keeps a post-tool answer visible after restart with commentary off", async () => {
-  const { runParams, target, persist } = await transcriptFixture("post-tool-answer");
+it("hides Claude CLI notes until commentary is shown", async () => {
+  const { runParams, target, persist } = await transcriptFixture("native-commentary");
   const collector = collectCliNativeReplies(runParams, "fixture-model");
   const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    type: "assistant",
+    session_id: "native",
+    uuid,
+    message: { id, content, stop_reason: null },
+  });
   parser.push(
     joinJsonlFrames(
-      { type: "result", result: "First.", openclaw_interim_result: true },
+      snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
+      snapshot("tool", "response-tool", [
+        { type: "tool_use", id: "read-file", name: "Read", input: {} },
+      ]),
       {
-        type: "assistant",
-        session_id: "native",
-        uuid: "ready",
+        type: "user",
         message: {
-          id: "answer",
-          stop_reason: null,
-          content: [
-            { type: "server_tool_use", id: "search", name: "WebSearch", input: {} },
-            { type: "text", text: "Ready." },
-          ],
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
         },
       },
+      snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
+      { type: "result", subtype: "success", result: "Alpha." },
     ),
   );
   parser.finish();
   const output = parser.getOutput();
   if (!output) {
-    throw new Error("Expected a restart snapshot");
+    throw new Error("Expected native output");
   }
-  await persist({ ...resolveCliRestartRows(output, collector.replies), stopReason: "aborted" });
+  const rows = resolveCliAssistantRows({
+    output,
+    finalMessageText: output.text,
+    cliSessionId: "native",
+    nativeReplies: collector.replies.values(),
+    sourceReplyWasDelivered: false,
+  });
+  await persist(rows);
+  await persist(rows);
   const messages = await transcriptMessages(target);
-  expect(
-    projectChatDisplayMessagesWithState(messages, { activity: false }).messages.map((message) =>
-      extractAssistantTranscriptSourceText(message),
-    ),
-  ).toEqual(["First.", "Ready."]);
-});
-
-it.each(["stop", "aborted"] as const)(
-  "hides Claude CLI notes until commentary is shown after %s",
-  async (stopReason) => {
-    const { runParams, target, persist } = await transcriptFixture("native-commentary");
-    const collector = collectCliNativeReplies(runParams, "fixture-model");
-    const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
-    const snapshot = (uuid: string, id: string, content: unknown[]) => ({
-      type: "assistant",
-      session_id: "native",
-      uuid,
-      message: { id, content, stop_reason: null },
-    });
-    parser.push(
-      joinJsonlFrames(
-        snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
-        snapshot("tool", "response-tool", [
-          { type: "tool_use", id: "read-file", name: "Read", input: {} },
-        ]),
-        {
-          type: "user",
-          message: {
-            role: "user",
-            content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
-          },
-        },
-        snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
-        { type: "result", subtype: "success", result: "Alpha." },
-      ),
+  const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
+    projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
+      (message) => extractAssistantTranscriptSourceText(message),
     );
-    parser.finish();
-    const output = parser.getOutput();
-    if (!output) {
-      throw new Error("Expected native output");
-    }
-    const rows = resolveCliAssistantRows({
-      output,
-      finalMessageText: output.text,
-      cliSessionId: "native",
-      nativeReplies: collector.replies.values(),
-      sourceReplyWasDelivered: false,
-    });
-    await persist({ ...rows, stopReason });
-    await persist({ ...rows, stopReason });
-    const messages = await transcriptMessages(target);
-    expect(messages).toMatchObject([{ stopReason }, { stopReason }]);
-    const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
-      projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
-        (message) => extractAssistantTranscriptSourceText(message),
-      );
-    expect(texts({})).toEqual(["Alpha."]);
-    expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", "Alpha."]);
-    expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(2);
-  },
-);
+  expect(texts({})).toEqual(["Alpha."]);
+  expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", "Alpha."]);
+  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(2);
+});
 
 it.each([
   { result: "Ready.", prefix: false, trailing: true, expected: ["Ready."] },

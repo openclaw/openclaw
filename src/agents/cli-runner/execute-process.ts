@@ -312,7 +312,10 @@ export async function executeCliProcess(params: {
           params.events.emitLiveEvents && runParams.emitCommentaryText
             ? params.events.emitCliCommentaryText
             : undefined,
-        onSessionId: params.observeForkSuccessor,
+        onSessionId: (sessionId) => {
+          params.toolTracking.onSessionId(sessionId);
+          params.observeForkSuccessor(sessionId);
+        },
         onNativeTools: params.toolTracking.onNativeTools,
         onAssistantMessage: (message) => {
           params.toolTracking.onAssistantRecord();
@@ -553,7 +556,7 @@ export async function executeCliProcess(params: {
             if (
               (partialOutput.errorText &&
                 partialOutput.errorText !== CLI_STREAM_JSON_MISSING_RESULT_ERROR) ||
-              !partialOutput.restartSegments?.length ||
+              !partialOutput.restartBlocks?.length ||
               isAgentRunDirectAbortReason(cause) ||
               readAgentRunAbortCause(cause) !== "restart"
             ) {

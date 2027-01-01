@@ -1,4 +1,5 @@
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import {
   beginMcpLoopbackToolCallCapture,
   clearMcpLoopbackToolCallCapture,
@@ -83,6 +84,11 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
   let terminalSourceReply: CliTerminalSourceReply | undefined;
+  let cliSessionId: string | undefined;
+  const deliveryKeys = new WeakMap<CliLoopbackCall, string>();
+  const deliveryCheckpoints: NonNullable<CliOutput["deliveryCheckpoints"]> = [];
+  let deliveryWrites = Promise.resolve();
+  let deliveryWriteError: unknown;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
     call: CliLoopbackCall | undefined,
@@ -246,7 +252,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   }) => {
     const classified = classifyMessagingToolResult({ ...params, route: context.params });
     if (!classified) {
-      return;
+      return undefined;
     }
     const {
       isMessagingSend,
@@ -301,6 +307,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
       });
     }
+    return !params.isError && !classified.partialDelivery && sourceReplyPayload?.transcriptOwner
+      ? sourceReplyPayload.idempotencyKey
+      : undefined;
   };
   const beginGatewayCapture = (captureKey: string | undefined, assertCurrent: () => void) => {
     if (!captureKey || gatewayCaptureKey === captureKey) {
@@ -461,7 +470,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         yieldTurnEnd.observe(toolName, call);
         latestMcpConnectAction = Deadline.readCliCallMcpConnect(call) ?? latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, call.args)) {
-          commitMessagingToolResult({
+          const mirrorKey = commitMessagingToolResult({
             toolName,
             target: extractCliMessagingTarget(context, toolName, call.args),
             args: call.args,
@@ -469,6 +478,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
             isError: call.outcome !== "completed",
             isLatestToolResult,
           });
+          if (candidate && !candidate.ambiguous && mirrorKey) {
+            deliveryKeys.set(candidate, mirrorKey);
+          }
         } else if (call.outcome === "completed") {
           const artifact = extractToolResultMediaArtifact(call.result);
           const mediaUrls = artifact
@@ -551,14 +563,67 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeCliTools.delete(event.toolCallId);
     retireCliLoopbackCorrelation(activeTool);
     const pending = pendingMessagingCalls.get(event.toolCallId);
+    let mirrorKey = activeTool?.loopbackCall
+      ? deliveryKeys.get(activeTool.loopbackCall)
+      : undefined;
     if (pending) {
       pendingMessagingCalls.delete(event.toolCallId);
-      commitMessagingToolResult({
+      mirrorKey = commitMessagingToolResult({
         ...pending,
         result: event.result,
         isError: event.isError,
         isLatestToolResult,
       });
+    }
+    const checkpoint = event.nativeCheckpoint;
+    if (
+      mirrorKey &&
+      cliSessionId &&
+      checkpoint?.assistantId &&
+      !event.isError &&
+      !activeTool?.loopbackAmbiguous
+    ) {
+      const delivery = {
+        mirrorKey,
+        cliSessionId,
+        toolCallId: event.toolCallId,
+        assistantId: checkpoint.assistantId,
+        resultId: checkpoint.resultId,
+      };
+      deliveryCheckpoints.push(delivery);
+      const run = context.params;
+      if (run.persistAssistantTranscript && run.sessionKey) {
+        const scope = {
+          agentId: run.agentId,
+          sessionId: run.sessionId,
+          sessionKey: run.sessionKey,
+          storePath: run.storePath ?? run.sessionTarget?.storePath,
+          expectedLifecycleRevision: run.expectedLifecycleRevision,
+          expectedWriterRunId: run.expectedWriterRunId,
+        };
+        const identity = {
+          cliSessionId,
+          externalId: checkpoint.resultId,
+          cliAssistantId: checkpoint.assistantId,
+          cliToolUseId: event.toolCallId,
+        };
+        deliveryWrites = deliveryWrites
+          .then(async () => {
+            if (
+              !(await bindCliDeliveryMirrorCheckpoint(
+                scope,
+                delivery.mirrorKey,
+                run.runId,
+                identity,
+              ))
+            ) {
+              throw new Error("CLI delivery receipt could not bind its transcript mirror");
+            }
+          })
+          .catch((error: unknown) => {
+            deliveryWriteError ??= error;
+          });
+      }
     }
     if (terminalSourceReply && isLatestToolResult) {
       if (!activeTool?.loopbackAmbiguous && !event.isError) {
@@ -635,6 +700,11 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         didSendViaMessagingTool = true;
       }
       params.recordRunError(error);
+    } finally {
+      await deliveryWrites;
+      if (deliveryWriteError) {
+        params.recordRunError(deliveryWriteError);
+      }
     }
   };
 
@@ -669,6 +739,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   });
   return {
     beginGatewayCapture,
+    onSessionId(sessionId: string) {
+      cliSessionId = sessionId;
+    },
     onNativeTools(this: void, tools: unknown, sessionId?: string) {
       mcpClientGrantCapture?.captureNativeTools?.(tools);
       bindStartup = captureCliMcpStartup(context, tools, sessionId);
@@ -721,6 +794,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
         ...projectCliMessagingDeliveryEvidence(current),
         ...turnInterrupt.sourceReplyEvidence(terminalSourceReply, output.resumeCheckpointId),
+        ...(deliveryCheckpoints.length ? { deliveryCheckpoints: deliveryCheckpoints.slice() } : {}),
         ...(current.toolMediaUrls.length > 0 ? { toolMediaUrls: current.toolMediaUrls } : {}),
         ...(current.toolAudioAsVoice ? { toolAudioAsVoice: true } : {}),
         ...(current.toolTrustedLocalMedia ? { toolTrustedLocalMedia: true } : {}),

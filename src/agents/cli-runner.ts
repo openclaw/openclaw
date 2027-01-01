@@ -500,17 +500,19 @@ async function runPreparedCliAgentOwned(
         !isAgentRunDirectAbortReason(error) &&
         readAgentRunAbortCause(error) === "restart"
       ) {
-        await persistCliAssistantTranscript({
-          runParams: params,
-          ...resolveCliRestartRows(
-            output,
-            nativeReplies.replies,
-            context.backendResolved.textTransforms?.output,
-          ),
-          modelId: context.modelId,
-          stopReason: "aborted",
-          tainted: turnTaint.observed,
-        });
+        for (const row of resolveCliRestartRows(
+          output,
+          nativeReplies.replies,
+          context.backendResolved.textTransforms?.output,
+        )) {
+          await persistCliAssistantTranscript({
+            runParams: params,
+            ...row,
+            modelId: context.modelId,
+            stopReason: "aborted",
+            tainted: turnTaint.observed,
+          });
+        }
         return true;
       }
       return false;
@@ -538,12 +540,9 @@ async function runPreparedCliAgentOwned(
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
         if (
-          refused.restartSegments &&
+          refused.restartBlocks &&
           isCliPartialOutputRejected(error) &&
-          (await persistRestart(
-            { ...refused, ...getCliMessagingDeliveryEvidence(error) },
-            params.abortSignal?.reason,
-          ))
+          (await persistRestart(refused, params.abortSignal?.reason))
         ) {
           throw params.abortSignal?.reason;
         }

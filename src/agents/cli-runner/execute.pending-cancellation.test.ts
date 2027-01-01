@@ -1,23 +1,24 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import * as rewrite from "../../config/sessions/session-message-rewrite.js";
-import * as transcript from "../../config/sessions/transcript.js";
+import {
+  loadTranscriptEvents,
+  waitForSessionTranscriptProjection,
+} from "../../config/sessions/session-accessor.js";
+import * as deliveryCheckpoint from "../../config/sessions/session-message-rewrite.js";
+import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
+import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
-import {
-  claudeBlockStart,
-  claudeMessageStart,
-  claudeMessageStop,
-  claudeTextDelta,
-} from "../cli-output.test-helpers.js";
+import { claudeMessageStart, claudeTextDelta } from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
@@ -191,16 +192,28 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([false, true, "terminal", "later", "unheld", "offset", "paragraph"] as const)(
-    "does not save output suppressed by a final source send on restart (note: %s)",
-    async (note) => {
+  it.each([true, false])(
+    "binds a repeated message-tool reply before restart (final=%s)",
+    async (final) => {
+      const bind = vi.spyOn(deliveryCheckpoint, "bindCliDeliveryMirrorCheckpoint");
+      let earlyRows: unknown[] = [];
+      let earlyBound = false;
       const reason = createAgentRunRestartAbortError();
       const target = {
         agentId: "main",
         sessionId: context.params.sessionId,
         sessionKey: "agent:main:main",
-        storePath: "store",
+        storePath: path.join(
+          tempDirs.make("cli-delivery-"),
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        ),
       };
+      await upsertSessionEntry({ ...target, entry: { sessionId: target.sessionId, updatedAt: 1 } });
+      context.params.sessionKey = target.sessionKey;
+      context.params.storePath = target.storePath;
       context.mcpDeliveryCapture = true;
       context.params.messageChannel = "webchat";
       context.params.emitCommentaryText = true;
@@ -208,59 +221,36 @@ describe("CLI execution cancellation", () => {
       context.params.persistAssistantTranscript = true;
       context.params.sessionTarget = target;
       context.params.assertCurrent = () => controller.signal.throwIfAborted();
-      const append = vi
-        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-        .mockResolvedValue({ ok: true, target, messageId: "saved" });
-      const bind = vi.spyOn(rewrite, "bindCliDeliveryMirrorCheckpoint").mockResolvedValue(false);
       const interrupt = vi.fn(async () => {});
       configurePlugin(
         context,
         async function* (execution) {
           execution.registerTurnInterrupt?.({ interrupt });
           yield { type: "system", subtype: "init", session_id: "sdk-session" };
-          if (note === "later" || note === "unheld" || note === "offset" || note === "paragraph") {
-            for (const [id, text] of [
-              ["first", "Delivered."],
-              ["middle", "Checking."],
-              ["last", "Delivered."],
-              ...(note === "offset" || note === "paragraph"
-                ? [["other", "Working."] as const]
-                : []),
-            ] as const) {
-              yield claudeMessageStart(id);
-              yield claudeTextDelta(text);
-              yield {
-                type: "assistant",
-                uuid: id,
-                message: {
-                  id,
-                  role: "assistant",
-                  stop_reason: null,
-                  content: [{ type: "text", text }],
-                },
-              };
-              if (note === "paragraph" && id === "last") {
-                yield claudeTextDelta("\n\n");
-                yield claudeMessageStop();
-                continue;
-              }
-              if (note !== "unheld" || id !== "last") {
-                yield {
-                  type: "result",
-                  result: note === "paragraph" && id === "other" ? "Delivered.\n\nWorking." : text,
-                  openclaw_interim_result: true,
-                };
-              }
-            }
-          } else if (note) {
-            yield claudeMessageStart("note");
-            yield claudeTextDelta("Checking.");
+          for (const [id, text] of [
+            ["earlier", "Delivered."],
+            ["middle", "Checking."],
+          ] as const) {
+            yield claudeMessageStart(id);
+            yield claudeTextDelta(text, 0);
+            yield {
+              type: "assistant",
+              uuid: id,
+              message: {
+                id,
+                role: "assistant",
+                stop_reason: null,
+                content: [{ type: "text", text }],
+              },
+            };
+            yield { type: "result", result: text, openclaw_interim_result: true };
           }
-          const args = { action: "send", message: "Delivered.", final: true };
+          const args = { action: "send", message: "Delivered.", final };
           yield {
             type: "assistant",
             uuid: "send",
             message: {
+              id: "tool-message",
               role: "assistant",
               content: [
                 { type: "tool_use", id: "send-1", name: "mcp__openclaw__message", input: args },
@@ -278,6 +268,14 @@ describe("CLI execution cancellation", () => {
           if (!call) {
             throw new Error("Missing message capture");
           }
+          const saved = await appendAssistantMessageToSessionTranscript({
+            ...target,
+            expectedSessionId: target.sessionId,
+            runId: context.params.runId,
+            idempotencyKey: "sent",
+            text: args.message,
+          });
+          expect(saved.ok).toBe(true);
           const result = {
             content: [{ type: "text", text: "sent" }],
             details: {
@@ -290,7 +288,7 @@ describe("CLI execution cancellation", () => {
                 status: "settled",
                 partialDelivery: false,
                 createdThreadIds: [],
-                sourceReplyDelivered: true,
+                sourceReplyDelivered: final,
               },
             },
           };
@@ -310,18 +308,9 @@ describe("CLI execution cancellation", () => {
               content: [{ type: "tool_result", tool_use_id: "send-1", ...result }],
             },
           };
-          if (note === "terminal") {
-            yield {
-              type: "result",
-              subtype: "success",
-              is_error: false,
-              result: "",
-              openclaw_source_reply: true,
-            };
-          } else {
-            yield claudeMessageStart("extra");
-            yield claudeTextDelta("Unwanted extra output.");
-          }
+          await Promise.resolve();
+          earlyBound = (await bind.mock.results[0]?.value) ?? false;
+          earlyRows = await loadTranscriptEvents(target);
           controller.abort(reason);
           throw new Error("Interrupted fixture");
         },
@@ -330,83 +319,42 @@ describe("CLI execution cancellation", () => {
       await expect(wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context)).rejects.toBe(
         reason,
       );
-      expect(interrupt).toHaveBeenCalledWith("source_reply");
-      if (note === "later" || note === "unheld" || note === "offset" || note === "paragraph") {
-        expect(append.mock.calls.map(([row]) => row.message)).toMatchObject([
-          { content: [{ text: "Delivered." }], __openclaw: { externalId: "first" } },
-          { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
-          ...(note === "offset" || note === "paragraph"
-            ? [{ content: [{ text: "Working." }], __openclaw: { externalId: "other" } }]
-            : []),
-        ]);
-        expect(bind.mock.calls.map((call) => call[3])).toMatchObject([
-          { cliCoveredExternalIds: ["last"] },
-        ]);
-        return;
-      }
-      expect(append.mock.calls.map(([row]) => row.message)).toMatchObject(
-        note
-          ? [
-              {
-                stopReason: "aborted",
-                endTurn: false,
-                excludeFromContext: true,
-                content: [{ text: "Checking." }],
-              },
-            ]
-          : [],
+      expect(earlyBound).toBe(true);
+      expect(earlyRows).toContainEqual(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            idempotencyKey: "sent",
+            __openclaw: expect.objectContaining({
+              cliSessionId: "sdk-session",
+              externalId: "receipt",
+              cliToolUseId: "send-1",
+              cliAssistantId: "send",
+            }),
+          }),
+        }),
       );
-    },
-  );
-
-  it.each(["restart", "stop"] as const)(
-    "handles note-only plugin interruption on %s",
-    async (mode) => {
-      const reason =
-        mode === "restart"
-          ? createAgentRunRestartAbortError()
-          : createAgentRunDirectAbortError("rpc");
-      const target = {
-        agentId: "main",
-        sessionId: context.params.sessionId,
-        sessionKey: "agent:main:main",
-        storePath: "store",
-      };
-      context.params.emitCommentaryText = true;
-      context.params.persistAssistantTranscript = true;
-      context.params.sessionTarget = target;
-      context.params.assertCurrent = () => controller.signal.throwIfAborted();
-      const append = vi
-        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-        .mockResolvedValue({ ok: true, target, messageId: "saved" });
-      configurePlugin(
-        context,
-        async function* () {
-          yield claudeMessageStart("note");
-          yield claudeTextDelta("Reading the file.");
-          yield claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1);
-          controller.abort(reason);
-          throw new Error("Interrupted fixture");
-        },
-        process.execPath,
-      );
-      const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent);
-      if (mode === "stop") {
-        await expect(run(context)).rejects.toMatchObject({ name: "AbortError" });
-        expect(append).not.toHaveBeenCalled();
-        return;
+      if (final) {
+        expect(interrupt).toHaveBeenCalledWith("source_reply");
+      } else {
+        expect(interrupt).not.toHaveBeenCalled();
       }
-      await expect(run(context)).rejects.toBe(reason);
-      expect(append.mock.calls.map(([row]) => row.message)).toMatchObject([
+      await waitForSessionTranscriptProjection(target);
+      const rows = (await loadTranscriptEvents(target)).flatMap((event) =>
+        typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+      );
+      expect(rows).toMatchObject([
         {
-          stopReason: "aborted",
-          content: [
-            {
-              text: "Reading the file.",
-              textSignature: expect.stringContaining('"phase":"commentary"'),
-            },
-          ],
+          idempotencyKey: "sent",
+          content: [{ text: "Delivered." }],
+          __openclaw: {
+            cliSessionId: "sdk-session",
+            externalId: "receipt",
+            cliToolUseId: "send-1",
+            cliAssistantId: "send",
+          },
         },
+        { content: [{ text: "Delivered." }], __openclaw: { externalId: "earlier" } },
+        { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
       ]);
     },
   );

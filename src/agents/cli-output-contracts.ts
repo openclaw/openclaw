@@ -51,27 +51,30 @@ export type CliPreToolText = Pick<
   offset: number;
 };
 
-export type CliReplyRange = {
-  kind: "native" | "held" | "pending" | "commentary";
-  start: number;
-  end: number;
-  text: string;
-  externalId?: string;
-  coveredExternalIds?: string[];
-  deliveryResultId?: string;
-  timestamp: number;
-  tainted?: boolean;
-};
-
-export type CliReplySegment = {
-  text: string;
-  heldIndex?: number;
-  ranges: CliReplyRange[];
-};
+export type CliRestartBlock = {
+  index: number;
+  messageId?: string;
+  native?: {
+    cliSessionId: string;
+    externalId: string;
+    cliBlockIndex: number;
+    cliToolUseIds?: string[];
+  };
+} & (
+  | { kind: "text"; text: string; phase?: "commentary" }
+  | { kind: "tool"; toolUseId: string; resultId?: string }
+);
 
 export type CliOutput = {
+  deliveryCheckpoints?: {
+    mirrorKey: string;
+    toolCallId: string;
+    cliSessionId: string;
+    assistantId: string;
+    resultId: string;
+  }[];
+  restartBlocks?: CliRestartBlock[];
   text: string;
-  restartSegments?: CliReplySegment[];
   preToolText?: CliPreToolText[];
   textParts?: string[];
   streamedTextParts?: string[];

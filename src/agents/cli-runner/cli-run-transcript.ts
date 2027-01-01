@@ -77,7 +77,6 @@ import {
   cliInterimAssistantItemId,
   cliUsageItemId,
 } from "./assistant-identity.js";
-import type { CliRestartText } from "./assistant-rows.js";
 import type { readClaudeChildUsage } from "./claude-child-usage.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
@@ -276,19 +275,17 @@ export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
   narrationOffset?: number;
-  restart?: true;
-  coverageOnly?: true;
-  restartPosition?: string;
+  restartPosition?: number;
   modelId: string;
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
-  nativeIdentity?: CliRestartText["nativeIdentity"];
+  nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
   phase?: "commentary";
   timestamp?: number;
-  nativeReplies?: Iterable<CliNativeReply | CliPreToolText | CliRestartText>;
+  nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
@@ -306,28 +303,9 @@ export async function persistCliAssistantTranscript(params: {
     expectedLifecycleRevision: runParams.expectedLifecycleRevision,
     expectedWriterRunId: runParams.expectedWriterRunId,
   };
-  const persistRestartCoverage = async () => {
-    const identity = params.nativeIdentity;
-    if (!params.restart || !identity?.cliCoveredExternalIds) {
-      return;
-    }
-    for (const externalId of identity.cliCoveredExternalIds) {
-      await persistCliAssistantTranscript({
-        runParams,
-        modelId: params.modelId,
-        text: "",
-        stopReason: params.stopReason,
-        coverageOnly: true,
-        interim: true,
-        nativeIdentity: { cliSessionId: identity.cliSessionId, externalId },
-        timestamp: params.timestamp,
-        tainted: params.tainted,
-      });
-    }
-  };
   let committedCheckpointId: string | undefined;
   const roomEvent = runParams.currentInboundEventKind === "room_event";
-  const usageOnly = roomEvent || (!params.text && !params.coverageOnly);
+  const usageOnly = roomEvent || !params.text;
   const nativeMetadata = !usageOnly &&
     params.nativeIdentity && {
       importedFrom: "claude-cli",
@@ -344,7 +322,6 @@ export async function persistCliAssistantTranscript(params: {
         );
         if (bound) {
           committedCheckpointId = params.nativeIdentity.externalId;
-          await persistRestartCoverage();
         }
       } catch (error) {
         log.warn(`CLI source reply checkpoint persistence failed: ${formatErrorMessage(error)}`);
@@ -355,7 +332,7 @@ export async function persistCliAssistantTranscript(params: {
       : undefined;
     for (const reply of params.nativeReplies ?? []) {
       if (
-        "externalId" in reply &&
+        !("offset" in reply) &&
         cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
       ) {
         continue;
@@ -364,21 +341,13 @@ export async function persistCliAssistantTranscript(params: {
         runParams,
         text: reply.text,
         modelId: params.modelId,
-        restart: params.restart,
         ...("offset" in reply
           ? { narrationOffset: reply.offset }
-          : "position" in reply
-            ? {
-                restartPosition: reply.position,
-                phase: reply.phase,
-                nativeIdentity: reply.nativeIdentity,
-                sourceReplyCheckpointKey: reply.sourceReplyCheckpointKey,
-              }
-            : {
-                nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-                interim: true as const,
-                phase: reply.phase,
-              }),
+          : {
+              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              interim: true as const,
+              phase: reply.phase,
+            }),
         tainted: reply.tainted,
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -411,13 +380,14 @@ export async function persistCliAssistantTranscript(params: {
           ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
           : cliAssistantItemId(runParams.runId);
   const narration =
-    params.narrationOffset !== undefined || (params.restart && params.phase === "commentary")
+    params.narrationOffset !== undefined ||
+    (params.restartPosition !== undefined && params.phase === "commentary")
       ? { endTurn: false, excludeFromContext: true }
       : undefined;
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
-  const hidden = usageOnly || params.coverageOnly === true || runParams.privateCompletion === true;
+  const hidden = usageOnly || runParams.privateCompletion === true;
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
@@ -476,30 +446,28 @@ export async function persistCliAssistantTranscript(params: {
             }
           : {}),
         ...narration,
-        ...(params.coverageOnly && { display: false, excludeFromContext: true, endTurn: false }),
         ...buildAssistantMessage({
           model: {
             api: "cli",
             provider: runParams.provider,
             id: params.modelId,
           },
-          content:
-            usageOnly || params.coverageOnly
-              ? []
-              : [
-                  {
-                    type: "text",
-                    text: params.text,
-                    ...((narration || params.phase) &&
-                      (params.stopReason === "stop" || params.stopReason === "aborted") && {
-                        textSignature: JSON.stringify({
-                          v: 1,
-                          id: idempotencyKey,
-                          phase: "commentary",
-                        }),
+          content: usageOnly
+            ? []
+            : [
+                {
+                  type: "text",
+                  text: params.text,
+                  ...((narration || params.phase) &&
+                    (params.stopReason === "stop" || params.restartPosition !== undefined) && {
+                      textSignature: JSON.stringify({
+                        v: 1,
+                        id: idempotencyKey,
+                        phase: "commentary",
                       }),
-                  },
-                ],
+                    }),
+                },
+              ],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
@@ -523,9 +491,6 @@ export async function persistCliAssistantTranscript(params: {
       return usageOnly
         ? noReply
         : { owned: result.code === "blocked" || result.code === "session-rebound" };
-    }
-    if (result.anchor && !usageOnly) {
-      await persistRestartCoverage();
     }
     return {
       ...receipt,

@@ -248,7 +248,8 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     external_key:
       localSeq !== undefined &&
       meta?.importedFrom === "claude-cli" &&
-      isOpenClawDeliveryMirrorAssistantMessage(record)
+      isOpenClawDeliveryMirrorAssistantMessage(record) &&
+      typeof meta.cliToolUseId !== "string"
         ? null
         : (resolveImportedExternalIdentityKey(meta) ?? null),
     media_key:
