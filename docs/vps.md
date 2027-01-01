@@ -79,6 +79,10 @@ If a preview URL changes, update the allowed origin before reconnecting.
 
 <a id="backups-and-migration" />
 
+Schedule regular [off-host backups](/install/backups) of your state and workspace,
+and verify that you can restore them. Persistent storage alone does not protect
+against loss of the host or its disk.
+
 Before replacing a server or container, [back up OpenClaw](/install/backups#full-archives).
 For Docker, also save your Compose files, the project's `.env`, and the
 [separately mounted recovery key](/install/docker-vm-runtime#what-persists-where).

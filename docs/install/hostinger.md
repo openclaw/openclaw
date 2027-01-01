@@ -64,7 +64,11 @@ tunnel reaches the right Gateway.
 3. For SSH-only access, keep SSH allowed and block public access to the mapped
    port in the VPS firewall, or publish it only on `127.0.0.1`. Docker can
    [bypass ordinary UFW rules](/gateway/security/network-exposure#docker-port-publishing-with-ufw).
-   Disable any public Traefik or other reverse proxy route for the dashboard.
+   Before disabling a public Traefik or other reverse proxy route for the dashboard,
+   check whether it also carries inbound webhooks. If it does, first retain a
+   narrowly scoped HTTPS route for each webhook you still use and verify delivery;
+   do not disable the shared route until its required traffic has been moved.
+   Then disable public access to the dashboard route.
 4. Recheck the dashboard through the tunnel. From outside the VPS, confirm that
    neither the public IP and mapped port nor the public HTTPS hostname opens it.
 

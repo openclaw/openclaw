@@ -76,10 +76,20 @@ After the update, [start the Gateway](#start-the-gateway) and check its health.
 ## Stop the Gateway
 
 If a supervisor runs the Gateway, use the supervisor to stop it. For a manual
-start, press Ctrl+C in the original terminal. If the process is detached, use
-`ps -u "$USER" -o pid,comm` to identify your Gateway. Only if you can confirm the
-exact process, send `kill -TERM <pid>` and wait until it exits before updating or
-starting a replacement. Do not stop unrelated processes.
+start, press Ctrl+C in the original terminal. If the process is detached, look
+for the listener on the configured Gateway port in the sandbox (replace `18789`
+if needed):
+
+```bash
+ss -ltnp '( sport = :18789 )'
+```
+
+For the PID shown, inspect its owner and full command with
+`ps -p <pid> -o user=,pid=,args=`. Only if both checks confirm the exact
+Gateway process, send `kill -TERM <pid>` and wait until it exits before updating
+or starting a replacement. If the PID or command is unavailable or unclear, do
+not guess or stop unrelated processes; use the supervisor or ask the sandbox
+administrator for help.
 
 ## Start the Gateway
 
