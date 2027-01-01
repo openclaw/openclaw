@@ -297,7 +297,7 @@ final class WatchReplyCoordinator {
                 return false
             }
             guard response.runId.utf8.elementsEqual(command.commandId.utf8),
-                  ["started", "in_flight", "ok"].contains(response.status)
+                  ["started", "in_flight", "accepted", "completed", "ok"].contains(response.status)
             else {
                 await self.finish(claim, outcome: .uncertain(
                     message: String(

@@ -45,7 +45,8 @@ struct WatchReplyCoordinatorRecoveryTests {
                         socket.emitReceiveFailure()
                         return
                     }
-                    payload = ["runId": id, "status": "ok"]
+                    let replay: [Interruption: String] = [.connectionLost: "accepted", .appClosed: "completed"]
+                    payload = ["runId": id, "status": replay[interruption] ?? "ok"]
                 default:
                     return
                 }
