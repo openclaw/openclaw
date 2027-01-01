@@ -180,6 +180,9 @@ private class ReconnectTestDispatcher :
   private val scheduler = TestCoroutineScheduler()
   private val timers = StandardTestDispatcher(scheduler)
   private val scheduledTimeouts = Channel<ScheduledTimeout>(Channel.UNLIMITED)
+  private val scheduledDelays = Channel<Pair<Long, CancellableContinuation<Unit>>>(Channel.UNLIMITED)
+  private val dispatchJob = ThreadLocal<Job?>()
+  val currentJob: Job? get() = dispatchJob.get()
   private val dispatchTimeouts = ThreadLocal<MutableList<ScheduledTimeout>>()
 
   class ScheduledTimeout(
@@ -197,10 +200,12 @@ private class ReconnectTestDispatcher :
   ) = Dispatchers.IO.dispatch(context) {
     val registrations = mutableListOf<ScheduledTimeout>()
     dispatchTimeouts.set(registrations)
+    dispatchJob.set(context[Job])
     try {
       block.run()
     } finally {
       dispatchTimeouts.remove()
+      dispatchJob.remove()
       // Select must finish registration before virtual time can fire its timeout.
       registrations.forEach { scheduledTimeouts.trySend(it).getOrThrow() }
     }
@@ -209,7 +214,17 @@ private class ReconnectTestDispatcher :
   override fun scheduleResumeAfterDelay(
     timeMillis: Long,
     continuation: CancellableContinuation<Unit>,
-  ) = timers.scheduleResumeAfterDelay(timeMillis, continuation)
+  ) {
+    timers.scheduleResumeAfterDelay(timeMillis, continuation)
+    scheduledDelays.trySend(timeMillis to continuation).getOrThrow()
+  }
+
+  suspend fun awaitNextDelayRegistration(): Long {
+    while (true) {
+      val (delayMs, continuation) = scheduledDelays.receive()
+      if (continuation.isActive) return delayMs
+    }
+  }
 
   override fun invokeOnTimeout(
     timeMillis: Long,
@@ -225,10 +240,10 @@ private class ReconnectTestDispatcher :
     }
   }
 
-  suspend fun awaitNextTimeoutRegistration(includeDisposed: Boolean = false): ScheduledTimeout {
+  suspend fun awaitNextTimeoutRegistration(): ScheduledTimeout {
     while (true) {
       val timeout = scheduledTimeouts.receive()
-      if (includeDisposed || !timeout.disposed.isCompleted) return timeout
+      if (!timeout.disposed.isCompleted) return timeout
     }
   }
 
@@ -391,10 +406,12 @@ class GatewaySessionReconnectTest {
   @Test
   fun foregroundRecoveryRequiresAValidFreshGatewayWithoutInterruptingOtherWork() =
     runBlocking {
-      for (scenario in listOf("silent", "responding", "invalid-fresh", "pending-write", "partial-frame")) {
+      for (scenario in listOf("silent", "responding", "invalid-fresh", "pending-write", "partial-frame", "fresh-silent", "fresh-refused")) {
         val dispatcher = ReconnectTestDispatcher()
         val ready = CompletableDeferred<Unit>()
         val freshResponse = CompletableDeferred<Unit>()
+        val comparisonWork = CompletableDeferred<Job>()
+        val freshClosed = CompletableDeferred<Unit>()
         val activityObserved = CompletableDeferred<Unit>()
         val oldResponse = CompletableDeferred<Unit>()
         val probing = AtomicBoolean()
@@ -419,6 +436,11 @@ class GatewaySessionReconnectTest {
             onEvent = { event, _ -> if (event == "activity-observed") activityObserved.complete(Unit) },
             webSocketFactory = { client, request, listener ->
               val dial = dials.incrementAndGet()
+              if (dial == 2) dispatcher.currentJob?.let { comparisonWork.complete(it) }
+              if (dial == 2 && scenario == "fresh-refused") {
+                freshResponse.complete(Unit)
+                throw IOException("Fresh connection refused")
+              }
               val transport =
                 if (dial == 1 && scenario == "partial-frame") {
                   client
@@ -460,6 +482,10 @@ class GatewaySessionReconnectTest {
                     webSocket: WebSocket,
                     text: String,
                   ) {
+                    if (dial == 2 && scenario == "fresh-silent") {
+                      freshResponse.complete(Unit)
+                      return
+                    }
                     if (dial == 2 && scenario == "pending-write") {
                       pendingWrite =
                         launch(start = CoroutineStart.UNDISPATCHED) {
@@ -484,6 +510,7 @@ class GatewaySessionReconnectTest {
                     response: Response?,
                   ) {
                     if (dial == 1) closedAt.complete(dispatcher.nowMs)
+                    if (dial == 2) freshClosed.complete(Unit)
                     listener.onFailure(webSocket, t, response)
                   }
 
@@ -499,6 +526,7 @@ class GatewaySessionReconnectTest {
                     reason: String,
                   ) {
                     if (dial == 1) closedAt.complete(dispatcher.nowMs)
+                    if (dial == 2) freshClosed.complete(Unit)
                     listener.onClosed(webSocket, code, reason)
                   }
                 },
@@ -526,23 +554,28 @@ class GatewaySessionReconnectTest {
             withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { oldResponse.await() }
             withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.join() }
           } else {
-            val grace = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+            val grace = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextDelayRegistration() }
             if (scenario == "partial-frame") {
               ShadowSystemClock.advanceBy(Duration.ofMillis(1))
               allowRead.release()
               withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { readWaiting.receive() }
-            }
-            ShadowSystemClock.advanceBy(Duration.ofMillis(grace.delayMs))
-            dispatcher.advanceRegisteredTimeBy(grace.delayMs)
-            if (scenario != "partial-frame") {
+            } else {
+              ShadowSystemClock.advanceBy(Duration.ofMillis(grace))
+              dispatcher.advanceRegisteredTimeBy(grace)
               withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshResponse.await() }
-              val freshDeadline = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration(includeDisposed = true) }
-              withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshDeadline.disposed.await() }
-              val comparison = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration(includeDisposed = true) }
-              val advanceMs = minOf(comparison.delayMs, maxOf(0, 5_000 - dispatcher.nowMs))
-              ShadowSystemClock.advanceBy(Duration.ofMillis(advanceMs))
-              dispatcher.advanceRegisteredTimeBy(advanceMs)
-              if (comparison.delayMs > advanceMs) probe.cancel()
+              if (scenario == "fresh-silent") {
+                probe.cancel()
+              } else {
+                val comparison = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { comparisonWork.await() }
+                if (scenario != "invalid-fresh" && scenario != "fresh-refused") {
+                  val pacing = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextDelayRegistration() }
+                  ShadowSystemClock.advanceBy(Duration.ofMillis(pacing))
+                  dispatcher.advanceRegisteredTimeBy(pacing)
+                }
+                withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { comparison.join() }
+                if (scenario != "silent") probe.cancel()
+              }
+              if (scenario != "fresh-refused") withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshClosed.await() }
             }
             withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.join() }
           }
@@ -554,7 +587,7 @@ class GatewaySessionReconnectTest {
             assertTrue(harness.session.isReady())
           }
           if (scenario == "responding" || scenario == "partial-frame") assertEquals(1, dials.get())
-          if (scenario == "invalid-fresh" || scenario == "pending-write") assertEquals(2, dials.get())
+          if (scenario in listOf("invalid-fresh", "pending-write", "fresh-silent", "fresh-refused")) assertEquals(2, dials.get())
         } finally {
           throttle.set(false)
           allowRead.release()
