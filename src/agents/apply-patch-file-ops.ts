@@ -121,13 +121,13 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
         await writeHostFile(filePath, content, options.signal, options.prepareHostFileMutation);
       },
       createFileExclusive: async (filePath, content, sourcePath) => {
-        const mode = sourcePath ? (await fs.stat(sourcePath)).mode & 0o777 : undefined;
+        const executableBits = sourcePath ? (await fs.stat(sourcePath)).mode & 0o111 : undefined;
         try {
           await using effect = await prepareHostFileMutation(
             options.prepareHostFileMutation,
             options.signal,
           );
-          await createHostFileExclusive(filePath, content, effect.assertCurrent, mode);
+          await createHostFileExclusive(filePath, content, effect.assertCurrent, executableBits);
           return "created";
         } catch (error) {
           if (error instanceof FsSafeError && error.code === "already-exists") {
@@ -218,17 +218,17 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
       await mutate(filePath, { type: "write", content }).catch(rethrowHostMutationError);
     },
     createFileExclusive: async (filePath, content, sourcePath) => {
-      let mode: number | undefined;
+      let executableBits: number | undefined;
       if (sourcePath) {
         const opened = await openFile(sourcePath);
         try {
-          mode = opened.stat.mode & 0o777;
+          executableBits = opened.stat.mode & 0o111;
         } finally {
           await closeFileDescriptor(opened.fd);
         }
       }
       try {
-        await mutate(filePath, { type: "create", content, mode });
+        await mutate(filePath, { type: "create", content, executableBits });
         return "created";
       } catch (error) {
         if (error instanceof FsSafeError && error.code === "already-exists") {
