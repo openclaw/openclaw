@@ -232,7 +232,9 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   await hydrate(delta);
   expect(ui.chatHistoryPagination.totalMessages).toBe(20);
   await save([segment, newest]);
-  const { page: next } = await subscribe(request);
+  const { page: spanning } = await subscribe(request);
+  const { page: next } = await subscribe({ limit: 3 });
+  expect(next).toMatchObject({ messages: [newest], nextOffset: 1 });
   const inFlightRun = { runId: "active", text: "Live reply", events: [] };
   const running = { status: "running", hasActiveRun: true, activeRunIds: [inFlightRun.runId] };
   const sessionInfo = { ...asOptionalRecord(next.sessionInfo), ...running };
@@ -241,6 +243,16 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   const lookup = ["chat.history", gap, expect.anything()];
   const live = { chatMessages: [newest], chatStream: inFlightRun.text };
   const chatMessages = [...expected.slice(-1), user, segment, newest];
+  const cold = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  cold.request.mockImplementation(read);
+  await hydrate({ ...spanning, sessionInfo, inFlightRun }, cold);
+  await vi.waitFor(() =>
+    expect(cold).toMatchObject({ chatMessages, chatStream: inFlightRun.text }),
+  );
+  expect(cold.request.mock.calls[0]?.[1]).toMatchObject({
+    messageId: readChatHistoryMessageId(tail.messages.at(-1)),
+    limit: 1,
+  });
   const chatHistoryPagination = { olderCursor, boundedTail: true };
   ui.request.mockClear().mockImplementationOnce((method, params) => {
     expect.soft(ui).toMatchObject(live);
@@ -407,6 +419,33 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   expect(packed.messages.map(readChatHistoryMessageId)).toEqual(
     ordinary.slice(-2).map(readChatHistoryMessageId),
   );
+  await save([
+    pair[0]!,
+    { role: "user", content: [text("c".repeat(3072))] },
+    { role: "user", content: [text("d".repeat(6144))] },
+  ]);
+  const complete = (await subscribe(request, legacy)).page.messages;
+  const { page: intervening, bytes: frameBytes } = await subscribe(request);
+  expect(frameBytes).toBeLessThan(12000);
+  expect(Buffer.byteLength(JSON.stringify(intervening.messages))).toBeLessThanOrEqual(8192);
+  const lastTurn = complete.slice(-3);
+  expect(intervening.messages.map(readChatHistoryMessageId)).toEqual(
+    lastTurn.map(readChatHistoryMessageId),
+  );
+  expect(intervening.nextOffset).toBe(3);
+  const fresh = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  fresh.request.mockImplementation(read);
+  await hydrate(intervening, fresh);
+  await vi.waitFor(() => expect(fresh.chatMessages).toEqual(lastTurn));
+  expect(fresh.request.mock.calls.map(([, query]) => asOptionalRecord(query)?.messageId)).toEqual(
+    lastTurn.slice(0, 2).map(readChatHistoryMessageId),
+  );
+  const earlier = await read("chat.history", {
+    sessionKey: key,
+    cursor: intervening.olderCursor,
+    limit: 1,
+  });
+  expect(earlier.messages).toEqual(complete.slice(-4, -3));
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
   ui.request.mockClear().mockResolvedValue(next);

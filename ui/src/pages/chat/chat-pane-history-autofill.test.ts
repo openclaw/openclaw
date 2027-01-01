@@ -66,6 +66,7 @@ function savedMessageFixture() {
 
 it.each([
   ["automatic", 1],
+  ["automatic after a failed refresh", 3],
   ["Retry", 2],
   ["Retry after a failed refresh", 3],
   ["Retry across a failed refresh", 4],
@@ -79,8 +80,12 @@ it.each([
       () => pending.promise,
     );
     const interrupted = mode === "Retry across a failed refresh";
-    const failedRefresh = interrupted || mode === "Retry after a failed refresh";
-    if (mode !== "automatic") {
+    const automaticRefresh = mode === "automatic after a failed refresh";
+    const failedRefresh =
+      automaticRefresh || interrupted || mode === "Retry after a failed refresh";
+    if (automaticRefresh) {
+      lookup.mockReturnValueOnce(retired.promise);
+    } else if (mode !== "automatic") {
       lookup.mockRejectedValueOnce(
         new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again", retryable: true }),
       );
@@ -117,7 +122,11 @@ it.each([
         action.onRetryFullMessage();
       };
       if (mode !== "automatic") {
-        await vi.waitFor(() => expect(chatHistoryRequests(state).historyRead).toBeUndefined());
+        if (automaticRefresh) {
+          await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+        } else {
+          await vi.waitFor(() => expect(chatHistoryRequests(state).historyRead).toBeUndefined());
+        }
         if (failedRefresh) {
           if (interrupted) {
             retry();
@@ -134,7 +143,9 @@ it.each([
             expect(previous?.aborted).toBe(true);
           }
         }
-        retry();
+        if (!automaticRefresh) {
+          retry();
+        }
       }
       await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(count));
       await loadChatBranches(state);

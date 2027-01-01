@@ -9,6 +9,7 @@ import {
 } from "../../lib/chat/row-display-facts.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import * as json from "../../lib/snapshot-json.ts";
+import { pendingTailEntry } from "./chat-history-pagination.ts";
 import {
   consumePrewarmedChatSnapshot,
   discardPrewarmedChatSnapshot,
@@ -483,7 +484,11 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   }
 
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
-    if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
+    if (
+      !isPersistableChatSnapshotKey(sessionKey) ||
+      weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT ||
+      snapshot.messages.some(pendingTailEntry)
+    ) {
       return;
     }
     discardPrewarmedChatSnapshot(sessionKey);

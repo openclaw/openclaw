@@ -12,6 +12,7 @@ import {
 } from "../../lib/chat/control-ui-database.runtime.ts";
 import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
+import { boundedHistoryRow } from "./chat-history-pagination.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
@@ -224,13 +225,29 @@ describe("persistent chat session snapshots", () => {
       nextOffset: 1,
       totalMessages: 2,
     } as const;
-    const row = untimedMessage("assistant", "Saved answer", { id: "answer", seq: 2 });
+    const identity = { id: "answer", seq: 2 };
+    const row = untimedMessage("assistant", "Saved answer".padEnd(10240, "a"), identity);
     const saved = { ...snapshot(row), pagination, deltaCursor: "initial" };
     await putRawRecord(sessionKey, saved, { projectionVersion: 21 });
     expect(await readSnapshot()).toEqual(saved);
 
     const memory: ChatMessageCache = new Map();
     const store = makeStore(memory);
+    const preview = boundedHistoryRow(
+      untimedMessage("assistant", "Preview", {
+        ...identity,
+        truncated: true,
+        reason: "oversized",
+      }),
+    );
+    const pending = {
+      ...snapshot(preview),
+      pagination: { ...pagination, boundedTail: true as const, olderCursor: "pending" },
+      deltaCursor: "pending",
+    };
+    cacheSnapshot(memory, sessionKey, pending);
+    await store.flush();
+    expect(await readSnapshot()).toEqual(saved);
     const next = { ...saved, deltaCursor: "latest" };
     cacheSnapshot(memory, sessionKey, {
       ...next,
@@ -245,6 +262,12 @@ describe("persistent chat session snapshots", () => {
     expect(record).toMatchObject({ projectionVersion: 21, snapshot: next });
     expect(record).not.toHaveProperty("snapshot.pagination.boundedTail");
     expect(await readSnapshot()).toEqual(next);
+
+    const queued = { ...next, deltaCursor: "queued" };
+    cacheSnapshot(memory, sessionKey, queued);
+    cacheSnapshot(memory, sessionKey, { ...pending, pagination: { hasMore: false } });
+    await store.flush();
+    expect(await readSnapshot()).toEqual(queued);
   });
 
   it("releases one read scope without retiring another reader or its replacement", () => {

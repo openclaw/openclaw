@@ -191,11 +191,11 @@ function selectChatHistoryResponsePage(
       return group;
     };
   };
-  const older: unknown[] = [];
+  let older: unknown[] = [];
   const newer: unknown[] = [];
   let cost = 0;
   let byteLimited = false;
-  const retainAnswer = (answer: unknown) => {
+  const retainAnswer = (first: ReturnType<typeof prepareGroup>, next: ReturnType<typeof walk>) => {
     const isAnswer = (message: unknown) => {
       const row = asOptionalRecord(message);
       return (
@@ -205,7 +205,8 @@ function selectChatHistoryResponsePage(
         resolveAssistantMessagePhase(row) !== "commentary"
       );
     };
-    if (!isAnswer(answer) || older.some(isAnswer)) {
+    const answerId = readChatHistoryMessageId(normalized.findLast(isAnswer));
+    if (!answerId || older.some((row) => readChatHistoryMessageId(row) === answerId)) {
       return;
     }
     const reference = (row: unknown) => {
@@ -216,24 +217,38 @@ function selectChatHistoryResponsePage(
         ? marker
         : undefined;
     };
-    const reply = reference(answer);
-    if (!reply) {
-      return;
-    }
-    const remaining = maxCost - messageCost(reply);
-    if (cost > remaining) {
-      for (const [index, row] of older.entries()) {
-        const prompt = asOptionalRecord(row)?.role === "user" && reference(row);
-        if (prompt && cost - messageCost(row) + messageCost(prompt) <= remaining) {
-          older[index] = prompt;
-          cost += messageCost(prompt) - messageCost(row);
-          break;
+    const candidate = older.slice();
+    let bytes = cost;
+    let promptIndex = candidate.length;
+    for (let group: typeof first | undefined = first; group; group = next()) {
+      const row = group.messages[group.end - 1];
+      const answer = readChatHistoryMessageId(row) === answerId;
+      const marker = (answer || asOptionalRecord(row)?.role === "user") && reference(row);
+      if (marker && messageCost(marker) < group.cost) {
+        candidate.push(marker);
+        bytes += messageCost(marker);
+      } else {
+        for (let i = group.end; i > group.start;) {
+          candidate.push(group.messages[--i]);
+        }
+        bytes += group.cost;
+      }
+      while (bytes > maxCost && promptIndex > 0) {
+        const message = candidate[--promptIndex];
+        const prompt = asOptionalRecord(message)?.role === "user" && reference(message);
+        if (prompt && messageCost(prompt) < messageCost(message)) {
+          candidate[promptIndex] = prompt;
+          bytes += messageCost(prompt) - messageCost(message);
         }
       }
-    }
-    if (cost <= remaining) {
-      older.push(reply);
-      cost += messageCost(reply);
+      if (bytes > maxCost) {
+        return;
+      }
+      if (answer) {
+        older = candidate;
+        cost = bytes;
+        return;
+      }
     }
   };
   const direction = messageId && historyPage.anchor?.direction;
@@ -303,7 +318,7 @@ function selectChatHistoryResponsePage(
         if (!(cost + group.cost <= maxCost)) {
           byteLimited = true;
           if (boundedTail && !messageId && older.length) {
-            retainAnswer(group.messages[group.end - 1]);
+            retainAnswer(group, iterator);
           }
           return false;
         }
