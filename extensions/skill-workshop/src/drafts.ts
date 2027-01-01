@@ -272,6 +272,22 @@ async function applyDraft(
                 `Skill "${name}" changed while the draft was being applied; open the draft again.`,
               );
             }
+            if (draft.enforceMarkdownBudget === true) {
+              for (const [file, content] of files) {
+                const previousContent = live
+                  ? ((await readSkillFile({
+                      config: ctx.config,
+                      agentId: ctx.agentId,
+                      skillName: name,
+                      filePath: file,
+                    })) ?? undefined)
+                  : undefined;
+                validateWorkshopSkillFile(ctx.config, name, file, content.toString("utf8"), {
+                  checkBlockingLint: true,
+                  previousContent,
+                });
+              }
+            }
             const versionId = await publishSkillOverlay(paths, files, {
               enforceMarkdownBudget: draft.enforceMarkdownBudget === true,
             });

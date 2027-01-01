@@ -129,7 +129,13 @@ export async function enforceWorkshopSkillMarkdownBytes(
   }
   const limit = workshopSkillMarkdownByteLimit(config);
   const existingFiles = (await pathExists(paths.skillDir))
-    ? (await listSkillFiles({ ...paths.target, skillName: name })).files
+    ? (
+        await listDirectoryTreeStrict(paths.skillDir, {
+          skipDirectory: ({ dirent }) => dirent.name.startsWith("."),
+        })
+      )
+        .filter(({ dirent }) => dirent.isFile())
+        .map(({ relativePath }) => relativePath.split(path.sep).join("/"))
     : [];
   const existingEntries: Array<{
     filePath: string;

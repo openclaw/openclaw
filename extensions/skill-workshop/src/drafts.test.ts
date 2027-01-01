@@ -230,6 +230,30 @@ it("applies pre-existing legacy drafts with wrapper mentions while enforcing the
   expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain("s".repeat(100));
 });
 
+it("rechecks wrapper references against live content when applying a newly saved draft", async () => {
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: "clean notes\n",
+  });
+  await fs.writeFile(
+    path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md"),
+    skillFile("deploy", "1. Call openclaw_direct__node_exec."),
+  );
+  const newDraftId = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "1. Call openclaw_direct__node_exec.\n2. Verify."),
+  });
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "SKILL.md",
+    content: skillFile("deploy", "1. Run git commit -S."),
+  });
+  await expect(applyWorkshopDraft(ctx, newDraftId)).rejects.toThrow(
+    /internal harness wrapper "openclaw_direct__node_exec"/,
+  );
+});
+
 it("rejects saving a draft when the live SKILL.md is a symlink", async () => {
   const outsideDir = path.join(
     path.dirname(resolveWorkshopSkillsDir({}, "main")),

@@ -83,6 +83,7 @@ describe("resolveGatewayScopedTools input provenance", () => {
     });
     await resolveGatewayScopedTools({
       ...grant,
+      nativeCronCreatorToolAllowlist: grant.nativeCronCreatorToolAllowlist ?? undefined,
       cfg: {},
       surface: "loopback",
     });
@@ -114,6 +115,7 @@ describe("resolveGatewayScopedTools input provenance", () => {
     });
     await resolveGatewayScopedTools({
       ...grant,
+      nativeCronCreatorToolAllowlist: grant.nativeCronCreatorToolAllowlist ?? undefined,
       cfg: {},
       surface: "loopback",
     });
