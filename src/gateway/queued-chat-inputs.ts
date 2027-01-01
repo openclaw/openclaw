@@ -50,6 +50,7 @@ import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { captureSourcePolicy } from "../sessions/source-policy.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
@@ -182,7 +183,8 @@ export async function deliverUnreadSend(
   runId: string,
 ): Promise<boolean> {
   let page = await readSessionQueuedInputPage(target);
-  const find = () => page.rows.find((entry) => entry.run_id === runId);
+  const key = buildRunUserTurnIdempotencyKey(runId);
+  const find = () => page.rows.find((entry) => entry.idempotency_key === key);
   while (!find() && page.nextBefore !== undefined) {
     page = await readSessionQueuedInputPage(target, { before: page.nextBefore });
   }

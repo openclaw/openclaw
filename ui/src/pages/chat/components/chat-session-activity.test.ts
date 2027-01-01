@@ -657,8 +657,15 @@ describe("messages sent to another chat", () => {
     await vi.waitFor(() => expect(root.textContent).toContain("Send message"));
   });
 
-  it("keeps the messages before and after it apart", () => {
+  it.each([true, false])("keeps one avatar across a send (narration: %s)", (narration) => {
+    const before = {
+      role: "assistant",
+      content: "I’ll notify the team.",
+      timestamp: 999,
+      __openclaw: { id: "before", runId: "run-send" },
+    };
     const root = show([
+      ...(narration ? [before] : []),
       call("four", "sessions_send", args),
       result("four", "sessions_send", { status: "accepted", sessionKey: sourceKey }),
       {
@@ -672,6 +679,8 @@ describe("messages sent to another chat", () => {
     const cards = root.querySelectorAll(".chat-group--inter-session");
     expect(cards).toHaveLength(1);
     expect(cards[0]!.textContent).not.toContain("All done.");
+    expect(root.textContent?.includes(before.content)).toBe(narration);
     expect(root.textContent).toContain("All done.");
+    expect(root.querySelectorAll(".chat-group.assistant > .chat-avatar")).toHaveLength(1);
   });
 });
