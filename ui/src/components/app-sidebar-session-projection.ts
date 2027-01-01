@@ -117,6 +117,7 @@ export type SidebarVisibleSections = {
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
+  grouped?: SidebarVisibleSections;
   runningChildParents?: ReadonlyMap<string, string>;
   /** The route kept a row the ordinary page window would not have shown. */
   routeShapedWindow?: boolean;
@@ -676,24 +677,6 @@ export class SidebarSessionProjection {
     }
 
     const { grouping, roster } = input;
-    if (running) {
-      return {
-        sections: [
-          {
-            id: "running",
-            rows: running,
-            renderHeader: false,
-            totalRowCount: running.length,
-            visibleRowCount: running.length,
-            visibleLimit: running.length,
-            collapsedVisibleRowCount: running.length,
-          },
-        ],
-        visibleRows: running,
-        runningChildParents,
-        needsListButton: roster?.hasMore === true,
-      };
-    }
     const grouped = !input.sections && grouping !== "none";
     const hideEmptyGroups =
       input.listLoaded &&
@@ -810,11 +793,26 @@ export class SidebarSessionProjection {
           collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity),
       });
     });
+    const ordinary = { sections: limitedSections, visibleRows, needsListButton, routeShapedWindow };
+    if (!running) {
+      return ordinary;
+    }
     return {
-      sections: limitedSections,
-      visibleRows,
-      needsListButton,
-      routeShapedWindow,
+      grouped: ordinary,
+      sections: [
+        {
+          id: "running",
+          rows: running,
+          renderHeader: false,
+          totalRowCount: running.length,
+          visibleRowCount: running.length,
+          visibleLimit: running.length,
+          collapsedVisibleRowCount: running.length,
+        },
+      ],
+      visibleRows: running,
+      runningChildParents,
+      needsListButton: roster?.hasMore === true,
     };
   }
 

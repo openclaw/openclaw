@@ -531,6 +531,18 @@ export async function loadMoreSessionCatalog(
       hostIds,
       ...(Object.keys(cursors).length ? { cursors } : {}),
     });
+    if (retry && isCurrent()) {
+      const page = catalogs.find((candidate) => candidate.id === catalogId);
+      if (
+        !page ||
+        (!page.pending &&
+          !sessionCatalogPageFailed(page) &&
+          hostIds.some((id) => !page.hosts.some((host) => host.hostId === id)))
+      ) {
+        await owner.refreshSessionCatalogs();
+        return;
+      }
+    }
     const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
     if (initial.size && isCurrent()) {
       const pageDepths = new Map<string, number>();

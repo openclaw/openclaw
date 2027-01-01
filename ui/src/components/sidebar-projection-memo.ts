@@ -327,7 +327,7 @@ export function memoizedSidebarSections(
     host.sessionsStatusFilter !== "active" ||
     (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
   const route = host.sidebarRouteSelection();
-  const previous = memo.current;
+  const previous = memo.current?.grouped ?? memo.current;
   // The route keeps a row past its section's limit and reveals the path to a child row. When
   // every routed row is already a visible root and the previous route did not change the page
   // window, neither changes the sections, so switching between such rows reuses them; the

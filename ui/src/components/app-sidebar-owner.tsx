@@ -206,16 +206,9 @@ export class AppSidebarOwner
   }
 
   captureSidebarSnapshot(): SidebarSnapshotModel | null {
-    if (this.sessionsRunningOnly) {
-      return null;
-    }
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
-    return captureSidebarSnapshotModel(
-      this,
-      this.context,
-      rows,
-      this.zonedVisibleSections(rows).sections,
-    );
+    const view = this.zonedVisibleSections(rows);
+    return captureSidebarSnapshotModel(this, this.context, rows, view);
   }
 
   sessionGroupWorkspace(): string | undefined {

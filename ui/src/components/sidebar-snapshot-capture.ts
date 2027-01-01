@@ -90,9 +90,14 @@ export function captureSidebarSnapshotModel(
   host: AppSidebarRenderHost,
   context: ApplicationContext,
   rows: SidebarRecentSession[],
-  sections: SidebarVisibleSections["sections"],
+  view: SidebarVisibleSections,
 ): SidebarSnapshotModel | null {
-  const windowKeys = host.scroll?.windowKeys();
+  const rowFloor = host.scroll?.rowFloor() ?? 32;
+  const windowKeys = view.grouped
+    ? view.grouped.visibleRows
+        .slice(0, Math.ceil(window.innerHeight / rowFloor))
+        .map((row) => row.key)
+    : host.scroll?.windowKeys();
   if (!windowKeys || host.sessionOrganizer.draggingSession) {
     return null;
   }
@@ -166,7 +171,11 @@ export function captureSidebarSnapshotModel(
         seen,
       ),
     }),
-    ...snapshotSections(sections, host.collapsedSessionSections, presentation),
+    ...snapshotSections(
+      (view.grouped ?? view).sections,
+      host.collapsedSessionSections,
+      presentation,
+    ),
     cards: roster?.cards ?? [],
     collapsedAgentIds:
       loadSettings(context.gateway.connection.gatewayUrl).sidebarCollapsedAgentIds ?? [],
@@ -189,7 +198,7 @@ export function captureSidebarSnapshotModel(
     ownerId,
     involvingMe: host.sessionInvolvingMeFilterActive,
     windowKeys: windowKeys.filter((key) => !isIncognitoSessionKey(key)),
-    rowFloor: host.scroll?.rowFloor() ?? 32,
+    rowFloor,
     footer: displayUser(context.gateway.snapshot.selfUser),
     brand: readSidebarBrandPresentation(host),
   });

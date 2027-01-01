@@ -2,6 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
@@ -188,6 +189,57 @@ it("keeps live pins across query replacement until their descriptors confirm abs
   await sidebar.updateComplete;
   expect(entries.map(rail)).toEqual([null, null]);
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("captures the current grouped roster and pins without persisting the temporary running view", async () => {
+  const pin = { key: "agent:main:pinned", sessionId: "pin", kind: "direct" as const };
+  const work = {
+    key: "agent:main:build",
+    sessionId: "build",
+    kind: "direct" as const,
+    label: "Build",
+    hasActiveRun: true,
+  };
+  const idle = {
+    key: "agent:main:notes",
+    sessionId: "notes",
+    kind: "direct" as const,
+    label: "Draft notes",
+    category: "Planning",
+  };
+  let rows: GatewaySessionRow[] = [pin, work, idle];
+  const mounted = await mountRoster(
+    (method) => (method === "sessions.list" ? sessionsResult(rows) : {}),
+    { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [{ id: "main" }] },
+  );
+  const { sidebar, context, sessions } = mounted;
+  try {
+    Object.assign(context.plugins, { registryStatus: "complete" });
+    sidebar.connected = true;
+    sidebar.sidebarEntries = ["session:" + pin.key];
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.textContent).toContain("Build");
+    expect(sidebar.textContent).not.toContain("Draft notes");
+    const snapshot = () => sidebar.captureSidebarSnapshot();
+    const labels = () =>
+      snapshot()?.sections.flatMap((section) => section.rows.map((row) => row.label));
+    expect(labels()).toContain("Draft notes");
+    rows = [pin, work, { ...idle, label: "Final notes" }];
+    await sessions.refresh({ agentId: "main", force: true });
+    await settleLitElement(sidebar);
+    const saved = snapshot();
+    expect(saved?.sections.map(({ id }) => id)).not.toContain("running");
+    expect(saved?.pinnedSessions.map(({ key }) => key)).toEqual([pin.key]);
+    expect(labels()).toContain("Final notes");
+    expect(sidebar.textContent).not.toContain("Final notes");
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.textContent).toContain("Final notes");
+    expect(snapshot()?.sections).toEqual(saved?.sections);
+  } finally {
+    disposeRoster(mounted);
+  }
 });
 
 it("excludes a deleted pin before its retained descriptor settles", async () => {

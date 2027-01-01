@@ -770,6 +770,101 @@ describe("sidebar session feedback", () => {
     ).toEqual([{ "gateway:local": "local-last" }, { "node:remote": "remote-next" }]);
   });
 
+  it("retains Retry if a tab is hidden before the expanded window can be replayed", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+      const first = matchingCatalog();
+      const host = first.catalogs[0]!.hosts[0]!;
+      host.nextCursor = "older";
+      host.sessions[0]!.status = "active";
+      reply(async () => first);
+      enableCatalog();
+      await pageButton(sidebar, catalogMore);
+      sidebar.toggleRunningSessions();
+      await expectHint(sidebar);
+      reply(async () => catalogPage([]));
+      (await pageButton(sidebar, catalogMore)).click();
+      await vi.waitFor(() => expect(sidebar.querySelector(catalogMore)).toBeNull());
+      reply(async () => catalogErrorPage("Discovery failed"));
+      await sidebar.sessionData.refreshSessionCatalogs();
+      const fresh = matchingCatalog();
+      fresh.catalogs[0]!.hosts[0]!.nextCursor = "updated";
+      const pending = createDeferred<SessionsCatalogListResult>();
+      const read = vi.fn().mockReturnValueOnce(pending.promise);
+      reply(read);
+      const retry = await pageButton(sidebar, catalogMore);
+      retry.click();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      visibility.mockReturnValue("hidden");
+      pending.resolve(fresh);
+      await vi.waitFor(() => expect(sidebar.sessionData.loadingMoreSessionCatalogIds.size).toBe(0));
+      await settleLitElement(sidebar);
+      expect(sidebar.textContent).toContain("Catalog conversation");
+      expect(sidebar.querySelector(catalogMore)?.textContent).toContain("Retry");
+      expect(read).toHaveBeenCalledOnce();
+      visibility.mockReturnValue("visible");
+      reply(vi.fn().mockResolvedValueOnce(fresh).mockResolvedValueOnce(catalogPage([])));
+      await sidebar.sessionData.refreshSessionCatalogs();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+      expect(sidebar.textContent).not.toContain("Catalog conversation");
+      expect(sidebar.querySelector(catalogMore)).toBeNull();
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    "checks a missing retry target against full discovery (inventory unavailable: %s)",
+    async (unavailable) => {
+      const { sidebar, enableCatalog, reply, request } = await emptyCatalogFixture();
+      const first = matchingCatalog();
+      const host = first.catalogs[0]!.hosts[0]!;
+      Object.assign(host, { hostId: "node:remote", kind: "node", label: "Remote" });
+      host.sessions[0]!.status = "active";
+      reply(async () => first);
+      enableCatalog();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain("Catalog conversation"));
+      sidebar.toggleRunningSessions();
+      await expectHint(sidebar);
+      const failed = structuredClone(first);
+      Object.assign(failed.catalogs[0]!.hosts[0]!, {
+        sessions: [],
+        error: { code: "UNAVAILABLE", message: "No response" },
+      });
+      reply(async () => failed);
+      await sidebar.sessionData.refreshSessionCatalogs();
+      const targeted = catalogPage([]);
+      targeted.catalogs[0]!.hosts = [];
+      const scan = matchingCatalog();
+      Object.assign(scan.catalogs[0]!.hosts[0]!.sessions[0]!, {
+        name: "Local work",
+        status: "active",
+      });
+      if (unavailable) {
+        scan.catalogs[0]!.hosts.push({
+          hostId: "node:registry",
+          label: "Paired nodes",
+          kind: "node",
+          connected: false,
+          sessions: [],
+          error: { code: "NODE_LIST_FAILED", message: "Unavailable" },
+        });
+      }
+      reply(vi.fn().mockResolvedValueOnce(targeted).mockResolvedValueOnce(scan));
+      request.mockClear();
+      (await pageButton(sidebar, catalogMore)).click();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain("Local work"));
+      const reads = request.mock.calls.filter(([method]) => method === "sessions.catalog.list");
+      expect(reads).toHaveLength(2);
+      expect(reads[0]![1]).toMatchObject({ hostIds: ["node:remote"] });
+      expect(reads[1]![1]).not.toHaveProperty("hostIds");
+      expect(reads[1]![1]).not.toHaveProperty("cursors");
+      expect(sidebar.textContent?.includes("Catalog conversation")).toBe(unavailable);
+      expect(Boolean(sidebar.querySelector(catalogMore))).toBe(unavailable);
+    },
+  );
+
   it("retries the failed host without spending a healthy host's cursor", async () => {
     const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
     const first = matchingCatalog();
