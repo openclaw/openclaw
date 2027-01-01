@@ -86,6 +86,54 @@ describe("RestScheduler", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("preserves a shared bucket across an idle global pause", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const gate = createDeferred<void>();
+    const dispatched: number[] = [];
+    const scheduler = new RestScheduler(async (req) => {
+      dispatched.push(Date.now());
+      if (dispatched.length <= 2) {
+        await gate.promise;
+        const headers = {
+          "X-RateLimit-Bucket": "shared",
+          "X-RateLimit-Remaining": "1",
+          "X-RateLimit-Reset-After": "5",
+        };
+        scheduler.recordResponse(req.routeKey, req.path, createJsonResponse({}, { headers }), {});
+      }
+    });
+    const sendPair = () =>
+      Promise.all(
+        ["a", "b"].map((id) =>
+          scheduler.enqueue({
+            ...messageRequest,
+            method: "PATCH",
+            path: `/channels/c1/messages/${id}`,
+          }),
+        ),
+      );
+
+    const learning = sendPair();
+    recordLimit(scheduler, 4);
+    gate.resolve();
+    await learning;
+    const pending = sendPair();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(dispatched).toEqual([0, 0, 4_000]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(dispatched).toEqual([0, 0, 4_000, 5_000]);
+  });
+
+  it("does not keep an idle global pause alive after the last request settles", async () => {
+    vi.useFakeTimers();
+    const scheduler = new RestScheduler(async () => "sent");
+    const active = scheduler.enqueue(messageRequest);
+    recordLimit(scheduler, 4);
+    await active;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("ignores deadlines beyond the Date range", async () => {
     vi.useFakeTimers({ now: MAX_DATE_TIMESTAMP_MS });
     const executor = vi.fn(async () => "sent");

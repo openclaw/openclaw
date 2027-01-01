@@ -287,8 +287,8 @@ export class RestScheduler<TData> {
     | { bucket: BucketState<TData>; queued: ScheduledRequest<TData>; waitMs?: never }
     | { bucket?: never; queued?: never; waitMs?: number } {
     const now = Date.now();
-    if (this.queuedRequests > 0 && this.globalRateLimitUntil > now) {
-      return { waitMs: this.globalRateLimitUntil - now };
+    if (this.globalRateLimitUntil > now) {
+      return this.queuedRequests > 0 ? { waitMs: this.globalRateLimitUntil - now } : {};
     }
     for (const [key, bucket] of this.buckets) {
       if (bucket.active !== 0 || countPending(bucket) > 0) {
