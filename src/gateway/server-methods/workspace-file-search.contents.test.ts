@@ -39,3 +39,31 @@ it("returns only text matches with their line when contents are searched", async
   const [names] = await searchWorkspaceEntries(root, ["launch review"]);
   expect(names!.entries.map((entry) => entry.path)).toEqual(["notes/launch review.md"]);
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "marks a contents search incomplete when a folder can't be listed",
+  async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-content-search-"));
+    roots.push(root);
+    write(root, "locked/notes.md", `${SENTENCE}\n`);
+    fs.chmodSync(path.join(root, "locked"), 0);
+    try {
+      const [contents] = await searchWorkspaceEntries(root, ["launch review"], undefined, undefined, {
+        contents: true,
+      });
+      expect(contents).toEqual({ entries: [], truncated: true });
+    } finally {
+      fs.chmodSync(path.join(root, "locked"), 0o755);
+    }
+  },
+);
+
+it("keeps the match inside its snippet when folding changes normalization", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-content-search-"));
+  roots.push(root);
+  write(root, "notes/caron.md", `${"J\u030C".repeat(100)} release date\n`);
+  const [contents] = await searchWorkspaceEntries(root, ["release date"], undefined, undefined, {
+    contents: true,
+  });
+  expect(contents!.entries[0]?.match?.text).toContain("release date");
+});

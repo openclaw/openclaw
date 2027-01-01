@@ -129,8 +129,8 @@ function requestWorkspaceFiles(
     requests = new Map();
     fileLoads.set(workspace, requests);
   }
-  const key = JSON.stringify([path, search, contents]);
-  const pending = requests.get(key);
+  const key = JSON.stringify([path, search]);
+  const pending = contents ? undefined : requests.get(key);
   if (pending) {
     return pending;
   }
@@ -140,8 +140,10 @@ function requestWorkspaceFiles(
     ...(contents ? { contents } : {}),
     agentId: workspace.agentId,
   });
-  requests.set(key, request);
-  void request.finally(() => requests.delete(key)).catch(() => {});
+  if (!contents) {
+    requests.set(key, request);
+    void request.finally(() => requests.delete(key)).catch(() => {});
+  }
   return request;
 }
 
@@ -590,7 +592,7 @@ function searchSessionWorkspaceContents(
     settle();
   };
   request.then(
-    (files) => (files ? merge(files.browser, files.root) : settle()),
+    (files) => (files?.browser ? merge(files.browser, files.root) : settle()),
     () => merge(undefined, workspace.list?.root),
   );
 }

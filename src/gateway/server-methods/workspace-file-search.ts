@@ -70,6 +70,11 @@ export async function searchWorkspaceEntries(
     const dir = pending.shift()!;
     const dirents = await listWorkspacePath(readRoot, dir, assertCurrent);
     if (!dirents) {
+      if (contents) {
+        for (const result of results) {
+          result.truncated ||= result.open;
+        }
+      }
       continue;
     }
     const children: string[] = [];
@@ -180,13 +185,19 @@ function findContentMatches(text: string, queries: readonly string[]) {
       lineStart = lineBreak.index + lineBreak[0].length;
     }
     const original = text.normalize("NFC").split(LINE_BREAK)[line - 1] ?? "";
-    let column = 0;
-    for (let foldedLength = 0; column < original.length; column += 1) {
-      foldedLength += foldSearchCase(original[column]!).length;
-      if (foldedLength > index - lineStart) {
-        break;
+    const foldedPrefixLength = (length: number) =>
+      foldSearchCase(original.slice(0, length)).normalize("NFC").length;
+    let low = 0;
+    let high = original.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (foldedPrefixLength(middle + 1) > index - lineStart) {
+        high = middle;
+      } else {
+        low = middle + 1;
       }
     }
+    const column = low;
     const start = Math.max(0, column - MAX_MATCH_SNIPPET_CHARS / 2);
     const end = start + MAX_MATCH_SNIPPET_CHARS;
     const snippet = original.slice(start, end).replace(/\s+/g, " ").trim();

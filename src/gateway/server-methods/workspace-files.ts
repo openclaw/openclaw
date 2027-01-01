@@ -532,6 +532,9 @@ export async function listSessionWorkspaceFiles(
     if (search && params.contents && workspaceRoot && "access" in workspaceRoot) {
       return { path: "", search, entries: [] };
     }
+    if (search && params.contents && !workspaceRoot) {
+      return { path: "", search, entries: [], truncated: true };
+    }
     if (search) {
       const { entries, truncated } = (
         await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent, {
