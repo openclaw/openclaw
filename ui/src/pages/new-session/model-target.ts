@@ -442,11 +442,12 @@ export function reconcileDraftModelSelection(params: {
         params.catalog,
       )?.thinkingLevels
     : undefined;
-  const offered = hasConfirmedThinkingLevels(listed) ? listed : display?.thinkingLevels;
   const recovered =
     provisional ||
-    (offered?.some((level) => !level.fallback && matches(level)) &&
-      (targetEntry?.reasoning !== false || offered.some(({ id }) => id !== "off")));
+    ([display?.thinkingLevels, listed].every((offered) =>
+      offered?.some((level) => !level.fallback && matches(level)),
+    ) &&
+      (targetEntry?.reasoning !== false || listed?.some(({ id }) => id !== "off")));
   const supported = resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels?.some(
     matches,
   );

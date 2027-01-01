@@ -1608,18 +1608,25 @@ it.each([
 });
 
 it.each([
-  { saved: "high", offered: ["off", "ultra"], expected: undefined },
-  { saved: "high", offered: [], expected: undefined },
-  { saved: "high", offered: ["high", "ultra"], expected: "high" },
-  { saved: "ultra", offered: ["off", "ultra"], expected: "ultra" },
-])("checks $saved against the model list $offered over a stale roster", async (row) => {
-  const draft = openCreate(
-    { models: [{ ...recoveredSol, reasoning: false, thinkingLevels: levels(row.offered) }] },
-    { thinkingLevel: row.saved },
-    confirmedRoster,
-  );
-  await draft.settle();
-  expect(draft.sent()).toBe(row.expected);
+  { reasoning: false, saved: "high", offered: levels(["off", "ultra"]), expected: undefined },
+  { reasoning: false, saved: "ultra", offered: levels(["off", "ultra"]), expected: undefined },
+  { reasoning: false, saved: "high", offered: [], expected: undefined },
+  { reasoning: false, saved: "high", offered: levels(["high", "ultra"]), expected: "high" },
+  { reasoning: false, saved: "high", offered: placeholderLevels(["low"]), expected: undefined },
+  { reasoning: true, saved: "xhigh", offered: levels(["low", "xhigh"]), expected: undefined },
+  { reasoning: true, saved: "high", offered: levels(["low", "xhigh"]), expected: "high" },
+])("sends only a level the slider shows over an older roster: $saved, $offered", async (row) => {
+  for (const pendingProviders of [[], ["other"]]) {
+    const model = { ...recoveredSol, reasoning: row.reasoning, thinkingLevels: row.offered };
+    const draft = openCreate(
+      { models: [model], pendingProviders },
+      { thinkingLevel: row.saved },
+      confirmedRoster,
+    );
+    await draft.settle();
+    expect(draft.stops()).toEqual(["low", "high"]);
+    expect(draft.sent()).toBe(row.expected);
+  }
 });
 
 it("clears a picked Off with Default once the model lists only Off", async () => {
