@@ -71,15 +71,21 @@ export async function modelsAliasesAddCommand(
         context.providerRegistryAvailable,
       ).warning;
       const nextModels = { ...cfgLocal.agents?.defaults?.models };
-      const modelKey = upsertCanonicalModelConfigEntry(nextModels, resolved, context);
-      target = modelKey;
+      target = upsertCanonicalModelConfigEntry(nextModels, resolved, context);
+      let sameModel = false;
       for (const [key, entry] of Object.entries(nextModels)) {
-        const existing = entry?.alias?.trim();
-        if (existing && existing.toLowerCase() === normalizedAlias && key !== modelKey) {
+        if (entry?.alias?.trim().toLowerCase() !== normalizedAlias || key === target) {
+          continue;
+        }
+        if (context.canonicalModelKeys?.get(key) !== target) {
           throw new Error(`Alias ${alias} already points to ${key}.`);
         }
+        sameModel = true;
       }
-      nextModels[modelKey] = { ...nextModels[modelKey], alias };
+      if (sameModel) {
+        return cfgLocal;
+      }
+      nextModels[target] = { ...nextModels[target], alias };
       cfgLocal.agents ??= {};
       cfgLocal.agents.defaults ??= {};
       cfgLocal.agents.defaults.models = nextModels;

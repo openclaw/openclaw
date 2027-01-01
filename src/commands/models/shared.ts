@@ -292,8 +292,10 @@ export function upsertCanonicalModelConfigEntry(
       acrossProviders &&
       !isDeepStrictEqual(next, mergeAgentModelEntryForConfig(merged, incoming))
     ) {
-      models[key] ??= {};
-      return key;
+      legacyKeys.delete(source);
+      if (!merged.alias) {
+        delete next.alias;
+      }
     }
     merged = next;
   }

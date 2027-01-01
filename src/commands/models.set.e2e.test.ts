@@ -47,6 +47,7 @@ vi.mock("../config/config.js", async () => {
   };
 });
 
+import { modelsAliasesAddCommand } from "./models/aliases.js";
 import { modelsSetCommand } from "./models/set.js";
 
 function mockConfigSnapshot(config: Record<string, unknown> = {}) {
@@ -228,6 +229,33 @@ describe("models set + fallbacks", () => {
       expectDefaults({ model: { primary: "xai/grok-4.7" }, models });
       mockConfigSnapshot(getWrittenConfig());
     }
+  });
+
+  describe("converging provider keys", () => {
+    const legacy = "x-ai/grok-4.7";
+    const canonical = "xai/grok-4.7";
+    const models = {
+      [legacy]: { alias: "shorty", params: { temperature: 0.2 } },
+      [canonical]: { alias: "grok-work" },
+    };
+
+    it("keeps both aliases and carries missing settings to the selected model", async () => {
+      mockDefaults({ models });
+      await modelsSetCommand(canonical, runtime);
+      expectDefaults({
+        model: { primary: canonical },
+        models: {
+          ...models,
+          [canonical]: { alias: "grok-work", params: { temperature: 0.2 } },
+        },
+      });
+    });
+
+    it("leaves both entries alone when adding an alias for the same model", async () => {
+      mockDefaults({ models });
+      await modelsAliasesAddCommand("shorty", canonical, runtime);
+      expectDefaults({ models });
+    });
   });
 
   const azure = "azure-openai-responses/gpt-5.5";
