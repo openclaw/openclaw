@@ -30,7 +30,7 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { logVerbose } from "../../globals.js";
+import { logVerbose, shouldLogVerbose } from "../../globals.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
 import { resolveGatewayMessageChannel } from "../../utils/message-channel.js";
@@ -200,7 +200,7 @@ export async function resolveSkillDispatchTools(params: {
   const policyFiltered = applyToolPolicyPipeline({
     tools,
     toolMeta: getPluginToolMeta,
-    warn: logVerbose,
+    warn: shouldLogVerbose() ? logVerbose : undefined,
     steps: [
       ...buildDefaultToolPolicyPipelineSteps({
         profilePolicy: profilePolicyWithAlsoAllow,
