@@ -264,10 +264,15 @@ describe("Gateway request start fairness", () => {
       start("sessions.subscribe", "a", { limit: 100 }),
       start("sessions.subscribe", "b", { limit: 100 }),
       start("sessions.subscribe", "c", { limit: 100 }),
+      start("sessions.subscribe", "d", { limit: 100 }),
       start("gateway.suspend.resume", "b"),
       start("update.status", "operator"),
       requestStart(4096, { method: "sessions.abort" }, "a").then(() => starts.push("a:stop")),
       start("sessions.get", "a", { key: "other" }),
+      start("chat.metadata", "a", { sessionKey: "other" }),
+      start("chat.pendingInputs.own", "a", { sessionKey: "other" }),
+      start("chat.pendingInputs.own", "d", { sessionKey: "main", inputIds: ["pending"] }),
+      requestStart(100, withdrawalRequest, "d").then(() => starts.push("d:withdraw")),
       requestStart(4096, withdrawalRequest, "a").then(() => starts.push("a:withdraw")),
       start("chat.abort", "a", { sessionKey: "main" }),
       requestStart(4096, withdrawalRequest, "b").then(() => starts.push("b:withdraw")),
@@ -280,6 +285,8 @@ describe("Gateway request start fairness", () => {
       "operator:update.status",
       "a:stop",
       "a:sessions.get",
+      "a:chat.metadata",
+      "a:chat.pendingInputs.own",
       "a:withdraw",
       "a:chat.abort",
     ]);
@@ -288,6 +295,8 @@ describe("Gateway request start fairness", () => {
     expect(starts.filter((event) => event.startsWith("a:"))).toEqual([
       "a:stop",
       "a:sessions.get",
+      "a:chat.metadata",
+      "a:chat.pendingInputs.own",
       "a:withdraw",
       "a:chat.abort",
       "a:sessions.subscribe",
@@ -302,6 +311,11 @@ describe("Gateway request start fairness", () => {
     expect(starts.filter((event) => event.startsWith("c:"))).toEqual([
       "c:sessions.subscribe",
       "c:oversized",
+    ]);
+    expect(starts.filter((event) => event.startsWith("d:"))).toEqual([
+      "d:sessions.subscribe",
+      "d:chat.pendingInputs.own",
+      "d:withdraw",
     ]);
   });
 
