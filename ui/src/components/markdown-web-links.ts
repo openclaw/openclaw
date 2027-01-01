@@ -1,6 +1,8 @@
 import { findMarkdownLinkSourceSpans } from "../../../packages/markdown-core/src/link-spans.js";
 import { matchMarkdownLinks, parseMarkdownLinkDestination } from "./markdown.ts";
 
+const possibleReferenceDefinition = /\]:(?![ \t]*[^\s<\]]+[ \t]+[^\s"'(])/u;
+
 function skipDestinationSpace(source: string, end: number): number {
   let start = end;
   while (start > 0 && (source[start - 1] === " " || source[start - 1] === "\t")) {
@@ -11,7 +13,8 @@ function skipDestinationSpace(source: string, end: number): number {
 
 export function matchMarkdownWebLinks(source: string) {
   const spans =
-    (source.includes("[") && /\][(:]/u.test(source)) || /<https?:\/\//iu.test(source)
+    (source.includes("[") && (source.includes("](") || possibleReferenceDefinition.test(source))) ||
+    /<https?:\/\//iu.test(source)
       ? findMarkdownLinkSourceSpans(source)
       : [];
   const matches = matchMarkdownLinks(source)

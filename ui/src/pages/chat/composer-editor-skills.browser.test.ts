@@ -191,6 +191,19 @@ it("shows raw text instead of edit buttons for a read-only draft", async () => {
   await expect.poll(chip).not.toBeNull();
 });
 
+it.each(['"title"', "'title'", "(title)"])(
+  "keeps a reference with %s raw beside a log URL",
+  async (title) => {
+    const f = fixture(
+      `[ts]: GET https://example.org/log\n\n[docs]: https://example.org/docs ${title}`,
+    );
+    await expect.poll(() => readComposerEditor(f.input)).toBeDefined();
+    const chips = f.surface.querySelectorAll(".chat-composer-web-link");
+    expect(chips).toHaveLength(1);
+    expect(chips[0]?.getAttribute("aria-label")).toBe("https://example.org/log");
+  },
+);
+
 it("keeps dollar names literal in Markdown destinations and autolinks", async () => {
   const destination = "https://example.org/?ref=$clawhub";
   const initial = `https://example.net/ [docs](${destination}) <${destination}>`;
