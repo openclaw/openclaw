@@ -148,6 +148,32 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun hostedPageReturnsToTheListOrToTheScreenThatOpenedIt() {
+    val nav = ShellNavigation()
+    nav.openSettingsRoute(SettingsRoute.CronJobs)
+    nav.openDashboardPage(DashboardPage("/automations?job=a=b", "Edit automation"))
+    val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
+    val restored = ShellNavigation.Saver.restore(saved)!!
+    assertEquals(DashboardPage("/automations?job=a=b", "Edit automation"), restored.dashboardPage)
+    restored.back()
+    assertEquals(Tab.Settings, restored.activeTab)
+    assertEquals(SettingsRoute.CronJobs, restored.settingsRoute)
+
+    nav.selectTab(Tab.Overview)
+    nav.openDashboardPages()
+    nav.openDashboardPage(DashboardPage("/systems", "Systems"))
+    nav.openDetailTab(Tab.Chat)
+    nav.back()
+    assertEquals(Tab.DashboardPages, nav.activeTab)
+    assertEquals("/systems", nav.dashboardPage?.path)
+    nav.back()
+    assertEquals(Tab.DashboardPages, nav.activeTab)
+    assertNull(nav.dashboardPage)
+    nav.back()
+    assertEquals(Tab.Overview, nav.activeTab)
+  }
+
+  @Test
   fun tabBarSelectionClearsCrossTabReturnOrigin() {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)

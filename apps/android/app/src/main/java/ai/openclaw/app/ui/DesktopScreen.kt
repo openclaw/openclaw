@@ -87,7 +87,10 @@ internal fun DesktopViewer(
         url = desktopUrl(baseUrl = hosted.baseUrl, source = source, session = session),
         modifier = Modifier.fillMaxSize(),
         interactive = interactive,
-        onLeaveRoute = onBack,
+        onLeaveRoute = {
+          onBack()
+          true
+        },
         onDocumentTitle = onDocumentTitle,
         pageName = name,
         onAuthRefused = onAuthRefused,

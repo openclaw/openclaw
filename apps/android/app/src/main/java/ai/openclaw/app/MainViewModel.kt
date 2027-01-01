@@ -97,6 +97,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -1922,6 +1923,8 @@ class MainViewModel internal constructor(
     agentId: String?,
   ): SessionPageAccess = ensureRuntime().readSessionPageAccess(sessionKey, agentId)
 
+  internal suspend fun resolveSession(lookup: JsonObject): String? = ensureRuntime().resolveSession(lookup)
+
   suspend fun listWorkspaceFiles(
     path: String?,
     offset: Int? = null,
@@ -2143,6 +2146,8 @@ class MainViewModel internal constructor(
   }
 
   fun selectChatAgent(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId)
+
+  fun openAgentHome(agentId: String): Unit = ensureRuntime().selectChatAgent(agentId, openMain = true)
 
   suspend fun fetchChatSessionList(
     search: String?,
