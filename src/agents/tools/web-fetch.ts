@@ -17,7 +17,6 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -333,11 +332,11 @@ async function buildWebFetchPayload(params: {
     if (!initialContent.truncated) {
       return spillSourceTruncated ? { ...initialContent, truncated: true } : initialContent;
     }
-    const content = truncateUtf16Safe(rawText, WEB_FETCH_SPILL_MAX_CHARS);
-    const spillChars = content.length;
+    const saved = truncateSanitizedExternalContent(rawText, WEB_FETCH_SPILL_MAX_CHARS);
+    const spillChars = saved.text.length;
     let spillPath: string;
     try {
-      spillPath = await writePrivateTempFile("openclaw-web-fetch", content, spillOutput);
+      spillPath = await writePrivateTempFile("openclaw-web-fetch", saved.text, spillOutput);
     } catch (error) {
       throwIfFetchAborted(spillOutput.signal);
       if (!spillOutput.sandbox) {
@@ -348,7 +347,7 @@ async function buildWebFetchPayload(params: {
       const text = `${visible.text}${notice}`;
       return { ...visible, truncated: true, text, length: text.length };
     }
-    const spillCapped = rawText.length > WEB_FETCH_SPILL_MAX_CHARS;
+    const spillCapped = saved.truncated;
     const isSpillTruncated = spillSourceTruncated || spillCapped;
     const spillNote = spillSourceTruncated
       ? " Spilled available content from truncated response."

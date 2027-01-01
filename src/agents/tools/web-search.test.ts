@@ -33,6 +33,8 @@ const firecrawlRow = {
 const grokCitation = { url: "https://grok.example/two", title: "Grok source" };
 const resultsMetadata = { count: 2, tookMs: 12, cached: true };
 const answerMetadata = { tookMs: 41, content: "Grok grounded answer" };
+const legacySearchText = (text: string) =>
+  `<<<EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>\nSource: Web Search\n---\n${text}\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>`;
 const normalizedProviderFixtures = [
   {
     result: {
@@ -40,12 +42,16 @@ const normalizedProviderFixtures = [
       mode: "llm-context",
       results: [
         {
-          title: braveRow.title,
+          title: legacySearchText(braveRow.title),
           url: braveRow.url,
-          snippets: [braveRow.snippet, "Brave second snippet"],
+          snippets: [legacySearchText(braveRow.snippet), "Brave second snippet"],
           siteName: braveRow.siteName,
         },
-        { ...firecrawlRow, description: "description", content: "full page" },
+        {
+          ...firecrawlRow,
+          description: [legacySearchText("first"), legacySearchText("second")].join("\n\n"),
+          content: "full page",
+        },
       ],
       sources: [{ url: braveRow.url }],
     },
@@ -54,7 +60,7 @@ const normalizedProviderFixtures = [
       kind: "results",
       results: [
         { ...braveRow, snippet: "snippet\n\nBrave second snippet" },
-        { ...firecrawlRow, snippet: "description" },
+        { ...firecrawlRow, snippet: "first\n\nsecond" },
       ],
     },
   },

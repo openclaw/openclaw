@@ -113,7 +113,7 @@ export const nativeWebSearchCodecs = {
       return resultRows(payload, count).map((entry) => {
         const url = string(entry.url);
         const published = string(entry.publish_date);
-        const excerpts = filterStringEntries(entry.excerpts);
+        const excerpts = filterStringEntries(entry.excerpts).map(prose);
         return Object.assign(
           {
             title: prose(string(entry.title)),

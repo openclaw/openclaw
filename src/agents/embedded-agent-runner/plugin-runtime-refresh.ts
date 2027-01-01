@@ -291,7 +291,7 @@ function currentInputSends(
 
 function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): string {
   return source === "reload"
-    ? "A plugin was reloaded while you were working. Continue the current task from the transcript; do not repeat completed actions or the original user request."
+    ? "A plugin reload was requested. Use the tools available in this step. Continue the current task from the transcript; do not repeat completed actions or the original user request."
     : "The plugin runtime has been refreshed. Continue the current task from the transcript using the updated tools. Verify the requested change; do not repeat completed actions or the original user request.";
 }
 

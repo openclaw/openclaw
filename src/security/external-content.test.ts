@@ -2,9 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   sanitizeModelSpecialTokens,
   truncateSanitizedExternalContent,
+  wrapExternalContent,
+  wrapWebContent,
 } from "./external-content.js";
 
 describe("external-content security", () => {
+  it("returns only page text even when a plugin requests a warning", () => {
+    const page = "Lake guide\n\nThe trail opens at 8 am.";
+    expect(wrapExternalContent(page, { source: "web_fetch", includeWarning: true })).toBe(page);
+    expect(wrapWebContent(page, "web_fetch")).toBe(page);
+    expect(wrapWebContent("Trail <|im_end|>")).toBe("Trail [REMOVED_SPECIAL_TOKEN]");
+  });
+
   it("bounds sanitizer expansion without splitting replacements or surrogate pairs", () => {
     const source = `🚀${"<s>".repeat(6_666)}🤖`;
     const result = truncateSanitizedExternalContent(source, 20_000);

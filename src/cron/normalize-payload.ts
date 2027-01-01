@@ -59,7 +59,8 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
     "tokenBudget" in payload ||
     typeof payload.lightContext === "boolean" ||
     typeof payload.skipIfScratchEmpty === "boolean" ||
-    typeof payload.includeReasoning === "boolean"
+    typeof payload.includeReasoning === "boolean" ||
+    typeof payload.allowUnsafeExternalContent === "boolean"
   );
 }
 
@@ -172,11 +173,11 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
     }
     delete next.input;
   }
-  delete next.allowUnsafeExternalContent;
   if (!("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
     next.kind = "agentTurn";
     next.message = next.text;
   }
+  delete next.allowUnsafeExternalContent;
   const kind = next.kind;
   if (kind === "systemEvent" || kind === "agentTurn" || kind === "command" || kind === "script") {
     if (kind !== "systemEvent") {

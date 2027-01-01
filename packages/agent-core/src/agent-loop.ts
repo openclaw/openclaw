@@ -31,6 +31,7 @@ import {
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
   getInternalBeforeRequest,
+  getInternalBeforeNextModel,
   getInternalToolTurnInputScope,
   getInternalSteeringQueueObserver,
   type InternalBeforeRequestHook,
@@ -105,6 +106,9 @@ export async function runAgentLoop(
     await emit({ type: "agent_end", messages: [] });
     return [];
   }
+  if (config.toolRepeatRecovery?.budget) {
+    repeatState.recovery = config.toolRepeatRecovery.budget;
+  }
   return runLoop(
     state,
     newMessages,
@@ -115,6 +119,7 @@ export async function runAgentLoop(
     runtime,
     promptContext,
     getInternalBeforeRequest(config),
+    getInternalBeforeNextModel(config),
   );
 }
 
@@ -146,6 +151,7 @@ async function runLoop(
   runtime?: AgentCoreStreamRuntimeDeps,
   initialPromptContext: AgentMessage[] = [],
   beforeRequest?: InternalBeforeRequestHook,
+  beforeNextModel?: () => boolean,
 ): Promise<AgentMessage[]> {
   let config = initialConfig;
   let promptContext = initialPromptContext;
@@ -195,14 +201,14 @@ async function runLoop(
       () => resetToolRepeatState(toolRepeatState),
     );
   };
+  let hasMoreToolCalls = true;
   while (true) {
-    let hasMoreToolCalls = firstTurn || !prepareContinuation;
-
     while (hasMoreToolCalls || pendingMessages.length > 0) {
       if (await stopIfAborted()) {
         return newMessages;
       }
 
+      const continuing = !firstTurn;
       if (!firstTurn) {
         await emit({ type: "turn_start" });
         turnOpen = true;
@@ -216,6 +222,10 @@ async function runLoop(
       }
       if (!injectedMessage && !hasMoreToolCalls) {
         continue;
+      }
+      if (continuing && beforeNextModel?.()) {
+        await emit({ type: "agent_end", messages: newMessages });
+        return newMessages;
       }
 
       if (prepareContinuation) {

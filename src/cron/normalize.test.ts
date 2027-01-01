@@ -399,7 +399,10 @@ it("allows partial command patches without argv and strips stale argv on non-com
   }
 });
 
-it("drops the retired allowUnsafeExternalContent payload field", () => {
+it("drops the retired allowUnsafeExternalContent payload field after inferring the kind", () => {
+  expect(createDefaulted({ text: "hello", allowUnsafeExternalContent: false }).payload).toEqual(
+    AGENT_TURN,
+  );
   for (const value of [true, "yes"]) {
     const payload = { ...AGENT_TURN, allowUnsafeExternalContent: value };
     expect(createDefaulted(payload).payload).not.toHaveProperty("allowUnsafeExternalContent");

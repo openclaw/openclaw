@@ -55,6 +55,7 @@ export class AgentsApiMessageProjection {
   private readonly items = new Map<string, NativeTextState>();
   private readonly turnByItem = new Map<string, string>();
   private readonly usageByTurn = new Map<string, NormalizedUsage>();
+  private environmentLost = false;
   private canonicalUsageRecorded = false;
   private readonly nativeTools: AgentsApiNativeToolProjection;
   private visibleAssistantItemId: string | undefined;
@@ -245,7 +246,7 @@ export class AgentsApiMessageProjection {
     }
   }
 
-  async commit(turn: NativeTurn, items: AgentsApiItem[]): Promise<void> {
+  async commit(turn: NativeTurn, items: AgentsApiItem[], { close = true } = {}): Promise<void> {
     this.assertCurrent();
     if (this.finalTurnId) {
       if (this.finalTurnId !== turn.id) {
@@ -279,19 +280,21 @@ export class AgentsApiMessageProjection {
     const remainder = readAgentsApiFinalText(unsaved);
     const replyItemId = `agentsapi:${this.remoteSessionId}:${turn.id}:reply`;
     if (text) {
-      const saved = await this.append(
-        {
-          ...assistant,
-          ...(unsaved.length < finals.length
-            ? remainder
-              ? { content: [{ type: "text", text: remainder }] }
-              : { openclawDisplayContent: [], excludeFromContext: true }
-            : {}),
-          idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
-        },
-        [...finals.map(({ item }) => this.identity(turn.id, item.id)), replyItemId],
-      );
-      this.reply.lastAssistant = { ...saved, content: assistant.content };
+      const saved =
+        close &&
+        (await this.append(
+          {
+            ...assistant,
+            ...(unsaved.length < finals.length
+              ? remainder
+                ? { content: [{ type: "text", text: remainder }] }
+                : { openclawDisplayContent: [], excludeFromContext: true }
+              : {}),
+            idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
+          },
+          [...finals.map(({ item }) => this.identity(turn.id, item.id)), replyItemId],
+        ));
+      this.reply.lastAssistant = { ...(saved || assistant), content: assistant.content };
       this.assertCurrent();
       await this.params.onAssistantMessageStart?.();
       this.assertCurrent();
@@ -548,22 +551,21 @@ export class AgentsApiMessageProjection {
 
   private async emitEnvironment(event: AgentsApiEvent): Promise<void> {
     const status = event.type.slice("agent.session.environment.".length);
-    if (!ENVIRONMENT_TITLES.has(status)) {
+    const reconnected = status === "connected" && this.environmentLost;
+    if (status !== "disconnected" && status !== "failed" && !reconnected) {
       return;
     }
+    this.environmentLost = status === "disconnected";
     await this.emit({
       stream: "item",
       data: {
         itemId: `agentsapi:${this.remoteSessionId}:environment`,
         kind: "environment",
-        title: ENVIRONMENT_TITLES.get(status),
-        phase: status === "pending" ? "start" : "end",
+        title: `Agent environment ${status}`,
+        phase: "end",
         ...(status === "disconnected"
           ? { summary: "Connection unavailable" }
-          : {
-              status:
-                status === "failed" ? "failed" : status === "pending" ? "running" : "completed",
-            }),
+          : { status: reconnected ? "completed" : "failed" }),
         source: "agentsapi",
       },
     });
@@ -631,11 +633,3 @@ export class AgentsApiMessageProjection {
     return { ...saved.message, usage: message.usage };
   }
 }
-
-const ENVIRONMENT_TITLES = new Map([
-  ["pending", "Agent environment starting"],
-  ["ready", "Agent environment ready"],
-  ["connected", "Agent environment connected"],
-  ["disconnected", "Agent environment disconnected"],
-  ["failed", "Agent environment failed"],
-]);

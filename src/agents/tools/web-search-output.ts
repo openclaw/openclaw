@@ -6,7 +6,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
 import { Type } from "typebox";
-import { truncateSanitizedExternalContent } from "../../security/external-content.js";
+import {
+  truncateSanitizedExternalContent,
+  unwrapSearchProse,
+} from "../../security/external-content.js";
 import {
   formatWebSearchNotConfiguredMessage,
   isMissingCredentialCode,
@@ -102,7 +105,7 @@ const PUBLISHED_RE = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]{0,20})?$/u;
 
 function boundProse(value: string, budget?: WebSearchOutputBudget): string {
   const bounded = truncateSanitizedExternalContent(
-    value.trim(),
+    unwrapSearchProse(value).trim(),
     budget?.remaining ?? Number.MAX_SAFE_INTEGER,
   );
   if (budget) {
@@ -235,6 +238,7 @@ export function normalizeWebSearchOutput(params: {
             : Array.isArray(row.snippets)
               ? row.snippets
                   .filter((value): value is string => typeof value === "string")
+                  .map(unwrapSearchProse)
                   .join("\n\n") || undefined
               : undefined;
       let published: string | undefined;
@@ -248,11 +252,7 @@ export function normalizeWebSearchOutput(params: {
       const title = row.title as string;
       const siteName = typeof row.siteName === "string" ? row.siteName : undefined;
       const proseChars = [title, snippet, siteName].reduce(
-        (total, value) =>
-          total +
-          (value === undefined
-            ? 0
-            : truncateSanitizedExternalContent(value.trim(), Number.MAX_SAFE_INTEGER).text.length),
+        (total, value) => total + (value === undefined ? 0 : boundProse(value).length),
         0,
       );
       return { url, title, snippet, published, siteName, proseChars };
