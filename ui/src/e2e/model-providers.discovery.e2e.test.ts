@@ -405,6 +405,79 @@ suite.define(() => {
     },
   );
 
+  it.each([false, true])(
+    "keeps accounts usable through a failed setup owner download (first run: %s)",
+    async (firstRun) => {
+      await suite.withPage(
+        { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const owner = controlUiE2eBuiltModuleRequest(
+            "ui/src/pages/model-setup/model-setup-owner.ts",
+          );
+          const release = Promise.withResolvers<void>();
+          let requested = false;
+          await page.route(owner, async (route) => {
+            requested = true;
+            await release.promise;
+            await route.abort("failed");
+          });
+          const gateway = await installSetupGateway(page, {
+            featureMethods: [rpc.detect],
+            methodResponses: {
+              "config.get": sourceConfigSnapshot({}, "setup-owner"),
+              "models.authStatus": {
+                ts: 1,
+                providers: [],
+                providerCapabilities: [
+                  capability("openai", { apiKeySupported: true, quickApiKeySetup: true }),
+                ],
+              },
+              [rpc.detect]: setup.makeDetection({ prepareOptions: setup.localPrepareOptions() }),
+            },
+          });
+          const add = page.locator("[data-models-add-provider]");
+          const search = page.locator("[data-models-catalog-search]");
+          const account = page.locator('[data-models-catalog-provider="account:openai"] button');
+          try {
+            await page.goto(
+              suite.server.baseUrl + "settings/model-providers" + (firstRun ? "?firstRun=1" : ""),
+              { waitUntil: "domcontentloaded" },
+            );
+            if (firstRun) {
+              await expect.poll(() => requested).toBe(true);
+            }
+            await expect.poll(() => add.isVisible()).toBe(true);
+            expect(await page.locator(".model-providers__refresh-button").isEnabled()).toBe(true);
+            await add.click();
+            await expect.poll(() => requested).toBe(true);
+            await expect.poll(() => search.isVisible()).toBe(true);
+            await search.fill("openai");
+            await expect.poll(() => account.isEnabled()).toBe(true);
+            expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
+          } finally {
+            release.resolve();
+          }
+          const retry = page
+            .getByRole("dialog")
+            .getByRole("button", { name: "Retry: Local models", exact: true });
+          await retry.waitFor();
+          expect(await search.inputValue()).toBe("openai");
+          await account.click();
+          await page.locator('[data-models-key-dialog] input[type="password"]').waitFor();
+          await page.keyboard.press("Escape");
+          await retry.waitFor();
+          await page.unroute(owner);
+          await retry.click();
+          await gateway.waitForRequest(rpc.detect);
+          await page.locator(".model-provider-catalog__refresh:enabled").waitFor();
+          expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
+          expect(await search.inputValue()).toBe("openai");
+          expect(await account.isEnabled()).toBe(true);
+        },
+      );
+    },
+  );
+
   it("names the discovery action and dialog while the setup module loads", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const held = await holdModuleResponse(

@@ -745,6 +745,38 @@ describe("ModelProvidersPage agent scope", () => {
     );
   });
 
+  it("finishes a saved-key diagnostic retry without changing the existing model", async () => {
+    const { context, request, runtimeConfig } = createProviderAddHarness();
+    const original = request.getMockImplementation()!;
+    let probes = 0;
+    request.mockImplementation(async (method, ...args) => {
+      if (method === "models.probe") {
+        return { provider: "anthropic", status: ++probes === 1 ? "unknown" : "ok", results: [] };
+      }
+      return original(method, ...args);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    await openApiKeyProvider(page, "anthropic");
+    const submit = () =>
+      page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
+    page.view.props.onAddProviderKeyChange("synthetic-retry");
+    await waitForSolid(() => expect(submit()?.disabled).toBe(false));
+    submit()!.click();
+    await waitForSolid(() => expect(submit()?.textContent?.trim()).toBe("Test access"));
+    submit()!.click();
+    await waitForSolid(() =>
+      expect(page.view.props.messages.anthropic?.text).toBe("Added anthropic. Access verified."),
+    );
+    expect(requestCount(request, "models.authSetApiKey")).toBe(1);
+    expect(probes).toBe(2);
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+    expect(requestCount(request, "openclaw.setup.activate.start")).toBe(0);
+    expect(requestCount(request, "openclaw.setup.activate")).toBe(0);
+    expect(page.querySelector("[data-models-key-dialog]")).toBeNull();
+    expect(page.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false);
+  });
+
   it("keeps committed provider-add feedback visible when its refresh fails", async () => {
     const { context, runtimeConfig, request } = createProviderAddHarness();
     const page = appendPage(context);
