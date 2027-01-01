@@ -74,9 +74,14 @@ export function readLinuxFreeSwapBytes(): number {
     if (!available) {
       return 0;
     }
-    const membership = readCgroupV2Membership();
+    const groups = readFileSync("/proc/self/cgroup", "utf8");
+    const membership = parseCgroupV2Membership(groups);
     if (!membership) {
-      return available;
+      const legacy = groups
+        .trimEnd()
+        .split("\n")
+        .every((line) => /^[1-9]\d*:[^:]+:\//u.test(line));
+      return legacy ? available : 0;
     }
     const view = readCgroupV2View(membership);
     if (!view?.verified || !view.leaf || view.directories[0] !== view.leaf) {
@@ -193,9 +198,13 @@ export function isMemoryPressureHigh(): boolean {
 
 const CGROUP_V2_MOUNT = "/sys/fs/cgroup";
 
+function parseCgroupV2Membership(groups: string): string | undefined {
+  return /^0::(\/.*)$/mu.exec(groups)?.[1];
+}
+
 function readCgroupV2Membership(): string | undefined {
   try {
-    return /^0::(\/.*)$/mu.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+    return parseCgroupV2Membership(readFileSync("/proc/self/cgroup", "utf8"));
   } catch {
     return undefined;
   }

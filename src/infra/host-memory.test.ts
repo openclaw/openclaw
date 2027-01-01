@@ -164,12 +164,30 @@ it.each([
   async ({ platform, weight, admitted }) => {
     vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     const meminfo = "MemAvailable: 524288 kB\nSwapTotal: 8388608 kB\nSwapFree: 1048576 kB\n";
-    const read = mockCgroupFiles(new Map([["/proc/meminfo", meminfo]]));
+    const read = mockCgroupFiles(
+      new Map([
+        ["/proc/meminfo", meminfo],
+        ["/proc/self/cgroup", "1:name=systemd:/service\n"],
+      ]),
+    );
     await expectCliSwapAdmission(weight, admitted);
     if (!weight || platform !== "linux") {
       expect(read).not.toHaveBeenCalledWith("/proc/meminfo", "utf8");
     }
     expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
+  },
+);
+
+it.each([undefined, "0::invalid\n"])(
+  "withholds CLI swap credit for unavailable membership %s",
+  async (membership) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const files = new Map([["/proc/meminfo", "MemAvailable: 524288 kB\nSwapFree: 2097152 kB\n"]]);
+    if (membership !== undefined) {
+      files.set("/proc/self/cgroup", membership);
+    }
+    mockCgroupFiles(files);
+    await expectCliSwapAdmission(0.5, false);
   },
 );
 
