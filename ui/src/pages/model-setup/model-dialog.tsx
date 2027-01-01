@@ -69,10 +69,14 @@ export function ModelDialogHost(props: {
   children: JSX.Element;
 }) {
   const [surface, setSurface] = createSignal<Surface | null>(null);
+  let dialog!: OpenClawModalDialog;
   let closing = false;
   const context = {
     register: (next: Surface) => {
       setSurface(next);
+      if (!props.catalogOpen) {
+        next.onDialogRef?.(dialog);
+      }
       next.initialFocus?.()?.focus({ preventScroll: true });
       return () => {
         setSurface((current) => (current === next ? null : current));
@@ -105,6 +109,9 @@ export function ModelDialogHost(props: {
     <ModelDialogContext value={context}>
       <Show when={props.open}>
         <ModalDialog
+          ref={(element) => {
+            dialog = element;
+          }}
           class={["model-provider-flow", { "model-provider-flow--step": surface() !== null }]}
           label={surface()?.label ?? t("modelProviders.catalog.title")}
           initialFocus={() => surface()?.initialFocus?.() ?? null}

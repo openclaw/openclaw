@@ -207,6 +207,13 @@ export function createModelSetup(
     }
     if (state.wizardState.phase !== "idle") {
       wizardDialog?.setReturnFocusTarget(wizardReturnFocus);
+    } else if (wizardDialog && !wizardDialog.isConnected && !wizardMutationActive) {
+      wizardDialog = undefined;
+      const target = wizardReturnFocus;
+      wizardReturnFocus = null;
+      if (target?.isConnected && target.ownerDocument.activeElement === target.ownerDocument.body) {
+        target.focus({ preventScroll: true });
+      }
     }
     iconLoader.reconcile();
     firstRun.start();
@@ -554,6 +561,9 @@ export function createModelSetup(
       },
       onWizardDialog: (element: NonNullable<typeof wizardDialog>) => {
         wizardDialog = element;
+        if (wizardReturnFocus) {
+          element.setReturnFocusTarget(wizardReturnFocus);
+        }
       },
       detecting: state.detectionRequest !== null,
       detectionIdentity,

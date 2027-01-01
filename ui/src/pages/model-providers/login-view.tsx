@@ -33,7 +33,7 @@ export function ModelProviderLoginView(props: {
             {...wizard()}
             onClose={() => {
               const { state, onBack, onClose } = wizard();
-              if (state.phase === "error" && onBack) {
+              if ((state.phase === "error" || state.phase === "cancelled") && onBack) {
                 onBack();
               } else {
                 onClose();
