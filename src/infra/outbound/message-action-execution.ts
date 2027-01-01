@@ -19,6 +19,7 @@ import type {
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { runWithSessionSourceScope } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
 import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
@@ -29,6 +30,7 @@ import { throwIfAborted } from "./abort.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import {
   createChannelActionContext,
+  isDirectMessageOperator,
   type MessageActionInput,
   type MessageActionResult,
   type ResolvedActionContext,
@@ -223,8 +225,15 @@ export async function executeGatewayAction(
       ...(conversationReadOrigin === "direct-operator" ? { conversationReadOrigin } : {}),
       idempotencyKey,
     };
-    const { callGatewayLeastPrivilege } = await loadMessageGatewayRuntime();
+    const runtime = await loadMessageGatewayRuntime();
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
+    const asOwner =
+      isDirectMessageOperator(ctx.input) &&
+      gateway.mode === "cli" &&
+      gateway.clientName === "cli" &&
+      !agentRuntimeIdentityToken &&
+      ctx.input.senderIsOwner === true &&
+      channelPlugin.actions?.requiresDirectOperatorOwner?.(params.action);
     const timeoutMs =
       actionParams.action === "send"
         ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
@@ -242,7 +251,9 @@ export async function executeGatewayAction(
     ) =>
       messageGateway?.request
         ? messageGateway.request<R>(options, requestContext)
-        : callGatewayLeastPrivilege<R>(options);
+        : asOwner
+          ? runtime.callGateway<R>({ ...options, scopes: [ADMIN_SCOPE] })
+          : runtime.callGatewayLeastPrivilege<R>(options);
     try {
       payload = await runWithSessionSourceScope(
         assertDirectAdapterHandoff,

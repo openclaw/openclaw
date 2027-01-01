@@ -68,6 +68,17 @@ describe("registerMessageThreadCommands", () => {
     messageCliMocks.command.mockClear();
   });
 
+  it("explains how to address a Discord thread directly", () => {
+    const message = createMessageCliProgram("root-chat").commands.find(
+      (cmd) => cmd.name() === "message",
+    );
+    const thread = message?.commands.find((cmd) => cmd.name() === "thread");
+    const reply = thread?.commands.find((cmd) => cmd.name() === "reply");
+    expect(reply?.helpInformation().replace(/\s+/g, " ")).toContain(
+      "For Discord, use the thread ID as --target and omit --thread-id.",
+    );
+  });
+
   it("hands the selected adapter an opaque thread ID and keeps reply-to separate", async () => {
     await createMessageCliProgram("root-chat").parseAsync(
       [

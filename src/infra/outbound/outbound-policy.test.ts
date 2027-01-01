@@ -146,6 +146,7 @@ describe("outbound policy helpers", () => {
 
   it.each([
     "thread-close",
+    "thread-archive",
     "thread-reopen",
     "thread-hide",
     "thread-unhide",
