@@ -13,8 +13,7 @@ const runner = vi.hoisted(() => ({
   real: null as null | typeof import("../agents/embedded-agent-runner/run.js").runEmbeddedAgent,
 }));
 
-// mock-isolation: Pass the real runner through; only the wake's first call detours to save a config
-// patch before the real run starts, so the real admission, error settlement and notice path stay live.
+// mock-isolation: Pass the real runner through; only the wake's first call detours to save a config patch before the real run starts, keeping admission, error settlement and notice live.
 vi.mock("../agents/embedded-agent-runner/run.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agents/embedded-agent-runner/run.js")>();
   runner.real = actual.runEmbeddedAgent;

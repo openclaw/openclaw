@@ -110,9 +110,11 @@ export function createShellCallAdmission(
         resolveFollowupAuthorizationKey,
       },
       { captureOrdinaryOperatorRecoverySource },
+      { captureSessionRestartSourcePolicy },
     ] = await Promise.all([
       import("../../../auto-reply/reply/queue/delivery-context.js"),
       import("../../../gateway/operator-run-recovery-source.js"),
+      import("../../../gateway/session-restart-requester-source.js"),
     ]);
     const routeKey = resolveFollowupReplyDeliveryKey(source);
     const authorizationKey = resolveFollowupAuthorizationKey(source);
@@ -137,6 +139,7 @@ export function createShellCallAdmission(
       operatorSource: captureOrdinaryOperatorRecoverySource(
         readRunOperatorAuthority({ admittedRunContext }),
       ),
+      sourcePolicy: captureSessionRestartSourcePolicy(replyOperation),
     };
   };
   return (callId: string) =>

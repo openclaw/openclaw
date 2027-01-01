@@ -665,7 +665,68 @@ it.each([
   }
 });
 
+it("drops an earlier exact silent result before a visible Claude reply on Telegram", async () => {
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      claudeMessageStart(),
+      claudeTextDelta("NO_REPLY"),
+      claudeMessageStop(),
+      { type: "result", subtype: "success", result: "NO_REPLY", openclaw_interim_result: true },
+      claudeMessageStart(),
+      claudeTextDelta("Answer."),
+      claudeMessageStop(),
+      { type: "result", subtype: "success", result: "Answer." },
+      "",
+    ),
+  );
+  parser.finish();
+  const context = replyContext();
+  context.params.messageChannel = "telegram";
+  const result = testRunResult({ context, output: parser.getOutput()! });
+  expect(result.payloads).toEqual([{ text: "Answer." }]);
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  expect(getReplyPayloadMetadata(result.payloads![0]!)?.assistantMessageIndex).toBe(1);
+  expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: "Answer." });
+});
+
 it.each([
+  {
+    name: "a padded silent result between visible answers keeps their indexes",
+    output: {
+      text: "First.\n no_reply \nLast.",
+      textParts: ["First.", " no_reply ", "Last."],
+      answerTextParts: [0],
+      rawFinalText: "Last.",
+    },
+    delivered: [
+      ["First.", 0],
+      ["Last.", 2],
+    ],
+  },
+  {
+    name: "literal mentions and near matches remain visible across empty parts",
+    output: {
+      text: "Use NO_REPLY here.\n\nNO_REPLY_2\nLast.",
+      textParts: ["Use NO_REPLY here.", "", "NO_REPLY_2", "Last."],
+      rawFinalText: "Last.",
+    },
+    delivered: [
+      ["Use NO_REPLY here.", 0],
+      ["NO_REPLY_2", 2],
+      ["Last.", 3],
+    ],
+  },
+  {
+    name: "a final-only visible reply keeps its original index",
+    finalOnly: true,
+    output: {
+      text: "First.\nNO_REPLY\nLast.",
+      textParts: ["First.", "NO_REPLY", "Last."],
+      rawFinalText: "Last.",
+    },
+    delivered: [["Last.", 2]],
+  },
   {
     name: "a later NO_REPLY result keeps the completed answers",
     output: {

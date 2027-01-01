@@ -210,7 +210,7 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 ## Sessions
 
-**Resume.** After a restart, `claude-cli` resumes from the stored session id when its project transcript exists. A missing transcript starts fresh (`reason=missing-transcript`). Stopping or timing out a turn keeps the session. A resumed session also receives recent messages it missed, such as cron results.
+**Resume.** After restart, `claude-cli` resumes by session ID or starts fresh without its project transcript (`reason=missing-transcript`). Stops and timeouts preserve sessions. Claude receives the eight latest missed messages, including mid-turn results, plus the omitted count. Quoted scheduler notices count toward omissions but not the limit.
 
 **Reset.** Automatic reset is disabled by default. `/reset` and daily or idle `session.reset` policies start a new CLI session. So does a changed auth profile id, static API key, static token, or OAuth account identity, but not token rotation. Changed MCP tool names also do, logged as `cli session reset: provider=<backend> reason=prompt-tools`.
 
@@ -311,9 +311,9 @@ To support compaction in your own backend, see [CLI backend plugins](/plugins/cl
 
 ## Bundle MCP overlays
 
-With `bundleMcp: true`, OpenClaw starts a loopback HTTP MCP server for the CLI process and merges enabled bundle-MCP servers into the backend's MCP config. Its token (`OPENCLAW_MCP_TOKEN`) is valid only for the current run, session, account, and channel.
+With `bundleMcp: true`, OpenClaw adds its loopback HTTP server and enabled bundle servers to the CLI's MCP config. `OPENCLAW_MCP_TOKEN` is scoped to the run, session, account, and channel.
 
-- `claude-cli` uses a generated MCP config file. If Claude Code reports the `openclaw` server as not connected during startup, the turn fails. Optional servers that fail do not stop the turn.
+- `claude-cli` retries failed or pending `openclaw` connections once before sending. Optional servers don't block sends. Set `MCP_TIMEOUT` in the backend environment (milliseconds) to override both waits: 5000 for status, 30000 for connection per launch.
 - `google-gemini-cli` uses a generated system settings file. Gemini CLI 0.60.0 and later ignore it for non-root runs on macOS or Linux, so OpenClaw puts the servers in user settings there. A run with an exact tool list denies every other tool and does not run hooks from the workspace `.gemini/settings.json`.
 
 **Automations** created through the bridge without a finite `toolsAllow` follow the owner session's tool policy. A finite list is capped to the bridge's tools. To change a saved automation's tools, run `openclaw cron edit <id> --tools <list>`; this replaces the whole list.

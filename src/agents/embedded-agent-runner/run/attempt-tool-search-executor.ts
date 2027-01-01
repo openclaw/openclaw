@@ -10,7 +10,7 @@ import {
   isNestedToolActivityResultOmitted,
 } from "../../../sessions/nested-tool-activity.js";
 import { notifyToolActivity } from "../../../shared/tool-activity-heartbeat.js";
-import { raceWithAbortSignal } from "../../agent-tools.abort.js";
+import { isToolTurnHandoffSource, raceWithAbortSignal } from "../../agent-tools.abort.js";
 import { recordStructuredReplayTrustForToolCall } from "../../agent-tools.before-tool-call.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
@@ -132,7 +132,8 @@ export function createSubscribedToolSearchExecutor(params: {
       preparationFailure = { error };
     }
     const lifecycleArgs = preparationFailure ? toolParams.input : input;
-    const yieldRunSignal = toolParams.toolName === "sessions_yield" ? runSignal : undefined;
+    const handoffSourceToolCallId =
+      toolParams.toolName === "sessions_yield" ? undefined : toolParams.toolCallId;
     const startedAt = Date.now();
     const startOrder = nestedStartOrder++;
     const manager = params.sessionManager;
@@ -269,7 +270,9 @@ export function createSubscribedToolSearchExecutor(params: {
                   prepared.dispose();
                 }
               })().then(async (result) => {
-                signal.throwIfAborted();
+                if (!isToolTurnHandoffSource(signal.reason, toolParams.toolCallId)) {
+                  signal.throwIfAborted();
+                }
                 recordEmbeddedToolReceipt(
                   manager,
                   toolParams.toolCallId,
@@ -289,11 +292,13 @@ export function createSubscribedToolSearchExecutor(params: {
               }),
             ),
             signal,
-            yieldRunSignal,
+            runSignal,
+            handoffSourceToolCallId,
           ),
       }),
       signal,
-      yieldRunSignal,
+      runSignal,
+      handoffSourceToolCallId,
     );
   };
 }

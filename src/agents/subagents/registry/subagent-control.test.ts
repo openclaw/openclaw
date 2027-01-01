@@ -1460,6 +1460,67 @@ describe("killSubagentRunAdmin", () => {
     },
   );
 
+  it.each(["active", "newer attempt"] as const)(
+    "handles a rolled-back completion after readback when the run is %s",
+    async (nextState) => {
+      const { run } = await storedRun(`reply-readback-${nextState}`, {
+        expectsCompletionMessage: true,
+        startedAt: 100,
+      });
+      const failure = new SqliteWorkerError("completion write interrupted", "outcome-unknown");
+      onPersistenceWrite(
+        vi.fn().mockImplementationOnce(() => {
+          throw failure;
+        }),
+      );
+      const terminalReply = { disposition: "visible", text: "Research complete." } as const;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await expect(
+          subagentRegistry.completeSubagentRunWithRecovery(
+            {
+              runId: run.runId,
+              startedAt: 100,
+              endedAt: 150,
+              outcome: { status: "ok" },
+              reason: SUBAGENT_ENDED_REASON_COMPLETE,
+              terminalReply,
+              triggerCleanup: false,
+              suppressSessionEffects: true,
+            },
+            "subagent-wait",
+          ),
+        ).rejects.toMatchObject({ cause: failure, outcome: "unknown" });
+        await expect(fixture.settle()).rejects.toSatisfy(
+          (error: AggregateError) =>
+            error.errors.length > 0 && error.errors.every((item) => item.cause === failure),
+        );
+        await registryPersistence.restoreUncertainSubagentWrites(subagentRuns);
+        if (nextState === "newer attempt") {
+          await publishRun(run.runId, (current) => ({
+            ...current,
+            execution: { ...current.execution, status: "running", startedAt: 200 },
+          }));
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        await fixture.settle();
+        if (nextState === "active") {
+          expect(subagentRuns.get(run.runId)).toMatchObject({
+            execution: { status: "terminal", outcome: { status: "ok" } },
+            completion: { terminalReply },
+          });
+        } else {
+          expect(subagentRuns.get(run.runId)?.execution).toMatchObject({
+            status: "running",
+            startedAt: 200,
+          });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["unknown", "unpublished"] as const)(
     "automatically reconciles a generic %s registry write",
     async (fault) => {

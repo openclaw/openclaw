@@ -35,6 +35,12 @@ import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import {
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import { hasDiagnosticTracePropagationConsumer } from "../../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   hasUnansweredUserReplyExecRequestOwner,
@@ -117,6 +123,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
@@ -800,6 +807,7 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
       recoveringScriptWake: recovery ? true : undefined,
+      scheduledRun: options.scheduledAutomation !== undefined,
       recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
     leaseTarget = target;
@@ -846,7 +854,10 @@ export function enqueueSessionEventForHost(
         }),
       ),
     };
-    if (recovery && (!scriptOrigin || scriptOrigin.policy !== recovery.origin.policy)) {
+    if (
+      recovery &&
+      (!scriptOrigin || (!recovery.converted && scriptOrigin.policy !== recovery.origin.policy))
+    ) {
       throw new Error("The automation follow-up's original conversation or permissions changed.");
     }
     if (
@@ -897,7 +908,7 @@ export function enqueueSessionEventForHost(
     const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
-      resolveSessionKeyConversationScope(sessionKey) &&
+      (options.source === "restart" || resolveSessionKeyConversationScope(sessionKey)) &&
       (await resolveCurrentSessionPrimaryConversation(scope));
     const sameChat =
       stored &&
@@ -912,10 +923,14 @@ export function enqueueSessionEventForHost(
           },
         ));
     const facts = sameChat ? stored.routeContext : undefined;
+    const threadId = sameChat ? stored.threadId : undefined;
     const room = facts && {
       groupSpace: facts.guildId ?? facts.teamId,
       groupParentId: facts.parentPeerId,
-      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+      groupChannel:
+        facts.parentPeerId || (threadId && facts.peerId === threadId)
+          ? undefined
+          : target.groupChannel,
     };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
@@ -956,12 +971,15 @@ export function enqueueSessionEventForHost(
         : undefined;
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
-    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
-      requesterGateway
-        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
-            dispatchInboundMessageWithRoutedChannelDispatcher(params),
-          )
-        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
+      const dispatch = () => dispatchInboundMessageWithRoutedChannelDispatcher(params);
+      const run = requesterGateway
+        ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
+        : dispatch;
+      return hasDiagnosticTracePropagationConsumer() && !getActiveDiagnosticTraceContext()?.spanId
+        ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
+        : run();
+    };
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -1004,7 +1022,7 @@ export function enqueueSessionEventForHost(
         ),
         ...resolveSessionEventReplyOptions(options),
         disableBlockStreaming: exec.marked ? true : undefined,
-        operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
+        operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
         ...projectToolGrant(toolsAllow),
@@ -1038,11 +1056,13 @@ export function enqueueSessionEventForHost(
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
+          restartTraceparent: options.source === "restart" ? options.restartTraceparent : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
           replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          turnSender: readSessionEventTargetTurnSender(target),
           ...(requesterOrigin
             ? {
                 requesterOrigin,

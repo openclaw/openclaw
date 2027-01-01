@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyTranscriptForModel,
   createTranscriptModelProjector,
   projectTranscriptForModel,
 } from "./transcript-model-context.js";
@@ -179,5 +180,28 @@ describe("projectTranscriptForModel", () => {
       "between",
     ]);
     expect(projectTranscriptForModel(emitted)).toBe(emitted);
+  });
+
+  it("omits notices with out-of-range timestamps and projects boundary values", () => {
+    for (const timestamp of [1e16, -8_640_000_000_000_001]) {
+      const rows = [user("Earlier"), cronNotice("CORRUPT_TS", timestamp), user("Fix it")];
+      expect(renderedText(projectTranscriptForModel(rows))).toEqual(["Earlier", "Fix it"]);
+    }
+    const aborted = { ...cronNotice("CORRUPT_ABORT", 1e16), openclawAbort: { aborted: true } };
+    expect(classifyTranscriptForModel([aborted])).toEqual(["omit"]);
+    expect(projectTranscriptForModel([aborted])).toEqual([]);
+    expect(classifyTranscriptForModel([aborted, user("Fix it")])).toEqual(["omit", "replay"]);
+    expect(renderedText(projectTranscriptForModel([aborted, user("Fix it")]))).toEqual(["Fix it"]);
+    for (const [timestamp, shownAt] of [
+      [0, "1970-01-01T00:00:00.000Z"],
+      [SHOWN_AT, "2026-12-02T10:00:00.000Z"],
+      [8_640_000_000_000_000, "+275760-09-13T00:00:00.000Z"],
+    ] as const) {
+      const rows = [cronNotice("VALID_TS", timestamp), user("Fix it")];
+      expect(renderedText(projectTranscriptForModel(rows))).toEqual([
+        expect.stringContaining(`shown ${shownAt}`),
+        "Fix it",
+      ]);
+    }
   });
 });
