@@ -316,7 +316,7 @@ struct ExecCommandResolution {
         return resolutions
     }
 
-    private static func childIndex(in command: [String], direct: Bool, profile: inout String?) -> Int? {
+    static func childIndex(in command: [String], direct: Bool, profile: inout String?) -> Int? {
         guard let token = command.first else { return nil }
         let name = ExecCommandToken.basenameLower(token)
         if name == "env" {

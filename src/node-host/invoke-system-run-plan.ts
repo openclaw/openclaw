@@ -94,7 +94,6 @@ import {
 import { snapshotFileOperandAtPath } from "../infra/system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
-  isMutableScriptRunner,
   type SystemRunBindingFailure,
   unwrapArgvForMutableOperand,
 } from "../infra/system-run-mutable-file-operand.js";
@@ -292,6 +291,7 @@ const inputFlags = {
   ls: /^-(?:[1AaBbCcdFfgHhikLlmnopqRrSstUuvx]+|-(?:all|almost-all|directory|human-readable|reverse|size|color(?:=always|=auto|=never)?))$/u,
   tee: /^-(?:[aip]+|-(?:append|ignore-interrupts|output-error(?:=[^=]+)?))$/u,
   touch: /^-(?:[acfmh]+|-(?:no-create|no-dereference))$/u,
+  truncate: /^-(?:[co]+|-(?:no-create|io-blocks))$/u,
   grep: /^-(?:[abcEFGHiIhLlnosqrRsvwx]+|-(?:quiet|silent|ignore-case|fixed-strings|extended-regexp|line-number|invert-match|word-regexp|line-regexp|(?:dereference-)?recursive|colou?r(?:=always|=auto|=never)?))$/u,
   ln: /^-(?:[FfhinrsvLPT]+|-(?:relative|symbolic|force|no-dereference|logical|physical|verbose|no-target-directory))$/u,
 };
@@ -317,10 +317,11 @@ function inputOption(
     const file =
       patternFile ||
       (name === "grep" && key === "--exclude-from") ||
-      (name === "touch" && (key === "-r" || key === "--reference"));
+      ((name === "touch" || name === "truncate") && (key === "-r" || key === "--reference"));
     const takesValue =
       file ||
       (name === "mkdir" && (key === "-m" || key === "--mode")) ||
+      (name === "truncate" && (key === "-s" || key === "--size")) ||
       (name === "grep" && SAFE_BIN_PROFILES.grep?.allowedValueFlags?.has(key)) ||
       (name === "touch" && ["-t", "-d", "-A", "--date", "--time"].includes(key));
     if (!takesValue) {
@@ -446,6 +447,14 @@ function usesRelativeScript(argv: string[]) {
   return Boolean(script && !path.isAbsolute(argv[script.index] ?? ""));
 }
 
+function matchesLauncher(selected: ShellLauncher, execution: SystemRunReceiver["execution"]) {
+  return (
+    selected.argv.length === execution.argv.length &&
+    selected.resolvedPath === execution.resolvedPath &&
+    selected.resolvedRealPath === execution.resolvedRealPath
+  );
+}
+
 function hasRelativeSelector(program: SystemRunReceiver["execution"]) {
   return hasPathSelector(program.rawExecutable) && !path.isAbsolute(program.rawExecutable);
 }
@@ -462,20 +471,25 @@ async function canOpenRelativeScript(execution: SystemRunReceiver["execution"]) 
 const SCRIPT_DIRECTORY_DENIED =
   "SYSTEM_RUN_DENIED: shell startup can change the approved directory before opening the script. Prepare the command again with verified Bash or an equivalent absolute script path.";
 
+async function isDirectoryIndependentProgram(program: SystemRunReceiver["execution"]) {
+  const { argv, rawExecutable, resolvedPath, resolvedRealPath } = program;
+  return Boolean(
+    resolvedPath &&
+    resolvedRealPath &&
+    hasDirectoryIndependentInput(normalizeExecutableToken(rawExecutable), argv.slice(1)) &&
+    (await isSystemLauncherTarget(resolvedPath, resolvedRealPath)),
+  );
+}
+
 async function hasRelativeInput(
   program: SystemRunReceiver["execution"],
   cwd: string | undefined,
   dynamic = false,
   absoluteInputIndex?: number,
 ) {
-  const { argv, rawExecutable, resolvedPath, resolvedRealPath } = program;
+  const { argv, rawExecutable } = program;
   const name = normalizeExecutableToken(rawExecutable);
-  if (
-    resolvedPath &&
-    resolvedRealPath &&
-    hasDirectoryIndependentInput(name, argv.slice(1)) &&
-    (await isSystemLauncherTarget(resolvedPath, resolvedRealPath))
-  ) {
+  if (await isDirectoryIndependentProgram(program)) {
     return false;
   }
   if (dynamic) {
@@ -874,7 +888,7 @@ export async function resolveSystemRunFiles(params: {
   preparingAllowlist?: readonly ExecAllowlistEntry[];
   exactCommand?: ExecAllowlistEntry;
   segmentAllowlistEntries?: readonly (ExecAllowlistEntry | null)[];
-  cwdBoundSegments?: ReadonlyMap<number, ShellLauncher | "child">;
+  cwdBoundSegments?: ReadonlyMap<number, ShellLauncher | "child" | "saved-invocation">;
   relativeScriptSegments?: ReadonlySet<number>;
   delegated?: boolean;
   authorizationPlan?: ExecAuthorizationPlan;
@@ -935,20 +949,12 @@ export async function resolveSystemRunFiles(params: {
       : (("programFile" in operand ? operand.programFile : undefined) ??
         unwrapped.argv[inputIndex]);
   const relativeInput = Boolean(input && !path.isAbsolute(input));
-  const scopedChild =
-    direct &&
-    params.cwdBoundSegments?.get(0) === "child" &&
-    isMutableScriptRunner(normalizeExecutableToken(name));
-  const needsDirectory = (program: SystemRunReceiver["execution"]) =>
-    relativeInput ||
-    hasRelativeSelector(program) ||
-    hasRelativeInput(program, params.cwd, false, inputIndex);
+  const directScope = direct ? params.cwdBoundSegments?.get(0) : undefined;
   const reviewedScript =
     params.delegated &&
-    !transport &&
+    (!transport || unwrapped.powerShell?.kind === "file") &&
     fileOperand &&
-    fileOperand.argvIndex > unwrapped.baseIndex &&
-    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(name))
+    fileOperand.argvIndex > unwrapped.baseIndex
       ? fileOperand
       : undefined;
   const scriptStartup = !direct && !transport && bound && hasScriptStartup(shell);
@@ -975,13 +981,23 @@ export async function resolveSystemRunFiles(params: {
     !unwrapped.packageManagerExec &&
     !unwrapped.opaqueMultiplexerSeen &&
     dispatches.every(({ childIndex, wrapper }) => childIndex !== undefined && wrapper !== "xcrun");
-  const checkDispatch = fileWrapper || ((relativeInput || scopedChild) && dispatches.length > 0);
-  if (direct && !bindProgramSelection && (!checkDispatch || (!bound && !params.delegated))) {
+  if (direct && !bound && !params.delegated) {
+    return operand;
+  }
+  const program = direct ? await resolveExternalLauncher(unwrapped.argv, lookup) : undefined;
+  const reviewedDirectory = Boolean(
+    program &&
+    (relativeInput ||
+      ((params.bindOperand || params.reviewed || params.delegated) &&
+        (hasRelativeSelector(program) ||
+          (await hasRelativeInput(program, params.cwd, false, inputIndex))))),
+  );
+  const bindDispatch =
+    bindProgramSelection || fileWrapper || (reviewedDirectory && dispatches.length > 0);
+  if (program && !bindDispatch && (!directScope || !dispatches.length)) {
     if (!params.bindOperand && !params.delegated) {
       return operand;
     }
-    const program = await resolveExternalLauncher(unwrapped.argv, lookup);
-    const reviewedDirectory = await needsDirectory(program);
     const file =
       reviewedDirectory &&
       stat &&
@@ -1014,7 +1030,7 @@ export async function resolveSystemRunFiles(params: {
       valueTokenIndex !== null &&
       isPowerShellInlineFileCommandFlag(shell[valueTokenIndex - 1] ?? "")
     ) {
-      return operand;
+      return { ...operand, reviewedScript };
     }
   }
   if (unwrapped.uncertainCwd || unwrapped.unboundLauncher || (direct && unwrapped.unboundLookup)) {
@@ -1053,7 +1069,10 @@ export async function resolveSystemRunFiles(params: {
   if (direct && (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd))) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  const outerLauncher = await resolveExternalLauncher(params.argv.slice(argvIndex), lookup);
+  const outerLauncher =
+    program && argvIndex === unwrapped.baseIndex
+      ? program
+      : await resolveExternalLauncher(params.argv.slice(argvIndex), lookup);
   if (scriptStartup) {
     const script = resolvePosixShellScriptOperand(shell, normalizeExecutableToken(name));
     if (
@@ -1081,6 +1100,7 @@ export async function resolveSystemRunFiles(params: {
       return operand;
     }
   }
+  let scopedLauncher = typeof directScope === "object" ? directScope : undefined;
   let next = 0;
   for (const dispatch of dispatches) {
     const { index, childIndex, file } = dispatch;
@@ -1094,7 +1114,7 @@ export async function resolveSystemRunFiles(params: {
     if (params.delegated && needsToolchainLookup(dispatch.wrapper, params.argv[childIndex])) {
       return { ok: false, message: TOOLCHAIN_LOOKUP_DENIED };
     }
-    append(
+    const launch = append(
       {
         execution: await resolveExternalLauncher(argv, lookup),
         argvIndex: index,
@@ -1102,20 +1122,26 @@ export async function resolveSystemRunFiles(params: {
       },
       bound ? file : undefined,
     );
+    if (scopedLauncher && matchesLauncher(scopedLauncher, launch.execution)) {
+      launch.relativeOperand = true;
+      scopedLauncher = undefined;
+    }
     next = childIndex;
   }
-  if (next !== argvIndex) {
+  if (next !== argvIndex || scopedLauncher) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   const terminal = dispatches.at(-1);
   if (direct && terminal?.index !== argvIndex) {
     const receiver = launches.at(-1);
-    if (scopedChild || (await needsDirectory(outerLauncher))) {
-      if (receiver) {
-        receiver.requiresDirectory = true;
-      }
-      directoryInput = true;
+    if (receiver) {
+      receiver.requiresDirectory =
+        reviewedDirectory ||
+        directScope === "child" ||
+        (directScope === "saved-invocation" &&
+          !(await isDirectoryIndependentProgram(outerLauncher)));
     }
+    directoryInput ||= reviewedDirectory;
     if (params.bindOperand || params.delegated) {
       if (!outerLauncher.resolvedPath) {
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
@@ -1228,19 +1254,14 @@ export async function resolveSystemRunFiles(params: {
       const checkDirectory = Boolean(scoped || params.bindOperand || params.reviewed);
       let last = owner.last;
       let wholeShellInput = owner.wholeShell && !operand.snapshot && !inner;
-      let dispatcher = scoped === "child" ? undefined : scoped;
+      let dispatcher = typeof scoped === "object" ? scoped : undefined;
       for (const execution of launchers) {
         wholeShellInput &&= transparent && (await isTrustedNodeLauncher(execution));
         last = append(
           { ...context, execution, step, previous: last },
           checkDirectory ? execution.dispatch?.file : undefined,
         );
-        if (
-          dispatcher &&
-          dispatcher.argv.length === execution.argv.length &&
-          dispatcher.resolvedPath === execution.resolvedPath &&
-          dispatcher.resolvedRealPath === execution.resolvedRealPath
-        ) {
+        if (dispatcher && matchesLauncher(dispatcher, execution)) {
           last.relativeOperand = true;
           dispatcher = undefined;
         }
@@ -1462,6 +1483,9 @@ export async function resolveSystemRunFiles(params: {
       pins.push({ step: launch.step, argv: execution.argv, resolvedPath });
     }
     bindProgram(argvIndex, resolvedPath, false);
+  }
+  if (direct && !bindDispatch) {
+    return operand;
   }
   if (pins.length && shellCommand) {
     const rendered = renderBoundShellLaunchers(shellCommand, pins, scopes);

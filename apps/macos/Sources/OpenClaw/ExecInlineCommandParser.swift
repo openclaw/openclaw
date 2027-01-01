@@ -141,8 +141,40 @@ enum ExecInlineCommandParser {
         guard let first = argv.first else { return (nil, nil) }
         let name = ExecShellMultiplexer.normalizedExecutable(first)
         guard ExecShellMultiplexer.isValidationShell(name) || name == "mksh" else { return (nil, nil) }
-        if ["cmd", "powershell", "pwsh"].contains(name) {
+        if name == "cmd" {
             return (argv.count > 1 && !argv[1].hasPrefix("-") ? 1 : nil, nil)
+        }
+        if name == "powershell" || name == "pwsh" {
+            var skipValue = false
+            for index in argv.indices.dropFirst() {
+                if skipValue {
+                    skipValue = false
+                    continue
+                }
+                let token = argv[index].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard token != "-" else { return (nil, nil) }
+                guard let key = token.wholeMatch(of: #/(?:([-–—―])\1?|\/)([a-z0-9?]+)/#)?.2 else {
+                    return (index, nil)
+                }
+                let flag = String(key)
+                if "file".hasPrefix(flag) {
+                    return (index + 1 < argv.count && argv[index + 1] != "-" ? index + 1 : nil, nil)
+                }
+                if "command".hasPrefix(flag) || "encodedcommand".hasPrefix(flag) ||
+                    ["ec", "commandwithargs", "cwa"].contains(flag) { return (nil, nil) }
+                skipValue = ["ep", "if", "of", "wd", "ea"].contains(flag) ||
+                    [
+                        "executionpolicy",
+                        "inputformat",
+                        "outputformat",
+                        "windowstyle",
+                        "workingdirectory",
+                        "configurationname",
+                        "custompipename",
+                        "encodedarguments",
+                    ].contains { $0.hasPrefix(flag) }
+            }
+            return (nil, nil)
         }
         var index: Int?
         let match = self.findMatch(

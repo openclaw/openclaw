@@ -253,8 +253,9 @@ enum ExecHostExecutor {
             if match == nil, !installed, requireReview || reviewed != nil { return nil }
             let verification: ExecApprovalExecutableSnapshot.Check = if reviewed == nil {
                 check
-            } else if check == .protectedEnv, !installed, index == program, indices.count == 2,
-                      snapshots.last?.path == "/usr/bin/env"
+            } else if check == .protectedEnv || check == .identity, match != nil, !installed,
+                      index == program, indices.count == 2, snapshots.last?.path == "/usr/bin/env",
+                      ExecEnvInvocationUnwrapper.unwrapWithMetadata(command)?.usesModifiers == false
             {
                 .protectedEnv
             } else {
@@ -278,6 +279,8 @@ enum ExecHostExecutor {
         switch name {
         case "sed", "gsed": option = #"(?:-[EHabnrsuz]*f|--file)"#
         case "awk", "gawk", "mawk", "nawk": option = #"(?:-[fEi]|--(?:file|exec|include))"#
+        case _ where name.wholeMatch(of: #/php(?:[0-9]+(?:\.[0-9]+)?)?/#) != nil:
+            option = #"(?:-[nqCHlsw]*f=?|--file)"#
         default: return token
         }
         if index > arguments.startIndex,
@@ -323,7 +326,13 @@ enum ExecHostExecutor {
                 continue
             case "time", "flock", "timeout":
                 wrapped = true
-            case "arch", "caffeinate", "nice", "nohup", "sandbox-exec", "script", "stdbuf", "xcrun":
+            case "sandbox-exec":
+                var profile: String?
+                guard let offset = ExecCommandResolution.childIndex(
+                    in: Array(current), direct: true, profile: &profile) else { return nil }
+                current = current.dropFirst(offset)
+                continue
+            case "arch", "caffeinate", "nice", "nohup", "script", "stdbuf", "xcrun":
                 break
             default:
                 return wrapped || indices.count > 1 ? indices : []
@@ -361,7 +370,7 @@ enum ExecHostExecutor {
         case "nice": ["-n", "--adjustment", "--priority"].contains(option)
         case "arch": option == "-arch"
         case "caffeinate": option == "-t" || option == "-w"
-        case "sandbox-exec": ["-f", "-p", "-d"].contains(option)
+        case "xcrun": ["--sdk", "--toolchain", "-sdk", "-toolchain"].contains(option)
         case "script": option == "-F" || option == "-t"
         case "stdbuf": ["-i", "--input", "-o", "--output", "-e", "--error"].contains(option)
         default: false

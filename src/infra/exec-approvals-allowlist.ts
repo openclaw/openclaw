@@ -170,6 +170,7 @@ export function execApprovalRenewalHint(
 
 export type ExecAllowlistEvaluation = {
   allowlistSatisfied: boolean;
+  cwdBoundSegments?: Map<number, ShellLauncher | "child" | "saved-invocation">;
   relativeScriptSegments?: Set<number>;
   windowsScriptBinding?: string;
   powerShellRenewal?: boolean;
@@ -291,6 +292,7 @@ async function isSkillAutoAllowedSegment(params: {
 const MAX_SHELL_WRAPPER_INLINE_EVAL_DEPTH = 3;
 
 type SegmentMatchEvaluation = {
+  scoped?: ShellLauncher;
   powerShellRenewal?: boolean;
   relativeScript?: boolean;
   windowsScriptBinding?: string;
@@ -405,7 +407,13 @@ async function matchDispatch(
   resolution: CommandResolution | null,
   context: Pick<
     ExecAllowlistContext,
-    "allowlist" | "cwd" | "platform" | "remoteAbsolutePaths" | "preparedDispatch" | "transportArgv"
+    | "allowlist"
+    | "cwd"
+    | "platform"
+    | "remoteAbsolutePaths"
+    | "preparedDispatch"
+    | "transportArgv"
+    | "directNode"
   >,
   rendered?: string[] | null,
 ) {
@@ -460,7 +468,9 @@ async function matchDispatch(
       return null;
     }
     const match = matchInvocation(
-      Boolean(context.transportArgv && !isWindowsPlatform(context.platform)),
+      Boolean(
+        (context.transportArgv || context.directNode) && !isWindowsPlatform(context.platform),
+      ),
       rules,
       remote ? { ...launcher, resolvedPath: target, resolvedRealPath: target } : launcher,
       launcher.argv,
@@ -487,8 +497,8 @@ async function resolveSegmentAllowlistMatch(params: {
   deferDispatch?: boolean;
 }): Promise<SegmentMatchEvaluation | null> {
   const dispatch = params.deferDispatch
-    ? []
-    : (await matchDispatch(params.segment.resolution, params.context))?.matches;
+    ? { matches: [], scoped: undefined }
+    : await matchDispatch(params.segment.resolution, params.context);
   if (!dispatch) {
     return null;
   }
@@ -698,7 +708,9 @@ async function resolveSegmentAllowlistMatch(params: {
         ? bindWindowsScript(transportArgv, cwd, shellScriptMatch)
         : undefined,
     match: launchers ? match : null,
-    matches: launchers && selected ? [...dispatch, ...launchers, selected] : dispatch,
+    scoped: dispatch.scoped,
+    matches:
+      launchers && selected ? [...dispatch.matches, ...launchers, selected] : dispatch.matches,
   };
 }
 
@@ -819,8 +831,14 @@ async function evaluateSegments(
       result.windowsScriptBinding = evaluation.windowsScriptBinding;
     }
     allowlistMatches.push(...matches);
-    if (params.directNode && evaluation.relativeScript) {
-      (result.relativeScriptSegments ??= new Set()).add(segmentAllowlistEntries.length);
+    if (params.directNode) {
+      const index = segmentAllowlistEntries.length;
+      if (evaluation.relativeScript) {
+        (result.relativeScriptSegments ??= new Set()).add(index);
+      }
+      if (evaluation.scoped && !isWindowsPlatform(params.platform)) {
+        (result.cwdBoundSegments ??= new Map()).set(index, evaluation.scoped);
+      }
     }
     segmentAllowlistEntries.push(match ?? null);
     const by = await resolveSegmentSatisfaction({
@@ -1086,7 +1104,6 @@ export async function evaluateExecAllowlist(
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   uncertainCwd?: boolean;
   unscopedChildren?: Set<number>;
-  cwdBoundSegments?: Map<number, ShellLauncher | "child">;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
   authorizationPlan?: ExecAuthorizationPlan;

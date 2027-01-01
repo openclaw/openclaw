@@ -4034,6 +4034,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const changed = await runMac({ ...repeat, command: [...prefix, "printf", "other"] });
         expect(changed.requestExecHost).not.toHaveBeenCalled();
         expectError(changed.sendInvokeResult, "allowlist miss");
+        if (name === "env") {
+          const saved = loadExecApprovals().agents?.main?.allowlist ?? [];
+          expect(saved).toHaveLength(3);
+          for (const removed of saved) {
+            const remaining = saved.filter((entry) => entry !== removed);
+            approvalsStore.saveExecApprovals(
+              allowlistPolicy({ agents: { main: { allowlist: remaining } } }),
+            );
+            expect((await runLocal(repeat)).runCommand).not.toHaveBeenCalled();
+            expect(loadExecApprovals().agents?.main?.allowlist).toEqual(remaining);
+          }
+        }
       });
     },
   );
@@ -4789,6 +4801,58 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.runIf(process.platform !== "win32")(
+    "keeps prepared directory grants usable directly and through an installed launcher",
+    async () => {
+      const cwd = fixtureDir("repeat-cwd-");
+      const printf = "/usr/bin/printf";
+      const child = [printf, "ok"];
+      const allowlist = [
+        { pattern: fs.realpathSync("/usr/bin/nice") },
+        {
+          pattern: fs.realpathSync(printf),
+          argPattern: commandResolution.buildCwdBoundHashedArgPattern(child, cwd),
+        },
+      ];
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+      for (const command of [child, ["/usr/bin/nice", ...child]]) {
+        const prepared = await prepareCwd(command, cwd);
+        requireApprovalPlan(prepared);
+        const ran = await runLocal({
+          preparedPlan: prepared.plan,
+          security: "allowlist",
+          ask: "off",
+        });
+        expect(runArgv(ran.runCommand)).toEqual(command);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks output and reference paths before a launcher can change directories",
+    async () => {
+      const cwd = fixtureDir("output-launch-");
+      const launcher = executable(cwd, "nice");
+      const truncate = executable(cwd, "truncate");
+      const output = path.join(cwd, "output");
+      const prepare = (...args: string[]) => prepareCwd([launcher, ...args], cwd);
+      requireApprovalPlan(await prepare(truncate, "-cs", "1", "--", output));
+      requireApprovalPlan(await prepare(truncate, `--reference=${output}`, output));
+      for (const args of [
+        [executable(cwd, "tee"), "output"],
+        [truncate, "-s", "0", "output"],
+        [truncate, "--size=0", output, "second"],
+        [truncate, "-rsource", output],
+        [truncate, "--reference=source", output],
+      ]) {
+        expect(await prepare(...args)).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("approved directory"),
+        });
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "keeps the selected PHP script in the approved directory through a launcher",
     async () => {
       const cwd = fixtureDir("php-launch-");
@@ -4808,45 +4872,46 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
-    "uses only a directory-independent child grant after an opaque launcher",
-    async () => {
-      const cwd = fixtureDir("launcher-cwd-");
-      const launcher = { pattern: executable(cwd, "nice") };
-      const child = { pattern: executable(cwd, "php") };
-      const argv = [child.pattern, "--file=./job.php"];
-      fs.writeFileSync(path.join(cwd, "job.php"), "work");
-      const scoped = {
-        ...child,
-        argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
-      };
-      const command = [launcher.pattern, ...argv];
-      const invoke = (allowlist: (typeof child)[]) => {
-        approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
-        return runLocal({ security: "allowlist", ask: "off", cwd, command });
-      };
-      const denied = await invoke([launcher, scoped]);
-      expect(denied.runCommand).not.toHaveBeenCalled();
-      expectError(denied.sendInvokeResult, "approved directory");
-      expect(loadExecApprovals().agents?.main?.allowlist?.some((entry) => entry.lastUsedAt)).toBe(
-        false,
-      );
-      for (const entries of [
-        [scoped, child],
-        [child, scoped],
-      ]) {
-        const allowed = await invoke([launcher, ...entries]);
-        expect(runArgv(allowed.runCommand)).toEqual(command);
-        const used = loadExecApprovals().agents?.main?.allowlist?.filter(
-          (entry) => entry.lastUsedAt,
-        );
-        expect(used?.map((entry) => [entry.pattern, entry.argPattern])).toEqual([
-          [launcher.pattern, undefined],
-          [child.pattern, undefined],
-        ]);
-      }
-    },
-  );
+  it.runIf(process.platform !== "win32").each([
+    ["php", "--file=./job.php"],
+    ["cat", "note.txt"],
+    ["nice", "/usr/bin/printf", "ok"],
+  ])("charges only an independent %s grant after an opaque launcher", async (name, ...args) => {
+    const cwd = fixtureDir("launcher-cwd-");
+    const launcher = { pattern: executable(cwd, "nohup") };
+    const child = { pattern: executable(cwd, name) };
+    const argv = [child.pattern, ...args];
+    const tail = name === "nice" ? [{ pattern: fs.realpathSync("/usr/bin/printf") }] : [];
+    fs.writeFileSync(path.join(cwd, "job.php"), "work");
+    const scoped = {
+      ...child,
+      argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+    };
+    const command = [launcher.pattern, ...argv];
+    const invoke = (allowlist: (typeof child)[]) => {
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+      return runLocal({ security: "allowlist", ask: "off", cwd, command });
+    };
+    const denied = await invoke([launcher, scoped, ...tail]);
+    expect(denied.runCommand).not.toHaveBeenCalled();
+    expectError(denied.sendInvokeResult, "approved directory");
+    expect(loadExecApprovals().agents?.main?.allowlist?.some((entry) => entry.lastUsedAt)).toBe(
+      false,
+    );
+    for (const entries of [
+      [scoped, child],
+      [child, scoped],
+    ]) {
+      const allowed = await invoke([launcher, ...entries, ...tail]);
+      expect(runArgv(allowed.runCommand)).toEqual(command);
+      const used = loadExecApprovals().agents?.main?.allowlist?.filter((entry) => entry.lastUsedAt);
+      expect(used?.map((entry) => [entry.pattern, entry.argPattern])).toEqual([
+        [launcher.pattern, undefined],
+        [child.pattern, undefined],
+        ...tail.map((rule) => [rule.pattern, undefined]),
+      ]);
+    }
+  });
 
   it("validates approved runtime script operand bindings at dispatch", async () => {
     await withFakeTsxOnPath(async () => {

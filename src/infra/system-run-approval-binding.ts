@@ -248,7 +248,12 @@ export async function resolveMutableFileOperandSnapshot(
   },
   unwrapped = unwrapArgvForMutableOperand(params.argv),
 ): Promise<
-  | { ok: true; snapshot: SystemRunApprovalFileOperand | null; programFile?: string }
+  | {
+      ok: true;
+      snapshot: SystemRunApprovalFileOperand | null;
+      programFile?: string;
+      wrappedFile?: SystemRunApprovalFileOperand;
+    }
   | SystemRunBindingFailure
 > {
   const target = await resolveSystemRunMutableFileOperandTarget(params, unwrapped);
@@ -362,6 +367,7 @@ export async function resolveMutableFileOperandSnapshot(
   );
   return {
     ok: true,
+    ...(process.platform === "win32" ? {} : { wrappedFile: file.snapshot }),
     snapshot: {
       ...file.snapshot,
       sha256: sha256Hex(JSON.stringify([file.snapshot.sha256, identities])),

@@ -303,6 +303,9 @@ struct ExecAllowlistTests {
             (2, ["/bin/bash", "-eu", "job.sh"]),
             (3, ["/bin/bash", "-o", "errexit", "job.sh"]),
             (3, ["/usr/bin/env", "/bin/sh", "-e", "job.sh"]),
+            (1, ["pwsh", "job.sh", "-File", "data"]),
+            (3, ["pwsh", "-NoProfile", "-File", "job.sh", "data"]),
+            (4, ["pwsh", "-OutputFormat", "Text", "-f", "job.sh"]),
         ] {
             let script = ExecReviewedExecutable(argvIndex: index, path: cwd.path + "/" + command[index], sha256: digest)
             #expect(await ExecHostExecutor.wrappedExecutables(
@@ -310,7 +313,11 @@ struct ExecAllowlistTests {
             #expect(await ExecHostExecutor.wrappedExecutables(
                 command, cwd: cwd.path, env: [:], reviewed: files([], script: script), requireReview: true) != nil)
         }
-        for command in [["/bin/sh", "-c", "echo OK"], ["/bin/sh", "-s", "job.sh"]] {
+        for command in [
+            ["/bin/sh", "-c", "echo OK"], ["/bin/sh", "-s", "job.sh"],
+            ["pwsh", "-NoProfile", "-Command", "Write-Output OK"],
+            ["/usr/bin/xcrun", "--sdk", "macosx", "--find", "clang"],
+        ] {
             #expect(await ExecHostExecutor.wrappedExecutables(
                 command, cwd: cwd.path, env: [:], requireReview: true) != nil)
         }
@@ -326,12 +333,15 @@ struct ExecAllowlistTests {
         try manager.removeItem(at: separate)
         try manager.createSymbolicLink(atPath: separate.path, withDestinationPath: dash.path)
         #expect(!ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: cwd.path, env: [:]))
-        #expect(await ExecHostExecutor.wrappedExecutables(
+        for command in [
             ["/usr/bin/sed", "-f./job.sh", "input"],
-            cwd: cwd.path,
-            env: [:],
-            reviewed: files([], script: attached),
-            requireReview: true) != nil)
+            ["php", "--file=./job.sh", "input"],
+            ["php8.4", "-nf./job.sh", "input"],
+            ["php", "./job.sh", "--file=input"],
+        ] {
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], reviewed: files([], script: attached), requireReview: true) != nil)
+        }
         let prefix = ["/usr/bin/time", "-p", "/usr/bin/env", "-S"]
         for value in ["LABEL='two words'", "X=1 Y=2"] {
             #expect(await ExecHostExecutor.wrappedExecutables(

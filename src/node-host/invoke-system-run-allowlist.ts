@@ -4,6 +4,8 @@ import {
   analyzeArgvCommand,
   evaluateExecAllowlist,
   evaluateShellAllowlistWithAuthorization,
+  hasNodeCommandAllowAlwaysMarker,
+  resolveAllowAlwaysPatternCoverage,
   resolvePlannedSegmentArgv,
   type ExecAllowlistAnalysis,
   type ExecApprovalsResolved,
@@ -31,6 +33,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
+import { formatExecCommand } from "../infra/system-run-command.js";
 import { unwrapArgvForMutableOperand } from "../infra/system-run-mutable-file-operand.js";
 import { isLiteralWindowsDispatch } from "../infra/windows-shell-command.js";
 import type { RunResult } from "./invoke-types.js";
@@ -126,9 +129,39 @@ export async function evaluateSystemRunAllowlist(params: {
       segments: analysis.segments,
     };
     for (const [index, match] of evaluation.segmentAllowlistEntries.entries()) {
-      if (isCwdBoundHashedArgPattern(match?.argPattern)) {
-        (evaluation.cwdBoundSegments ??= new Map()).set(index, "child");
+      if (!isCwdBoundHashedArgPattern(match?.argPattern)) {
+        continue;
       }
+      const selected = evaluation.allowlistMatches;
+      let complete = false;
+      if (
+        evaluation.cwdBoundSegments?.has(index) &&
+        analysis.segments.length === 1 &&
+        analysis.segments[0]?.resolution?.dispatch?.length === 1 &&
+        selected.length === 2 &&
+        selected.every((rule) => rule.source === "allow-always") &&
+        hasNodeCommandAllowAlwaysMarker({
+          allowlist: context.allowlist,
+          commandText: formatExecCommand(params.argv),
+        })
+      ) {
+        const coverage = await resolveAllowAlwaysPatternCoverage({
+          segments: analysis.segments,
+          cwd: params.cwd,
+          env: params.env,
+          platform: process.platform,
+        });
+        complete =
+          coverage.complete &&
+          coverage.patterns.length === selected.length &&
+          coverage.patterns.every(({ pattern, argPattern }) =>
+            selected.some((rule) => rule.pattern === pattern && rule.argPattern === argPattern),
+          );
+      }
+      (evaluation.cwdBoundSegments ??= new Map()).set(
+        index,
+        complete ? "saved-invocation" : "child",
+      );
     }
   }
   return {
