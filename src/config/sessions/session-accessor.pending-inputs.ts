@@ -297,6 +297,7 @@ type PendingInputStageOptions = PendingInputRequest & {
     "input_id" | "request_hash" | "message_json"
   > & { failedTask?: true };
   trackCompletion?: boolean;
+  awaitsCommittedReply?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
   reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
@@ -808,6 +809,7 @@ async function stagePreparedPendingInput(
           options.assertCurrent();
         },
         consumed: true,
+        ...(options.awaitsCommittedReply ? { awaitsCommittedReply: true as const } : {}),
       };
       registerSessionPendingInputOwner(owner);
       retained = true;
