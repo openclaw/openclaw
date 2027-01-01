@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveConfigIncludes } from "../config/includes.js";
 import { resolveIncludeRoots, resolveIsConfigReadOnly, resolveIsNixMode } from "../config/paths.js";
-import { loadGlobalRuntimeDotEnvFiles } from "../infra/dotenv-global.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import {
@@ -13,7 +12,6 @@ import {
   buildServiceEnvironment,
   getMinimalServicePathPartsFromEnv,
 } from "./service-env.js";
-import { buildSystemdUnit, parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 type PathOptions = NonNullable<Parameters<typeof getMinimalServicePathPartsFromEnv>[0]>;
 type ServiceOptions = Partial<Omit<Parameters<typeof buildServiceEnvironment>[0], "env">>;
@@ -258,34 +256,6 @@ describe("service environment", () => {
       /Include path escapes config directory/,
     );
   });
-  it.each([undefined, "", " \t ", path.delimiter])(
-    "preserves an explicit empty include selection through service startup: %j",
-    (selection) => {
-      const root = tempDirs.make("node-service-empty-includes-");
-      const configDir = path.join(root, "config");
-      const sharedDir = path.join(root, "shared");
-      fs.mkdirSync(configDir);
-      fs.mkdirSync(sharedDir);
-      fs.writeFileSync(path.join(sharedDir, "node.json5"), "{ browserProxy: { enabled: false } }");
-      const stateEnvPath = path.join(configDir, ".env");
-      fs.writeFileSync(stateEnvPath, `OPENCLAW_INCLUDE_ROOTS=${sharedDir}\n`);
-      const environment = parseSystemdInlineEnvironment(
-        buildSystemdUnit({
-          programArguments: ["/usr/bin/openclaw", "node", "run"],
-          environment: buildNodeServiceEnvironment({
-            env: { HOME: root, OPENCLAW_INCLUDE_ROOTS: selection },
-          }),
-        }),
-      );
-      loadGlobalRuntimeDotEnvFiles({ env: environment, stateEnvPath });
-      const readInclude = () => readNodeInclude(environment, configDir, "../shared/node.json5");
-      if (selection === undefined) {
-        expect(readInclude()).toEqual({ nodeHost: { browserProxy: { enabled: false } } });
-      } else {
-        expect(readInclude).toThrow(/Include path escapes config directory/);
-      }
-    },
-  );
   it("refuses node include roots that would authorize another directory after serialization", () => {
     const root = tempDirs.make("node-service-include-delimiter-");
     const configDir = path.join(root, "config");

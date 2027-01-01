@@ -265,9 +265,7 @@ export function buildServiceEnvironment(
 
 export function resolveNodeServiceIncludeRoots(env: NodeJS.ProcessEnv): string | undefined {
   const includeRoots = resolveIncludeRoots(env);
-  const serializedIncludeRoots =
-    includeRoots.join(path.delimiter) ||
-    (env.OPENCLAW_INCLUDE_ROOTS === undefined ? undefined : path.delimiter);
+  const serializedIncludeRoots = includeRoots.join(path.delimiter) || undefined;
   const restoredIncludeRoots = resolveIncludeRoots({
     ...env,
     OPENCLAW_INCLUDE_ROOTS: serializedIncludeRoots,
@@ -295,11 +293,10 @@ export function buildNodeServiceEnvironment(
 ): Record<string, string | undefined> {
   const { env } = params;
   const platform = params.platform ?? process.platform;
-  const serializedIncludeRoots = resolveNodeServiceIncludeRoots(env);
   const commonEnvironment = buildCommonServiceEnvironment(params, platform);
   return {
     ...commonEnvironment,
-    OPENCLAW_INCLUDE_ROOTS: serializedIncludeRoots,
+    OPENCLAW_INCLUDE_ROOTS: resolveNodeServiceIncludeRoots(env),
     OPENCLAW_HOME: normalizeHomeDirValue(env.OPENCLAW_HOME)
       ? resolveRequiredHomeDir(env)
       : undefined,

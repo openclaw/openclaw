@@ -120,16 +120,9 @@ it.each([
   );
 });
 
-it.each([
-  ["linux", undefined],
-  ["linux", "/srv/shared"],
-  ["linux", "~/different root"],
-  ["win32", undefined],
-  ["win32", "/srv/shared"],
-  ["win32", "~/different root"],
-] as const)("pre-.env values on %s (%s)", async (platform, shellIncludeRoots) => {
+it.each(["linux", "win32"] as const)("passes pre-.env selections on %s", async (platform) => {
   vi.spyOn(process, "platform", "get").mockReturnValue(platform);
-  vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", "/srv/shared");
+  vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", "/srv/dotenv");
   const program = new Command().exitOverride();
   program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
   setProgramContext(
@@ -138,12 +131,7 @@ it.each([
       runtimeRecoveryEnv: {
         NODE_EXTRA_CA_CERTS: "./shell-ca.pem",
         [platform === "win32" ? "node_use_system_ca" : "NODE_USE_SYSTEM_CA"]: "0",
-        ...(shellIncludeRoots === undefined
-          ? {}
-          : {
-              [platform === "win32" ? "openclaw_include_roots" : "OPENCLAW_INCLUDE_ROOTS"]:
-                shellIncludeRoots,
-            }),
+        ...(platform === "linux" ? { OPENCLAW_INCLUDE_ROOTS: "~/shared" } : {}),
       },
     }),
   );
@@ -151,7 +139,7 @@ it.each([
   const expected = expect.objectContaining({
     shellExtraCaCerts: "./shell-ca.pem",
     shellUseSystemCa: "0",
-    shellIncludeRoots,
+    shellIncludeRoots: platform === "linux" ? "~/shared" : undefined,
   });
   await program.parseAsync(["node", "install"], { from: "user" });
   expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(expected);

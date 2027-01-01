@@ -7,13 +7,11 @@ import { captureEnv } from "../../test-utils/env.js";
 import { createNonExitingRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { isConfigSetJsonParseOnly } from "../config-output-mode.js";
-import { createProgramContext } from "./context.js";
 import { setCommandJsonMode } from "./json-mode.js";
 import {
   registerPreActionCommandFixtures,
   registerNativeExecutorPreActionTests,
 } from "./preaction.test-helpers.js";
-import { setProgramContext } from "./program-context.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 
 const setVerboseMock = vi.fn();
@@ -24,7 +22,6 @@ const routeLogsToStderrMock = vi.fn();
 const prepareGatewayMock = vi.fn(async () => true);
 const recheckGatewayMock = vi.fn(async () => true);
 const reloadGatewayEnvMock = vi.fn(async () => true);
-const restoreNodeRootsMock = vi.fn(async (_shell: NodeJS.ProcessEnv) => {});
 
 const runtimeMock = vi.mocked(createNonExitingRuntimeEnv());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -39,8 +36,6 @@ vi.mock("../banner.js", () => ({ emitCliBanner: emitCliBannerMock }));
 vi.mock("../../logging/console.js", () => ({ routeLogsToStderr: routeLogsToStderrMock }));
 // mock-isolation: Control config readiness while testing preaction ordering.
 vi.mock("./config-guard.js", () => ({ ensureConfigReady: configReadyMock }));
-// mock-isolation: Observe node bootstrap ordering without reading the host service manager.
-vi.mock("../node-cli/daemon.js", () => ({ restoreNodeServiceIncludeRoots: restoreNodeRootsMock }));
 
 vi.mock("../../plugins/runtime/runtime-registry-loader.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/runtime/runtime-registry-loader.js")>()),
@@ -67,10 +62,9 @@ let originalEarlyConsoleRoutingRestore: boolean | null;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  restoreNodeRootsMock.mockReset().mockResolvedValue(undefined);
   originalProcessArgv = [...process.argv];
   originalProcessTitle = process.title;
-  originalEnv = captureEnv(["NODE_NO_WARNINGS", "OPENCLAW_HIDE_BANNER", "OPENCLAW_INCLUDE_ROOTS"]);
+  originalEnv = captureEnv(["NODE_NO_WARNINGS", "OPENCLAW_HIDE_BANNER"]);
   originalForceStderr = loggingState.forceConsoleToStderr;
   originalEarlyConsoleRoutingRestore = loggingState.earlyConsoleRoutingRestore;
   loggingState.forceConsoleToStderr = false;
@@ -148,34 +142,6 @@ describe("registerPreActionHooks", () => {
     plugins: loadPluginsMock,
     banner: emitCliBannerMock,
   });
-
-  it.each(["install", "start", "restart", "run"])(
-    "loads saved node approvals before %s config validation, but not for foreground runs",
-    async (action) => {
-      const parser = new Command().name("openclaw");
-      const invoke = vi.fn();
-      const shell = {};
-      setProgramContext(parser, createProgramContext({ runtimeRecoveryEnv: shell }));
-      parser.command("node").command(action).action(invoke);
-      registerPreActionHooks(parser, "9.9.9-test");
-      process.argv = ["node", "openclaw", "node", action];
-      delete process.env.OPENCLAW_INCLUDE_ROOTS;
-      restoreNodeRootsMock.mockImplementationOnce(async () => {
-        process.env.OPENCLAW_INCLUDE_ROOTS = "/srv/shared";
-      });
-      configReadyMock.mockImplementationOnce(async () => {
-        expect(process.env.OPENCLAW_INCLUDE_ROOTS).toBe(
-          action === "run" ? undefined : "/srv/shared",
-        );
-      });
-      await parser.parseAsync(process.argv);
-      expect(invoke).toHaveBeenCalledOnce();
-      expect(configReadyMock).toHaveBeenCalledOnce();
-      if (action !== "run") {
-        expect(restoreNodeRootsMock).toHaveBeenCalledWith(shell);
-      }
-    },
-  );
 
   it("runs gateway pre-bootstrap before full-CLI gateway bootstrap", async () => {
     prepareGatewayMock.mockResolvedValueOnce(false);

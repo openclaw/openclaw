@@ -184,41 +184,30 @@ describe("connect cli", () => {
     expect(mocks.runNodeJoin).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [
-      path.delimiter,
-      "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
-    ],
-    ["\r", "Systemd unit values cannot contain CR or LF characters."],
-    ["\n", "Systemd unit values cannot contain CR or LF characters."],
-  ])(
-    "keeps the invitation file when service include roots contain %j",
-    async (separator, error) => {
-      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-      const root = tempDirs.make("openclaw-connect-includes-");
-      const targetFile = path.join(root, "target");
-      const target = setupCode();
-      await fs.writeFile(targetFile, target);
-      const cwd = vi
-        .spyOn(process, "cwd")
-        .mockReturnValue(path.join(root, `working${separator}part`));
-      try {
-        await runConnect(["--target-file", targetFile, "--service"], {
-          OPENCLAW_INCLUDE_ROOTS: "./shared",
-        });
-        expectFailure(error);
-        expect(await fs.readFile(targetFile, "utf8")).toBe(target);
-        expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
-        expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
-        expect(mocks.runNodeJoin).not.toHaveBeenCalled();
-        expect(mocks.runNodeHost).not.toHaveBeenCalled();
-        expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
-      } finally {
-        cwd.mockRestore();
-        platform.mockRestore();
-      }
-    },
-  );
+  it("keeps the invitation file when service include roots cannot be saved", async () => {
+    const root = tempDirs.make("openclaw-connect-includes-");
+    const targetFile = path.join(root, "target");
+    const target = setupCode();
+    await fs.writeFile(targetFile, target);
+    const cwd = vi
+      .spyOn(process, "cwd")
+      .mockReturnValue(path.join(root, `working${path.delimiter}part`));
+    try {
+      await runConnect(["--target-file", targetFile, "--service"], {
+        OPENCLAW_INCLUDE_ROOTS: "./shared",
+      });
+      expectFailure(
+        "Cannot save OPENCLAW_INCLUDE_ROOTS without changing the approved directories.",
+      );
+      expect(await fs.readFile(targetFile, "utf8")).toBe(target);
+      expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
+      expect(mocks.runNodeJoin).not.toHaveBeenCalled();
+      expect(mocks.runNodeHost).not.toHaveBeenCalled();
+      expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+    } finally {
+      cwd.mockRestore();
+    }
+  });
 
   it("reports node enrollment errors without falling back to bootstrap pairing", async () => {
     mocks.runNodeJoin.mockRejectedValueOnce(new Error("Node invitation expired."));
@@ -456,39 +445,35 @@ describe("connect cli", () => {
     expectFailure(`--ephemeral cannot be combined with ${flag}.`);
   });
 
-  it.each([undefined, "/srv/shared", "~/different root"])(
-    "forwards service command restrictions and pre-.env include roots %s",
-    async (shellIncludeRoots) => {
-      vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", "/srv/shared");
-      const shell =
-        shellIncludeRoots === undefined ? {} : { OPENCLAW_INCLUDE_ROOTS: shellIncludeRoots };
-      await runConnect(
-        [
-          setupCode(),
-          "--service",
-          "--commands",
-          "fixture.read,fixture.list",
-          "--commands",
-          "fixture.read",
-        ],
-        shell,
-      );
-      const commands = ["fixture.list", "fixture.read"];
-      expect(mocks.runNodeHost).toHaveBeenCalledWith(expect.objectContaining({ commands }));
-      expect(mocks.runNodeHost.mock.calls[0]?.[0]).not.toHaveProperty("forceWorkerRuns");
-      expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
-      expect(mocks.runNodeDaemonInstall).toHaveBeenCalledWith(
-        expect.objectContaining({ commands, force: true, shellIncludeRoots }),
-      );
-      const link = "openclaw-node://join#synthetic-invitation";
-      await runConnect([link, "--service"], shell);
-      expect(mocks.runNodeJoin).toHaveBeenCalledWith(
-        link,
-        expect.objectContaining({ service: true, shellIncludeRoots }),
-      );
-      expect(mocks.runNodeDaemonInstall).toHaveBeenCalledOnce();
-    },
-  );
+  it("forwards service command restrictions and the pre-.env include selection", async () => {
+    vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", "/srv/dotenv");
+    const shell = { OPENCLAW_INCLUDE_ROOTS: "~/shared" };
+    await runConnect(
+      [
+        setupCode(),
+        "--service",
+        "--commands",
+        "fixture.read,fixture.list",
+        "--commands",
+        "fixture.read",
+      ],
+      shell,
+    );
+    const commands = ["fixture.list", "fixture.read"];
+    expect(mocks.runNodeHost).toHaveBeenCalledWith(expect.objectContaining({ commands }));
+    expect(mocks.runNodeHost.mock.calls[0]?.[0]).not.toHaveProperty("forceWorkerRuns");
+    expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
+    expect(mocks.runNodeDaemonInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ commands, force: true, shellIncludeRoots: "~/shared" }),
+    );
+    const link = "openclaw-node://join#synthetic-invitation";
+    await runConnect([link, "--service"], shell);
+    expect(mocks.runNodeJoin).toHaveBeenCalledWith(
+      link,
+      expect.objectContaining({ service: true, shellIncludeRoots: "~/shared" }),
+    );
+    expect(mocks.runNodeDaemonInstall).toHaveBeenCalledOnce();
+  });
 
   it("rejects --all-commands with --commands before consuming the join target", async () => {
     await expect(

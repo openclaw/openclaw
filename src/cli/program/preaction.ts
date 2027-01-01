@@ -22,7 +22,6 @@ import { getCommandHierarchy } from "./command-tree.js";
 import { getCommanderCommandPath, hasCommanderOptionToken } from "./commander-parse-facts.js";
 import { isCommandJsonOutputMode } from "./json-mode.js";
 import { isParentDefaultHelpAction } from "./parent-default-help.js";
-import { getProgramContext } from "./program-context.js";
 
 const HELP_OR_VERSION_FLAGS = new Set(["-h", "--help", "-V", "--version"]);
 
@@ -140,16 +139,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       secondary === "install" &&
       options.stageOnly !== true &&
       (options.force === true || inheritOptionFromParent<boolean>(actionCommand, "force") === true);
-    if (
-      !startupPolicy.skipConfigGuard &&
-      primary === "node" &&
-      ["install", "start", "stop", "restart", "uninstall", "status"].includes(secondary ?? "")
-    ) {
-      const { restoreNodeServiceIncludeRoots } = await import("../node-cli/daemon.js");
-      await restoreNodeServiceIncludeRoots(
-        getProgramContext(program)?.runtimeRecoveryEnv ?? process.env,
-      );
-    }
     await runStateStoreGuard(commandPath);
     if (startupPolicy.skipConfigGuard) {
       await ensureCliExecutionBootstrap({
