@@ -126,6 +126,7 @@ export function createConfigWriteReconciliation({
       (snapshotRaw === submitted.raw ||
         (submitted.operation === "save" &&
           snapshot.hash !== state.configDraftBaseHash &&
+          serializeFormForSubmit(state) === submitted.raw &&
           configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))
     ) {
       const ack = { config, hash: snapshot.hash };

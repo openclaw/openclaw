@@ -144,6 +144,10 @@ export function createConfigWriteCoordinator({
     pauseAutoSaveDraftConnection,
     clearAutoSaveDraftConnection,
     resendDraft: () => {
+      if (writesSuspended) {
+        pauseAutoSaveDraftConnection();
+        return;
+      }
       captureAutoSaveDraftConnection(true);
       scheduleAutoSave();
     },
