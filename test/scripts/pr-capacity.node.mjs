@@ -39,7 +39,7 @@ function entry(number, ready = false) {
       user: author,
       author_association: "CONTRIBUTOR",
       assignees: [],
-      base: { ref: "main", sha: "d".repeat(40), repo: { id: 1 } },
+      base: { ref: "main", sha: "d".repeat(40), repo: { id: 1, default_branch: "main" } },
       head: {
         sha,
         ref: `feature-${number}`,
@@ -835,7 +835,7 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(closed(h), [21]);
   });
 
-  for (const field of ["title", "draft", "base-ref", "base-repository"]) {
+  for (const field of ["title", "draft", "base-ref", "base-repository", "default-branch"]) {
     it(`does not retry away a candidate's changed ${field}`, async () => {
       const h = harness(inventory(21));
       const read = h.github.graphql;
@@ -851,6 +851,8 @@ describe("protected contributor capacity", () => {
             pr.draft = true;
           } else if (field === "base-ref") {
             pr.base.ref = "release";
+          } else if (field === "default-branch") {
+            pr.base.repo.default_branch = "trunk";
           } else {
             pr.base.repo.id = 2;
           }
@@ -948,6 +950,80 @@ describe("protected contributor capacity", () => {
       JSON.stringify({ messages: h.messages, writes: h.writes }),
     );
   });
+  for (const action of ["opened", "reopened"]) {
+    for (const phase of ["label", "notice"]) {
+      it(`settles ${action} admission when synchronize runs after the quota ${phase}`, async () => {
+        const h = harness(inventory(21), 21, action);
+        const target = h.state.get(21);
+        target.pr.head.sha = "c".repeat(40);
+        if (action === "reopened") {
+          target.pr.updated_at = new Date(NOW).toISOString();
+          target.timeline.push({
+            id: 900,
+            event: "reopened",
+            actor: author,
+            created_at: target.pr.updated_at,
+          });
+        }
+        h.context.payload.pull_request = structuredClone(target.pr);
+        const method = phase === "label" ? "addLabels" : "createComment";
+        const writeApi = h.github.rest.issues[method];
+        let synchronized = false;
+        h.github.rest.issues[method] = async (params) => {
+          const result = await writeApi(params);
+          if (!synchronized && (phase === "notice" || params.labels.includes("r: too-many-prs"))) {
+            synchronized = true;
+            await runBarnacleAutoResponse({
+              github: h.github,
+              core: h.core,
+              expectedAppId: 2729701,
+              context: {
+                repo,
+                payload: { action: "synchronize", pull_request: structuredClone(target.pr) },
+              },
+            });
+          }
+          return result;
+        };
+        await h.run();
+        assert.ok(synchronized);
+        assert.deepEqual(closed(h), [21]);
+        assert.ok(
+          !h.writes.some((write) => write.method === "unlabel" && write.name === "r: too-many-prs"),
+        );
+      });
+    }
+  }
+  for (const receipt of ["valid", "spoofed", "edited", "deleted"]) {
+    it(`cleans a settled admission on synchronize only with a ${receipt} receipt`, async () => {
+      const h = harness(inventory(20));
+      const target = h.state.get(20);
+      await h.run();
+      assert.match(target.comments[0].body, / admitted -->/);
+      if (receipt === "spoofed") {
+        target.comments[0].user = author;
+      }
+      if (receipt === "edited") {
+        target.comments[0].updated_at = new Date(NOW + 1000).toISOString();
+      }
+      if (receipt === "deleted") {
+        target.comments = [];
+      }
+      target.pr.labels.push({ name: "r: too-many-prs" });
+      h.context.payload = { action: "synchronize", pull_request: structuredClone(target.pr) };
+      const before = h.writes.length;
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(
+        target.pr.labels.some((label) => label.name === "r: too-many-prs"),
+        receipt !== "valid",
+      );
+      assert.deepEqual(
+        h.writes.slice(before).map((write) => write.method),
+        receipt === "valid" ? ["unlabel"] : [],
+      );
+    });
+  }
   it("does not trust an old quota label on synchronize or labeled events", async () => {
     for (const action of ["synchronize", "labeled"]) {
       const h = harness(inventory(21), 1, action);
@@ -2065,7 +2141,8 @@ describe("protected contributor capacity", () => {
     await existing.label();
     assert.deepEqual(existing.writes, []);
     await existing.run();
-    assert.deepEqual(existing.state.get(1).pr.labels, []);
+    assert.deepEqual(existing.state.get(1).pr.labels, [{ name: "r: too-many-prs" }]);
+    assert.deepEqual(existing.writes, []);
     assert.deepEqual(closed(existing), []);
     assert.deepEqual(
       existing.writes.filter((write) => write.method === "comment"),
@@ -2885,6 +2962,69 @@ describe("protected contributor capacity", () => {
       created_at: "2026-12-20T00:00:00Z",
     });
     assert.equal((await h.read()).status, "reconcile");
+  });
+  for (const defaultBranch of ["main", "trunk"]) {
+    it(`uses the combined security publisher scope for default branch ${defaultBranch}`, async () => {
+      const h = harness(inventory(21, 1));
+      const handoff = h.state.get(1);
+      handoff.pr.base.repo.default_branch = defaultBranch;
+      handoff.pr.base.ref = "release";
+      handoff.workflowRuns[0].pull_requests[0].base.ref = "release";
+      handoff.statuses = [];
+      assert.equal((await h.read()).status, "admit");
+      handoff.statuses.push({
+        id: 501,
+        context: "openclaw/ci-gate",
+        state: "failure",
+        creator: { id: 41898282 },
+        created_at: "2026-12-20T00:00:00Z",
+        description: "PR #1: stale default-branch result",
+      });
+      assert.equal((await h.read()).status, "admit");
+      handoff.statuses = [];
+      handoff.runs[0].conclusion = "failure";
+      assert.equal((await h.read()).protected, 0);
+      handoff.runs[0].conclusion = "success";
+      const request = h.github.request;
+      h.github.request = async (route, params) => {
+        const result = await request(route, params);
+        result.data[0].parameters.required_status_checks.push({
+          context: "release-policy",
+          integration_id: 15368,
+        });
+        return result;
+      };
+      handoff.runs.push({
+        ...structuredClone(handoff.runs[0]),
+        id: 502,
+        name: "release-policy",
+        conclusion: "failure",
+      });
+      assert.equal((await h.read()).protected, 0);
+      handoff.runs.at(-1).conclusion = "success";
+      assert.equal((await h.read()).status, "admit");
+      handoff.pr.base.ref = defaultBranch;
+      handoff.workflowRuns[0].pull_requests[0].base.ref = defaultBranch;
+      assert.equal((await h.read()).status, "reconcile");
+      handoff.pr.base.ref = "release";
+      handoff.workflowRuns[0].pull_requests[0].base.ref = "release";
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.match(h.state.get(21).comments[0].body, /1\/10 protected/);
+    });
+  }
+  it("reconciles missing security publisher scope rather than skipping security", async () => {
+    const h = harness(inventory(21, 1));
+    h.state.get(1).pr.base.repo.default_branch = "";
+    const result = await h.read();
+    assert.equal(result.status, "reconcile");
+    assert.match(result.reason, /unverified-security-status-scope/);
+    await h.run();
+    assert.equal(h.writes.length, 0);
+    h.state.get(1).pr.base.repo.default_branch = "main";
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.match(h.state.get(21).comments[0].body, /1\/10 protected/);
   });
   it("retains the combined CI/security status gate and binds it to the PR", async () => {
     const h = harness(inventory(21, 1));

@@ -32,6 +32,7 @@ export function capacityAdmissionKey(pr) {
     pr.draft,
     pr.base?.ref,
     pr.base?.repo?.id,
+    pr.base?.repo?.default_branch,
   ]);
 }
 

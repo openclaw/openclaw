@@ -983,20 +983,36 @@ export async function runBarnacleAutoResponse({
     ) {
       const current = await freshTarget(github, context, target.number);
       const labels = new Set((current.labels ?? []).map((label) => label.name ?? label));
-      if (
-        current.state === "open" &&
-        !current.merged &&
-        labels.has(activePrLimitLabel) &&
-        (await isPrivilegedTargetAuthor(
-          github,
-          context,
-          current,
-          labels,
-          createMaintainerChecker(github, context),
-        ))
-      ) {
-        await removeLabels(github, context, current.number, [activePrLimitLabel], labels);
-        return;
+      if (current.state === "open" && !current.merged && labels.has(activePrLimitLabel)) {
+        let cleanup =
+          (context.payload.action === "synchronize" && labels.has("r: too-many-prs-override")) ||
+          (await isPrivilegedTargetAuthor(
+            github,
+            context,
+            current,
+            labels,
+            createMaintainerChecker(github, context),
+          ));
+        if (!cleanup && context.payload.action === "synchronize") {
+          const snapshot = await snapshotOf(
+            github,
+            checksGithub,
+            io,
+            current.number,
+            "pull-request",
+            false,
+          );
+          cleanup =
+            !snapshot.unstable &&
+            !snapshot.historyProtection &&
+            !snapshot.activityProtection &&
+            capacityAdmissionKey(snapshot.pr) === capacityAdmissionKey(current) &&
+            admittedCapacity(snapshot);
+        }
+        if (cleanup) {
+          await removeLabels(github, context, current.number, [activePrLimitLabel], labels);
+          return;
+        }
       }
     }
     const live = await admit();
@@ -1162,7 +1178,7 @@ async function runAdmittedAutoResponse({ github, checksGithub, context, core = c
   }
 
   if (pullRequest && cheapProtection(pullRequest)) {
-    await applyCapacityAdmission({ github, checksGithub, context, core, pullRequest, labelSet });
+    await applyCapacityAdmission({ github, checksGithub, context, core, pullRequest });
     return;
   }
 
@@ -1328,24 +1344,14 @@ async function runAdmittedAutoResponse({ github, checksGithub, context, core = c
     await applyResponseRule(github, context, target.number, rule);
     return;
   }
-  await applyCapacityAdmission({ github, checksGithub, context, core, pullRequest, labelSet });
+  await applyCapacityAdmission({ github, checksGithub, context, core, pullRequest });
 }
 
-async function applyCapacityAdmission({
-  github,
-  checksGithub,
-  context,
-  core,
-  pullRequest,
-  labelSet,
-}) {
+async function applyCapacityAdmission({ github, checksGithub, context, core, pullRequest }) {
   if (!pullRequest) {
     return;
   }
   if (!["opened", "reopened"].includes(context.payload.action)) {
-    if (context.payload.action === "synchronize") {
-      await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
-    }
     return;
   }
   const reconcile = async (reason) => {

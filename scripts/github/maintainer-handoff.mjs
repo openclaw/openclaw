@@ -487,21 +487,27 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
     snapshot.statuses
       .filter((status) => status.context === context)
       .toSorted((a, b) => b.id - a.id)[0];
-  const combined = latestStatus("openclaw/ci-gate");
-  if (
-    !combined ||
-    !time(combined.created_at) ||
-    time(combined.created_at) < baseChangedAt ||
-    combined.creator?.id !== GITHUB_ACTIONS_BOT ||
-    !combined.description?.startsWith(`PR #${snapshot.pr.number}:`)
-  ) {
-    return unknown("unverified-ci-security-status");
+  const defaultBranch = snapshot.pr.base?.repo?.default_branch;
+  if (typeof defaultBranch !== "string" || !defaultBranch || !snapshot.pr.base?.ref) {
+    return unknown("unverified-security-status-scope");
   }
-  if (!["success", "pending", "failure", "error"].includes(combined.state)) {
-    return unknown("incomplete-ci-security-status");
-  }
-  if (combined.state !== "success") {
-    return pending("ci-security-not-passing");
+  if (snapshot.pr.base.ref === defaultBranch) {
+    const combined = latestStatus("openclaw/ci-gate");
+    if (
+      !combined ||
+      !time(combined.created_at) ||
+      time(combined.created_at) < baseChangedAt ||
+      combined.creator?.id !== GITHUB_ACTIONS_BOT ||
+      !combined.description?.startsWith(`PR #${snapshot.pr.number}:`)
+    ) {
+      return unknown("unverified-ci-security-status");
+    }
+    if (!["success", "pending", "failure", "error"].includes(combined.state)) {
+      return unknown("incomplete-ci-security-status");
+    }
+    if (combined.state !== "success") {
+      return pending("ci-security-not-passing");
+    }
   }
   const merge = snapshot.mergeResults;
   if (
