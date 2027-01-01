@@ -398,6 +398,7 @@ function ownCacheDirectory(dir: string) {
   return resolved;
 }
 
+/** Report denied launches separately because X_OK only checks existence on Windows. */
 export function probeVersion(
   command: string,
   output: string | string[] | ((output: string) => boolean),
@@ -561,7 +562,6 @@ function runCompiledTool<T>(
   const verify = (exe: string) => {
     accessSync(exe, constants.X_OK);
     const result = validate(exe);
-    // Windows X_OK checks existence. A refused launch leaves the private build usable.
     if (result === "denied") {
       throw new CacheUnavailableError(`Cannot launch ${tool} at ${exe}`);
     }
@@ -614,7 +614,6 @@ function runCompiledTool<T>(
         `[check-workflows] Cannot use the ${tool} cache. Using the private ${tool === "actionlint" ? "Go" : "Cargo"} build.`,
       );
     }
-    // The cached copy is for future runs. Run once from the same path that passed the probe.
     return run(temporary);
   } finally {
     if (stage) {
@@ -623,6 +622,7 @@ function runCompiledTool<T>(
   }
 }
 
+/** Run a verified Go build once even if the cache refuses to execute its copy. */
 export function goActionlint<T>(revision: string, validate: CheckHook, lint: (file: string) => T) {
   return runCompiledTool(
     "actionlint",
@@ -1332,7 +1332,7 @@ function indexedCheckout(
   return { checkout, trusted };
 }
 
-/** Use a warm pre-commit store only if both its manifest and configured environments match. */
+/** Check all cloned repositories and require environments only for hooks pre-commit installs. */
 export function configuredPreCommitHome(hooks: readonly (HookCache & { checkoutOnly: boolean })[]) {
   const first = hooks[0];
   if (!first) {
@@ -1348,8 +1348,6 @@ export function configuredPreCommitHome(hooks: readonly (HookCache & { checkoutO
       return undefined;
     }
     for (const hook of hooks) {
-      // pre-commit resolves every checkout before filtering stages or SKIP. Only
-      // the hooks it installs need a completed environment, even with zero files.
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
       if (
         !row ||

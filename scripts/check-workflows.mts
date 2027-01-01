@@ -179,7 +179,6 @@ function workflowPlan(
     tool,
     configText,
     caches: hooks.map((hook) => {
-      // The two pinned manifests leave stages empty, so a hook inherits the root defaults.
       const stages = hook.stages?.length ? hook.stages : settings.default_stages;
       const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
       const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
@@ -213,7 +212,6 @@ type WorkflowPlan = ReturnType<typeof workflowPlan>;
 
 async function runPlan(plan: WorkflowPlan, files: string[], regular: string[]) {
   const { tool } = plan;
-  // An explicit skip cannot hide a configured hook missing from the requested stage.
   if (skipped.has(tool) && (plan.kind === "stock" || plan.caches.some((hook) => hook.selected))) {
     return;
   }
@@ -384,7 +382,6 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     }
     return;
   }
-  // With no explicit stage, prek can run a manual hook or succeed without running any hook.
   const args = [
     ...runnerArgs,
     ...(customized ? ["--stage", "pre-commit"] : []),
