@@ -715,6 +715,8 @@ describe("renderUpdates", () => {
       expect(automatic.row.textContent).toContain(
         "Automatic dev updates require a source (git) install. This install is a package install — use stable or beta for automatic updates.",
       );
+    } else {
+      expect(automatic.row.textContent?.trim()).toBe("Automatic updates");
     }
   });
 
@@ -816,6 +818,21 @@ describe("renderUpdates", () => {
     expect(row("Installed as").querySelector(".settings-row__control")?.textContent).toBe(
       "Git checkout",
     );
+  });
+
+  it("names the release when a Git checkout on Stable is current", () => {
+    renderUpdates({
+      update: {
+        updateSchedule: {
+          channel: "stable",
+          autoEnabled: false,
+          install: { kind: "git", git: { status: "current" } },
+        },
+        updateAvailable: null,
+      },
+    });
+    expect(now().textContent).toContain("2026.8.1 is the latest Stable release.");
+    expect(now().textContent).not.toContain("No new commits");
   });
 
   it.each([

@@ -283,7 +283,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     method: request.method,
                     params: request.params,
                     timeoutMs: request.timeoutMs,
-                    ifCurrentRoute: route)
+                    ifCurrentRoute: route,
+                    distinguishPreDispatchRouteChange: true)
                 return try OpenClawChatGatewayRequests.pendingInputWasWithdrawn(data)
             }))
     }
@@ -1046,6 +1047,23 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         await self.resolveInlineWidgetResource(
             path: path,
             replacing: failedURL.map { OpenClawChatWidgetResource(url: $0) })?.url
+    }
+
+    func watchPreview(sessionKey: String) async throws -> [OpenClawWatchChatItem] {
+        let target = self.sessionTarget(for: sessionKey)
+        let request = OpenClawChatGatewayRequests.history(
+            sessionKey: target.sessionKey, agentID: target.agentID, limit: 40, maxChars: 1000)
+        let latest = try await self.gateway.request(
+            method: request.method,
+            params: request.params,
+            timeoutMs: request.timeoutMs,
+            as: OpenClawChatHistoryPayload.self)
+        let items = OpenClawChatHistoryPresentation.makeWatchItems(from: latest.messages ?? [])
+        guard items.count < OpenClawChatHistoryPresentation.previewItemLimit, latest.hasMore != false else {
+            return items
+        }
+        let history = try await self.requestHistory(sessionKey: sessionKey, ifCurrentRoute: nil)
+        return OpenClawChatHistoryPresentation.makeWatchItems(from: history.messages ?? [])
     }
 
     func requestHistory(

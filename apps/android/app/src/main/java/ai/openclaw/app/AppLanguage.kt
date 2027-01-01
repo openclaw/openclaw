@@ -1,12 +1,8 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.i18n.NativeStringResources
-import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.notifyNativeLocaleChanged
-import android.content.Context
-import android.content.res.Resources
 import androidx.appcompat.app.AppCompatDelegate
-import androidx.core.app.LocaleManagerCompat
 import androidx.core.os.LocaleListCompat
 import java.util.Locale
 
@@ -74,21 +70,4 @@ internal fun setAppLanguage(language: AppLanguage) {
     AppCompatDelegate.setApplicationLocales(locales)
     notifyNativeLocaleChanged()
   }
-}
-
-internal fun currentSystemLanguageTag(context: Context): String {
-  val systemLocales = LocaleManagerCompat.getSystemLocales(context)
-  val locale = systemLocales[0] ?: Resources.getSystem().configuration.locales[0]
-  return locale.toLanguageTag()
-}
-
-internal fun appLanguageRowSubtitle(
-  language: AppLanguage,
-  systemLanguageTag: String,
-): String {
-  val languageTag = language.languageTag
-  if (languageTag != null) {
-    return nativeString("OpenClaw translations · \$languageTag", languageTag)
-  }
-  return nativeString("Follow Android · \$systemLanguageTag", systemLanguageTag)
 }

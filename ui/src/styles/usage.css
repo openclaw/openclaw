@@ -989,6 +989,11 @@
   overflow-x: auto;
 }
 
+.usage-creator-providers li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .usage-creators-table {
   width: 100%;
   table-layout: fixed;
@@ -1804,8 +1809,8 @@
     gap: 14px;
   }
 
-  .usage-creators {
-    container-type: inline-size;
+  .usage-creators:not(.usage-creators--scoped) {
+    container: usage-creator-totals / inline-size;
   }
 
   .usage-creators-table {
@@ -2071,7 +2076,7 @@
   gap: var(--space-2);
 }
 
-@container (max-width: 320px) {
+@container usage-creator-totals (max-width: 320px) {
   .usage-creators-table,
   .usage-creators-table thead,
   .usage-creators-table tbody {

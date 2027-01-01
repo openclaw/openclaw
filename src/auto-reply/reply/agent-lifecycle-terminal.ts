@@ -164,6 +164,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
   startedAt?: number | null;
   getLifecycleGeneration: () => string;
   onTerminalEvent?: (event: Parameters<typeof emitAgentEvent>[0]) => void;
+  suppressErrorNotice?: boolean;
   resolveTerminationFields: (error?: unknown) => {
     aborted?: true;
     stopReason?: string;
@@ -403,7 +404,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    const settled = { ...event, data: { ...event.data, executionSettled: true } };
+    const settled = {
+      ...event,
+      data: {
+        ...event.data,
+        executionSettled: true,
+        ...(params.suppressErrorNotice && event.data.phase === "error"
+          ? { suppressErrorNotice: true }
+          : {}),
+      },
+    };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
   };
