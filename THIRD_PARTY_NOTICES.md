@@ -4,6 +4,15 @@ This file records third-party notices for code or substantial implementation
 portions incorporated into OpenClaw source, beyond normal package-manager
 dependency metadata.
 
+## Node.js sandbox helper runtime
+
+OpenClaw distributes the unmodified Linux x64 and ARM64 Node.js 24.24.0
+executables from [the official Node.js release](https://nodejs.org/dist/v24.24.0/)
+for offline execution of declared bundled skill helpers in supported sandboxes.
+The compressed runtime asset includes the complete upstream `LICENSE`, covering
+Node.js and its bundled third-party components. The same license is installed
+beside the executable in the sandbox's protected skill-runtime directory.
+
 ## Node tar archive runtime
 
 OpenClaw bundles `tar/raw` and its dependencies for backup and package operations.

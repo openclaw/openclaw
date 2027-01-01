@@ -115,6 +115,9 @@ export async function updateInstallationMismatch(
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatRecoveryCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
 
+const readGatewayOwner = (env: NodeJS.ProcessEnv) =>
+  readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 });
+
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -126,9 +129,7 @@ export async function isNodeOnlyUpdateInstallation(
   return (
     ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
       (Boolean(savedNode?.gateway) && !(await mayConfigureLocalGateway(env)))) &&
-    (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
-      .then((owner) => !owner)
-      .catch(ig)) === true
+    (await readGatewayOwner(env).catch(ig)) === undefined
   );
 }
 
@@ -271,14 +272,10 @@ export async function checkUpdateInstallationSlot(
 
 async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
   const prefix = resolvePrefix(env);
-  const target = await fs
-    .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
-    .catch(ignoreMissingPath);
-  const installedRoots: string[] = [];
-  let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
-  if (target) {
-    installedRoots.push(target);
-  } else {
+  const slot = forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw");
+  const target = await fs.realpath(slot).catch(ignoreMissingPath);
+  const installedRoots = target ? [target] : [];
+  if (!target) {
     const command = await resolveGatewayService()
       .readCommand(env, { requireEffective: true })
       .catch(ignoreNonCleanupCommandError);
@@ -291,26 +288,24 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
       installedRoots.push(layout.packageRootReal);
     }
   }
-  if (!target || forPin) {
-    owner = await readActiveGatewayLockIdentity({
-      env,
-      requireInspection: true,
-      timeoutMs: 10_000,
-    });
-    if (owner) {
-      const argv =
-        owner.pid === process.pid
-          ? process.argv
-          : readGatewayLockProcessCmdline(owner.pid, process.platform, 10_000, undefined, env);
-      const entry = classifyOpenClawArgv(argv ?? [], {
-        requirePackageIdentity: true,
-        pid: owner.pid,
-      });
-      if (entry.kind === "openclaw" && entry.packageIdentity?.root) {
-        installedRoots.push(entry.packageIdentity.root);
-      } else if (installedRoots.length === 0) {
-        throw new UnverifiedForegroundUpdateOwnerError(owner.pid);
+  const owner = !target || forPin ? await readGatewayOwner(env) : undefined;
+  if (owner) {
+    const { pid } = owner;
+    const self = pid === process.pid;
+    const argv = self
+      ? process.argv
+      : readGatewayLockProcessCmdline(pid, process.platform, 10_000, undefined, env);
+    const entry = classifyOpenClawArgv(argv ?? [], { requirePackageIdentity: true, pid });
+    if (entry.kind === "openclaw" && entry.packageIdentity?.root) {
+      installedRoots.push(entry.packageIdentity.root);
+    } else if (installedRoots.length === 0) {
+      if (self && env.OPENCLAW_LAUNCHER_IPC === "1") {
+        throw new UpdatePreMutationError(
+          "installation-unclassified",
+          `OpenClaw couldn’t identify the running installation. Check that ${slot} points to the running version. Restore the original link if it’s missing, then retry.`,
+        );
       }
+      throw new UnverifiedForegroundUpdateOwnerError(pid);
     }
   }
   const servingRoot = installedRoots.at(-1);

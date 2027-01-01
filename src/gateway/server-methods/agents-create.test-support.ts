@@ -198,6 +198,17 @@ export function registerAgentCreateTests({
       expect(mocks.ensureAgentWorkspace).not.toHaveBeenCalled();
       expect(mocks.completeAgentOnboarding).not.toHaveBeenCalled();
     });
+    it("tells the client when failed inference is an account problem", async () => {
+      mocks.prepareAgentOnboarding.mockRejectedValueOnce(
+        Object.assign(new Error("Sign in again"), { accountProblem: true }),
+      );
+      const respond = await create({ agentId: "bot-account", name: "New agent", onboarding: true });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: "Sign in again", details: { accountProblem: true } }),
+      );
+    });
     it("persists a display name independently of the stable internal agent id", async () => {
       const agentId = "bot-00000000-0000-4000-8000-000000000001";
       const respond = await create({ agentId, name: "New Bot", emoji: "🤖" });

@@ -763,7 +763,7 @@ const completedItem: AgentsApiItem = {
 const hostedSession = createHostedSession();
 
 function allowFollowup() {
-  vi.spyOn(AgentsApiClient.prototype, "setReasoningEffort").mockResolvedValue();
+  vi.spyOn(AgentsApiClient.prototype, "setReasoningEffort").mockResolvedValue([]);
   vi.spyOn(AgentsApiClient.prototype, "artifacts").mockResolvedValue([]);
 }
 

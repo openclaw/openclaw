@@ -32,6 +32,10 @@ const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
 const captureRefreshLaunchId = process.argv.slice(3).includes("--capture-refresh-launch-id");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
+const outputChunks = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--output-chunks="))
+  ?.slice("--output-chunks=".length);
 const generationError = process.argv
   .slice(3)
   .find((value) => value.startsWith("--generation-error="))
@@ -241,6 +245,24 @@ agent()
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
+    }
+    if (outputChunks) {
+      for (const text of JSON.parse(outputChunks)) {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update:
+            text === "tool"
+              ? {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "tool-1",
+                  title: "Read an example",
+                  kind: "read",
+                  status: "completed",
+                }
+              : { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        });
+      }
+      return { stopReason: "end_turn" };
     }
     if (generationError && state.history.length === 1) {
       const sendUpdate = (update) =>

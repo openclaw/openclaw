@@ -324,7 +324,7 @@ suite.define(() => {
         expect(await page.locator(".callout.danger").count()).toBe(0);
         const notices = await page.locator('.callout[role="status"]').allTextContents();
         if (!goBack && outcome === "conflict") {
-          expect(notices.join(" ")).toContain("Your text is still here.");
+          expect(notices.join(" ")).toContain("Your edits are still here");
         } else {
           expect(notices).toEqual([]);
         }
@@ -433,7 +433,7 @@ suite.define(() => {
       }
       await notice.waitFor();
       expect((await notice.textContent())?.trim()).toBe(
-        "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
+        "The owner or an administrator changed this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
       );
       expect(await name.inputValue()).toBe(draft);
       expect(page.url()).toBe(editorUrl);
@@ -445,7 +445,7 @@ suite.define(() => {
       expect(updates.at(-1)).toMatchObject({
         id: initial.id,
         expectedConfigRevision: latest.configRevision,
-        patch: { name: draft },
+        patch: { name: draft, description: latest.description },
       });
     });
   });

@@ -195,11 +195,7 @@ export function applyCronSaver(params: {
   } else if (job.guestLimit.sessionKey === saver.guestLimit.sessionKey) {
     job.guestLimit = intersectParticipationCeilings(job.guestLimit, saver.guestLimit);
   }
-  if (
-    saver.channelRequester &&
-    !cronJobUsesToolRuntime(job) &&
-    (job.payload.kind === "command" || ["on-exit", "stream"].includes(job.schedule.kind))
-  ) {
+  if (saver.channelRequester && !cronJobUsesToolRuntime(job)) {
     job.toolsAllowProvenance = {
       version: 1,
       source: "authenticated-requester",

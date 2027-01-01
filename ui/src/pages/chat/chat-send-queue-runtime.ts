@@ -2,6 +2,7 @@ import {
   GatewayPayloadLimitError,
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isGatewayRestartUnavailableError,
   isGatewaySuspendUnavailableError,
@@ -16,6 +17,7 @@ import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts"
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -67,7 +69,8 @@ export function settleQueuedChatSendFailure(
   const id = prepared.id;
   const { sessionKey } = scope;
   const routingSessionKey = prepared.routingSessionKey;
-  const restoreComposer = () => isVisible() && restoreRejectedChatDelivery(host, prepared, options);
+  const restoreComposer = () =>
+    !prepared.replacesQueued && isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id, queued);
   const rejectionState = queuedChatRejectionState(queued);
@@ -78,6 +81,9 @@ export function settleQueuedChatSendFailure(
       ? "failed"
       : "storage-failed";
   }
+  const originalGone =
+    err instanceof GatewayRequestError &&
+    asOptionalRecord(err.details)?.reason === "queued-message-gone";
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
     : formatConnectError(err);
@@ -98,6 +104,23 @@ export function settleQueuedChatSendFailure(
     );
   if (readQueuedMessageById(host, id)?.sendState === "held") {
     return "pending";
+  }
+  if (originalGone) {
+    finishSending();
+    const failed = updateQueuedSendItem(host, storageMode, id, (item) => ({
+      ...item,
+      replacesQueued: undefined,
+      sendRunId: generateUUID(),
+      sendAttempts: 0,
+      waitingForInjection: undefined,
+      sendError: error,
+      sendState: "failed",
+    }));
+    if (!failed) {
+      return storageFailed();
+    }
+    reportFailure();
+    return "failed";
   }
   if (
     err instanceof GatewayRequestError &&

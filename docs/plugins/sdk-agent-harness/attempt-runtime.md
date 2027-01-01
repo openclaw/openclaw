@@ -146,8 +146,9 @@ answers. It is model context, not tool authority.
 
 If the host supplies `spawnWorkspaceGuidance`, check the final callable tools after
 applying the harness's exclusions and run policy. Include the instruction once in
-the current model input only if `sessions_spawn` can run. Check again on each
-retry or fallback. Keep the instruction out of session instructions, saved prompt
+the current model input only if `sessions_spawn` can run. On resume, both the
+native session's retained tools and the current host policy must allow the helper.
+Check again on each retry or fallback. Keep the instruction out of session instructions, saved prompt
 projections, user transcripts and steering messages. It grants no permissions.
 
 `resolveAgentHarnessBeforePromptBuildResult` from

@@ -122,16 +122,10 @@ function createService(
       status: itemStatus,
       content: [{ type: "output_text", text }],
     });
-  if (missed?.closesLater) {
-    setTimeout(() => {
-      status = "idle";
-      settle("completed");
-    }, 1_500);
-  }
   const client = AgentsApiClient.prototype;
   vi.spyOn(client, "create").mockResolvedValue("session-fixture");
   vi.spyOn(client, "artifacts").mockResolvedValue([]);
-  vi.spyOn(client, "setReasoningEffort").mockResolvedValue();
+  vi.spyOn(client, "setReasoningEffort").mockResolvedValue([]);
   vi.spyOn(client, "turn").mockImplementation(async (_session, id) =>
     turns.find((turn) => turn.id === id)!,
   );
@@ -205,6 +199,10 @@ function createService(
   vi.spyOn(client, "subscribe").mockImplementation(async (_session, signal) => {
     subscriptions += 1;
     const first = subscriptions === 1;
+    if (first && missed?.closesLater) {
+      status = "idle";
+      settle("completed");
+    }
     const start = first ? 0 : events.length;
     if (!first) {
       reconnected.resolve();
