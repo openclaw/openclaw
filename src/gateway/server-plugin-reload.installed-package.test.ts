@@ -388,7 +388,7 @@ async function verifyInstalledPackageRetention(
     let expectedSourceDigests: Record<string, string> | undefined;
     const reload = async (
       nextConfig = config,
-      pluginIds = ["installed-probe"],
+      pluginIds: string[] | null = ["installed-probe"],
       reason: PluginLifecycleReason = "reload",
       assertInvokerOwned?: () => void,
       sourceConfig = nextConfig,
@@ -425,13 +425,15 @@ async function verifyInstalledPackageRetention(
           changedPaths,
           prepareConfigEffects: () => ({ retire: () => {}, rollback: async () => {} }),
           assertInvokerOwned,
-          pluginLifecycle: {
-            reason,
-            operationId: "installed-package-reload",
-            pluginIds,
-            reloadGroups: pluginIds.map((id) => [id]),
-            expectedSourceDigests,
-          },
+          pluginLifecycle: pluginIds
+            ? {
+                reason,
+                operationId: "installed-package-reload",
+                pluginIds,
+                reloadGroups: pluginIds.length > 1 ? pluginIds.map((id) => [id]) : undefined,
+                expectedSourceDigests,
+              }
+            : undefined,
           commitRuntime: async (publication) => {
             publication?.publish();
             setRuntimeConfigSnapshot(nextConfig);
@@ -1091,6 +1093,7 @@ async function verifyInstalledPackageRetention(
       ...config,
       plugins: {
         ...config.plugins,
+        allow: [...(config.plugins?.allow ?? []), "added"],
         entries: {
           ...config.plugins?.entries,
           "installed-probe": { enabled: true, config: { label: "changed" } },
@@ -1225,6 +1228,15 @@ async function verifyInstalledPackageRetention(
       const previous = runtime.pluginMetadataSnapshot?.byPluginId.get("sibling");
       assert.ok(previous);
       const previousReady = await probe("installed-probe");
+      const addedDir = writePackage("added", path.join(root, "added"));
+      const withPath = {
+        ...changedSettings,
+        plugins: {
+          ...changedSettings.plugins,
+          load: { paths: [siblingDir, addedDir] },
+        },
+      };
+      manifest.configSchema.properties.mode.description = "Updated help";
       fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: "1.2.3" }));
       const release = siblingInstance.retainWork("prepared-generation-lease");
       const wait = siblingInstance.waitForRetainedWork.bind(siblingInstance);
@@ -1235,7 +1247,48 @@ async function verifyInstalledPackageRetention(
           return wait(...args);
         });
       try {
-        const partial = await reload(changedSettings, ["sibling", "installed-probe"]);
+        const addPath = () =>
+          reload(withPath, null, "reload", undefined, withPath, ["plugins.load.paths"]);
+        const addedManifestPath = path.join(addedDir, "openclaw.plugin.json");
+        const addedManifest = fs.readFileSync(addedManifestPath, "utf8");
+        fs.writeFileSync(
+          addedManifestPath,
+          JSON.stringify({ ...JSON.parse(addedManifest), requiresPlugins: ["sibling"] }),
+        );
+        await expect(addPath()).rejects.toMatchObject({
+          details: { phase: "prepare", committed: false, pluginIds: ["added", "sibling"] },
+        });
+        fs.writeFileSync(addedManifestPath, addedManifest);
+        const added = await addPath();
+        expect(added.runtime.pluginIds).toEqual(["added"]);
+        expect(observer).not.toHaveBeenCalled();
+        const live = await probe("added");
+        expect(await probe("sibling")).toEqual(sibling);
+        expect(runtime.pluginMetadataSnapshot?.byPluginId.get("sibling")?.version).toBe(
+          previous.version,
+        );
+        expect(added.runtime.warnings).toContainEqual(expect.stringContaining("sibling"));
+        const targeted = await reload(withPath, ["added"]);
+        expect(targeted.runtime.pluginIds).toEqual(["added"]);
+        expect((await probe("added")).instance).not.toBe(live.instance);
+        const edited = {
+          ...withPath,
+          plugins: {
+            ...withPath.plugins,
+            entries: {
+              ...withPath.plugins.entries,
+              sibling: { enabled: true, config: { mode: "manual" } },
+            },
+          },
+        };
+        await expect(
+          reload(edited, null, "reload", undefined, edited, [
+            "plugins.entries.sibling.config.mode",
+          ]),
+        ).rejects.toMatchObject({
+          details: { phase: "prepare", committed: false, pluginIds: ["sibling"] },
+        });
+        const partial = await reload(withPath, ["sibling", "installed-probe"]);
         expect(partial.runtime.pluginIds).toEqual(["installed-probe"]);
         expect(observer).not.toHaveBeenCalled();
         expect(await probe("sibling")).toEqual(sibling);
@@ -1243,12 +1296,13 @@ async function verifyInstalledPackageRetention(
         expect(runtime.pluginMetadataSnapshot?.byPluginId.get("sibling")?.version).toBe(
           previous.version,
         );
+        const retry = await reload(withPath, ["sibling"]);
+        expect(observer).toHaveBeenCalled();
+        expect(retry.runtime.pluginIds).toEqual(["sibling"]);
       } finally {
         release();
         observer.mockRestore();
       }
-      const retry = await reload(changedSettings, ["sibling"]);
-      expect(retry.runtime.pluginIds).toEqual(["sibling"]);
       expect(runtime.pluginMetadataSnapshot?.byPluginId.get("sibling")?.version).toBe("1.2.3");
       expect((await probe("sibling")).instance).not.toBe(sibling.instance);
     }

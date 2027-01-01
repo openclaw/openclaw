@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { withCoreCanvasNodeCapability } from "../canvas/constants.js";
 import { validateConfiguredBindings } from "../channels/plugins/configured-binding-registry.js";
@@ -9,6 +10,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { prepareGatewayPluginMetadataSnapshotPublication } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
 import { withPluginHostCleanupTimeout } from "../plugins/host-hook-cleanup-timeout.js";
+import { createInstalledPluginOwnershipResolver } from "../plugins/installed-plugin-package-ownership.js";
 import { artifactKey } from "../plugins/installs.js";
 import {
   createPluginRuntimeApplication,
@@ -18,6 +20,7 @@ import {
 import { PluginLoadFailureError } from "../plugins/loader-shared.js";
 import type { PluginLoadOptions } from "../plugins/loader-types.js";
 import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.types.js";
 import type { prepareMemoryRuntimeReload } from "../plugins/memory-runtime.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
@@ -61,6 +64,53 @@ import {
 import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 import type { GatewayPostReadySidecarHandle } from "./server-startup-sidecar-scheduler.js";
 import { listPluginNodeCapabilities } from "./server/plugins-http/route-capability.js";
+
+function localPluginPolicy({
+  version: _version,
+  packageVersion: _packageVersion,
+  schemaCacheKey: _schemaCacheKey,
+  configSchema: _configSchema,
+  ...policy
+}: PluginManifestRecord) {
+  return policy;
+}
+
+function independentPathEdits(
+  previous: PluginMetadataSnapshot,
+  next: PluginMetadataSnapshot,
+  busy: readonly string[],
+) {
+  const discovery = next.discovery;
+  if (!busy.length || !discovery) {
+    return [];
+  }
+  const ownership = createInstalledPluginOwnershipResolver(next.index);
+  return busy.filter((id) => {
+    const current = previous.byPluginId.get(id);
+    const candidate = next.byPluginId.get(id);
+    if (
+      !current ||
+      !candidate ||
+      current.origin !== "config" ||
+      (current.version === candidate.version &&
+        current.packageVersion === candidate.packageVersion) ||
+      !isDeepStrictEqual(localPluginPolicy(current), localPluginPolicy(candidate))
+    ) {
+      return false;
+    }
+    const group = ownership.resolveReload(id);
+    return (
+      group.ok &&
+      group.value.pluginIds.length === 1 &&
+      !discovery.candidates.some((entry) =>
+        entry.requiredPluginIds?.some(
+          (required) =>
+            entry.rootDir === current.rootDir || next.normalizePluginId(required) === id,
+        ),
+      )
+    );
+  });
+}
 
 function retainSkippedMetadata(
   previous: PluginMetadataSnapshot,
@@ -357,16 +407,45 @@ export async function reloadGatewayPlugins(
         if (
           !overlap &&
           previousMetadata &&
-          request?.reason === "reload" &&
-          request.reloadGroups &&
-          !request.waitForDrain &&
-          !params.changedPaths.length &&
+          (!request || request.reason === "reload") &&
+          !request?.waitForDrain &&
+          !request?.expectedSourceDigests &&
           !params.reloadPluginIds?.size
         ) {
-          const groups = request.reloadGroups;
-          const skipped = busyReloadGroups(groups);
-          if (skipped.length && skipped.length < groups.length) {
-            const ids = new Set(skipped.flat());
+          const groups = request?.reloadGroups;
+          const ids = new Set<string>();
+          if (groups && !params.changedPaths.length) {
+            const skipped = busyReloadGroups(groups);
+            if (skipped.length < groups.length) {
+              for (const id of skipped.flat()) {
+                ids.add(id);
+              }
+            }
+          } else if (!groups && requestedIds.size <= 1) {
+            const before = previousConfig.plugins?.load?.paths ?? [];
+            const after = params.nextConfig.plugins?.load?.paths ?? [];
+            const addingPath =
+              params.changedPaths.length === 1 &&
+              params.changedPaths[0] === "plugins.load.paths" &&
+              after.length > before.length &&
+              before.every((path, i) => after[i] === path) &&
+              [...changedPluginIds].some((id) => !previousMetadata.byPluginId.has(id));
+            if (addingPath || (!params.changedPaths.length && requestedIds.size === 1)) {
+              const incidental = [...changedPluginIds].filter(
+                (id) =>
+                  !replacePluginIds.has(id) &&
+                  isDeepStrictEqual(
+                    previousConfig.plugins?.entries?.[id],
+                    params.nextConfig.plugins?.entries?.[id],
+                  ),
+              );
+              const busy = busyReloadGroups(incidental.map((id) => [id])).flat();
+              for (const id of independentPathEdits(previousMetadata, nextMetadata, busy)) {
+                ids.add(id);
+              }
+            }
+          }
+          if (ids.size) {
             const retained = withPluginCache(cache, () =>
               retainSkippedMetadata(previousMetadata, nextMetadata, ids, params),
             );
@@ -375,12 +454,22 @@ export async function reloadGatewayPlugins(
                 requestedIds.delete(id);
                 replacePluginIds.delete(id);
               }
-              nextMetadata = retained;
-              ({ activationConfig, loadParams } = planMetadata(nextMetadata, {
-                ...request,
-                pluginIds: [...requestedIds],
-              }));
+              ({ activationConfig, loadParams } = planMetadata(
+                retained,
+                request && groups ? { ...request, pluginIds: [...requestedIds] } : request,
+              ));
               nextRegistry = await planReplacement();
+              if (!groups && [...ids].some((id) => changedPluginIds.has(id))) {
+                ({ activationConfig, loadParams } = planMetadata(nextMetadata, request));
+                nextRegistry = await planReplacement();
+              } else {
+                nextMetadata = retained;
+              }
+              if (!groups && nextMetadata === retained) {
+                const warning = `Kept busy plugins on their running versions: ${[...ids].join(", ")}. Reload them separately to apply local edits.`;
+                log.warn(warning);
+                recordWarning(warning);
+              }
             }
           }
         }
