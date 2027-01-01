@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.NodeApp
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatPlanStepStatus
 import ai.openclaw.app.chat.ChatProgressCard
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -58,17 +60,21 @@ internal fun ChatToolActivityLine(
 ) {
   val steps = item.activitySteps(waitingForApproval).filterIsInstance<ChatActivityStep.Tool>()
   val live = item.live && !waitingForApproval
+  val labels = toolActivityLabels()
   val label =
     when {
       live -> steps.lastOrNull { it.running }?.let { runningToolLabel(it.activity) } ?: workingLabel(thinking)
 
       // A command waiting for approval has not run, so it cannot be counted yet.
-      waitingForApproval -> toolGroupSummary(steps.filter { it.settled }.map { it.activity }) ?: return
+      waitingForApproval -> completedToolGroupSummary(item.copy(tools = item.tools.filter { item.liveTools[it.identity]?.isComplete ?: (it.identity in item.settledToolKeys) }), labels).ifEmpty { return }
 
-      else -> unansweredFailureLabel(toolGroupSummary(steps.map { it.activity }) ?: nativeString("Worked"), item)
+      else -> openOutcomeLabel(completedToolGroupSummary(item, labels).ifEmpty { nativeString("Worked") }, item)
     }
   ChatActivityLine(label = label, expanded = null, onClick = { steps.firstOrNull()?.let { onOpen(it.key) } }, live = live)
 }
+
+@Composable
+internal fun toolActivityLabels(): Map<String, String> = (LocalContext.current.applicationContext as NodeApp).toolActivityLabels
 
 internal fun readableToolName(name: String): String =
   name

@@ -258,7 +258,7 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
     this.settingsManager.setFollowUpMode(mode);
   }
 
-  /** @deprecated Await setSessionNameAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await setSessionNameAsync. Removal is pending until published plugins have migrated. */
   setSessionName(name: string): void {
     warnSessionPersistenceDeprecation("AgentSession.setSessionName", "setSessionNameAsync");
     this.sessionManager.appendSessionInfo(name);

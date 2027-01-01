@@ -33,7 +33,7 @@ See `docs/plugins/` for SDK entrypoints, runtime, migration and architecture. En
 - Before deprecation, removal or incompatible behavior/security changes, compare public ClawHub and local consumers with [plugin-sdk-impact](../../.agents/skills/plugin-sdk-impact/SKILL.md).
 - Migrate bundled/internal callers together, without aliases, barrels or fallback exports. Deprecate unused public exports. Breaking removals/renames require a shipped replacement, announced stable deprecation window and explicit maintainer approval. Only owners approve dates.
 - Public subpaths: update `docs/plugins/*`, `scripts/lib/plugin-sdk-entrypoints.json` and `scripts/lib/plugin-sdk-entries.mts`. Run `pnpm plugin-sdk:sync-exports`, `pnpm plugin-sdk:check-exports` and `pnpm plugin-sdk:api:diff` in order.
-- Keep deprecated synchronous SQLite members through 2026-12-31. Remove in the first January 2027 stable release without an SDK major. Align replacements, actionable warnings and migration guide. No early removal.
+- Keep deprecated synchronous SQLite members while their records are `removal-pending`. Remove only after a published-plugin artifact sweep confirms migration. Align replacements, actionable warnings and migration guide. No early removal.
 
 ## Choose The Capability Surface
 

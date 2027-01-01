@@ -332,6 +332,15 @@ export function isSessionTranscriptValidationErrorMessage(raw: string): boolean 
 export function isRateLimitErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.rateLimit);
 }
+export function isPlainRequestAbort(message: string | undefined, code?: string): boolean {
+  return (
+    (!code || code === "ABORT_ERR" || code === "20") &&
+    /^(?:AbortError:\s*)?(?:(?:the|this) )?(?:operation was aborted|request (?:was )?aborted)\.?(?: \| 20)?$/i.test(
+      message?.trim() ?? "",
+    )
+  );
+}
+
 export function isTimeoutErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.timeout);
 }

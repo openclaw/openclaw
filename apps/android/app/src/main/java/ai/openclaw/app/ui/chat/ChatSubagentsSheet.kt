@@ -123,11 +123,13 @@ internal fun ChatSubagentsSheet(
   val child =
     when {
       row == null || opened == null -> null
-      row.runId != null && row.runId != selectedRun -> null
-      !opened.state.finished && row.startedAt != opened.startedAt -> null
+      selectedRun != null && row.runId != null && row.runId != selectedRun -> null
+      !opened.state.finished && opened.startedAt != null && row.startedAt != opened.startedAt -> null
       row.runId == null && !row.state.finished -> row.copy(runId = selectedRun)
       else -> row
     }
+  // A child opened before its run was known keeps the first one the Gateway names.
+  LaunchedEffect(child?.key, child?.runId) { if (selectedRun == null) observedRun = child?.runId }
   var confirming by rememberSaveable(child?.key, child?.runId) { mutableStateOf(false) }
   var stopping by remember(child?.key, child?.runId) { mutableStateOf(false) }
   var stopFailed by remember(child?.key, child?.runId) { mutableStateOf(false) }

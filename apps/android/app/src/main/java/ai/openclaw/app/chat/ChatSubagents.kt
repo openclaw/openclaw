@@ -32,8 +32,10 @@ data class ChatSubagent(
 
 /** Children of one chat, in launch order. Swarm members stay in their own group. */
 internal data class ChatSubagentRoster(
-  val sessionKey: String,
+  val owner: ChatComposerOwner,
   val children: List<ChatSubagent>,
+  /** False from a disconnect until the Gateway lists the children again. */
+  val current: Boolean = true,
 )
 
 /** One child the Gateway recorded as finished when the turn resumed. No outcome means it finished normally. */
@@ -73,7 +75,7 @@ internal fun parseChatSubagentCompletions(message: JsonObject): List<ChatSubagen
 
 internal fun chatSubagents(rows: List<ChatSessionEntry>): List<ChatSubagent> =
   rows
-    .filter { it.archived != true && it.swarmGroupId == null }
+    .filter { it.archived != true && it.swarmGroupId == null && ":subagent:" in it.key }
     .sortedWith(compareBy<ChatSessionEntry> { it.startedAt ?: Long.MAX_VALUE }.thenBy { it.key })
     .map { row ->
       val state = row.subagentState()
@@ -123,7 +125,13 @@ internal fun ChatSessionEntry.subagentState(): ChatSubagentState {
     }
 
     else -> {
-      if (subagentRunState == "paused" && !running) ChatSubagentState.Waiting else ChatSubagentState.Working
+      val interrupted = status == "interrupted" || subagentRunState == "interrupted"
+      when {
+        running -> ChatSubagentState.Working
+        subagentRunState == "paused" || (interrupted && hasActiveSubagentRun == true) -> ChatSubagentState.Waiting
+        interrupted -> ChatSubagentState.Stopped
+        else -> ChatSubagentState.Working
+      }
     }
   }
 }

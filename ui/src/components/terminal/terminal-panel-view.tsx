@@ -10,6 +10,11 @@ import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { PanelIconButton } from "../solid/panel-icon-button.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import { terminalPanelTabIcon, terminalPanelHostedTabs } from "./terminal-panel-tabs.tsx";
+import {
+  TerminalToolbar,
+  TerminalToolbarEmpty,
+  TerminalToolbarStatus,
+} from "./terminal-panel-toolbar.tsx";
 import { Actions, SessionMenu, TerminalRail } from "./terminal-panel-view-chrome.tsx";
 import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
 
@@ -227,6 +232,7 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
     gesture = undefined;
   }
 
+  let toolbarGatewayName = () => "";
   const idPrefix = `terminal-${generateUUID()}`;
   const viewportId = `${idPrefix}-panel`;
   const dialogId = `${idPrefix}-session-picker-dialog`;
@@ -243,7 +249,11 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
   return (
     <Show when={props.view().open}>
       <section
-        class={["tp", `tp--${props.view().mode}`, { "tp--mobile": props.view().mobile }]}
+        class={[
+          "tp",
+          `tp--${props.view().mode}`,
+          { "tp--mobile": props.view().mobile, "tp--toolbar": Boolean(props.view().toolbar) },
+        ]}
         style={props.view().style}
         aria-label={t("terminal.title")}
       >
@@ -254,7 +264,19 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             label={t("terminal.resize")}
           />
         </Show>
-        <Show when={!props.view().hosted}>
+        <Show when={props.view().toolbar}>
+          <TerminalToolbar
+            state={props.view()}
+            tabs={tabs()}
+            focusOwner={tabFocus}
+            idPrefix={idPrefix}
+            viewportId={viewportId}
+            gatewayNameRef={(read) => {
+              toolbarGatewayName = read;
+            }}
+          />
+        </Show>
+        <Show when={!props.view().hosted && !props.view().toolbar}>
           <header class="rail-header tp-header">
             <PanelTabStrip
               ariaLabel={t("terminal.title")}
@@ -272,12 +294,12 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             <Actions state={props.view()} dialogId={dialogId} />
           </header>
         </Show>
-        <Show when={!props.view().connected}>
+        <Show when={!props.view().connected && !props.view().toolbar}>
           <div class="tp-error" role="status">
             {t("terminal.inputPaused")}
           </div>
         </Show>
-        <Show when={props.view().error}>
+        <Show when={!props.view().toolbar && props.view().error}>
           {(error) => (
             <div class="tp-error" role="alert">
               <span>{error().text}</span>
@@ -324,9 +346,11 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             role="tabpanel"
             aria-hidden={props.view().embedded && props.view().picker.open() ? "true" : "false"}
             aria-labelledby={
-              props.view().activeId && !props.view().hosted
-                ? `${idPrefix}-tab-${props.view().activeId}`
-                : undefined
+              !props.view().activeId || props.view().hosted
+                ? undefined
+                : props.view().toolbar && props.view().tabs.length === 1
+                  ? `${idPrefix}-title`
+                  : `${idPrefix}-tab-${props.view().activeId}`
             }
             aria-label={props.view().hosted ? t("terminal.title") : undefined}
             onTouchStart={startReplayTouch}
@@ -342,14 +366,19 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
               <PanelLoadingSkeleton variant="terminal" overlay label={t("terminal.connecting")} />
             </Show>
             <Show when={!props.view().activeId && !props.view().connecting && !props.view().error}>
-              <PanelEmptyState
-                presentation={
-                  props.view().embedded ? (props.view().mobile ? "mobile" : "desktop") : undefined
-                }
-                heading={t("chat.sidePanel.terminal")}
-                description={t("chat.sidePanel.terminalEmpty")}
-                icon={<Icon name="terminal" />}
-              />
+              <Show
+                when={!props.view().toolbar}
+                fallback={<TerminalToolbarEmpty state={props.view()} />}
+              >
+                <PanelEmptyState
+                  presentation={
+                    props.view().embedded ? (props.view().mobile ? "mobile" : "desktop") : undefined
+                  }
+                  heading={t("chat.sidePanel.terminal")}
+                  description={t("chat.sidePanel.terminalEmpty")}
+                  icon={<Icon name="terminal" />}
+                />
+              </Show>
             </Show>
             <Show when={props.view().upload.uploadsEnabled()}>
               <input
@@ -363,7 +392,17 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
               />
             </Show>
           </div>
-          <UploadLayer state={props.view()} />
+          <Show
+            when={!props.view().toolbar}
+            fallback={
+              <TerminalToolbarStatus
+                state={props.view()}
+                gatewayName={() => toolbarGatewayName()}
+              />
+            }
+          >
+            <UploadLayer state={props.view()} />
+          </Show>
           <Show when={props.view().embedded && !props.view().picker.open()}>
             <TerminalComposer state={props.view()} />
           </Show>

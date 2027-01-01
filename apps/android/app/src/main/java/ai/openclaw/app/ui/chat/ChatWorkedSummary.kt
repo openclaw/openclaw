@@ -349,7 +349,7 @@ internal fun ChatWorkedSummary(
   // Failed attempts are read inside Activity; a screen reader also hears them here.
   val outcomes = WorkedToolOutcome.entries.mapNotNull { outcome -> item.outcomes[outcome]?.let { workedToolOutcomeLabel(outcome, it) } }
   ChatActivityLine(
-    label = item.summary ?: workedSummaryLabel(item.durationMs),
+    label = item.tools?.let { completedToolGroupSummary(it, toolActivityLabels()) }?.ifEmpty { null } ?: workedSummaryLabel(item.durationMs),
     expanded = null,
     onClick = { item.activitySteps().firstOrNull()?.let { onOpen(it.key) } },
     spokenDetail = outcomes.joinToString(". "),

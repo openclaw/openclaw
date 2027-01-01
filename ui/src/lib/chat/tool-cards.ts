@@ -217,24 +217,25 @@ export function resolveSessionSendState(card: ToolCard, outcome: ToolCardOutcome
     result.sentBeforeError === true &&
     (result.status === "timeout" || result.status === "error")
   ) {
-    return result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
+    return result.status === "timeout" ? "replyTimedOut" : "queued";
+  }
+  if (outcome === "failed" && result.notSent === true) {
+    return "failed";
   }
   if (outcome !== "succeeded" && outcome !== "unknown") {
     return outcome === "running" ? "sending" : "send";
   }
+  const unread = result.status === "accepted" && result.targetDisposition === "steered";
+  if (result.status === "queued" || unread) {
+    return "queued";
+  }
   if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
     return "sent";
   }
-  if (result.status === "queued") {
-    return "queued";
-  }
-  if (outcome === "unknown") {
+  if (outcome === "unknown" || result.status !== "started") {
     return "send";
   }
-  return result.status === "started" &&
-    asNullableRecord(result.retained)?.acceptance === "not_accepted"
-    ? "deferred"
-    : "unconfirmed";
+  return asNullableRecord(result.retained)?.acceptance === "not_accepted" ? "deferred" : "queued";
 }
 
 export function readSentSessionMessage(card: ToolCard) {
@@ -256,11 +257,9 @@ export function readSentSessionMessage(card: ToolCard) {
     ? {
         text,
         state,
+        runId: readNonBlankString(result.runId),
+        error: state === "failed" ? readNonBlankString(result.error) : undefined,
         recipient: { sessionKey, ...(label ? { label } : {}) },
-        reason:
-          state === "unconfirmed" || state === "replyTimedOut"
-            ? readNonBlankString(result.error)?.split("\n\n", 1)[0]
-            : undefined,
         hasReply: Boolean(readNonBlankString(result.reply)),
       }
     : undefined;
