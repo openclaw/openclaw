@@ -15,6 +15,7 @@ it("gives harness hooks the host's currency check for their memory audience", as
       memoryAudience: audience,
     });
     expect(context.memoryAudience).toBe(audience);
+    expect(context).not.toHaveProperty("turnTainted");
     expect(() => context.assertMemoryAudienceCurrent?.()).not.toThrow();
 
     write(AUDIENCE_ROOT_KEY, { ...root, lifecycleRevision: randomUUID(), updatedAt: 2 });
@@ -22,10 +23,6 @@ it("gives harness hooks the host's currency check for their memory audience", as
       "memory audience is no longer current",
     );
   });
-});
-
-it("reports the deprecated turnTainted field as false for released plugins", () => {
-  expect(buildAgentHookContext({ sessionKey: AUDIENCE_CHILD_KEY }).turnTainted).toBe(false);
 });
 
 it("keeps the deprecated isTurnTainted tool-surface option typed for external harnesses", () => {

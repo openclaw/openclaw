@@ -34,11 +34,8 @@ it("pairs the embedded hook audience with its currency check", async () => {
 it("omits the audience fields when the embedded run has none", () => {
   const context = build();
   expect(context).not.toHaveProperty("memoryAudience");
+  expect(context).not.toHaveProperty("turnTainted");
   expect(context).not.toHaveProperty("assertMemoryAudienceCurrent");
-});
-
-it("reports the deprecated turnTainted field as false for released plugins", () => {
-  expect(build().turnTainted).toBe(false);
 });
 
 it("keeps cancelled hook settlement read-only without consulting retired authority", () => {
