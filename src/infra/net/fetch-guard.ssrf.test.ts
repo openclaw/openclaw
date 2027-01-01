@@ -346,7 +346,9 @@ describe("redirect boundaries", () => {
         expect(result.finalUrl).toBe(publicUrl);
         expect(result.response.status).toBe(status);
         expect(result.response.headers.get("location")).toBe("http://127.0.0.1/private");
-        expect(await result.response.text()).toBe("redirect");
+        expect((await readResponseWithLimit(result.response, 32)).toString("utf8")).toBe(
+          "redirect",
+        );
         expect(fetchImpl).toHaveBeenCalledTimes(1);
       } finally {
         await result.release();

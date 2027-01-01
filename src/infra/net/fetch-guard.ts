@@ -4,7 +4,7 @@ import { logWarn } from "../../logger.js";
 import { captureEffectAuthority } from "../../shared/effect-authority.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { normalizeRequestInitHeadersForFetch } from "../fetch-headers.js";
-import { cancelUnreadResponseBody } from "../http-body.js";
+import { cancelUnreadResponseBody, prepareBlobRequestBody } from "../http-body.js";
 import {
   resolveConfiguredLocalOriginLinkLocalHopPolicy,
   shouldUseConfiguredLocalOriginManagedProxyBypass,
@@ -611,18 +611,8 @@ async function fetchWithSsrFGuardInternal(
       };
       let captureBody = currentInit?.body ?? null;
       if (init.body instanceof Blob) {
-        const body = init.body;
-        const headers = new Headers(init.headers);
-        if (!headers.has("content-length")) {
-          headers.set("content-length", String(body.size));
-        }
-        if (!headers.has("content-type") && body.type) {
-          headers.set("content-type", body.type);
-        }
+        const { headers, bytes } = await prepareBlobRequestBody(init.body, init.headers);
         init.headers = headers;
-
-        // nosemgrep: security.opengrep.ghsa-p536-vvpp-9mc8.openclaw.web-fetch-or-media-unbounded-response-read
-        const bytes = new Uint8Array(await body.arrayBuffer());
         init.body = bytes;
         captureBody = captureAdmission.capture ? Buffer.from(bytes) : captureBody;
       }
