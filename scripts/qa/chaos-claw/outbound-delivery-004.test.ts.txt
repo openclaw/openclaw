@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { it } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { onTrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { drainPendingDeliveries } from "../../plugin-sdk/delivery-queue-runtime.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { enqueueDelivery, loadPendingDelivery, loadUnfinishedDeliveries, type QueuedDelivery } from "./delivery-queue-storage.js";
+import { preparedOutboundPayloads } from "./prepared-batch.js";
+
+const TITLE="settles the independent account once while the first recovery acknowledgment is held";
+const channel="folio-mail", accounts=["amber","birch"] as const;
+type Lane=typeof accounts[number];
+const addr={amber:"room-amber",birch:"room-birch"},body={amber:"The amber note.",birch:"The birch note."};
+const isLane=(x:unknown):x is Lane=>x==="amber"||x==="birch";
+const id=(x:unknown):string=>{assert.ok(typeof x==="string"&&x.length>0);return x};
+const tag=(x:unknown)=>createHash("sha256").update(id(x),"utf8").digest("hex");
+const integer=(x:unknown):number=>{assert.ok(typeof x==="number" && Number.isSafeInteger(x) && x>=0);return x};
+function snapshot(row:QueuedDelivery){
+  const p=preparedOutboundPayloads(row.preparedBatch);assert.equal(p.length,1);
+  return {key:tag(row.id),channel:row.channel,account:id(row.accountId),target:row.to,body:tag(p[0]?.text),
+    attempts:integer(row.attemptCount),failures:integer(row.retryCount),error:row.lastError!=null};
+}
+type Snap=ReturnType<typeof snapshot>;
+type Delivery={account:Lane;target:string;body:string;platform:string};
+const observed=(x:Delivery)=>({account:x.account,target:x.target,body:tag(x.body),platform:tag(x.platform)});
+it(TITLE,{timeout:100000,retry:0},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  let stage="setup",released=false,broken=false,sends=0,terminals=0;
+  const stop=AbortSignal.any([signal,AbortSignal.timeout(80000)]);
+  const bounded=<T,>(p:PromiseLike<T>)=>withinTest(p,stop);
+  try{
+    const evidence=await withOpenClawTestState({label:"folio-independent-recovery"},async state=>{
+      const cfg:OpenClawConfig={};
+      const queue=new Map<Lane,string>(),reserved=new Map<Lane,Snap>();
+      const held=createDeferred(),release=createDeferred(),bDone=createDeferred();
+      const clock:Record<string,number>={};let n=0;
+      const mark=(k:string)=>{assert.ok(!Object.hasOwn(clock,k));clock[k]=++n};
+      const inbox=(a:Lane)=>join(state.root,a+"-inbox.jsonl");
+      const recv=new Map<Lane,(text:string)=>Promise<Delivery>>();
+      for(const a of accounts){
+        await writeFile(inbox(a),"",{flag:"wx"});
+        // The address and the newly issued identity belong to this inbox, not to the test oracle.
+        recv.set(a,async(text)=>{
+          const r:Delivery={account:a,target:addr[a],body:text,platform:randomUUID()};
+          await appendFile(inbox(a),JSON.stringify(r)+"\n","utf8");return {...r};
+        });
+      }
+      async function readInbox(a:Lane){
+        const raw=await readFile(inbox(a),"utf8");assert.ok(raw.length<2048);
+        const lines=raw.split("\n");assert.equal(lines.pop(),"");
+        return lines.map(line=>{
+          const r=JSON.parse(line) as Delivery;assert.equal(r.account,a);assert.equal(r.target,addr[a]);assert.equal(r.body,body[a]);
+          assert.match(id(r.platform),/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+          return observed(r);
+        });
+      }
+      function expected(a:Lane,attempts:number){return {key:tag(queue.get(a)),channel,account:a,target:addr[a],body:tag(body[a]),attempts,failures:0,error:false}}
+      const calls: {account:Lane;target:string;body:string}[]=[];
+      const commits:{account:Lane;target:string;body:string;platform:string;part:string}[]=[];
+      const audit:{account:Lane;key:string;target:string;platform:string;status:string;outcome:string;count:number}[]=[];
+      const plugin:ChannelPlugin={
+        ...createChannelTestPluginBase({id:channel,config:{listAccountIds:()=>[...accounts],resolveAccount:(_cfg,a)=>({id:a,enabled:true,configured:true})}}),
+        message:{id:channel,send:{
+          text:async ctx=>{
+            try{
+              sends++;const a=ctx.accountId;assert.ok(isLane(a) && sends<=2);assert.equal(ctx.to,addr[a]);assert.equal(ctx.text,body[a]);
+              calls.push({account:a,target:ctx.to,body:tag(ctx.text)});mark(a+"Call");
+              await ctx.onPlatformSendDispatch?.();ctx.assertDirectAdapterHandoff?.();
+              // Ordinary text need not expose the queue ID on the adapter context. Look up the ORIGINAL
+              // generated row and join its contents to this physical call; terminal audit binds the ID.
+              const key=id(queue.get(a));if(ctx.deliveryQueueId!==undefined)assert.equal(ctx.deliveryQueueId,key);
+              const row=await loadPendingDelivery(key,state.stateDir);assert.ok(row);const pre=snapshot(row);
+              assert.deepEqual(pre,expected(a,1));assert.ok(!reserved.has(a));reserved.set(a,pre);mark(a+"Reserved");
+              const r=await recv.get(a)!(ctx.text);mark(a+"Accepted");
+              if(a==="amber"){held.resolve();await bounded(release.promise);assert.ok(released)}
+              mark(a+"Ack");const target={kind:"room" as const,id:r.target};
+              return {messageId:r.platform,target,receipt:createMessageReceiptFromOutboundResults({
+                kind:"text",results:[{channel,target,messageId:r.platform}],
+              })};
+            }catch(err){broken=true;throw err}
+          },
+          lifecycle:{afterCommit:async ctx=>{
+            try{
+              assert.equal(ctx.kind,"text");const a=ctx.accountId;assert.ok(isLane(a));
+              const p=ctx.result;assert.equal(ctx.to,addr[a]);assert.equal(ctx.text,body[a]);assert.equal(p.target?.id,ctx.to);
+              assert.equal(p.receipt.parts.length,1);assert.deepEqual(p.receipt.platformMessageIds,[p.messageId]);assert.equal(p.receipt.primaryPlatformMessageId,p.messageId);
+              const fact={account:a,target:ctx.to,body:tag(ctx.text),platform:tag(p.messageId),part:tag(p.receipt.parts[0]?.platformMessageId)};
+              assert.equal(fact.platform,fact.part);commits.push(fact);mark(a+"Commit");
+            }catch(err){broken=true;throw err}
+          }},
+        }},
+      };
+      setRuntimeConfigSnapshot(cfg);setActivePluginRegistry(createTestRegistry([{pluginId:channel,plugin,source:"test"}]));
+      const off=onTrustedMessageAuditEvent(ev=>{
+        if(ev.channel!==channel || ev.action!=="message.outbound.finished")return;
+        try{
+          terminals++;const a=ev.accountId;assert.ok(isLane(a) && terminals<=2);
+          const m=/^message:outbound:queue:([^:]+):payload:0$/.exec(id(ev.sourceId));assert.ok(m);assert.equal(m[1],queue.get(a));
+          assert.equal(ev.status,"succeeded");assert.equal(ev.outcome,"sent");assert.equal(ev.resultCount,1);
+          assert.equal(ev.targetId,addr[a]);assert.equal(ev.conversationId,addr[a]);
+          audit.push({account:a,key:tag(m[1]),target:id(ev.targetId),platform:tag(ev.messageId),status:ev.status,outcome:ev.outcome,count:integer(ev.resultCount)});
+          mark(a+"Terminal");if(a==="birch"){assert.ok(!released && clock.amberAccepted && !clock.amberAck);bDone.resolve()}
+        }catch{broken=true}
+      });
+      const scans:{all:string[];reconnect:string[]}={all:[],reconnect:[]};
+      function drain(scope:"all"|"reconnect"){
+        return drainPendingDeliveries({
+          cfg,stateDir:state.stateDir,drainKey:scope==="all"?"folio:all":"folio-mail:birch",logLabel:"Folio "+scope,
+          log:{info:()=>{},warn:()=>{broken=true},error:()=>{broken=true}},
+          selectEntry:row=>{
+            assert.equal(row.channel,channel);const a=row.accountId;assert.ok(isLane(a));assert.equal(row.id,queue.get(a));
+            const match=scope==="all" || a==="birch";assert.ok(scans[scope].length<10);scans[scope].push(a+":"+(match?"match":"skip"));
+            return {match,bypassBackoff:false};
+          },
+        });
+      }
+      const promises:Promise<void>[]=[];
+      try{
+        stage="admission";assert.equal((await loadUnfinishedDeliveries(state.stateDir)).length,0);
+        const fresh:Snap[]=[];
+        for(const a of accounts){
+          const key=await enqueueDelivery({channel,accountId:a,to:addr[a],payloads:[{text:body[a]}]},state.stateDir);queue.set(a,id(key));
+          const r=await loadPendingDelivery(key,state.stateDir);assert.ok(r && r.id===key);assert.equal(r.lastAttemptAt,undefined);
+          const f=snapshot(r);assert.deepEqual(f,expected(a,0));fresh.push(f);
+        }
+        assert.notEqual(queue.get("amber"),queue.get("birch"));
+        const pending=async()=>(await loadUnfinishedDeliveries(state.stateDir)).map(snapshot).sort((a,b)=>a.account.localeCompare(b.account));
+        assert.deepEqual(await pending(),fresh);mark("bothFresh");
+        stage="overlap";mark("scan");const all=drain("all");promises.push(all);
+        await bounded(Promise.race([Promise.all([held.promise,bDone.promise]),all.then(()=>{throw Error("Global drain settled before overlap")})]));
+        assert.ok(!released && !broken);const mid=await pending();
+        assert.deepEqual(mid,[expected("amber",1)]);mark("onlyAmber");
+        async function join(a:Lane){
+          const disk=await readInbox(a),committed=commits.filter(x=>x.account===a),ended=audit.filter(x=>x.account===a);
+          assert.equal(disk.length,1);assert.equal(committed.length,1);assert.equal(ended.length,1);
+          const d=disk[0]!,c=committed[0]!,e=ended[0]!;
+          assert.deepEqual(c,{...d,part:d.platform});assert.equal(e.platform,d.platform);assert.equal(e.target,d.target);
+          assert.equal(e.key,tag(queue.get(a)));return d;
+        }
+        const midBirch=await join("birch"),midAmber=await readInbox("amber");assert.equal(midAmber.length,1);
+        assert.equal(commits.length,1);assert.equal(audit.length,1);assert.equal(sends,2);mark("joinedBirch");
+        stage="reconnect";mark("scoped");const scoped=drain("reconnect");promises.push(scoped);await bounded(scoped);
+        assert.deepEqual(scans.reconnect,["amber:skip"]);const afterScoped=await pending();assert.deepEqual(afterScoped,mid);
+        assert.deepEqual(await join("birch"),midBirch);assert.deepEqual(await readInbox("amber"),midAmber);
+        assert.equal(sends,2);assert.equal(commits.length,1);assert.equal(audit.length,1);assert.ok(!broken && !released && !clock.amberAck);mark("scopedDone");
+        stage="release";released=true;mark("release");release.resolve();await bounded(all);mark("drained");
+        const final=await pending();assert.deepEqual(final,[]);assert.equal(sends,2);assert.equal(commits.length,2);assert.equal(audit.length,2);
+        const inboxes=[await join("amber"),await join("birch")];assert.deepEqual(inboxes,[midAmber[0],midBirch]);assert.notEqual(inboxes[0]!.platform,inboxes[1]!.platform);
+        assert.deepEqual(calls.map(c=>c.account).sort(),[...accounts]);
+        assert.deepEqual([...new Set(scans.all)].sort(),["amber:match","birch:match"]);assert.ok(!broken);
+        mark("checked");return {fresh,reserved:accounts.map(a=>reserved.get(a)),mid,afterScoped,midBirch,midAmber,final,inboxes,calls,commits,audit,scans,clock};
+      }finally{
+        release.resolve();
+        try{await withinTest(Promise.allSettled(promises),AbortSignal.timeout(20000))}
+        finally{off();resetPluginRuntimeStateForTest();clearRuntimeConfigSnapshot()}
+      }
+    });
+    const data=JSON.stringify({...bind,...evidence});assert.ok(Buffer.byteLength(data)<=6000);
+    await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,released,broken,sends:Math.min(sends,3),terminals:Math.min(terminals,3)}),{flag:"wx"});
+  }
+});
