@@ -3,6 +3,7 @@
 import { useSubagentRegistryFixture } from "./subagent-registry-live.test-support.js";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import {
@@ -25,7 +26,7 @@ import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS as graceMs } from "../../agent-run-terminal-outcome.js";
-import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
+import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import * as runTerminal from "../../embedded-agent-runner/run-entry-terminal.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
@@ -83,7 +84,7 @@ async function registerChild(runId: string, requesterSessionKey: string, mode?: 
   return { childSessionKey, sessionId };
 }
 
-it.each(["delete", "structured", "default", "requested-again", "upstream", "timeout"])(
+it.each(["delete", "structured", "default", "retry", "upstream", "timeout", "silent", "plugin"])(
   "reports only actual model fallback to agents_wait: %s",
   async (scenario) => {
     await useRealListener();
@@ -92,43 +93,48 @@ it.each(["delete", "structured", "default", "requested-again", "upstream", "time
     const { childSessionKey, sessionId } = await registerChild(runId, agentSessionKey, scenario);
     const identity = { runId, sessionId, turnId: runId };
     const requested = { provider: "openrouter", model: "model-a" };
-    const changed = ["delete", "structured", "timeout"].includes(scenario);
+    const structured = scenario === "structured" || scenario === "silent";
+    const changed = structured || ["delete", "timeout", "plugin"].includes(scenario);
     const model = changed ? "model-b" : "model-a";
     const responseModel = scenario === "default" ? model : "wire";
     const effective = { ...requested, model, responseModel };
     const status = scenario === "timeout" ? "timeout" : "ok";
-    const text = scenario === "structured" || status === "timeout" ? "" : "checked";
+    const text = structured || status === "timeout" ? "" : "checked";
+    const providerStarted = scenario === "plugin" ? false : undefined;
     const route = { requested, effective, successfulToolNames: [], rerouted: false };
     const terminalDisposition = text ? ("visible" as const) : ("not-visible" as const);
     const terminalReceipt = { ...identity, ...route, terminalDisposition };
     const agentMeta = { sessionId, ...effective, terminalReceipt };
-    const terminalReply = sanitizeAgentRunTerminalReply(text);
+    const rawText = scenario === "silent" ? "NO_REPLY" : text;
+    const { terminalReply } = prepareAgentRunTerminalReply({ rawText });
     const terminal = runTerminal.buildRunEntryTerminal({
       ...terminalReceipt,
       result: runTerminal.mergeRunEntryExecutionTrace({
-        result: { meta: { durationMs: 1, agentMeta, terminalReply } },
+        result: { meta: { durationMs: 1, agentMeta, terminalReply, providerStarted } },
         config: {},
         terminalStatus: status,
         ...effective,
         requestedProvider: requested.provider,
         requestedModel: requested.model,
         fallbackAttempts:
-          changed || scenario === "requested-again" ? [{ ...requested, error: "unavailable" }] : [],
+          changed || scenario === "retry" ? [{ ...requested, error: "unavailable" }] : [],
       }),
       outcome: { status, reason: status === "ok" ? "completed" : "timed_out" },
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
     });
     expect(terminal.metadata.terminalReceipt?.rerouted).toBe(scenario !== "default");
-    if (scenario === "structured") {
+    if (structured) {
       const output = { invalidAttempts: 0, structured: { ok: true } };
       await recordSwarmStructuredOutput({ runId, childSessionKey }, output);
     }
+    const dispatch = vi.mocked(fixture.gatewayRuntime.dispatchSessionMethod);
     if (scenario === "delete") {
       getGatewayContextResolver(fixture.gatewayRuntime)!()!.localEmbedded = true;
-      vi.mocked(fixture.gatewayRuntime.dispatchSessionMethod).mockImplementationOnce(async () => {
+      dispatch.mockImplementationOnce(async (_, params) => {
+        assert(isRecord(params) && typeof params.key === "string");
         await applySessionEntryLifecycleMutation({
           storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-          removals: [{ sessionKey: childSessionKey }],
+          removals: [{ sessionKey: params.key }],
         });
       });
     }
@@ -138,6 +144,10 @@ it.each(["delete", "structured", "default", "requested-again", "upstream", "time
     emitEnd(runId, childSessionKey, { status, ...terminal.metadata });
     await fixture.settle();
     if (scenario === "delete") {
+      expect(dispatch.mock.calls[0]).toMatchObject({
+        0: "sessions.delete",
+        1: { key: childSessionKey },
+      });
       expect(loadSessionEntry({ agentId: "main", sessionKey: childSessionKey })).toBeUndefined();
       await useRealListener();
     }
@@ -145,10 +155,10 @@ it.each(["delete", "structured", "default", "requested-again", "upstream", "time
     const reply = await tool.execute("wait", { ids: [runId] });
     const item = { result: text, status: status === "ok" ? "done" : "timeout" };
     expect(reply.details).toMatchObject({ completed: [item] });
-    if (scenario === "structured") {
+    if (structured) {
       expect(reply.details).toHaveProperty("completed.0.structured", { ok: true });
     }
-    if (scenario === "delete" || scenario === "structured") {
+    if (scenario === "delete" || structured) {
       expect(reply.details).toHaveProperty("completed.0.modelFallback", true);
       for (const name of Object.values(effective).concat(requested.model)) {
         expect(JSON.stringify(reply)).not.toContain(name);

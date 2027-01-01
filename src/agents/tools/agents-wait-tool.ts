@@ -207,8 +207,7 @@ function completionResult(
     status: completion.status,
     result: resolveSubagentCompletionResultText(entry) ?? "",
     ...(completion.structured !== undefined ? { structured: completion.structured } : {}),
-    ...(entry.completion?.terminalReply?.disposition !== "silent" &&
-    entry.completion?.terminalReply?.modelFallback &&
+    ...(entry.completion?.terminalReply?.modelFallback &&
     (resolveSubagentCompletionResultText(entry)?.trim() || completion.structured !== undefined)
       ? { modelFallback: true as const }
       : {}),

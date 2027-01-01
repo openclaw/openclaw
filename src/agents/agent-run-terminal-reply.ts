@@ -107,10 +107,10 @@ export function normalizeAgentRunTerminalReplySnapshot(
     return undefined;
   }
   const disposition = value.disposition;
-  if (disposition === "silent") {
-    return { disposition };
-  }
   const modelFallback = value.modelFallback === true ? { modelFallback: true as const } : {};
+  if (disposition === "silent") {
+    return { disposition, ...modelFallback };
+  }
   if (disposition === "empty") {
     if (value.code === "message-tool-not-called") {
       return { disposition, code: "message-tool-not-called", ...modelFallback };

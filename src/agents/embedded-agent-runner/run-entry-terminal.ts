@@ -135,8 +135,8 @@ export function mergeRunEntryExecutionTrace<T extends EmbeddedAgentRunResult>(pa
       ...(params.terminalStatus === "ok" &&
       params.fallbackAttempts.length > 0 &&
       isProviderModelRerouted(requested, { provider: params.provider, model: params.model }) &&
-      params.result.meta.terminalReply &&
-      params.result.meta.terminalReply.disposition !== "silent"
+      params.result.meta.providerStarted !== false &&
+      params.result.meta.terminalReply
         ? { terminalReply: { ...params.result.meta.terminalReply, modelFallback: true } }
         : {}),
       executionTrace: {

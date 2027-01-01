@@ -279,7 +279,9 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
           runId: params.runId,
           text: "host child complete",
         });
-        return visibleResult("host child complete");
+        const result = visibleResult("host child complete");
+        result.meta.terminalReply!.modelFallback = true;
+        return result;
       });
       let adopted = false;
       const adopt = vi.fn(async () => {
