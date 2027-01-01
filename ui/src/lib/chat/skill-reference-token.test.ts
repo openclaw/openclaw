@@ -1,0 +1,29 @@
+import { expect, it } from "vitest";
+import { hasSkillOutsideWebAddresses } from "./skill-reference-token.ts";
+
+it("only admits skills synchronously when they remain outside the loaded URL spans", async () => {
+  const issue = "https://github.com/openclaw/openclaw/issues/123，";
+  const separate = ["https://example.org/ use (", "[docs](<https://example.org/a b>) ", issue].map(
+    (prefix) => `${prefix}$cla`,
+  );
+  const literal = [
+    "[docs](<https://example.org/a $cla>)",
+    "[docs](<https://example.org/a\\> $cla>)",
+    "[docs](https://example.org/a<$cla>)",
+    "[docs](https://example.org/a\\<$cla>)",
+    `[docs](${issue}$cla)`,
+    `[docs]\n\n[docs]: ${issue}$cla`,
+    `[docs]\n\n[docs]: \t\n ${issue}$cla`,
+    `${issue}https://example.net/?q=$cla`,
+  ];
+  const classify = (text: string) =>
+    hasSkillOutsideWebAddresses(text, [{ start: text.indexOf("$cla") }]);
+  const loaded = new Promise<boolean>((resolve) => {
+    hasSkillOutsideWebAddresses(literal[0]!, [{ start: literal[0]!.indexOf("$cla") }], resolve);
+  });
+  expect(separate.map(classify)).toEqual(separate.map(() => true));
+  expect(literal.map(classify)).toEqual(literal.map(() => undefined));
+  expect(await loaded).toBe(true);
+  expect(separate.map(classify)).toEqual(separate.map(() => true));
+  expect(literal.map(classify)).toEqual(literal.map(() => false));
+});

@@ -118,6 +118,7 @@ describe.each(["chat", "new-session"] as const)(
       "https://example.org/ use (",
       "https://example.org/ use ",
       "[docs](<https://example.org/a b>) ",
+      "https://github.com/openclaw/openclaw/issues/123，",
     ];
     it.each(separateSkillPrefixes)(
       "completes a separate skill after %j on plain Enter before the matcher loads in modifier mode",
@@ -189,11 +190,17 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
-    it.each(["native", "mounted"])(
-      "sends a literal skill inside an angled Markdown destination in the %s composer",
-      async (mode) => {
+    it.each(
+      ["native", "mounted"].flatMap((mode) =>
+        ["<https://example.org/a ", "https://example.org/a<", "https://example.org/a\\<"].map(
+          (prefix) => ({ mode, prefix }),
+        ),
+      ),
+    )(
+      "sends a literal skill inside a Markdown destination after $prefix in the $mode composer",
+      async ({ mode, prefix }) => {
         const initial = mode === "mounted" ? "https://example.net/ " : "";
-        const before = `${initial}[docs](<https://example.org/a `;
+        const before = `${initial}[docs](${prefix}`;
         const draft = `${before}$cla>)`;
         const { f, input } = withSkill(initial ? `${before}>)` : "");
         if (initial) {
@@ -596,6 +603,25 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
       f.refresh();
       f.expectValue(next);
+    });
+
+    it("keeps the active second URL editable when the first paste mounts the editor", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const first = "https://example.org/ ";
+      const second = "https://example.net/notes?view=compact";
+      f.edit(first, { inputType: "insertFromPaste", data: first });
+      f.edit(first + second, { inputType: "insertText", data: second });
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      expect(f.query(".cm-content")?.textContent).toContain(second);
+      await userEvent.keyboard(" ");
+      await expect
+        .poll(() => f.query(".cm-content")?.querySelectorAll(".chat-composer-web-link").length)
+        .toBe(2);
+      f.expectValue(first + second + " ");
     });
 
     it("does not undo a previous code paste when a later URL activates the editor", async () => {

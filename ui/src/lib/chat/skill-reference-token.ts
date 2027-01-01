@@ -1,3 +1,7 @@
+import {
+  githubLinkLengthBeforeCjk,
+  mayStartMarkdownDestination,
+} from "../../components/markdown-link-boundary.ts";
 import { createIdleImport } from "../idle-import.ts";
 
 export const SKILL_REFERENCE_TOKEN = /\$([-a-zA-Z0-9_:]*)/gu;
@@ -8,14 +12,26 @@ let matchLinks:
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
-  const possibleAddress = /<https?:\/\/(?:\\.|[^\\<>\r\n])*|https?:\/\/[^ \t\r\n<]*/giu;
-  let address = possibleAddress.exec(value);
-  return candidates.some(({ start }) => {
-    while (address && possibleAddress.lastIndex <= start) {
-      address = possibleAddress.exec(value);
+  const possibleAddress = /<https?:\/\/(?:\\.|[^\\<>\r\n])*|https?:\/\/[^ \t\r\n]*/giu;
+  let candidate = 0;
+  for (let address; (address = possibleAddress.exec(value));) {
+    if (candidates[candidate]!.start < address.index) {
+      return true;
     }
-    return !address || start < address.index;
-  });
+    if (!address[0].startsWith("<") && !mayStartMarkdownDestination(value, address.index)) {
+      const scheme = address[0].indexOf(":") + 1;
+      const github = githubLinkLengthBeforeCjk(address[0].slice(scheme));
+      if (github !== undefined) {
+        possibleAddress.lastIndex = address.index + scheme + github;
+      }
+    }
+    while (candidates[candidate]!.start < possibleAddress.lastIndex) {
+      if (++candidate === candidates.length) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function hasSkillOutsideWebAddresses(

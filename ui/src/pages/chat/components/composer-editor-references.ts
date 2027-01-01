@@ -76,7 +76,7 @@ export function mountReferenceComposerEditor(
     return undefined;
   }
   const pasteHistory = paste && pastedLinkHistory(paste, input.value, links);
-  return mountMentionComposerEditor(
+  const editor = mountMentionComposerEditor(
     input,
     mentions,
     application,
@@ -92,4 +92,8 @@ export function mountReferenceComposerEditor(
       composerWebLinkExtension,
     ],
   );
+  if (links?.editing) {
+    editor.view.dispatch({ userEvent: "select.webLink" });
+  }
+  return editor;
 }

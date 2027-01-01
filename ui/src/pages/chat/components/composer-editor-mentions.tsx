@@ -493,6 +493,7 @@ export function mountMentionComposerEditor(
   };
   const editor = mountComposerEditor(input, options, initialHistory);
   return {
+    view: editor.view,
     sync: editor.sync,
     destroy: editor.destroy,
     transfer(text: string, raw: string, drop: boolean) {
