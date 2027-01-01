@@ -1,10 +1,30 @@
-import { vi } from "vitest";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { assert, expect, vi } from "vitest";
+import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
+import { createAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
+import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
+import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
+import {
+  recordModelResponseRequestBodyContinuity,
+  withModelRequestBodyBytes,
+} from "../../../../packages/ai/src/transports/model-request-body.js";
+import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import { recordSelectedProviderRequestCredential } from "../../../../packages/ai/src/utils/provider-failure.js";
+import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import {
+  beginThinkingAttempt,
+  getProviderPromptState,
+  readSessionForkContext,
+  wrapStreamFnWithProviderPromptState,
+} from "../provider-prompt-state.js";
+import { mapThinkingLevel } from "../utils.js";
 import type { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
@@ -82,5 +102,257 @@ export function makeAssistantFailureInput(
     previousRetryFailoverReason: null,
     traceAttempts: [],
     suspensionSessionId: "session:assistant-failover",
+  };
+}
+
+export const foregroundMessagesRetryCases: {
+  name: string;
+  sentEffort?: "low" | "high";
+  offered: string[];
+  allowed: ThinkLevel[];
+  retry?: ThinkLevel;
+}[] = [
+  {
+    name: "first disabled request with an enabled alias offer",
+    offered: ["minimal"],
+    allowed: ["minimal"],
+    retry: "minimal",
+  },
+  {
+    name: "same offered effort",
+    sentEffort: "low",
+    offered: ["low"],
+    allowed: ["low"],
+    retry: undefined,
+  },
+  {
+    name: "different offered effort",
+    sentEffort: "high",
+    offered: ["low"],
+    allowed: ["low"],
+    retry: "low",
+  },
+  {
+    name: "same effort without an offer list",
+    sentEffort: "low",
+    offered: [],
+    allowed: ["low"],
+    retry: undefined,
+  },
+  {
+    name: "keeps the single minimum fallback without an advertised alternative",
+    sentEffort: "low",
+    offered: [],
+    allowed: ["low", "high"],
+    retry: undefined,
+  },
+  {
+    name: "different effort without an offer list",
+    sentEffort: "high",
+    offered: [],
+    allowed: ["low"],
+    retry: "low",
+  },
+  {
+    name: "same effort offered through the minimal alias",
+    sentEffort: "low",
+    offered: ["minimal"],
+    allowed: ["minimal"],
+    retry: undefined,
+  },
+  {
+    name: "different effort offered through the minimal alias",
+    sentEffort: "high",
+    offered: ["minimal"],
+    allowed: ["minimal"],
+    retry: "minimal",
+  },
+  {
+    name: "later distinct offer after a rejected alias",
+    sentEffort: "low",
+    offered: ["minimal", "high"],
+    allowed: ["minimal", "high"],
+    retry: "high",
+  },
+];
+
+type MessagesFixture = {
+  sentEffort?: "low" | "medium" | "high";
+  offered: readonly string[];
+  allowed: readonly ThinkLevel[];
+  level?: "off" | "medium";
+};
+
+function makeMessagesFixture({ sentEffort, offered, allowed, level = "off" }: MessagesFixture) {
+  const rejection = "Reasoning is mandatory for this endpoint";
+  const message = offered.length
+    ? rejection + ". Supported values are: " + offered.join(", ") + "."
+    : rejection;
+  const compat = { supportsTemperature: true, thinkingLevels: ["off", ...allowed] };
+  const model = makeProviderModelFixture<"anthropic-messages">({
+    id: "claude-opus-5-5",
+    provider: "test-messages",
+    api: "anthropic-messages",
+    baseUrl: "https://service.example.invalid",
+    reasoning: true,
+    thinkingLevelMap: sentEffort ? { off: "low" } : undefined,
+    compat,
+    params: { claudeCapabilities: { disabledThinking: true } },
+  });
+  const requests: Request[] = [];
+  const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    requests.push(request);
+    const response = Response.json(
+      { type: "error", error: { type: "invalid_request_error", message } },
+      { status: 400, headers: { "retry-after-ms": "250" } },
+    );
+    recordModelResponseRequestBodyContinuity(response, request.url);
+    recordSelectedProviderRequestCredential(response.headers);
+    return response;
+  };
+  const assertDispatch = async () => {
+    expect(requests).toHaveLength(1);
+    const request = requests[0];
+    assert(request);
+    const body = await request.json();
+    if (sentEffort) {
+      expect(body).toMatchObject({
+        thinking: { type: "adaptive" },
+        output_config: { effort: sentEffort },
+      });
+    } else {
+      expect(body).toMatchObject({ thinking: { type: "disabled" } });
+      expect(body).not.toHaveProperty("output_config.effort");
+    }
+  };
+  return { model, fetch, assertDispatch, message, level, requests };
+}
+
+export async function rejectMessagesThinkingAttempt(options: MessagesFixture) {
+  const { model, fetch, assertDispatch, message, level } = makeMessagesFixture(options);
+  const host = createAiTransportHost({ buildModelFetch: () => fetch });
+  const stream = createAnthropicMessagesTransportStreamFn();
+  const result = await runWithAiTransportHost(host, () =>
+    stream(
+      model,
+      { messages: [{ role: "user", content: "fixture", timestamp: 1 }] },
+      {
+        apiKey: "fixture-key",
+        reasoning: options.sentEffort ? resolveAgentReasoningOption(model, level) : "off",
+        onPayload:
+          options.sentEffort === "high"
+            ? (payload) => {
+                const output = asOptionalRecord(asOptionalRecord(payload)?.output_config);
+                assert(output);
+                output.effort = options.sentEffort;
+              }
+            : undefined,
+      },
+    ),
+  );
+  const assistant = await result.result();
+  await assertDispatch();
+  expect(assistant.stopReason).toBe("error");
+  expect(assistant.errorMessage).toContain(message);
+  return { model, assistant };
+}
+
+export async function rejectMessagesPromptThinkingAttempt(options: MessagesFixture) {
+  const { model, fetch, assertDispatch, message } = makeMessagesFixture(options);
+  const { default: Anthropic } = await import("@anthropic-ai/sdk");
+  const sdk = new Anthropic({
+    apiKey: "fixture-key",
+    baseURL: model.baseUrl,
+    maxRetries: 0,
+    fetch: withModelRequestBodyBytes(undefined, fetch, { canonicalProjection: true }),
+  });
+  const error = await sdk.messages
+    .create({
+      model: model.id,
+      messages: [{ role: "user", content: "fixture" }],
+      max_tokens: 64,
+      ...(options.sentEffort
+        ? {
+            thinking: { type: "adaptive" as const },
+            output_config: { effort: options.sentEffort },
+          }
+        : { thinking: { type: "disabled" as const } }),
+    })
+    .asResponse()
+    .then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+  assert(error instanceof Error);
+  await assertDispatch();
+  expect(error.message).toContain(message);
+  const projection = projectProviderError(error);
+  expect(projection.errorMessage).not.toBe(error.message);
+  return { model, error, projection };
+}
+
+export function createForegroundMessagesRetryFixture(params: {
+  adapter: "managed" | "sdk";
+  runId: string;
+  route: Set<ThinkLevel>;
+}) {
+  const { model, fetch, requests } = makeMessagesFixture({
+    sentEffort: "low",
+    offered: ["minimal", "high"],
+    allowed: ["minimal", "high"],
+  });
+  const host = createAiTransportHost({ buildModelFetch: () => fetch });
+  const send =
+    params.adapter === "managed"
+      ? createAnthropicMessagesTransportStreamFn()
+      : streamSimpleAnthropic;
+  const stream = wrapStreamFnWithProviderPromptState({
+    streamFn: (active, context, options) => {
+      expect(active).toBe(model);
+      return send(model, context, {
+        ...options,
+        onPayload: (payload, requestModel) => options?.onPayload?.(payload, requestModel),
+      });
+    },
+    state: getProviderPromptState(params.runId),
+    effectiveContextTokenBudget: 1_000,
+  });
+  return {
+    model,
+    async dispatch(
+      level: "off" | "minimal" | "high",
+      options?: { wireModel?: string; signal?: AbortSignal },
+    ) {
+      beginThinkingAttempt(params.runId, params.route, level);
+      params.route.add(level);
+      return await runWithAiTransportHost(host, async () => {
+        const result = await stream(
+          model,
+          { messages: [{ role: "user", content: "fixture", timestamp: 1 }] },
+          {
+            apiKey: "fixture-key",
+            reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(level)),
+            signal: options?.signal,
+            onPayload: (payload) =>
+              options?.wireModel
+                ? { ...asOptionalRecord(payload), model: options.wireModel }
+                : payload,
+          },
+        );
+        return await result.result();
+      });
+    },
+    forkContext() {
+      return readSessionForkContext({ modelId: model.id, model, runId: params.runId });
+    },
+    async requests() {
+      return await Promise.all(
+        requests.map(async (r) => {
+          const body = await r.clone().json();
+          return { model: body.model, effort: body.output_config?.effort };
+        }),
+      );
+    },
   };
 }

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isProxy } from "node:util/types";
 import {
+  bindForegroundMessagesRetrySignal,
   markModelPayloadObserver,
   modelRequestBodyState,
   rejectedModelRequestError,
@@ -18,6 +19,8 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { isPlaceholderToolResult } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { resolveAnthropicWireApi } from "../../../packages/ai/src/transports/anthropic-messages-api.js";
+import { readRejectedMessagesRequest } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
@@ -31,6 +34,10 @@ import type {
 import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import {
+  getRejectedMessagesAttempts,
+  recordRejectedMessagesAttempt,
+} from "../embedded-agent-helpers/thinking.js";
 import type { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
@@ -76,7 +83,11 @@ type ThinkingRequest = {
   rejected?: Map<string, Error>;
 };
 
-type ThinkingRetry = { level: ThinkLevel; rejected: Map<string, Error> };
+type ThinkingRetry = {
+  level: ThinkLevel;
+  rejected: Map<string, Error>;
+  rejectedMessages?: ReturnType<typeof getRejectedMessagesAttempts>;
+};
 
 const thinkingAttempt = Symbol.for("openclaw.thinkingAttempt");
 
@@ -435,22 +446,47 @@ export function markRejectedThinkingRequest(
   },
 ) {
   const attempt = providerPromptStates.get(params.runId)?.[thinkingAttempt];
-  if (!attempt?.current || attempt.route !== params.route || !params.message) {
+  if (!attempt || attempt.route !== params.route || !params.message) {
     return;
   }
-  const { api, key, wire, rejected = new Map<string, Error>() } = attempt.current;
-  // A suppressed request has no new HTTP response. Keep its original
-  // rejection if the provider offered another eligible level.
-  const prior = rejected.has(key);
-  if (
-    params.responseApi ? params.responseApi !== api : !prior && (wire.response?.status ?? 0) < 400
-  ) {
+  const activeMessages =
+    !params.responseApi || resolveAnthropicWireApi(params.responseApi) === "anthropic-messages";
+  const receipt = activeMessages ? readRejectedMessagesRequest(params) : undefined;
+  const rejectedMessages = receipt?.effort
+    ? recordRejectedMessagesAttempt(
+        params.route,
+        receipt.effort,
+        receipt.dispatchKey
+          ? {
+              dispatchKey: receipt.dispatchKey,
+              error: rejectedModelRequestError(params.message, params, true),
+            }
+          : undefined,
+      )
+    : activeMessages
+      ? getRejectedMessagesAttempts(params.route)
+      : undefined;
+  const current = attempt.current;
+  if (!current && !rejectedMessages) {
     return;
   }
-  if (!prior) {
-    rejected.set(key, rejectedModelRequestError(params.message, params));
+  const rejected = current?.rejected ?? new Map<string, Error>();
+  if (current) {
+    const { api, key, wire } = current;
+    // A suppressed request has no new HTTP response. Keep its original
+    // rejection if the provider offered another eligible level.
+    const prior = rejected.has(key);
+    const matches = params.responseApi
+      ? params.responseApi === api
+      : prior || (wire.response?.status ?? 0) >= 400;
+    if (!matches && !rejectedMessages) {
+      return;
+    }
+    if (matches && !prior) {
+      rejected.set(key, rejectedModelRequestError(params.message, params));
+    }
   }
-  attempt.retry = { level: params.level, rejected };
+  attempt.retry = { level: params.level, rejected, rejectedMessages };
 }
 
 export function markLastProviderPromptContextRejected(
@@ -582,6 +618,28 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
       originalOnPayload,
       () => !params.transformPayload,
     );
+    const rejectedMessages = retry?.rejectedMessages;
+    if (rejectedMessages) {
+      observedOptions.signal = bindForegroundMessagesRetrySignal(
+        options?.signal,
+        (dispatchKey, effort) => {
+          for (const [prior, endpoints] of rejectedMessages) {
+            if (effort === prior) {
+              const replay = endpoints.get(dispatchKey);
+              if (replay && preparedRequest && preparedRequests.get(state) === preparedRequest) {
+                preparedRequests.delete(state);
+                state.lastAttempt = undefined;
+                if (thinking && state[thinkingAttempt] === thinking) {
+                  thinking.current = undefined;
+                }
+              }
+              return replay;
+            }
+          }
+          return undefined;
+        },
+      );
+    }
     const bodyState = modelRequestBodyState(observedOptions);
     bodyState.hasFinalPolicy = Boolean(params.transformPayload);
     bodyState.onReplayOverride = (fields) => {

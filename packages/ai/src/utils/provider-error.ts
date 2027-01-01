@@ -12,6 +12,7 @@ import {
 import {
   apiErrorInfo,
   captureApiRejection,
+  readForegroundMessagesRetryCause,
   rejectionStatus,
   recordProviderMessageVerdict,
   replayedProviderFailure,
@@ -361,6 +362,10 @@ function isMessagesError(error: unknown): error is Error {
   return "isError" in Error && typeof Error.isError === "function"
     ? Error.isError(error) === true
     : isLegacyNativeError(error);
+}
+
+export function unwrapForegroundMessagesRetryError(error: unknown): unknown {
+  return readForegroundMessagesRetryCause(error, isMessagesError) ?? error;
 }
 
 export function projectProviderError(

@@ -275,6 +275,7 @@ type SelectedProviderFailure = ApiRejection & { [selectedRequestCredential]?: tr
 type LiveMessagesRequest = {
   receipt: MessagesRequestReceipt;
   origin: WeakRef<Error>;
+  dispatchKey?: string;
 };
 
 export function recordSelectedProviderRequestCredential(headers: Headers): void {
@@ -329,11 +330,14 @@ export function recordSelectedMessagesRequest(
   thinking: unknown,
   effort: unknown,
   canonicalProjection: boolean,
+  dispatchKey?: string,
 ): void {
   const receipt = readMessagesRequestReceiptValue({ thinking, effort, canonicalProjection });
   if (receipt) {
     try {
-      Object.defineProperty(headers, selectedMessagesRequest, { value: receipt });
+      Object.defineProperty(headers, selectedMessagesRequest, {
+        value: Object.freeze({ receipt, dispatchKey }),
+      });
     } catch {}
   }
 }
@@ -363,6 +367,7 @@ type ProviderFailureState = {
   projections: WeakMap<object, ProviderErrorProjection>;
   credentialSources: WeakMap<SelectedProviderFailure, WeakRef<object>>;
   messagesRequests?: WeakMap<SelectedProviderFailure, LiveMessagesRequest>;
+  foregroundMessagesReplays?: WeakSet<Error>;
 };
 
 const providerFailureStateKey = Symbol.for("openclaw.ai.providerFailureState.v1");
@@ -402,21 +407,45 @@ function readLiveMessagesRequest(
   return recorded?.receipt === receipt ? recorded : undefined;
 }
 
+export function readRejectedMessagesRequest(rejection: unknown) {
+  const failure = readFailureData(rejection, selectedFailure);
+  if (typeof failure !== "object" || failure === null) {
+    return undefined;
+  }
+  // SAFETY: The identity lookup in readLiveMessagesRequest verifies the branded selected record.
+  const live = readLiveMessagesRequest(rejection, failure as SelectedProviderFailure);
+  return live && { ...live.receipt, dispatchKey: live.dispatchKey };
+}
+
+export function readForegroundMessagesRetryCause(
+  error: unknown,
+  isMessagesError: (value: unknown) => value is Error,
+): Error | undefined {
+  const cause = isMessagesError(error) ? readFailureData(error, "cause") : undefined;
+  return isMessagesError(cause) &&
+    resolveProviderFailureState().foregroundMessagesReplays?.has(cause)
+    ? cause
+    : undefined;
+}
+
 export function replayedProviderFailure(error: unknown) {
   return typeof error === "object" && error !== null
     ? resolveProviderFailureState().projections.get(error)
     : undefined;
 }
 
-export function linkProviderFailure(error: Error, failure: object) {
+export function linkProviderFailure(error: Error, failure: object, foregroundMessagesRetry?: true) {
   const selected = readProviderFailure(failure, error.message);
   if (!selected) {
     return error;
   }
-  const { projections } = resolveProviderFailureState();
-  const projection = projections.get(selected);
+  const state = resolveProviderFailureState();
+  const projection = state.projections.get(selected);
   if (projection) {
-    projections.set(error, projection);
+    state.projections.set(error, projection);
+    if (foregroundMessagesRetry && readLiveMessagesRequest(failure, selected)?.dispatchKey) {
+      (state.foregroundMessagesReplays ??= new WeakSet()).add(error);
+    }
   }
   return error;
 }
@@ -469,11 +498,12 @@ export function rememberProviderFailure(
   const detail = failure.rejection;
   const credentialSource = responseUsesSelectedCredential(error) ? error : undefined;
   const messagesSource = isMessagesError(error) ? error : undefined;
-  const messagesRequest = messagesSource
-    ? readMessagesRequestReceiptValue(
-        readFailureData(readFailureData(messagesSource, "headers"), selectedMessagesRequest),
-      )
-    : undefined;
+  const messagesResponse =
+    messagesSource &&
+    readFailureData(readFailureData(messagesSource, "headers"), selectedMessagesRequest);
+  const messagesRequest = readMessagesRequestReceiptValue(
+    readFailureData(messagesResponse, "receipt"),
+  );
   // Plain connection errors have no response facts to carry across copies.
   if (
     !credentialSource &&
@@ -519,7 +549,12 @@ export function rememberProviderFailure(
   }
   if (messagesRequest && messagesSource) {
     const requests = (state.messagesRequests ??= new WeakMap());
-    requests.set(selected, { receipt: messagesRequest, origin: new WeakRef(messagesSource) });
+    const key = readFailureData(messagesResponse, "dispatchKey");
+    requests.set(selected, {
+      receipt: messagesRequest,
+      origin: new WeakRef(messagesSource),
+      dispatchKey: typeof key === "string" && /^[a-f0-9]{64}$/u.test(key) ? key : undefined,
+    });
     Object.assign(target, { [selectedMessagesRequest]: messagesRequest });
   }
   return target;

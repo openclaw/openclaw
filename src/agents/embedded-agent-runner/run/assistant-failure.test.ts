@@ -12,6 +12,7 @@ import {
   buildExternalRunFailureReply,
   resolveReplyFailureSummary,
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
+import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
@@ -20,6 +21,7 @@ import {
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
 import type { OpenClawPluginDefinition } from "../../../plugins/types.js";
+import { captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { buildRealtimeVoiceAgentErrorProviderResult } from "../../../talk/agent-run-control.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
@@ -31,6 +33,7 @@ import {
   buildAssistantFailoverSignal,
   classifyAssistantFailoverReason,
 } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { resolveThinkingRetry } from "../../embedded-agent-helpers/thinking.js";
 import { FailoverError } from "../../failover-error.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
@@ -45,9 +48,13 @@ import {
 import { createModelFallbackConfig } from "../../test-helpers/model-fallback-config-fixture.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { log } from "../logger.js";
+import { beginThinkingAttempt } from "../provider-prompt-state.js";
 import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import {
+  createForegroundMessagesRetryFixture,
+  foregroundMessagesRetryCases,
   makeAssistantFailureInput,
+  rejectMessagesThinkingAttempt,
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
@@ -670,6 +677,219 @@ describe("handleEmbeddedAssistantFailure", () => {
       action: "retry",
       thinkLevel: "medium",
     });
+  });
+
+  it.each(foregroundMessagesRetryCases)(
+    "compares foreground Messages assistant retries for $name (Gate 1 compaction excluded)",
+    async ({ sentEffort, offered, allowed, retry }) => {
+      const { model, assistant } = await rejectMessagesThinkingAttempt({
+        sentEffort,
+        offered,
+        allowed,
+      });
+      const input = makeAssistantFailureInput(assistant);
+      setAttempt(input, assistant);
+      input.preparedRuntime.model = model;
+      input.runtime.effectiveModel = model;
+      input.runtime.thinkLevel = "off";
+      input.runtime.attemptedThinking = new Set(["off"]);
+      input.runtime.canRetryThinkingLevel = (level) => level === "off" || allowed.includes(level);
+      input.runInput.runParams.thinkLevel = "off";
+
+      const rejection = captureApiRejection(assistant.errorMessage, assistant);
+      const receipt = Reflect.get(rejection, Symbol.for("openclaw.ai.selectedMessagesRequest"));
+      expect(receipt).toMatchObject(
+        sentEffort ? { thinking: "adaptive", effort: sentEffort } : { thinking: "disabled" },
+      );
+      expect(
+        resolveThinkingRetry({
+          ...rejection,
+          attempted: input.runtime.attemptedThinking,
+          model,
+          canRetry: input.runtime.canRetryThinkingLevel,
+        }),
+      ).toEqual({ level: allowed[0] });
+
+      if (retry === undefined) {
+        await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+          name: "FailoverError",
+          reason: "format",
+          status: 400,
+        });
+      } else {
+        await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+          action: "retry",
+          thinkLevel: retry,
+        });
+      }
+      expect(input.runInput.runParams.thinkLevel).toBe("off");
+    },
+  );
+
+  it("keeps actual rejected efforts on the foreground assistant route (Gate 1 compaction excluded)", async () => {
+    const allowed = ["medium", "high"] as const;
+    const runId = "foreground-messages-assistant-route-history";
+    const route = new Set<"off" | "medium">(["off"]);
+    beginThinkingAttempt(runId, route, "off");
+    const first = await rejectMessagesThinkingAttempt({
+      sentEffort: "high",
+      offered: ["medium"],
+      allowed,
+    });
+    const input = makeAssistantFailureInput(first.assistant);
+    setAttempt(input, first.assistant);
+    input.preparedRuntime.model = first.model;
+    input.runtime.effectiveModel = first.model;
+    input.runtime.thinkLevel = "off";
+    input.runInput.runParams.thinkLevel = "off";
+    input.runtime.canRetryThinkingLevel = (level) => level === "medium" || level === "high";
+    input.runtime.attemptedThinking = route;
+    input.runInput.runParams.runId = runId;
+    await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
+
+    beginThinkingAttempt(runId, route, "medium");
+    const second = await rejectMessagesThinkingAttempt({
+      level: "medium",
+      sentEffort: "medium",
+      offered: ["high"],
+      allowed,
+    });
+    setAttempt(input, second.assistant);
+    input.runtime.thinkLevel = "medium";
+    input.runtime.attemptedThinking.add("medium");
+    await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+      name: "FailoverError",
+      reason: "format",
+      status: 400,
+    });
+
+    input.runtime.attemptedThinking = new Set(["medium"]);
+    beginThinkingAttempt(runId, input.runtime.attemptedThinking, "medium");
+    const rotated = await rejectMessagesThinkingAttempt({
+      level: "medium",
+      sentEffort: "medium",
+      offered: ["high"],
+      allowed,
+    });
+    setAttempt(input, rotated.assistant);
+    await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "high",
+    });
+    expect(input.runInput.runParams.thinkLevel).toBe("off");
+  });
+
+  it.each(["managed", "sdk"] as const)(
+    "blocks an identical serialized %s retry and can send the next distinct effort",
+    async (adapter) => {
+      const route = new Set<ThinkLevel>();
+      const runId = "foreground-messages-" + adapter;
+      const fixture = createForegroundMessagesRetryFixture({ adapter, runId, route });
+      const first = await fixture.dispatch("off");
+      expect(fixture.forkContext().preparedRequest?.model.id).toBe(fixture.model.id);
+      const input = makeAssistantFailureInput(first);
+      setAttempt(input, first);
+      input.preparedRuntime.model = fixture.model;
+      input.runtime.effectiveModel = fixture.model;
+      input.runtime.thinkLevel = "off";
+      input.runtime.attemptedThinking = route;
+      input.runtime.canRetryThinkingLevel = (level) => level === "minimal" || level === "high";
+      input.runInput.runParams.runId = runId;
+      input.runInput.runParams.thinkLevel = "off";
+      await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+        action: "retry",
+        thinkLevel: "minimal",
+      });
+
+      const repeated = await fixture.dispatch("minimal");
+      expect(await fixture.requests()).toEqual([{ model: fixture.model.id, effort: "low" }]);
+      expect(fixture.forkContext().preparedRequest).toBeUndefined();
+      expect(repeated.errorMessage).toBe(first.errorMessage);
+      expect(captureApiRejection(repeated.errorMessage, repeated).status).toBe(400);
+      expect(repeated.retryAfterMs).toBe(250);
+      const repeatedRejection = captureApiRejection(repeated.errorMessage, repeated);
+      expect(
+        Reflect.get(repeatedRejection, Symbol.for("openclaw.ai.selectedProviderRequestCredential")),
+      ).toBe(true);
+      expect(
+        Reflect.get(repeatedRejection, Symbol.for("openclaw.ai.selectedMessagesRequest")),
+      ).toBeUndefined();
+      setAttempt(input, repeated);
+      input.runtime.thinkLevel = "minimal";
+      await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+        action: "retry",
+        thinkLevel: "high",
+      });
+
+      const distinct = await fixture.dispatch("high");
+      expect(fixture.forkContext().preparedRequest?.model.id).toBe(fixture.model.id);
+      expect(await fixture.requests()).toEqual([
+        { model: fixture.model.id, effort: "low" },
+        { model: fixture.model.id, effort: "high" },
+      ]);
+      setAttempt(input, distinct);
+      input.runtime.thinkLevel = "high";
+      await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "format",
+        status: 400,
+      });
+      expect(input.runInput.runParams.thinkLevel).toBe("off");
+    },
+  );
+
+  it("keeps cancellation ahead of a pending foreground Messages replay", async () => {
+    const route = new Set<ThinkLevel>();
+    const runId = "foreground-messages-abort";
+    const fixture = createForegroundMessagesRetryFixture({ adapter: "sdk", runId, route });
+    const first = await fixture.dispatch("off");
+    const input = makeAssistantFailureInput(first);
+    setAttempt(input, first);
+    input.preparedRuntime.model = fixture.model;
+    input.runtime.effectiveModel = fixture.model;
+    input.runtime.thinkLevel = "off";
+    input.runtime.attemptedThinking = route;
+    input.runtime.canRetryThinkingLevel = (level) => level === "minimal";
+    input.runInput.runParams.runId = runId;
+    input.runInput.runParams.thinkLevel = "off";
+    await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "minimal",
+    });
+    const output = await fixture.dispatch("minimal", {
+      signal: AbortSignal.abort(new Error("Cancelled foreground Messages fixture")),
+    });
+    expect(output.stopReason).toBe("aborted");
+    expect(output.retryAfterMs).toBeUndefined();
+    expect(await fixture.requests()).toEqual([{ model: fixture.model.id, effort: "low" }]);
+  });
+
+  it("does not replay a Messages rejection for a different wire model at the same endpoint", async () => {
+    const route = new Set<ThinkLevel>();
+    const runId = "foreground-messages-different-wire-model";
+    const fixture = createForegroundMessagesRetryFixture({ adapter: "managed", runId, route });
+    const first = await fixture.dispatch("off");
+    const input = makeAssistantFailureInput(first);
+    setAttempt(input, first);
+    input.preparedRuntime.model = fixture.model;
+    input.runtime.effectiveModel = fixture.model;
+    input.runtime.thinkLevel = "off";
+    input.runtime.attemptedThinking = route;
+    input.runtime.canRetryThinkingLevel = (level) => level === "minimal";
+    input.runInput.runParams.runId = runId;
+    input.runInput.runParams.thinkLevel = "off";
+    await expect(handleEmbeddedAssistantFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "minimal",
+    });
+    await fixture.dispatch("minimal", { wireModel: "second-wire-model" });
+    expect(await fixture.requests()).toEqual([
+      { model: fixture.model.id, effort: "low" },
+      { model: "second-wire-model", effort: "low" },
+    ]);
   });
 
   it.each([{ errorCode: "server_error" }, { errorType: "overloaded_error" }])(

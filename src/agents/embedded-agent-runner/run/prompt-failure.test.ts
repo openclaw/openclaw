@@ -19,7 +19,12 @@ import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
+import { beginThinkingAttempt } from "../provider-prompt-state.js";
 import { prepareEmbeddedAccessProgramGuard } from "./access-program.js";
+import {
+  foregroundMessagesRetryCases,
+  rejectMessagesPromptThinkingAttempt,
+} from "./assistant-failure.test-support.js";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
 
@@ -327,6 +332,98 @@ describe("handleEmbeddedPromptFailure", () => {
       await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
     },
   );
+
+  it.each(foregroundMessagesRetryCases)(
+    "compares foreground Messages prompt retries for $name (Gate 1 compaction excluded)",
+    async ({ sentEffort, offered, allowed, retry }) => {
+      const { model, error: promptError } = await rejectMessagesPromptThinkingAttempt({
+        sentEffort,
+        offered,
+        allowed,
+      });
+      const input = makeParams({
+        provider: model.provider,
+        modelId: model.id,
+        attemptedThinking: new Set(["off"]),
+        thinkLevel: "off",
+        promptError,
+        failover: { resolveAuthProfileFailureReason: () => null },
+      });
+      input.runtime.effectiveModel = model;
+      input.runtime.canRetryThinkingLevel = (level) => level === "off" || allowed.includes(level);
+      input.runInput.runParams.thinkLevel = "off";
+
+      if (retry === undefined) {
+        await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({
+          message: promptError.message,
+        });
+      } else {
+        await expect(handleEmbeddedPromptFailure(input)).resolves.toMatchObject({
+          action: "retry",
+          thinkLevel: retry,
+        });
+      }
+      expect(input.runInput.runParams.thinkLevel).toBe("off");
+    },
+  );
+
+  it("keeps actual rejected efforts on the foreground prompt route (Gate 1 compaction excluded)", async () => {
+    const allowed = ["medium", "high"] as const;
+    const runId = "foreground-messages-prompt-route-history";
+    const route = new Set<"off" | "medium">(["off"]);
+    beginThinkingAttempt(runId, route, "off");
+    const first = await rejectMessagesPromptThinkingAttempt({
+      sentEffort: "high",
+      offered: ["medium"],
+      allowed,
+    });
+    const input = makeParams({
+      provider: first.model.provider,
+      modelId: first.model.id,
+      attemptedThinking: route,
+      thinkLevel: "off",
+      promptError: first.error,
+      failover: { resolveAuthProfileFailureReason: () => null },
+    });
+    input.runtime.effectiveModel = first.model;
+    input.runInput.runParams.runId = runId;
+    input.runInput.runParams.thinkLevel = "off";
+    input.runtime.canRetryThinkingLevel = (level) => level === "medium" || level === "high";
+    await expect(handleEmbeddedPromptFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
+
+    beginThinkingAttempt(runId, route, "medium");
+    const second = await rejectMessagesPromptThinkingAttempt({
+      level: "medium",
+      sentEffort: "medium",
+      offered: ["high"],
+      allowed,
+    });
+    const promptError = second.error;
+    input.terminal.promptError = promptError;
+    input.runtime.thinkLevel = "medium";
+    route.add("medium");
+    await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({
+      message: promptError.message,
+    });
+
+    input.runtime.attemptedThinking = new Set(["medium"]);
+    beginThinkingAttempt(runId, input.runtime.attemptedThinking, "medium");
+    const rotated = await rejectMessagesPromptThinkingAttempt({
+      level: "medium",
+      sentEffort: "medium",
+      offered: ["high"],
+      allowed,
+    });
+    input.terminal.promptError = rotated.error;
+    await expect(handleEmbeddedPromptFailure(input)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "high",
+    });
+    expect(input.runInput.runParams.thinkLevel).toBe("off");
+  });
 
   it.each([{ code: "server_error" }, { type: "overloaded_error" }])(
     "pairs a matching field and transient label in either SDK location (%j)",

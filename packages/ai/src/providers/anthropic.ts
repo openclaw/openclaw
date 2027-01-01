@@ -16,10 +16,11 @@ import {
 } from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
-import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
+import type { Context, Model, SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { parseJsonWithRepair } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { unwrapForegroundMessagesRetryError } from "../utils/provider-error.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import {
   isAnthropicOAuthApiKey,
@@ -99,20 +100,22 @@ async function* iterateAnthropicEvents(
   }
 }
 
-const stockMessagesOptions = new WeakSet<object>();
-
 export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
   options,
-) => {
+) => streamAnthropicRequest(model, context, options, false);
+
+function streamAnthropicRequest(
+  model: Model<"anthropic-messages">,
+  context: Context,
+  options: AnthropicStreamOptions | undefined,
+  stockEncoder: boolean,
+) {
   const stream = new AssistantMessageEventStream();
   const observeMessages = {
     allowVertexModelInUrl: options?.createClient !== undefined,
-    canonicalProjection:
-      options !== undefined &&
-      stockMessagesOptions.has(options) &&
-      preservesCanonicalMessagesPayload(options.onPayload),
+    canonicalProjection: stockEncoder && preservesCanonicalMessagesPayload(options?.onPayload),
   };
   const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
@@ -273,7 +276,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
               maxRetries: 0,
               headers,
             })
-            .asResponse();
+            .asResponse()
+            .catch((error: unknown) => {
+              throw unwrapForegroundMessagesRetryError(error);
+            });
           return {
             response,
             events: iterateAnthropicEvents(response, Stream, requestOptions?.signal),
@@ -284,7 +290,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
   });
 
   return stream;
-};
+}
 
 export const streamSimpleAnthropic: StreamFunction<
   "anthropic-messages",
@@ -310,6 +316,5 @@ export const streamSimpleAnthropic: StreamFunction<
     thinkingDisplay: options?.thinkingDisplay,
   };
   applyAnthropicThinkingOptions(model, base, options, "provider");
-  stockMessagesOptions.add(base);
-  return streamAnthropic(model, context, base);
+  return streamAnthropicRequest(model, context, base, true);
 };
