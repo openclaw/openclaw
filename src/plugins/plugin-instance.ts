@@ -7,6 +7,7 @@ import {
 } from "../infra/diagnostic-trace-context.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { releasePluginCacheInstance, withPluginCache, type PluginCache } from "./plugin-cache.js";
@@ -464,7 +465,7 @@ export class PluginInstance {
       return this.enter(
         token,
         () => {
-          const value = run();
+          const value = runWithMainThreadTask(`plugin:${this.pluginId}`, run);
           const completion = resolvePluginReturnPromise(value);
           if (completion) {
             const settled = mapPluginReturnPromise(
