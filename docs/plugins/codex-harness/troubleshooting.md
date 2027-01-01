@@ -106,7 +106,9 @@ If you enabled Codex multi-agent v2, use `features.multi_agent_v2.max_concurrent
 
 ### Image-heavy conversations exceed the request-size limit
 
-`request_too_large` with `Request exceeds the maximum size accepted by the Codex inference relay (33554432 bytes)` means that the request is over **32 MiB**, measured uncompressed. Images take many bytes but few tokens, so this can happen before automatic compaction, and compaction can fail for the same reason.
+`request_too_large` with `Request exceeds the maximum size accepted by the Codex inference relay` means the request exceeded the local limit (default **32 MiB**). The relay checks the upload, the uncompressed request and the request after it adds instructions. Images can reach the byte limit before token use triggers automatic compaction. The same limit applies to the summary request.
+
+If the Gateway has memory to spare, set `plugins.entries.codex.config.appServer.inferenceRequestMaxMiB` to a whole number from `1` to `128`. For example, `64` lets the local relay forward a 40 MiB request without removing images. Larger requests use more memory, especially when several chats are active. This setting doesn't change the model's context window or the provider's limits.
 
 Retrying, restarting the Gateway, or deleting image files doesn't help: the images are already in the conversation. `maxActiveTranscriptBytes` doesn't limit request size.
 

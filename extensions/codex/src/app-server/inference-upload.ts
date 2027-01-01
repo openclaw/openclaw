@@ -1,12 +1,14 @@
 import { getDefaultHighWaterMark } from "node:stream";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
+import { DEFAULT_CODEX_INFERENCE_REQUEST_MAX_MIB } from "./config-contracts.shared.js";
 
-export const MAX_BODY_BYTES = 32 * 1024 * 1024;
-export const CODEX_INFERENCE_REQUEST_TOO_LARGE = `Request exceeds the maximum size accepted by the Codex inference relay (${MAX_BODY_BYTES} bytes).`;
+export const MAX_BODY_BYTES = DEFAULT_CODEX_INFERENCE_REQUEST_MAX_MIB * 1024 * 1024;
+export const CODEX_INFERENCE_REQUEST_TOO_LARGE =
+  "Request exceeds the maximum size accepted by the Codex inference relay";
 export const MAX_UPLOADS = 16;
 export const MAX_PENDING_REQUESTS = MAX_UPLOADS;
 
-export function createUploadAdmission() {
+export function createUploadAdmission(maxQueuedBytes: number) {
   const permits = createPermitPool(MAX_UPLOADS);
   let outstanding = 0;
   let queuedBytes = 0;
@@ -14,7 +16,7 @@ export function createUploadAdmission() {
     const queued = outstanding >= MAX_UPLOADS;
     if (
       outstanding >= MAX_UPLOADS + MAX_PENDING_REQUESTS ||
-      (queued && queuedBytes + bytes > MAX_BODY_BYTES)
+      (queued && queuedBytes + bytes > maxQueuedBytes)
     ) {
       return null;
     }

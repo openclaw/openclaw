@@ -129,11 +129,15 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function post(body = json(child), headers: Record<string, string> = {}) {
+function post(
+  body = json(child),
+  headers: Record<string, string> = {},
+  path = "/responses?cursor=synthetic%2Fa%5Cb%2Ec",
+) {
   const response = createDeferred<IncomingMessage>();
   const closed = createDeferred<void>();
   const req = request(
-    proxy.baseUrl + "/responses?cursor=synthetic%2Fa%5Cb%2Ec",
+    proxy.baseUrl + path,
     {
       method: "POST",
       agent: false,
@@ -452,6 +456,25 @@ describe("inference HTTP transport ownership", () => {
     expect(response.statusCode).toBe(502);
     await readBody(response);
     expect(seen).not.toHaveBeenCalled();
+    await upload.closed;
+  });
+
+  it("forwards a summary larger than 32 MiB intact at the configured boundary", async () => {
+    proxy.close();
+    const maxRequestBytes = 33 * 1024 * 1024;
+    proxy = await createCodexInferenceProxy({
+      upstream: new URL("https://api.openai.com/v1"),
+      assertCurrent: () => {},
+      maxRequestBytes,
+    });
+    const source = json({ input: "x".repeat(maxRequestBytes - json({ input: "" }).length) });
+    const received = receiveBody();
+    const wire = zstdCompressSync(source);
+    const upload = post(wire, { "content-encoding": "zstd" }, "/responses/compact");
+    const response = await upload.response;
+    expect(response.statusCode).toBe(200);
+    await readBody(response);
+    expect((await received).equals(wire)).toBe(true);
     await upload.closed;
   });
 

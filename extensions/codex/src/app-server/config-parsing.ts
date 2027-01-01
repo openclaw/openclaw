@@ -184,6 +184,7 @@ const codexPluginConfigSchema = z.strictObject({
         )
         .optional(),
       codeModeOnly: z.boolean().optional(),
+      inferenceRequestMaxMiB: z.number().int().min(1).max(128).optional(),
       requestTimeoutMs: z.number().positive().optional(),
       approvalPolicy: codexAppServerApprovalPolicySchema.optional(),
       sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional(),
@@ -220,6 +221,15 @@ function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
   }
   const parsed = codexPluginConfigSchema.safeParse(value);
   if (!parsed.success) {
+    if (
+      parsed.error.issues.some(
+        ({ path }) => path[0] === "appServer" && path[1] === "inferenceRequestMaxMiB",
+      )
+    ) {
+      throw new Error(
+        "Invalid plugins.entries.codex.config.appServer.inferenceRequestMaxMiB: use a whole number from 1 to 128.",
+      );
+    }
     if (
       parsed.error.issues.some(
         ({ path }) => path[0] === "appServer" && path[1] === "directToolEndpoints",

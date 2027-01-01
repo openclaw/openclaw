@@ -88,8 +88,8 @@ export function authorizationFailure(error: unknown): string | undefined {
 }
 
 export class CodexInferenceRequestTooLargeError extends Error {
-  constructor() {
-    super(CODEX_INFERENCE_REQUEST_TOO_LARGE);
+  constructor(maxRequestBytes: number) {
+    super(`${CODEX_INFERENCE_REQUEST_TOO_LARGE} (${maxRequestBytes} bytes).`);
   }
 }
 
@@ -301,6 +301,7 @@ export function createCodexInferenceModelBinding(params: {
 }
 
 export function createCodexInferenceDispatch(params: {
+  maxRequestBytes?: number;
   requireAdmission?: boolean;
   context: ReturnType<typeof createCodexInferenceContext>;
   assertCurrent: () => void;
@@ -308,7 +309,7 @@ export function createCodexInferenceDispatch(params: {
     request: CodexInferenceModelRequest,
   ) => Promise<CodexInferenceModelExecution> | CodexInferenceModelExecution;
 }) {
-  const { context, assertCurrent } = params;
+  const { context, assertCurrent, maxRequestBytes = MAX_BODY_BYTES } = params;
   const prepare = async (
     bytes: Buffer,
     path: string,
@@ -393,13 +394,13 @@ export function createCodexInferenceDispatch(params: {
           : prepared && (prepared.body !== value || !validUtf8)
             ? Buffer.from(JSON.stringify(prepared.body))
             : bytes;
-      if (prepared && projected && !materialized && rewritten.length > MAX_BODY_BYTES) {
+      if (prepared && projected && !materialized && rewritten.length > maxRequestBytes) {
         rewritten = Buffer.from(JSON.stringify({ ...readBody(), ...prepared.body }));
       }
-      prepared?.retain?.(projected ? Math.max(bytes.length, rewritten.length) : rewritten.length);
-      if (rewritten.length > MAX_BODY_BYTES) {
-        throw new CodexInferenceRequestTooLargeError();
+      if (rewritten.length > maxRequestBytes) {
+        throw new CodexInferenceRequestTooLargeError(maxRequestBytes);
       }
+      prepared?.retain?.(projected ? Math.max(bytes.length, rewritten.length) : rewritten.length);
       const requestSignal = AbortSignal.any([
         signal,
         ...(prepared?.signal ? [prepared.signal] : []),
@@ -426,8 +427,8 @@ export function createCodexInferenceDispatch(params: {
   ) => {
     const wire = await readProxyBody(
       req,
-      MAX_BODY_BYTES,
-      () => new CodexInferenceRequestTooLargeError(),
+      maxRequestBytes,
+      () => new CodexInferenceRequestTooLargeError(maxRequestBytes),
     );
     const encoding = req.headers["content-encoding"];
     if (encoding && encoding !== "identity" && encoding !== "zstd") {
@@ -435,9 +436,9 @@ export function createCodexInferenceDispatch(params: {
     }
     const decoded =
       encoding === "zstd"
-        ? await decompress(wire, { maxOutputLength: MAX_BODY_BYTES }).catch((error: unknown) => {
+        ? await decompress(wire, { maxOutputLength: maxRequestBytes }).catch((error: unknown) => {
             throw error instanceof Error && "code" in error && error.code === "ERR_BUFFER_TOO_LARGE"
-              ? new CodexInferenceRequestTooLargeError()
+              ? new CodexInferenceRequestTooLargeError(maxRequestBytes)
               : error;
           })
         : wire;
