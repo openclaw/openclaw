@@ -129,7 +129,7 @@ export function describeUnreadableMemoryDirectory(directory: string, code?: stri
 }
 
 export function describeUnreadableMemoryFile(file: string, code: string): string {
-  return `memory file "${file}" cannot be read (${code}); it stays as last indexed until it is readable again`;
+  return `memory file "${file}" cannot be read (${code}); any previously indexed content is kept. Make the file readable or exclude it from memory paths, then index again.`;
 }
 
 type MemorySourceInspection = {
