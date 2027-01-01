@@ -31,6 +31,14 @@ export class CodeModeNodeProgress {
     this.headers.setFloat64(72, value);
   }
 
+  get networkContentObserved(): boolean {
+    return Atomics.load(this.state, 1) === 1;
+  }
+
+  observeNetworkContent(): void {
+    Atomics.store(this.state, 1, 1);
+  }
+
   append(json: string): number {
     const active = Atomics.load(this.state, 0);
     const [count, originalBytes, length] = this.header(active);

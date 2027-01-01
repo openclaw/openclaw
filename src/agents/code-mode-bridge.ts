@@ -439,6 +439,7 @@ export async function runBridgeRequest(params: {
             }
             return guestResult;
           },
+          () => params.runtime.observeNetworkContent(params.parentToolCallId),
         );
         break;
       }

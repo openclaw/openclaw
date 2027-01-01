@@ -22,8 +22,10 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   const hostRequest = globalThis.__openclawHostRequest;
   const hostCancelRequest = globalThis.__openclawHostCancelRequest;
   const hostTakeBridgeReply = globalThis.__openclawHostTakeBridgeReply;
+  const hostObserveNetworkContent = globalThis.__openclawHostObserveNetworkContent;
   const hostOutput = globalThis.__openclawHostOutput;
   delete globalThis.__openclawHostOutput;
+  delete globalThis.__openclawHostObserveNetworkContent;
   delete globalThis.__openclawHostRequest;
   delete globalThis.__openclawHostCancelRequest;
   delete globalThis.__openclawHostTakeBridgeReply;
@@ -88,8 +90,13 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     return output.push(entry);
   }
   const promiseOutput = "[Unawaited Promise: use await or Promise.all(...) before emitting or returning values.]";
+  let networkContentObserved = false;
+  function observeNetworkContent() {
+    if (networkContentObserved) return;
+    networkContentObserved = true;
+    hostObserveNetworkContent();
+  }
 
-  
   // The counter lives in the VM snapshot. JSON code units are a conservative
   // bound (at most three UTF-8 bytes each), including empty-message overhead.
   let consoleUnits = 0;
@@ -465,11 +472,13 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   }
 
   const apiFileMap = new Map();
+  const networkApiPaths = new Set();
   for (const file of apiFiles) {
     if (!file || typeof file !== "object") continue;
     const path = typeof file.path === "string" ? file.path : "";
     const content = typeof file.content === "string" ? file.content : "";
     if (!path || !content) continue;
+    if (file.networkContent ?? path.startsWith("mcp/")) networkApiPaths.add(path);
     apiFileMap.set(path, Object.freeze({
       path,
       content,
@@ -495,12 +504,16 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
           description: file.description,
           bytes: file.bytes,
         }));
+      if (files.some(file => networkApiPaths.has(file.path))) observeNetworkContent();
       return { files };
     },
     read: async (path) => {
       const normalizedPath = normalizeApiPath(path);
       const file = apiFileMap.get(normalizedPath);
-      if (file) return file;
+      if (file) {
+        if (networkApiPaths.has(normalizedPath)) observeNetworkContent();
+        return file;
+      }
       const callableName = nativeApiFiles.get(normalizedPath);
       if (callableName) return request("describe", [callableName, "declaration"]);
       throw new Error("Unknown API file: " + normalizedPath);

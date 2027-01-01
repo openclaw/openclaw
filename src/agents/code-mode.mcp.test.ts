@@ -102,13 +102,18 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
-  it("keeps the source of stored MCP results for older readers", async () => {
+  it.each([
+    ["MCP.accounting.lookup({})", 1],
+    ['API.read("mcp/accounting.d.ts")', 0],
+    ["MCP.accounting.$api()", 0],
+  ] as const)("keeps the source of stored %s for older readers", async (expression, calls) => {
     const target = invoiceTool("lookup");
     target.resultContentSource = "network";
     const h = harness([target]);
     const manager = SessionManager.inMemory();
     bindCodeModeSessionStore(h.ctx.catalogRef, manager);
-    const result = await h.run('await store("summary", await MCP.accounting.lookup({}));');
+    const result = await h.run(`await store("summary", await ${expression});`);
+    expect(target.execute).toHaveBeenCalledTimes(calls);
     expect(resultDetails(result).status).toBe("completed");
     expect(manager.getBranch().at(-1)).toMatchObject({
       data: { networkContent: { summary: true } },

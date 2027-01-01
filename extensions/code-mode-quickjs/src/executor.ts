@@ -169,6 +169,9 @@ async function runQuickJsWorker(
               ) {
                 throw new Error("invalid code mode worker admission budget");
               }
+              if (value.networkContentObserved === true) {
+                inlineHost.onNetworkContent?.();
+              }
               const { onConsumed, ...input } = await inlineHost.onBoundary(
                 // SAFETY: serveWorkerTasks sends the plugin's typed boundary; guest code cannot post host messages.
                 value as CodeModeWorkerBoundary,
@@ -193,6 +196,9 @@ async function runQuickJsWorker(
         },
       },
     );
+    if (message.networkContentObserved === true) {
+      inlineHost?.onNetworkContent?.();
+    }
     const result = message;
     return result.status === "waiting"
       ? { ...result, continuation: retainSnapshot(result.continuation) }
