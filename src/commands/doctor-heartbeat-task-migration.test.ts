@@ -708,4 +708,29 @@ tasks:
       warnings: [],
     });
   });
+
+  it("keeps the selected CLI context in the heartbeat task repair hint", async () => {
+    const fixture = await createFixture(2_000_000_000_000);
+    const baseEnv = {
+      ...fixture.env,
+      OPENCLAW_PROFILE: undefined,
+      OPENCLAW_CONTAINER_HINT: undefined,
+    };
+    const cases = [
+      [{}, "openclaw doctor --fix"],
+      [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+      [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+      [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+    ] as const;
+    for (const [extraEnv, expectedCommand] of cases) {
+      const findings = await collectHeartbeatTaskMigrationFindings(fixture.cfg, {
+        ...baseEnv,
+        ...extraEnv,
+      });
+      expect(findings.length).toBeGreaterThan(0);
+      for (const finding of findings) {
+        expect(finding.fixHint).toContain(expectedCommand);
+      }
+    }
+  });
 });
