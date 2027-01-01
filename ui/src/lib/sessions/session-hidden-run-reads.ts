@@ -16,7 +16,7 @@ type HiddenRunReadRow = Pick<
   GatewaySessionRow,
   "key" | "agentId" | "sessionId" | "sharingRole" | "markedUnreadAt" | "label"
 >;
-export type HiddenRunReadOutcome = { key: string; ok: boolean; error?: unknown };
+type HiddenRunReadOutcome = { key: string; ok: boolean; error?: unknown };
 
 export function createHiddenRunReads(
   host: SessionMutationsHost,

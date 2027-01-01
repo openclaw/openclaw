@@ -110,6 +110,7 @@ export function ModelDialogHost(props: {
           class={["model-provider-flow", { "model-provider-flow--step": surface() !== null }]}
           label={surface()?.label ?? t("modelProviders.catalog.title")}
           initialFocus={() => surface()?.initialFocus?.() ?? null}
+          onOverlay-after-show={(event: Event) => surface()?.onAfterShow?.(event)}
           onModal-cancel={close}
         >
           <Show when={surface()}>

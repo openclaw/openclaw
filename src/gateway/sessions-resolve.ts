@@ -24,9 +24,13 @@ import {
 import { resolveSessionIdMatchSelection } from "../sessions/session-id-resolution.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { parseSessionLabel } from "../sessions/session-label.js";
+import { prepareAgentDatabaseReadAdmissions } from "../state/agent-database-admission.js";
 import { hasOperatorBoundary } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import {
+  resolveRequestedSessionAgentId,
+  resolveRequestedSessionReadAgentSelector,
+} from "./session-request-agent.js";
 import { invalidSessionRequest } from "./session-request-error.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
@@ -123,9 +127,14 @@ export async function withPreparedSessionResolve<T>(
   params: Parameters<typeof resolveSessionKeyFromResolveParams>[0] & { isCurrent?: () => boolean },
   consume: (result: SessionsResolveResult) => T,
 ): Promise<T> {
-  const { projection, p } = params;
-  const key = normalizeOptionalString(p.key);
+  const { projection } = params;
   const startCfg = projection.getPolicyConfig();
+  const scoped = resolveRequestedSessionReadAgentSelector(startCfg, params.p.agentId);
+  if (!scoped.ok) {
+    return consume(scoped);
+  }
+  const p = { ...params.p, agentId: scoped.value };
+  const key = normalizeOptionalString(p.key);
   const keyAgent = key && resolveRequestedSessionAgentId(startCfg, key, p.agentId, "read");
   let keyAccess: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
   const prepare = async () => {
@@ -267,10 +276,16 @@ export function resolveSessionKeyFromResolveParams(params: {
   preparedRead?: SessionRowReadView;
   keyFacts?: () => { target: SessionSharingTarget | null; membership: ReadonlySet<string> };
 }): SessionsResolveResult {
-  const { client, p, projection } = params;
+  const { client, projection } = params;
+  const { cfg, policyConfig } = projection.state;
+  const scoped = resolveRequestedSessionReadAgentSelector(cfg, params.p.agentId);
+  if (!scoped.ok) {
+    return scoped;
+  }
+  const p = { ...params.p, agentId: scoped.value };
   const noSessionFoundResult = (message: string): SessionsResolveResult =>
     p.allowMissing ? { ok: true, missing: true } : invalidSessionRequest(message);
-  const { cfg, policyConfig } = projection.state;
+  const readAdmission = prepareAgentDatabaseReadAdmissions();
   const keyFacts = params.keyFacts?.();
   const sharing = prepareProjectedSessionSharing({
     cfg: policyConfig,
@@ -288,7 +303,7 @@ export function resolveSessionKeyFromResolveParams(params: {
           cfg,
           key,
           selected?.agentId ?? p.agentId,
-          "read",
+          readAdmission,
         );
         if (!owner.ok) {
           return false;
@@ -449,7 +464,7 @@ export function resolveSessionKeyFromResolveParams(params: {
   }
 
   if (hasKey) {
-    const requestedAgent = resolveRequestedSessionAgentId(cfg, key, p.agentId, "read");
+    const requestedAgent = resolveRequestedSessionAgentId(cfg, key, p.agentId, readAdmission);
     if (!requestedAgent.ok) {
       return requestedAgent;
     }
@@ -511,7 +526,7 @@ export function resolveSessionKeyFromResolveParams(params: {
             cfg,
             agentSelection.sessionKey,
             agentId,
-            "read",
+            readAdmission,
           );
           if (entry && owner.ok) {
             ownerTaggedMatches.set(`${owner.agentId}\0${agentSelection.sessionKey}`, {
@@ -560,7 +575,7 @@ export function resolveSessionKeyFromResolveParams(params: {
         cfg,
         selection.sessionKey,
         undefined,
-        "read",
+        readAdmission,
       );
       if (!resolvedOwner.ok) {
         return resolvedOwner;

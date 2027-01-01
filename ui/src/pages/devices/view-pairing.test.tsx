@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
+import { fireEvent } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { setConfigSnapshot } from "../../lib/config/config-state-model.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import {
   closeDevicePairSetup,
   createDevicePairSetupState,
@@ -12,7 +15,10 @@ import {
 import { createWaitingNodePairSetup } from "../../test-helpers/devices-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { clientFor, gatewaySnapshot } from "./devices-page.test-support.tsx";
+import { SshMachineForm } from "./ssh-machines.tsx";
 import { DevicePairSetup, type DevicePairSetupProps } from "./view-pairing.tsx";
 
 function Pairing(props: Partial<DevicePairSetupProps> & Pick<DevicePairSetupProps, "lifecycle">) {
@@ -44,6 +50,133 @@ const expectEnabled = (view: PairingView) =>
   );
 
 describe("device pairing dialog", () => {
+  it("keeps SSH details after verification fails", async () => {
+    const snapshot = gatewaySnapshot(
+      clientFor().client,
+      true,
+      ["config.patch"],
+      ["operator.admin"],
+    );
+    const gateway = createApplicationGateway(snapshot);
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    const verification = createDeferred<boolean>();
+    vi.spyOn(config, "patchFromSnapshot").mockReturnValue(verification.promise);
+    const view = mountSolid(() => (
+      <Pairing lifecycle={{ phase: "selection", access: "full" }} sshConfig={config} />
+    ));
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    const fields = [
+      [view.getByRole("textbox", { name: "Machine name" }), "Lab"],
+      [view.getByRole("textbox", { name: "Host name or IP address" }), "lab.example.com"],
+      [view.getByRole("spinbutton", { name: "Port" }), "2222"],
+      [view.getByRole("textbox", { name: "SSH username" }), "operator"],
+    ] as const;
+    for (const [field, value] of fields) {
+      fireEvent.input(field, { target: { value } });
+    }
+    flush();
+    const pair = view.getByRole("radio", { name: "Pair a device" });
+    pair.click();
+    flush();
+    expect(view.queryByRole("textbox", { name: "Machine name" })).toBeNull();
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    expect(view.getByRole("textbox", { name: "Machine name" })).toHaveProperty("value", "Lab");
+    const save = view.getByRole("button", { name: "Verify and save" });
+    expect(save).toHaveProperty("disabled", true);
+    setConfigSnapshot(config.state, { valid: true, config: {} });
+    gateway.publish(snapshot);
+    await waitForSolid(() => expect(save).toHaveProperty("disabled", false));
+    save.click();
+    flush();
+    expect(pair).toHaveProperty("disabled", true);
+    verification.reject(new Error("SSH check failed"));
+    await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+    expect(pair).toHaveProperty("disabled", false);
+    for (const [field, value] of fields) {
+      expect(field).toHaveProperty("value", value);
+    }
+  });
+
+  it("saves, keeps and removes SSH credentials", async () => {
+    const gateway = createApplicationGateway(
+      gatewaySnapshot(clientFor().client, true, ["config.patch"], ["operator.admin"]),
+    );
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    const base = {
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: { host: "lab", user: "dev", port: 22, password: "saved", identityData: "saved" },
+          },
+        },
+      },
+    };
+    const patches: unknown[] = [];
+    vi.spyOn(config, "patchFromSnapshot").mockImplementation(async (build) => {
+      patches.push(build(base));
+      return false;
+    });
+    const view = mountSolid(() => (
+      <SshMachineForm
+        config={config}
+        machine={{
+          name: "Lab",
+          host: "lab",
+          user: "dev",
+          port: 22,
+          credentials: ["password", "identityData"],
+        }}
+        close={() => {}}
+      />
+    ));
+    const save = async () => {
+      view.getByRole("button", { name: "Save" }).click();
+      await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+      return patches.at(-1);
+    };
+    const saved = (settings: Record<string, unknown>) => ({
+      options: {
+        note: "Update SSH machines",
+        raw: {
+          gateway: {
+            nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22, ...settings } } },
+          },
+        },
+      },
+    });
+    const password = view.getByLabelText("Password");
+    expect(password).toHaveProperty("type", "password");
+    expect(password).toHaveProperty("value", "");
+    expect(await save()).toEqual(saved({}));
+
+    fireEvent.input(view.getByLabelText("Private key"), { target: { value: "discard-key" } });
+    fireEvent.input(password, { target: { value: "new-placeholder" } });
+    view.getByRole("button", { name: "Remove saved value: Private key" }).click();
+    flush();
+    expect(await save()).toEqual(saved({ password: "new-placeholder", identityData: null }));
+
+    fireEvent.input(password, { target: { value: "" } });
+    fireEvent.input(view.getByRole("textbox", { name: "Machine name" }), {
+      target: { value: "Bench" },
+    });
+    flush();
+    expect(await save()).toEqual({ error: expect.stringContaining("rename") });
+    fireEvent.input(view.getByRole("textbox", { name: "Machine name" }), {
+      target: { value: "Lab" },
+    });
+    fireEvent.input(password, { target: { value: "discard-password" } });
+    view.getByRole("button", { name: "Remove saved value: Password" }).click();
+    flush();
+    expect(password).toHaveProperty("value", "");
+    expect(await save()).toEqual(saved({ password: null, identityData: null }));
+    fireEvent.input(password, { target: { value: "later-replacement" } });
+    expect(await save()).toEqual(saved({ password: "later-replacement", identityData: null }));
+  });
+
   it("checks the existing setup status and retires the pending read on close", async () => {
     const status = createDeferred<{
       completion: { setupId: string; access: "full"; deviceName: string };
@@ -173,7 +306,7 @@ describe("device pairing dialog", () => {
     expect(container.querySelector<HTMLAnchorElement>(".device-pair-setup__help")?.href).toBe(href);
   });
 
-  it("offers the apps beside the scan step", () => {
+  it("offers the apps without scan instructions when only a pairing code is available", () => {
     const selection = mountSolid(() => (
       <Pairing lifecycle={{ phase: "selection", access: "full" }} />
     ));
@@ -188,9 +321,7 @@ describe("device pairing dialog", () => {
       <Pairing lifecycle={lifecycle} nowMs={10_000} onGetApps={onGetApps} />
     ));
     const getApps = waiting.getByRole("button", { name: "Get the apps" });
-    expect(getApps.closest(".device-pair-setup__waiting")?.textContent).toBe(
-      "Official OpenClaw mobile apps connect automatically after scanning. Get the apps",
-    );
+    expect(getApps.closest(".device-pair-setup__waiting")?.textContent).toBe("Get the apps");
     getApps.click();
     expect(onGetApps).toHaveBeenCalledTimes(1);
   });

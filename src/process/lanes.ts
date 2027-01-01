@@ -1,5 +1,6 @@
 export const enum CommandLane {
   Main = "main",
+  Talk = "talk",
   SystemAgent = "system-agent",
   SystemAgentInference = "system-agent-inference",
   Cron = "cron",
@@ -15,6 +16,8 @@ export const enum CommandLane {
 export const SUBAGENT_LANE_PREFIX = `${CommandLane.Subagent}:`;
 export const SWARM_LANE_PREFIX = `${SUBAGENT_LANE_PREFIX}swarm:`;
 
+export type ReplyRunLane = CommandLane.Main | CommandLane.CronNested | CommandLane.RestartRecovery;
+
 export type CommandLaneConfiguration = {
   readonly lane: string;
   readonly maxConcurrent: number;
@@ -22,6 +25,7 @@ export type CommandLaneConfiguration = {
 
 export const STATIC_COMMAND_LANES = [
   CommandLane.Main,
+  CommandLane.Talk,
   CommandLane.SystemAgent,
   CommandLane.SystemAgentInference,
   CommandLane.Cron,

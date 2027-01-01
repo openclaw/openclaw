@@ -8,6 +8,8 @@ metadata:
       revision: 821e5c206fb7775ce25ff4e34dc3c7e8a435958e
     - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/src/agents/code-mode-runtime.ts
       revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
+    - uri: https://github.com/openclaw/openclaw/blob/08d12ec9b0245af4052e6ae7f8231c6f72c92bd3/src/agents/tool-surface-plan.ts#L33-L54
+      revision: 08d12ec9b0245af4052e6ae7f8231c6f72c92bd3
 spec:
   openclaw.ai:
     schemaVersion: 1
@@ -20,6 +22,11 @@ spec:
               mode: tools
               searchDefaultLimit: 8
               maxSearchLimit: 20
+            compactToolSearch:
+              enabled: true
+              mode: tools
+              searchDefaultLimit: 5
+              maxSearchLimit: 10
             codeMode:
               enabled: auto
               executor: node

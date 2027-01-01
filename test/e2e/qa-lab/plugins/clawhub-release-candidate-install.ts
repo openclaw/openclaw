@@ -398,7 +398,7 @@ function createClawHubEvidenceWriter(options: ProducerOptions) {
       id: SCENARIO_ID,
       title: SCENARIO_TITLE,
       sourcePath: SOURCE_PATH,
-      docsRefs: ["docs/help/testing.md", "docs/concepts/qa-e2e-automation.md"],
+      docsRefs: ["contributing/help/testing.md", "docs/concepts/qa-e2e-automation.md"],
       codeRefs: [
         SOURCE_PATH,
         "scripts/e2e/parallels-npm-update-smoke.sh",

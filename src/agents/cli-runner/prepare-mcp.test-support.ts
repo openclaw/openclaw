@@ -7,7 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as grants from "../../gateway/mcp-grant-store.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendLiveSessionHandle,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
@@ -34,6 +34,7 @@ import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import {
   acceptsCliLiveSession,
   createCliLiveSessionCapability,
+  prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
 import {
@@ -220,7 +221,7 @@ export function registerCliMcpPreparationTests({
       pluginId: "native-plugin",
       bundleMcp: true,
       bundleMcpMode: "claude-config-file",
-      prepareExecution: () => ({ execute: vi.fn<CliBackendExecute>() }),
+      prepareExecution: () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }),
       config: {
         ...createJsonlStdinBackendConfig("native-cli"),
         liveSession: "claude-stdio",
@@ -263,12 +264,14 @@ export function registerCliMcpPreparationTests({
             };
             requests.push(request);
             const capture = expectDefined(backend.mcpClientGrantCapture, "capture");
+            const signal = new AbortController().signal;
+            await prepareCliLiveSessionStart(context, signal);
             const live = createCliLiveSessionCapability({
               context,
               argv,
               env: backend.env ?? {},
               captureKey,
-              abortSignal: new AbortController().signal,
+              abortSignal: signal,
               beginCapture: (key) => capture.activate(expectDefined(key, "capture key"), () => {}),
               claimResources: () => async () => {
                 if (retirement === "cleanup failed") {
@@ -380,6 +383,7 @@ export function registerCliMcpPreparationTests({
         await context.preparedBackend.cleanup?.();
       };
       try {
+        await prepareCliLiveSessionStart(first, signal);
         original.register(handle);
         original.activate(handle);
         expect(grants.resolveMcpLoopbackClientGrant(processGrant)?.context.runId).toBe(
@@ -435,7 +439,12 @@ export function registerCliMcpPreparationTests({
 
   it("preserves already-admitted authority through MCP grant transfer", async () => {
     const messageActionTurnCapability = "test-current-message-authority";
-    const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
+    const activateCapture = vi.fn(() => ({
+      captureNativeToolAuthority: () => true,
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
+    }));
     const deactivateCapture = vi.fn(() => true);
     const transferGrant = vi.fn(() => true);
     let scopedArgs: unknown;
@@ -528,6 +537,7 @@ export function registerCliMcpPreparationTests({
         sessionKey,
         requesterOrigin: { ...sender, sessionKey, messageProvider: "discord", senderId },
         runtimePolicyAgentId: "worker",
+        localModelLeanPreserveToolNames: ["message"],
         agentId: "main",
         sessionId: "session-test",
         workspaceDir,
@@ -862,7 +872,7 @@ export function registerCliMcpPreparationTests({
         expect(projectTools.mock.calls[0]?.[0].admittedRunContext).toBe(admittedRunContext);
         expect(getAdmittedRunDelegatedAuthority(admittedRunContext)).toBeDefined();
         expect(bindAdmission.mock.calls).toEqual([
-          [{ token, runtimeOwnerToken, admittedRunContext }],
+          [{ token, runtimeOwnerToken, admittedRunContext, skillEnv: {} }],
         ]);
       } finally {
         await context.preparedBackend.cleanup?.();

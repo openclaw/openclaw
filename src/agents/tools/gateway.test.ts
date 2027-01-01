@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../../gateway/agent-runtime-approval-authority.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
@@ -13,6 +13,11 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
@@ -62,8 +67,7 @@ const invokeSystemRun = (
   params: Record<string, unknown>,
   extra?: Parameters<typeof callGatewayTool>[3],
 ) => callGatewayTool("node.invoke", {}, { ...nodeParams, command: "system.run", params }, extra);
-const waitForApproval = (opts: Parameters<typeof callGatewayTool>[1] = {}) =>
-  callGatewayTool("exec.approval.waitDecision", opts, approvalParams);
+const waitForApproval = () => callGatewayTool("exec.approval.waitDecision", {}, approvalParams);
 function capturedGatewayCall() {
   expect(mocks.callGateway).toHaveBeenCalledTimes(1);
   return expectDefined(mocks.callGateway.mock.calls[0]?.[0], "Gateway request");
@@ -136,6 +140,14 @@ describe("gateway tool defaults", () => {
     timeoutMs: "5000",
   };
 
+  it.each([
+    ["computer.status", { probe: false }, "computer-run-steps"],
+    ["chat.history", { sessionKey: "agent:main:main" }, "chat-history-queue-observation"],
+  ] as const)("advertises the capability for %s", async (method, params, cap) => {
+    await callGatewayTool(method, {}, params);
+    expect(capturedGatewayCall().caps).toContain(cap);
+  });
+
   it("ignores per-call Gateway URL and token arguments", async () => {
     vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fallback-token");
     mocks.config = {
@@ -167,6 +179,19 @@ describe("gateway tool defaults", () => {
     expect(call.deviceIdentity).toEqual(mocks.deviceIdentity);
     expect(call.scopes).toEqual(["operator.write", "operator.approvals"]);
     expect(call).not.toHaveProperty("approvalRuntimeToken");
+  });
+
+  it("forwards the agent span only on the node.invoke frame when using a Gateway socket", async () => {
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => createDiagnosticTraceContext({ traceparent }),
+      }),
+    );
+    await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), invokeNode);
+    const { traceRequest } = capturedGatewayCall();
+    expect(traceRequest?.("node.invoke")?.traceparent).toBe(traceparent);
+    expect(traceRequest?.("connect")).toBeUndefined();
   });
 
   it("keeps unapproved node runs device-less", async () => {

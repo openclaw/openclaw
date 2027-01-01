@@ -338,6 +338,19 @@ export function createDiscordDraftPreviewController(params: {
               }
               await retainedCompositor.pushItemEvent(item);
             }),
+          fail: (failureText) =>
+            enqueue(async () => {
+              retainedCompositor.markFinalReplyStarted();
+              if (failureText !== undefined) {
+                stream.update(failureText, {
+                  complete: true,
+                  assertCurrent: assertRetainedCurrent,
+                });
+              }
+              await stream.flush();
+              await stream.stop();
+              retired = true;
+            }),
           retire: () => {
             if (retired) {
               return;
@@ -378,6 +391,7 @@ export function createDiscordDraftPreviewController(params: {
       return Boolean(draftStream.messageId());
     },
     disableBlockStreamingForDraft: draftStream ? true : undefined,
+    canStreamDraft,
     pushToolEvent: progressDraft.pushToolEvent,
     pushItemEvent: progressDraft.pushItemEvent.bind(progressDraft),
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),

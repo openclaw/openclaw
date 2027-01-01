@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
@@ -8,6 +9,7 @@ import {
   oldestNativeHistoryMessage,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import {
   requestOlderChatHistoryPage,
@@ -167,12 +169,19 @@ export async function readInput(
       if (fullReads++ >= CHAT_INPUT_HISTORY_LIMIT) {
         return false;
       }
-      const full = await loadFullInput(state, gateway, item.messageId);
+      let full = await loadFullInput(state, gateway, item.messageId);
+      if (full === null && item.messageId && accepts()) {
+        await sleepWithAbort(resolveGatewayReadRetryDelayMs(null), signal);
+        if (!accepts() || !state.connected) {
+          return false;
+        }
+        full = await loadFullInput(state, gateway, item.messageId);
+      }
       if (!accepts()) {
         return false;
       }
       if (full === null) {
-        errorState(t("chat.composer.recallUnavailable"));
+        items.splice(index, 1);
         return false;
       }
       const duplicate = items.indexOf(full);

@@ -86,8 +86,8 @@ async function ownWriter() {
     }).catch((error: unknown) => (error instanceof Error ? error.message : String(error))));
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
-      if (cancelDeadline === undefined) {
-        cancelDeadline = performance.now() + graceMs;
+      if (stopSignal === undefined) {
+        cancelDeadline ??= performance.now() + graceMs;
         stopSignal = signal;
         stop.abort();
         if (child) {
@@ -135,6 +135,7 @@ async function ownWriter() {
     if (process.connected) {
       process.send(outcome, () => {});
       if (outcome.code !== 0 || outcome.signal) {
+        cancelDeadline ??= performance.now() + graceMs;
         void finalizeGroup(root, outcome.signal ?? undefined);
       }
     }

@@ -18,9 +18,13 @@ type ObserveEvent = Parameters<ReturnType<typeof createAcpToolCallProjection>["o
 
 function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
   const emit = vi.fn<Parameters<typeof createAcpToolCallProjection>[0]["emit"]>(async () => {});
+  const save = vi.fn<Parameters<typeof createAcpToolCallProjection>[0]["save"]>(async () => {});
   const projection = createAcpToolCallProjection({
     label: "Antigravity",
     emit,
+    save,
+    attribution: ATTRIBUTION,
+    requestId: "req",
     openclawToolTitles,
   });
   const observe = (toolCallId: string, overrides: Partial<ObserveEvent> = {}) =>
@@ -33,9 +37,9 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
       ...overrides,
     });
   const rows = () =>
-    projection
-      .transcript(ATTRIBUTION, "req")
-      .map(({ message }) =>
+    save.mock.calls
+      .flatMap(([messages]) => messages)
+      .map((message) =>
         message.role === "assistant"
           ? { role: "assistant", content: message.content }
           : message.role === "toolResult"

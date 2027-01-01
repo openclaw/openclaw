@@ -342,6 +342,8 @@ it("shows whether the stream is following as the reader leaves and returns to th
     scrollTo(end());
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
 
+    wheelTo(end() - 1);
+    expect(stream.scrollTop).toBe(end() - 1);
     wheelTo(end() - 10);
     expect(onToggleAutoFollow).not.toHaveBeenCalled();
     wheelTo(end());

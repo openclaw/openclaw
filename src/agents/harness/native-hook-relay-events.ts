@@ -1,10 +1,8 @@
 import { stableStringify } from "@openclaw/normalization-core";
-import {
-  getAgentToolResultMiddlewareMatcherScope,
-  listAgentToolResultMiddlewareRegistrations,
-} from "../../plugins/agent-tool-result-middleware.js";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { listAgentToolResultMiddlewareRegistrations } from "../../plugins/agent-tool-result-middleware.js";
 import { getGlobalHookRunnerRegistry } from "../../plugins/hook-runner-global-state.js";
-import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { getGlobalHookRunner, hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { getToolHookMatcherScope } from "../../plugins/hooks.js";
 import { mergePluginToolMatcherScopes } from "../../plugins/tool-hook-matcher.js";
 import { getTrustedToolPolicyMatcherScope } from "../../plugins/trusted-tool-policy.js";
@@ -63,11 +61,7 @@ export function nativeHookRelayEventHasLocalWork(
     );
   }
   if (event === "post_tool_use") {
-    return (
-      Boolean(registration.postToolUseToolNames?.length) ||
-      hasGlobalHooks("after_tool_call") ||
-      listAgentToolResultMiddlewareRegistrations("codex").length > 0
-    );
+    return Boolean(registration.postToolUseToolNames?.length) || hasGlobalHooks("after_tool_call");
   }
   if (event === "before_agent_finalize") {
     return hasGlobalHooks("before_agent_finalize");
@@ -96,7 +90,6 @@ export function nativeHookRelayEventToolMatcher(
   if (event === "post_tool_use") {
     const scope = mergePluginToolMatcherScopes([
       getGlobalToolHookMatcherScope("after_tool_call"),
-      getAgentToolResultMiddlewareMatcherScope("codex"),
       registration.postToolUseToolNames?.length
         ? { matchAll: false, toolNames: registration.postToolUseToolNames }
         : undefined,
@@ -272,7 +265,13 @@ async function runNativeHookRelayPostToolUse(
     params.invocation.toolUseId ?? `${params.invocation.event}:${params.invocation.receivedAt}`;
   const startArgs = readCodexToolInput(params.invocation.rawPayload, toolName);
   const rawResult = readCodexToolResponse(params.invocation.rawPayload);
-  const hasToolResultMiddleware = listAgentToolResultMiddlewareRegistrations("codex").length > 0;
+  const observers = getGlobalHookRunner()
+    ? getGlobalToolHookMatcherScope("after_tool_call")
+    : undefined;
+  const hasToolResultMiddleware =
+    (observers?.matchAll ||
+      observers?.toolNames.includes(normalizeLowercaseStringOrEmpty(toolName))) &&
+    listAgentToolResultMiddlewareRegistrations("codex").length > 0;
   const result = !hasToolResultMiddleware
     ? rawResult
     : await createAgentToolResultMiddlewareRunner({

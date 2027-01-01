@@ -64,13 +64,11 @@ it.each(["active", "captured", "configured"] as const)(
     const result = await execute({
       config,
       lateBindRuntimeConfig: source === "active",
-      sandboxed: true,
       runtimeWebSearch: captured,
     });
     expect(result?.details).toEqual({ kind: "raw", provider: "brave", data: { ok: true } });
     expect(mocks.runWebSearch.mock.calls[0]?.[0]).toMatchObject({
       config: source === "active" ? activeConfig : config,
-      sandboxed: true,
       runtimeWebSearch: source === "active" ? metadata("perplexity") : captured,
     });
   },

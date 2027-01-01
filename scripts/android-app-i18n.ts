@@ -6,6 +6,7 @@ import { expectDefined } from "../packages/normalization-core/src/expect.ts";
 import { compareAscii as compareText } from "./lib/canonical-json.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
+  expandNativeTranslations,
   type NativeI18nInventoryEntry,
   parseNativeI18nInventory,
 } from "./native-i18n-inventory.ts";
@@ -114,6 +115,7 @@ export type GeneratedCatalog = {
 
 type AndroidSourceFacts = {
   inventory: NativeI18nInventoryEntry[];
+  sharedInventory: NativeI18nInventoryEntry[];
   baseStrings: Map<string, ResourceString>;
   thirdPartyBaseStrings: Map<string, ResourceString>;
   wearBaseStrings: Map<string, ResourceString>;
@@ -426,8 +428,41 @@ export function collectToolDisplaySources(
   return sources;
 }
 
+export function collectToolActivitySources(value: unknown): Set<string> {
+  const sources = new Set<string>();
+  if (!value || typeof value !== "object" || !("labels" in value)) {
+    return sources;
+  }
+  const labels = value.labels;
+  if (!labels || typeof labels !== "object" || !("activity" in labels)) {
+    return sources;
+  }
+  const activity = labels.activity;
+  if (!activity || typeof activity !== "object") {
+    return sources;
+  }
+  for (const [key, text] of Object.entries(activity)) {
+    if (
+      /^(?:commands|readChanges|reads|changes|searches|fetches|memoryReads|memoryUpdates|memoryReadUpdates|memory|messages|waits|questions|other|unknown)(?:Running|Summary|Pending)$/.test(
+        key,
+      ) &&
+      typeof text === "string"
+    ) {
+      sources.add(text);
+    }
+  }
+  return sources;
+}
+
 async function readToolDisplaySources(): Promise<Set<string>> {
-  return collectToolDisplaySources(JSON.parse(await readFile(TOOL_DISPLAY_PATH, "utf8")));
+  const [display, operations] = await Promise.all([
+    readFile(TOOL_DISPLAY_PATH, "utf8"),
+    readFile(path.join(path.dirname(TOOL_DISPLAY_PATH), "tool-operations.json"), "utf8"),
+  ]);
+  return new Set([
+    ...collectToolDisplaySources(JSON.parse(display)),
+    ...collectToolActivitySources(JSON.parse(operations)),
+  ]);
 }
 
 const DIRECT_UI_LITERAL_PATTERNS = [
@@ -1015,9 +1050,7 @@ export function selectDeterministicTranslation(source: string, values: readonly 
 }
 
 async function readInventory(): Promise<NativeI18nInventoryEntry[]> {
-  return parseNativeI18nInventory(await readFile(INVENTORY_PATH, "utf8")).filter(
-    (entry) => entry.surface === "android",
-  );
+  return parseNativeI18nInventory(await readFile(INVENTORY_PATH, "utf8"));
 }
 
 async function readArtifacts(): Promise<Map<string, NativeTranslations>> {
@@ -1026,8 +1059,11 @@ async function readArtifacts(): Promise<Map<string, NativeTranslations>> {
       NATIVE_I18N_LOCALES.map(async (locale) => {
         const parsed = JSON.parse(
           await readFile(path.join(ARTIFACT_ROOT, `${locale}.json`), "utf8"),
-        ) as { translations?: NativeTranslations };
-        return [locale, parsed.translations ?? {}] as const;
+        ) as { version?: number; translations?: NativeTranslations };
+        return [
+          locale,
+          expandNativeTranslations(locale, parsed.version, parsed.translations ?? {}),
+        ] as const;
       }),
     ),
   );
@@ -1133,7 +1169,7 @@ function renderKotlin(sourceToKey: ReadonlyMap<string, string>): string {
 
 async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
   const [
-    inventory,
+    sharedInventory,
     baseStrings,
     thirdPartyBaseStrings,
     wearBaseStrings,
@@ -1147,6 +1183,7 @@ async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
     readAllAndroidSource(),
     readToolDisplaySources(),
   ]);
+  const inventory = sharedInventory.filter((entry) => entry.surface === "android");
   const manualBase = [...baseStrings.values()].filter(
     (entry) => !entry.key.startsWith(MANAGED_PREFIX),
   );
@@ -1170,6 +1207,7 @@ async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
   }
   return {
     inventory,
+    sharedInventory,
     baseStrings,
     thirdPartyBaseStrings,
     wearBaseStrings,
@@ -1181,7 +1219,25 @@ async function readAndroidSourceFacts(): Promise<AndroidSourceFacts> {
 
 export async function buildAndroidAppI18nCatalog(): Promise<GeneratedCatalog> {
   const [facts, artifacts] = await Promise.all([readAndroidSourceFacts(), readArtifacts()]);
-  const { inventory, thirdPartyBaseStrings, wearBaseStrings, sources, sourceToKey } = facts;
+  const {
+    inventory,
+    sharedInventory,
+    thirdPartyBaseStrings,
+    wearBaseStrings,
+    sources,
+    sourceToKey,
+  } = facts;
+  const sharedActivitySources = new Set(
+    inventory
+      .filter((entry) =>
+        entry.sites.some(
+          (site) =>
+            site.path ===
+            "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json",
+        ),
+      )
+      .map((entry) => entry.source),
+  );
   const appMainInventoryBySource = new Map(
     inventory
       .filter((entry) => entry.sites.some((site) => site.path === APP_MAIN_STRINGS_REPO_PATH))
@@ -1209,7 +1265,15 @@ export async function buildAndroidAppI18nCatalog(): Promise<GeneratedCatalog> {
   const resources = new Map<string, string>();
   for (const locale of NATIVE_I18N_LOCALES) {
     const localeTranslations = artifacts.get(locale) ?? {};
-    const artifactTranslationsBySource = translationsBySource(inventory, localeTranslations);
+    const artifactTranslationsBySource = new Map([
+      ...translationsBySource(
+        sharedInventory.filter(
+          (entry) => entry.surface === "apple" && sharedActivitySources.has(entry.source),
+        ),
+        localeTranslations,
+      ),
+      ...translationsBySource(inventory, localeTranslations),
+    ]);
     try {
       await readFile(path.join(RESOURCE_ROOT, localeDirectory(locale), "strings.xml"), "utf8");
     } catch (error) {

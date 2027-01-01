@@ -8,163 +8,106 @@ title: "FAQ: models and auth"
 sidebarTitle: "Models FAQ"
 ---
 
-Model- and auth-profile Q&A. For setup, sessions, gateway, channels, and
-troubleshooting, see the main [FAQ](/help/faq).
+Questions about models and auth profiles. For everything else, see the main [FAQ](/help/faq).
 
 ## Models: defaults, selection, aliases, switching
 
 <AccordionGroup>
   <Accordion title='What is the "default model"?'>
-    Set with:
-
-    ```text
-    agents.defaults.model.primary
-    ```
-
-    Models are `provider/model` refs (example: `openai/gpt-5.5`,
-    `anthropic/claude-sonnet-4-6`). Always set `provider/model` explicitly. If
-    you omit the provider, OpenClaw tries an alias match first, then a unique
-    configured-provider match for that model id, then falls back to the
-    configured default provider (deprecated compatibility path). If that
-    provider no longer has the configured default model, OpenClaw falls back
-    to the first configured provider/model instead of a stale default.
+    The model an agent uses when you have not picked another one. Set it with
+    `agents.defaults.model.primary`, as `provider/model`, for example
+    `openai/gpt-5.5`. Always include the provider.
 
   </Accordion>
 
   <Accordion title="What model do you recommend?">
-    Use the strongest latest-generation model your provider stack offers,
-    especially for tool-enabled or untrusted-input agents — weaker or
-    over-quantized models are more vulnerable to prompt injection and unsafe
-    behavior (see [Security](/gateway/security)). Route cheaper models to
-    routine/low-stakes chat by agent role.
+    The strongest recent model your provider offers, especially for agents that use tools or
+    read untrusted content. Weaker or heavily quantized models are easier to trick with
+    prompt injection. Use cheaper models only for simple, low-risk chats.
 
-    Route models per agent and use sub-agents to parallelize long tasks (each
-    sub-agent consumes its own tokens). See [Models](/concepts/models),
-    [Sub-agents](/tools/subagents), [MiniMax](/providers/minimax), and
-    [Local models](/gateway/local-models).
+    You can set a different model per agent. See [Models](/concepts/models) and
+    [Security](/gateway/security).
 
   </Accordion>
 
   <Accordion title="How do I switch models without wiping my config?">
-    Change only the model fields — avoid full config replaces.
+    Change only the model fields:
 
-    - `/model <model> -s` in chat (current session only)
-    - owner/admin `/model <model> -a` (current session and agent default)
-    - owner/admin `/model <model> -g` (current session and global default)
-    - `openclaw models set ...` (updates just model config)
-    - `openclaw configure --section model` (interactive)
-    - edit `agents.defaults.model` in `~/.openclaw/openclaw.json` directly
+    - `/model <model> -s` in chat: current session only
+    - `/model <model> -a` (owner/admin): current session and agent default
+    - `/model <model> -g` (owner/admin): current session and global default
+    - `openclaw models set ...`
+    - `openclaw configure --section model`
+    - edit `agents.defaults.model` in `~/.openclaw/openclaw.json`
 
-    Bare `/model <model>` changes only the current session, including for owners/admins,
-    unless you explicitly choose a broader [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
+    Without a flag, `/model <model>` changes only the current session, unless you set a
+    [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
 
-    For RPC edits, inspect with `config.schema.lookup` first (normalized
-    path, shallow schema docs, child summaries), then prefer `config.patch`
-    over `config.apply` with a partial object. If you did overwrite config,
-    restore from backup or run `openclaw doctor` to repair.
-
-    Docs: [Models](/concepts/models), [Configure](/cli/configure),
-    [Config](/cli/config), [Doctor](/gateway/doctor).
+    For RPC edits, use `config.patch`, not `config.apply` with a partial object. If you did
+    overwrite your config, see [how to recover](/help/faq/config-basics#config-apply-wiped-my-config-how-do-i-recover-and-avoid-this).
 
   </Accordion>
 
   <Accordion title="Can I use self-hosted models (llama.cpp, vLLM, Ollama)?">
-    Yes — Ollama is the easiest path. Quick setup:
+    Yes. Ollama is the easiest path:
 
     1. Install Ollama from `https://ollama.com/download`
     2. Pull a local model, e.g. `ollama pull gemma4`
     3. For cloud models too, run `ollama signin`
     4. Run `openclaw onboard`, choose `Ollama`, then `Local` or `Cloud + Local`
 
-    `Cloud + Local` gives you cloud models plus your local Ollama models;
-    cloud models such as `kimi-k2.6:cloud` need no local pull. To switch
-    manually: `openclaw models list`, then `openclaw models set ollama/<model>`.
+    To switch later, run `openclaw models list`, then `openclaw models set ollama/<model>`.
 
-    [llmman](/providers/llmman) is the alternative when you want models pulled
-    from OCI registries or Hugging Face, unmodified upstream `llama-server`,
-    `vllm`, or `mlx-lm` engines, or hybrid routing that keeps small requests on
-    a local model such as `qwen3.8` and overflows large ones to a hosted model.
+    [llmman](/providers/llmman) can run llama.cpp, vLLM, or MLX models, and can send large
+    requests to a hosted model.
 
-    Smaller/heavily quantized models are more vulnerable to prompt injection.
-    Use large models for any bot with tool access; if you use small models
-    anyway, enable sandboxing and strict tool allowlists.
+    Small or heavily quantized models are easier to trick with prompt injection. If you use one
+    for an agent with tools, enable [sandboxing](/gateway/sandboxing) and strict tool allowlists.
 
-    Docs: [Ollama](/providers/ollama), [llmman](/providers/llmman),
-    [Local models](/gateway/local-models),
-    [Model providers](/concepts/model-providers), [Security](/gateway/security),
-    [Sandboxing](/gateway/sandboxing).
+    See [Ollama](/providers/ollama) and [Local models](/gateway/local-models).
 
   </Accordion>
 
   <Accordion title="How do I switch models on the fly (without restarting)?">
-    Send `/model <name> -s` as a standalone message to switch only this session.
-    Without a scope flag, the optional [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope)
-    applies; leaving it unset keeps the change in the current session, including for owners/admins. See
-    [Slash commands](/tools/slash-commands) for the
-    full command list, including model browsing (`/model`, `/models`, `/model
-    list`), `/model default -s` to clear only a session model override, and
-    `/model status` for endpoint/API-mode detail.
+    Send `/model <name> -s` as its own message. `/model list` shows the choices,
+    `/model default -s` goes back to the default, and `/model status` shows what is in use.
+    See [Slash commands](/tools/slash-commands).
 
-    Force a specific auth profile per session with `@profile`:
+    Add `@profile` to choose an auth profile for the session:
 
     ```text
     /model opus@anthropic:default -s
     /model opus@anthropic:work -s
     ```
 
-    A model selection without `@profile` preserves an existing compatible
-    profile pin. Choose another explicit `@profile` suffix to replace it. Use
-    `/model status` to inspect the active auth profile. `/model default` keeps
-    a compatible auth pin and clears one that does not match the configured
-    default provider.
+    Later model changes keep that profile if it still fits the provider.
 
   </Accordion>
 
   <Accordion title="If two providers expose the same model id, which one does /model use?">
-    `/model provider/model` selects that exact provider route. For example,
-    `qianfan/deepseek-v4-flash` and `deepseek/deepseek-v4-flash` are different
-    refs even though the model id matches — OpenClaw does not silently switch
-    providers on a bare id match.
+    The one you name. `qianfan/deepseek-v4-flash` and `deepseek/deepseek-v4-flash` are
+    different models, and OpenClaw does not switch between them.
 
-    A user-selected `/model` ref is strict for fallback: if that
-    provider/model becomes unavailable, the reply fails visibly instead of
-    falling back to `agents.defaults.model.fallbacks`. Configured fallback
-    chains still apply to configured defaults, cron job primaries, and
-    auto-selected fallback state. When a non-session-override run is allowed
-    to use fallback, OpenClaw tries the requested provider/model first, then
-    configured fallbacks, then the configured primary — so duplicate bare
-    model ids never jump straight back to the default provider.
-
-    See [Models](/concepts/models) and [Model failover](/concepts/model-failover).
+    A model you pick with `/model` has no fallback: if it fails, you see the error. Configured
+    fallbacks apply to configured defaults and cron jobs. See
+    [Model failover](/concepts/model-failover).
 
   </Accordion>
 
   <Accordion title="Can I use GPT 5.5 for daily tasks and Codex 5.5 for coding?">
-    Yes — model choice and runtime choice are separate:
+    Yes. Create a separate agent for coding with its own model, or switch with `/model`.
+    Sign in with `openclaw models auth login --provider openai` for ChatGPT/Codex
+    subscription access. An OpenAI API key also covers images, embeddings, and speech.
 
-    - **Native Codex coding agent:** set `agents.defaults.model.primary` to
-      `openai/gpt-5.5`. Sign in with `openclaw models auth login --provider
-      openai` for ChatGPT/Codex subscription auth.
-    - **Direct OpenAI API tasks outside the agent loop:** configure
-      `OPENAI_API_KEY` for images, embeddings, speech, realtime, and other
-      non-agent OpenAI API surfaces.
-    - **OpenAI agent API-key auth:** `/model openai/gpt-5.5` with an ordered
-      `openai` API-key profile.
-    - **Sub-agents:** route coding tasks to a Codex-focused agent with its
-      own `openai/gpt-5.5` model.
-
-    See [Models](/concepts/models) and [Slash commands](/tools/slash-commands).
+    See [Models](/concepts/models) and [Multi-Agent Routing](/concepts/multi-agent).
 
   </Accordion>
 
   <Accordion title="How do I configure fast mode for GPT 5.5?">
-    - **Per session:** send `/fast on` while using `openai/gpt-5.5`.
-    - **Per model default:** set
-      `agents.defaults.models["openai/gpt-5.5"].params.fastMode` to `true`.
-    - **Automatic cutoff:** `/fast auto` or `params.fastMode: "auto"` runs new
-      model calls fast until the cutoff, then runs later retry, fallback,
-      tool-result, or continuation calls without fast mode. Cutoff defaults to
-      60 seconds; override with `params.fastAutoOnSeconds` on the model.
+    - **Per session:** send `/fast on`.
+    - **By default:** set `agents.defaults.models["openai/gpt-5.5"].params.fastMode` to `true`.
+    - **Automatic:** `/fast auto` or `fastMode: "auto"` uses fast mode for the first 60 seconds
+      of a run. Change the cutoff with `params.fastAutoOnSeconds`.
 
     ```json5
     {
@@ -183,50 +126,32 @@ troubleshooting, see the main [FAQ](/help/faq).
     }
     ```
 
-    Fast mode maps to `service_tier = "priority"` on native OpenAI Responses
-    requests; existing `service_tier` values are preserved and fast mode does
-    not rewrite `reasoning` or `text.verbosity`. Session `/fast` overrides beat
-    config defaults.
-
-    See [Thinking and fast mode](/tools/thinking) and the Fast mode section
-    under Advanced configuration on the [OpenAI](/providers/openai) provider
-    page.
+    A session's `/fast` setting wins over config. See [Thinking and fast mode](/tools/thinking).
 
   </Accordion>
 
   <Accordion title='Why do I see "Model ... is not allowed" and then no reply?'>
-    If `agents.defaults.modelPolicy.allow` is non-empty, it becomes the
-    **allowlist** for `/model`, session overrides, and `--model`. Picking a model outside that list returns
-    this instead of a normal reply:
+    `agents.defaults.modelPolicy.allow` limits which models can be chosen. A model outside that
+    list returns:
 
     ```text
     Model override "provider/model" is not allowed by agents.defaults.modelPolicy.allow.
     ```
 
-    Fix: add the exact model or a provider wildcard such as `"provider/*"` to
-    the named `modelPolicy.allow` list, remove/empty that list, or pick a model
-    from `/model list`. If the command also
-    included `--runtime codex`, update the allowlist first, then retry the
-    same `/model provider/model --runtime codex` command.
+    Add the model or a wildcard such as `"provider/*"` to the list, empty the list, or pick a
+    model from `/model list`.
 
   </Accordion>
 
   <Accordion title='Why do I see "Unknown model: minimax/MiniMax-M3"?'>
-    If you're on an older OpenClaw release, upgrade first (or run from source
-    `main`) and restart the gateway — `MiniMax-M3` may not be in your
-    installed release's catalog yet. Otherwise the MiniMax provider is not
-    configured (no provider entry or auth profile found), so the model can't
-    resolve. See the Troubleshooting section on the
-    [MiniMax](/providers/minimax) provider page for the full fix checklist,
-    provider/model id table, and config-block example.
+    Either your OpenClaw version is too old to know the model, or MiniMax is not set up. Update
+    OpenClaw, then check that MiniMax has a key or login. See [MiniMax](/providers/minimax).
 
   </Accordion>
 
   <Accordion title="Can I use MiniMax as my default and OpenAI for complex tasks?">
-    Yes. Use MiniMax as the default and switch models per session — fallbacks
-    are for errors, not "hard tasks", so use `/model` or a separate agent.
-
-    **Option A: switch per session**
+    Yes. Switch models per session, or use a separate agent. Fallbacks are for errors, not for
+    hard tasks.
 
     ```json5
     {
@@ -243,28 +168,22 @@ troubleshooting, see the main [FAQ](/help/faq).
     }
     ```
 
-    Then `/model gpt -s`.
-
-    **Option B: separate agents** — Agent A defaults to MiniMax, Agent B
-    defaults to OpenAI; route by agent or use `/agent` to switch.
-
-    Docs: [Models](/concepts/models), [Multi-Agent Routing](/concepts/multi-agent),
-    [MiniMax](/providers/minimax), [OpenAI](/providers/openai).
+    Then send `/model gpt -s`. For separate agents, see
+    [Multi-Agent Routing](/concepts/multi-agent).
 
   </Accordion>
 
   <Accordion title="Are opus / sonnet / gpt built-in shortcuts?">
-    Yes — built-in shorthands, applied only when the target model exists in
-    `agents.defaults.models`:
+    Yes. Each one works when its model exists in `agents.defaults.models`:
 
     | Alias | Resolves to |
     | --- | --- |
-    | `opus` | `anthropic/claude-opus-5-5` |
-    | `sonnet` | `anthropic/claude-sonnet-5-5` |
+    | `opus` | `anthropic/claude-opus-5-6` |
+    | `sonnet` | `anthropic/claude-sonnet-5-6` |
     | `gpt` | `openai/gpt-5.4` |
     | `gpt-mini` | `openai/gpt-5.4-mini` |
     | `gpt-nano` | `openai/gpt-5.4-nano` |
-    | `gemini` | `google/gemini-4-argon` |
+    | `gemini` | `google/gemini-4-carbon` |
     | `gemini-flash` | `google/gemini-3.8-flash` |
     | `gemini-flash-lite` | `google/gemini-3.5-flash-lite` |
 
@@ -289,14 +208,12 @@ troubleshooting, see the main [FAQ](/help/faq).
     }
     ```
 
-    Then `/model sonnet -s` selects that model ID for the current session only.
-    Owners/admins can use `-a` to also update the agent default or `-g` for the
-    shared global default. Bare selections follow the [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
+    Then send `/model sonnet -s`.
 
   </Accordion>
 
   <Accordion title="How do I add models from other providers like OpenRouter or Z.AI?">
-    OpenRouter (pay-per-token; many models):
+    Add the key and the model. For OpenRouter:
 
     ```json5
     {
@@ -310,7 +227,7 @@ troubleshooting, see the main [FAQ](/help/faq).
     }
     ```
 
-    Z.AI (GLM models):
+    For Z.AI (GLM models):
 
     ```json5
     {
@@ -324,23 +241,12 @@ troubleshooting, see the main [FAQ](/help/faq).
     }
     ```
 
-    Missing provider key for a referenced provider/model raises a runtime
-    auth error (e.g. `No API key found for provider "zai"`).
+    Without a key you get an error such as `No API key found for provider "zai"`.
 
-    **No API key found for provider after adding a new agent**
-
-    A new agent can read shared auth profiles without copying them. Its
-    own profiles live in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
-    and override the shared read-through base. See
-    [Auth credential semantics](/auth-credential-semantics#agent-copy-portability).
-
-    Fix: run `openclaw models auth login --provider <providerId> --agent <agentId>`
-    on the Gateway host when the agent needs its own credentials. You can also
-    configure auth when creating an agent with `openclaw agents add <id>`.
-    For OAuth, sign in separately when the agent needs its own account.
-    See [Multi-Agent Routing](/concepts/multi-agent) for the
-    full `agentDir` reuse and credential-sharing rules — never reuse
-    `agentDir` across agents.
+    A new agent uses the shared auth profiles. If it needs its own, run
+    `openclaw models auth login --provider <providerId> --agent <agentId>` on the Gateway
+    host. Never share one `agentDir` between agents. See
+    [Multi-Agent Routing](/concepts/multi-agent).
 
   </Accordion>
 </AccordionGroup>
@@ -349,157 +255,83 @@ troubleshooting, see the main [FAQ](/help/faq).
 
 <AccordionGroup>
   <Accordion title="How does failover work?">
-    Two stages:
+    When a model fails, OpenClaw first tries another auth profile for the same provider. Then
+    it tries the next model in `agents.defaults.model.fallbacks`. Failing profiles are skipped
+    for a while.
 
-    1. **Auth profile rotation** within the same provider.
-    2. **Model fallback** to the next model in `agents.defaults.model.fallbacks`.
+    - Rate limits, billing problems, and temporary provider errors move on to the next option.
+    - A conversation that is too long is compacted and retried first.
+    - One request larger than the provider's whole tokens-per-minute limit fails without a fallback.
 
-    Cooldowns apply to failing profiles (exponential backoff), so OpenClaw
-    keeps responding when a provider is rate-limited or temporarily failing.
+    To turn off fallback for an agent, set `agents.entries.<agentId>.model.fallbacks` to `[]`.
+    A scheduled job or plugin can still set its own fallbacks. To avoid hosted models, list
+    only local ones there too.
 
-    The rate-limit bucket covers more than plain `429`: `Too many concurrent
-    requests`, `ThrottlingException`, `concurrency limit reached`, `workers_ai
-    ... quota limit exceeded`, `resource exhausted`, and periodic
-    usage-window limits (`weekly/monthly limit reached`) all count as
-    failover-worthy rate limits.
-
-    Billing responses aren't always `402`, and some `402`s stay in the
-    transient/rate-limit bucket rather than the billing lane. Explicit
-    billing text on `401`/`403` can still route to billing; provider-specific
-    text matchers (e.g. OpenRouter `Key limit exceeded`) stay scoped to their
-    own provider. A `402` that reads like a retryable usage-window or
-    org/workspace spend limit (`daily limit reached, resets tomorrow`,
-    `organization spending limit exceeded`) is treated as `rate_limit`, not a
-    long billing disable.
-
-    OpenClaw can compact the conversation and retry the current model after
-    context-overflow errors such as `request_too_large`,
-    `input exceeds the maximum number of tokens`,
-    `input token count exceeds the maximum number of input tokens`, `input is
-    too long for the model`, and `ollama error: context length exceeded`.
-    If recovery can't make the request fit, a replay-safe turn can continue
-    to the configured fallback chain, preferring candidates with enough context.
-
-    Provider request-size ceilings are different: a single request exceeds
-    the provider's entire tokens-per-minute limit. Inside embedded runs, these
-    remain terminal instead of triggering compaction or model fallback.
-    The `request_too_large` label alone doesn't identify such a ceiling.
-    See [Model failover](/concepts/model-failover#which-errors-advance-fallback)
-    for the full rules, including replay safety and provider request-size exceptions.
-
-    Set `agents.entries.<agentId>.model.fallbacks` to `[]` to disable the
-    agent's default fallback chain. A run can override that setting, for example
-    through a scheduled job or routing plugin. To avoid hosted fallback, keep
-    any fallback override empty or list only local models.
-
-    Generic server-error text is narrower than "anything with unknown/error
-    in it". Provider-scoped transient shapes that do count as failover
-    signals: Anthropic bare `An unknown error occurred`, OpenRouter bare
-    `Provider returned error`, stop-reason errors like `Unhandled stop reason:
-    error`, JSON `api_error` payloads with transient server text (`internal
-    server error`, `unknown error, 520`, `upstream error`, `backend error`),
-    and provider-busy errors like `ModelNotReadyException` when the provider
-    context matches. Generic internal fallback text like `LLM request failed
-    with an unknown error.` stays conservative and does not trigger fallback
-    by itself.
+    See [Model failover](/concepts/model-failover#which-errors-advance-fallback) for the full rules.
 
   </Accordion>
 
   <Accordion title='What does "No credentials found for profile anthropic:default" mean?'>
-    The auth profile id `anthropic:default` has no credentials in the
-    expected auth store.
+    OpenClaw has no credentials saved for that auth profile. Check these:
 
-    **Fix checklist:**
+    - If an older install still has `auth-profiles.json`, run `openclaw doctor --fix` to import it.
+    - A key set only in your shell does not reach a Gateway that runs as a service. Put
+      `ANTHROPIC_API_KEY` in `~/.openclaw/.env`.
+    - Run `openclaw models status --agent <agentId>` to check the right agent, and add
+      `--agent <agentId>` when you log in.
+    - In remote mode, run these commands on the Gateway host.
 
-    - Confirm where profiles live: shared and agent-local SQLite auth stores.
-      Run `openclaw doctor --fix` if an older install still has
-      `auth-profiles.json`; it is a migration source, not the runtime store.
-    - Confirm the Gateway loads your env var. `ANTHROPIC_API_KEY` set only in
-      your shell won't reach a Gateway run via systemd/launchd — put it in
-      `~/.openclaw/.env` or enable `env.shellEnv`.
-    - Confirm you're configuring the right agent — use `--agent <agentId>`
-      with `openclaw models auth login` to select its local store.
-    - Run `openclaw models status --agent <agentId>` for that agent's model
-      routes and auth state. A stored profile alone does not prove readiness;
-      see [Read status correctly](/cli/models#read-status-correctly).
-
-    **For "No credentials found for profile anthropic" (no email suffix):**
-
-    The run is pinned to an Anthropic profile the Gateway can't find.
+    If the message names `anthropic` without a suffix, the agent is pinned to a profile that
+    does not exist. Either:
 
     - Use Claude CLI: run `openclaw models auth login --provider anthropic
       --method cli --set-default` on the gateway host.
-    - Prefer an API key instead: put `ANTHROPIC_API_KEY` in
-      `~/.openclaw/.env` on the gateway host, then clear any pinned order
-      that forces the missing profile:
+    - Use an API key: put `ANTHROPIC_API_KEY` in `~/.openclaw/.env` on the gateway host, then
+      clear the pinned order:
 
       ```bash
       openclaw models auth order clear --provider anthropic
       ```
 
-    - Remote mode: auth profiles live on the gateway machine, not your
-      laptop — confirm you're running commands there.
-
   </Accordion>
 
   <Accordion title="Why did it also try Google Gemini and fail?">
-    If your model config includes Google Gemini as a fallback (or you
-    switched to a Gemini shorthand), OpenClaw tries it during fallback. No
-    Google credentials configured gives `No API key found for provider
-    "google"`. Fix: add Google auth, or remove Google models from
-    `agents.defaults.model.fallbacks`/aliases.
+    Google Gemini is in your fallback list or aliases, but has no key. Add Google auth, or
+    remove the Google models from `agents.defaults.model.fallbacks`.
 
-    **LLM request rejected: thinking signature required (Google Antigravity)**
-
-    Cause: session history has thinking blocks without signatures (often
-    from an aborted/partial stream); Google Antigravity requires signatures
-    on thinking blocks. OpenClaw strips unsigned thinking blocks for Google
-    Antigravity Claude; if it still appears, start a new session or set
-    `/thinking off` for that agent.
+    For `LLM request rejected: thinking signature required` with Google Antigravity, start a
+    new session or send `/thinking off`.
 
   </Accordion>
 </AccordionGroup>
 
 ## Auth profiles: what they are and how to manage them
 
-Related: [/concepts/oauth](/concepts/oauth) (OAuth flows, token storage, multi-account patterns)
+See [OAuth](/concepts/oauth) for sign-in, token storage, and multi-account setups.
 
 <AccordionGroup>
   <Accordion title="What is an auth profile?">
-    A named credential record (API key, token, or OAuth) tied to a provider,
-    stored in SQLite. Agent-local profiles in
-    `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` override the
-    shared read-through base in `~/.openclaw/state/openclaw.sqlite`.
-    Older installs keep the shared store in the main agent's database until
-    `openclaw doctor --fix` relocates it.
+    A named credential (API key, token, or OAuth login) for one provider. Agents share the
+    profiles in `~/.openclaw/state/openclaw.sqlite`. An agent's own profiles win over them and
+    live in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`.
 
-    Inspect saved profiles without dumping secrets: `openclaw models auth
-    list` (optionally `--provider <id>` or `--json`). See
+    List them with `openclaw models auth list`. It does not show secrets. See
     [Models CLI](/cli/models#auth-profiles).
 
   </Accordion>
 
   <Accordion title="What are typical profile IDs?">
-    Provider-prefixed: `anthropic:default` (common when no email identity
-    exists), `anthropic:<email>` for OAuth identities, or a custom id you
-    choose (e.g. `anthropic:work`).
+    `<provider>:<name>`, for example `anthropic:default`, `anthropic:<email>` for OAuth, or a
+    name you choose, such as `anthropic:work`.
 
   </Accordion>
 
   <Accordion title="Can I control which auth profile is tried first?">
-    Yes. `auth.order.<provider>` config sets rotation order per provider
-    (metadata only — no secrets stored).
+    Yes. Set `auth.order.<provider>` in config, or set an order for one agent with the
+    commands below.
 
-    OpenClaw may skip a profile in a short **cooldown** (rate limits,
-    timeouts, auth failures) or a longer **disabled** state
-    (billing/insufficient credits). Inspect with `openclaw models status
-    --json` and check `auth.unusableProfiles`. Rate-limit cooldowns can be
-    model-scoped — a profile cooling down for one model can still serve a
-    sibling model on the same provider; billing/disabled windows block the
-    whole profile.
-
-    Set a per-agent order override (stored in that agent's
-    `openclaw-agent.sqlite` database):
+    OpenClaw skips a profile for a while after rate limits, timeouts, auth failures, or billing
+    errors. See which ones under `auth.unusableProfiles` in `openclaw models status --json`.
 
     ```bash
     # Defaults to the configured default agent (omit --agent)
@@ -518,23 +350,15 @@ Related: [/concepts/oauth](/concepts/oauth) (OAuth flows, token storage, multi-a
     openclaw models auth order set --provider anthropic --agent main anthropic:default
     ```
 
-    Verify what will actually be tried: `openclaw models status --probe`. A
-    stored profile omitted from an explicit order reports
-    `excluded_by_auth_order` instead of being tried silently.
+    Check the result with `openclaw models status --probe`. A profile missing from an explicit
+    order shows `excluded_by_auth_order`.
 
   </Accordion>
 
   <Accordion title="OAuth vs API key - what is the difference?">
-    - **OAuth / CLI login** often uses subscription access where the
-      provider supports it. For Anthropic, OpenClaw's Claude CLI backend
-      uses Claude Code `claude -p`, which Anthropic currently treats as
-      Agent SDK/programmatic usage drawing from subscription usage limits —
-      see [Anthropic](/providers/anthropic) for the current billing-pause
-      status and source links.
-    - **API keys** use pay-per-token billing.
-
-    The wizard supports Anthropic Claude CLI, OpenAI Codex OAuth, and API
-    keys.
+    - **OAuth or CLI login** uses your subscription where the provider supports it. For
+      Anthropic, check [current billing](/providers/anthropic) first.
+    - **API keys** bill per token.
 
   </Accordion>
 </AccordionGroup>

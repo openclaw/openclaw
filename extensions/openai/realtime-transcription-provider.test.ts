@@ -138,6 +138,14 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
 
   it.each([
     {
+      label: "requested model over nested settings",
+      requestedModel: "gpt-4o-mini-transcribe",
+      openai: { model: "whisper-1", language: "de" },
+      transcription: { model: "gpt-4o-mini-transcribe", language: "de" },
+      threshold: 0.5,
+      silence: 800,
+    },
+    {
       label: "defaults",
       openai: {},
       transcription: { model: "gpt-4o-transcribe" },
@@ -193,7 +201,9 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
       defaultModel: "gpt-4o-transcribe",
     });
     const rawConfig = { providers: { openai } };
-    const providerConfig = provider.resolveConfig?.({ cfg: {}, rawConfig }) ?? rawConfig;
+    const providerConfig =
+      provider.resolveConfig?.({ cfg: {}, rawConfig, requestedModel: scenario.requestedModel }) ??
+      rawConfig;
     const socket = await connectFakeSession(provider.createSession({ providerConfig }));
     const session = {
       type: "transcription",

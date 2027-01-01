@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { resolveModelContextWindowProfile } from "../model-context-window.js";
 import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
 import { createProviderRuntimeTestMock } from "./model.provider-runtime.test-support.js";
+import { makeModel } from "./model.test-harness.js";
 
 const providerMetadataOwners: PluginMetadataSnapshotOwnerMaps = {
   ...makeEmptyPluginMetadataOwners(),
@@ -38,6 +40,50 @@ function resolveRoute(baseUrl: string) {
 }
 
 describe("configured model proxy routing", () => {
+  it.each([
+    { route: "matching", expected: 200_000 },
+    { route: "other endpoint", expected: 1_000_000 },
+    { route: "replace", expected: 1_000_000 },
+    { route: "own choices", expected: 1_000_000 },
+  ])("resolves a saved window for a listed model: $route", ({ route, expected }) => {
+    const baseUrl = route === "other endpoint" ? "https://proxy.example.com" : catalogModel.baseUrl;
+    const discoveredModel = {
+      ...catalogModel,
+      baseUrl,
+      contextWindow: 1_000_000,
+      contextWindows:
+        route === "own choices" ? [{ id: "32k", label: "32K", contextWindow: 32_000 }] : undefined,
+    };
+    const model = applyConfiguredProviderOverrides({
+      provider: "anthropic",
+      modelId: catalogModel.id,
+      cfg: { models: { mode: route === "replace" ? "replace" : "merge" } },
+      discoveredModel,
+      inlineRegistryModel: discoveredModel,
+      staticCatalogModel: {
+        ...catalogModel,
+        contextWindow: 1_000_000,
+        contextWindows: [{ id: "200k", label: "200K", contextWindow: 200_000 }],
+        contextWindowDefault: "200k",
+      },
+      providerConfig: {
+        api: "anthropic-messages",
+        baseUrl,
+        models: [{ ...makeModel(catalogModel.id), contextWindow: undefined }],
+      },
+      manifestAlias: { provider: "anthropic" },
+      providerMetadataOwners,
+      runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+    });
+    const budget = (selected?: string) =>
+      resolveModelContextWindowProfile({ catalogEntry: model, selected }).contextTokens;
+    expect(budget("200k")).toBe(expected);
+    expect(budget()).toBe(1_000_000);
+    if (route === "own choices") {
+      expect(budget("32k")).toBe(32_000);
+    }
+  });
+
   it.each([
     ["https://api.anthropic.com", "preferred"],
     ["https://proxy.example.com", undefined],

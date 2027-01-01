@@ -6,6 +6,7 @@ import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -80,7 +81,10 @@ import { markCanonicalSessionValidationPending } from "./session-canonical-key.j
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
-import type { InternalSessionEntry as SessionEntry } from "./types.js";
+import type {
+  InternalSessionEntry as SessionEntry,
+  SessionEntry as PublicSessionEntry,
+} from "./types.js";
 
 const tempDirs = useSessionStoreTempDirs(
   (cleanup) =>
@@ -1045,12 +1049,8 @@ describe("session accessor seam", () => {
       const sessionId = kind === "replacement" ? "replacement-prepare" : "lifecycle-stale";
       const scope = entryScope(`agent:main:${sessionId}`);
       await seed(scope, sessionId, { model: "base" });
-      const started = createDeferred();
-      const gate = createDeferred();
-      const prepare = async () => {
-        started.resolve();
-        await gate.promise;
-      };
+      const startedGate = createEnteredGate();
+      const prepare = startedGate.wait;
       const pending =
         kind === "replacement"
           ? replaceEntries({
@@ -1080,14 +1080,14 @@ describe("session accessor seam", () => {
                 },
               ],
             });
-      await started.promise;
+      await startedGate.entered;
       let replacementError: unknown;
       try {
         replaceEntrySync(scope, makeEntry(sessionId, 20, { model: "newer" }));
       } catch (error) {
         replacementError = error;
       } finally {
-        gate.resolve();
+        startedGate.release();
       }
       const planningError = await pending.then(
         () => undefined,
@@ -1102,6 +1102,39 @@ describe("session accessor seam", () => {
       expectEntry(scope, { model: "newer", updatedAt: 20 });
     },
   );
+
+  function readStoredEntry(sessionKey: string): unknown {
+    const database = openDatabase();
+    const stored = expectDefined(
+      sqlRow(database, "SELECT entry_json FROM session_nodes WHERE session_key = ?", sessionKey),
+      "persisted session row",
+    );
+    assert(typeof stored.entry_json === "string", "Expected persisted session JSON");
+    return JSON.parse(stored.entry_json);
+  }
+
+  it("accepts a typed pending delivery notice without persisting it", () => {
+    const scope = entryScope("agent:main:delivery-notice");
+    const entry = {
+      sessionId: "delivery-notice",
+      updatedAt: 1,
+      pendingDeliveryNotice: {
+        createdAt: 1,
+        context: { channel: "reef", to: "recipient" },
+        intentId: "legacy-intent",
+        state: "owed",
+      },
+      pendingFinalDelivery: { kind: "replayable", text: "Pending reply", createdAt: 1 },
+    } satisfies PublicSessionEntry;
+    replaceEntrySync(scope, entry);
+
+    const stored = readStoredEntry(scope.sessionKey);
+    expect(stored).toMatchObject({ pendingFinalDelivery: entry.pendingFinalDelivery });
+    expect(stored).not.toHaveProperty("pendingDeliveryNotice");
+    const loaded = readEntry(scope);
+    expect(loaded).toMatchObject({ pendingFinalDelivery: entry.pendingFinalDelivery });
+    expect(loaded).not.toHaveProperty("pendingDeliveryNotice");
+  });
 
   it("preserves participant changes made while key-selected replacements are planned", async () => {
     const scope = entryScope("agent:main:participant-replacement");
@@ -1160,17 +1193,7 @@ describe("session accessor seam", () => {
       "8167215807",
       "late-participant",
     ]);
-    const database = openDatabase();
-    const stored = expectDefined(
-      sqlRow(
-        database,
-        "SELECT entry_json FROM session_nodes WHERE session_key = ?",
-        scope.sessionKey,
-      ),
-      "persisted replacement row",
-    );
-    assert(typeof stored.entry_json === "string", "Expected persisted session JSON");
-    const persisted: unknown = JSON.parse(stored.entry_json);
+    const persisted = readStoredEntry(scope.sessionKey);
     expect(persisted).not.toHaveProperty("participants");
     expect(persisted).not.toHaveProperty("participantCount");
   });
@@ -1375,6 +1398,23 @@ describe("session accessor seam", () => {
         lifecycleRevision: "ordered-turn-revision",
         target: { ...target, storePath },
       })),
+    );
+    expect(
+      internalUpdates
+        .filter((update) => update.message !== undefined)
+        .map(({ anchor, messageId, messageSeq }) => [
+          anchor?.entryId,
+          anchor?.displaySeq,
+          messageSeq,
+          messageId,
+        ]),
+    ).toEqual(
+      result.messages.map((message, index) => [
+        message.messageId,
+        index + 2,
+        index + 2,
+        message.messageId,
+      ]),
     );
   });
 

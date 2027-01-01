@@ -10,10 +10,10 @@ struct ChatHistorySessionRowTests {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
 
-    private func history(label: String, updatedAt: Int) throws -> OpenClawChatHistoryPayload {
+    private func history() throws -> OpenClawChatHistoryPayload {
         try self.decode("""
-        {"sessionKey":"\(self.key)","messages":[],"sessionInfo":{"key":"\(self.key)","label":"\(label)",
-        "spawnedCwd":"/projects/Fieldnotes","updatedAt":\(updatedAt),"hasActiveRun":false}}
+        {"sessionKey":"\(self.key)","messages":[],"sessionInfo":{"key":"\(self.key)","label":"Field recording plan",
+        "spawnedCwd":"/projects/Fieldnotes","updatedAt":5,"hasActiveRun":false}}
         """)
     }
 
@@ -30,7 +30,7 @@ struct ChatHistorySessionRowTests {
         let viewModel = try self.model()
         defer { viewModel.detachTransport() }
         #expect(try viewModel.applyHistoryPayload(
-            self.history(label: "Field recording plan", updatedAt: 5),
+            self.history(),
             for: viewModel.beginHistoryRequest(),
             preservingOptimisticLocalMessages: false,
             decodedMessages: []))
@@ -46,10 +46,34 @@ struct ChatHistorySessionRowTests {
         viewModel.retainedActiveSession = try self.decode(
             "{\"key\":\"\(self.key)\",\"label\":\"Renamed plan\",\"updatedAt\":8}")
         #expect(try viewModel.applyHistoryPayload(
-            self.history(label: "Field recording plan", updatedAt: 5),
+            self.history(),
             for: viewModel.beginHistoryRequest(),
             preservingOptimisticLocalMessages: false,
             decodedMessages: []))
         #expect(viewModel.retainedActiveSession?.label == "Renamed plan")
+    }
+
+    @Test func `an archived chat has no composer until history says otherwise`() throws {
+        let viewModel = try self.model()
+        defer { viewModel.detachTransport() }
+        viewModel.openedRow = try self.decode("{\"key\":\"\(self.key)\",\"updatedAt\":5}")
+        #expect(viewModel.activeSessionEntry() == nil)
+        viewModel.openedRow = try self.decode(#"{"key":"agent:main:opened","archived":true,"updatedAt":5}"#)
+        #expect(viewModel.activeSessionEntry() == nil)
+        viewModel.syncSession(to: "agent:main:opened")
+        #expect(ChatComposerReplacement.replacesComposer(viewModel.activeSessionEntry()))
+
+        let archived: OpenClawChatSessionEntry = try self.decode(
+            "{\"key\":\"\(self.key)\",\"archived\":true,\"updatedAt\":5}")
+        viewModel.openedRow = archived
+        viewModel.syncSession(to: self.key)
+        #expect(ChatComposerReplacement.replacesComposer(viewModel.activeSessionEntry()))
+        #expect(try viewModel.applyHistoryPayload(
+            self.history(),
+            for: viewModel.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: []))
+        viewModel.openedRow = archived
+        #expect(!ChatComposerReplacement.replacesComposer(viewModel.activeSessionEntry()))
     }
 }

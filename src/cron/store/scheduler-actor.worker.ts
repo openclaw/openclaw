@@ -6,6 +6,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { eligibleRetirementTime, retiredJobRetentionMs } from "../retired-jobs.js";
 import {
   computeJobPreviousRunAtOrBeforeMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
@@ -17,10 +18,8 @@ import {
   needsCronTimerMaintenance,
   recomputeJobNextRunAtMs,
   resolveJobErrorBackoffUntilMs,
-  resolveJobLastRunStatus,
   resolveNextRunAtMsOrDisable,
 } from "../service/jobs-scheduling.js";
-import { pendingOneShotFollowUpAtMs } from "../service/one-shot-schedule.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import {
   cronTimerWakeAtMs,
@@ -227,6 +226,7 @@ function armActor(
   snapshot: CronSchedulerSnapshot,
   jobs: CronJob[],
   nowMs: number,
+  refreshOnly: boolean,
 ): number | undefined {
   clearTimeout(actor.timer);
   actor.timer = undefined;
@@ -236,7 +236,14 @@ function armActor(
   }
   let nextWakeAtMs: number | undefined;
   let enabled = false;
+  const retentionMs = retiredJobRetentionMs(snapshot.config.cronConfig?.retiredJobRetention);
   for (const job of jobs) {
+    const retiredAtMs = eligibleRetirementTime(job);
+    if (retiredAtMs !== undefined && retentionMs !== undefined) {
+      const deadline = retiredAtMs + retentionMs;
+      const wake = deadline > nowMs ? deadline : nowMs + MAX_CRON_TIMER_DELAY_MS;
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, wake);
+    }
     if (
       !isJobEnabled(job) ||
       !isTimeScheduledJob(job) ||
@@ -245,16 +252,24 @@ function armActor(
       continue;
     }
     enabled = true;
+    const retryAtMs = job.state.admissionDeferred?.retryAtMs;
     if (
+      job.state.queuedAtMs !== undefined &&
+      job.state.restartResume?.phase === "pending" &&
+      retryAtMs !== undefined &&
+      (refreshOnly || retryAtMs > nowMs)
+    ) {
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, Math.max(nowMs, retryAtMs));
+    } else if (
       !hasActiveCronRun(job, false) &&
       !waitsForStartupBatch(actor, job) &&
       hasScheduledNextRunAtMs(job.state.nextRunAtMs)
     ) {
-      const dueAtMs = Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0);
+      const dueAtMs = Math.max(job.state.nextRunAtMs, retryAtMs ?? 0);
       nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
-  if (!enabled) {
+  if (!enabled && nextWakeAtMs === undefined) {
     return undefined;
   }
   const wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;
@@ -292,6 +307,14 @@ function boundedCatchup(
     config.startupDeferredMissedAgentJobDelayMs ??
       DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
   );
+  const isLateLiveSlot = (job: CronJob) => {
+    const dueAtMs = job.state.nextRunAtMs;
+    return (
+      dueAtMs !== undefined &&
+      dueAtMs <= nowMs &&
+      (lateWake || (options?.liveSinceMs !== undefined && dueAtMs >= options.liveSinceMs))
+    );
+  };
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const active = listActiveCronRunReceiptJobIdsInDatabase(db, storeKey);
@@ -344,7 +367,7 @@ function boundedCatchup(
         if (
           config.cronConfig?.skipMissedJobs &&
           isRecurringTimeSchedule(job.schedule) &&
-          !(lateWake && job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs <= nowMs)
+          !isLateLiveSlot(job)
         ) {
           if (
             recomputeJobNextRunAtMs({ state, job, nowMs, deferredNotifications: notifications })
@@ -356,15 +379,6 @@ function boundedCatchup(
         }
       }
       missed.sort((left, right) => (left.state.nextRunAtMs ?? 0) - (right.state.nextRunAtMs ?? 0));
-      const isLateLiveSlot = (job: CronJob) => {
-        const dueAtMs = job.state.nextRunAtMs;
-        return (
-          options?.liveSinceMs !== undefined &&
-          dueAtMs !== undefined &&
-          dueAtMs >= options.liveSinceMs &&
-          dueAtMs <= nowMs
-        );
-      };
       const deferAgentWork = (job: CronJob) =>
         options?.deferAgentWork === true && isAgentWork(job) && !isLateLiveSlot(job);
       const eligible = missed.filter((job) => !deferAgentWork(job));
@@ -384,8 +398,7 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          (job.state.restartRetryConsumed ||
-            pendingOneShotFollowUpAtMs(job, resolveJobLastRunStatus(job)) !== undefined)
+          (job.state.restartRetryConsumed || job.schedule.kind === "at")
         ) {
           job.state.admissionDeferred = {
             reason: "Waiting after restart",
@@ -447,25 +460,30 @@ export function runCronSchedulerInWorker(
   const key = JSON.stringify([database.path, input.storeKey]);
   let actor = actors.get(key);
   const starting = !actor && command.type === "cron.schedulerStart";
-  if (!actor && command.type !== "cron.schedulerStart") {
+  const channelName =
+    command.type === "cron.schedulerStart" ||
+    (command.type === "cron.schedulerRefresh" && command.input.subscribe && input.snapshot)
+      ? input.channelName
+      : undefined;
+  if (!actor && !channelName) {
     return emptyResult();
   }
   if (!actor) {
     actor = { storeKey: input.storeKey, databasePath: database.path, channels: new Map() };
     actors.set(key, actor);
   }
-  if (command.type === "cron.schedulerStart" && !actor.channels.has(command.input.channelName)) {
-    const channel = new BroadcastChannel(command.input.channelName);
+  if (channelName && !actor.channels.has(channelName)) {
+    const channel = new BroadcastChannel(channelName);
     channel.unref();
-    actor.channels.set(command.input.channelName, {
-      channel,
-      paused: command.input.paused ?? false,
-    });
-  }
-  if (command.type !== "cron.schedulerStart" && command.input.channelName) {
-    const subscriber = actor.channels.get(command.input.channelName);
-    if (subscriber && command.input.paused !== undefined) {
-      subscriber.paused = command.input.paused;
+    actor.channels.set(channelName, { channel, paused: input.paused ?? false });
+  } else if (
+    command.type !== "cron.schedulerStart" &&
+    input.channelName &&
+    input.paused !== undefined
+  ) {
+    const subscriber = actor.channels.get(input.channelName);
+    if (subscriber) {
+      subscriber.paused = input.paused;
     }
   }
   const snapshot = input.snapshot
@@ -478,7 +496,7 @@ export function runCronSchedulerInWorker(
     input.nowMs ??
     (command.type === "cron.schedulerRefresh" ? command.input.options?.nowMs : undefined) ??
     Date.now();
-  const monotonicMs = input.monotonicMs ?? performance.now();
+  const { monotonicMs } = input;
   const wallDeltaMs = actor.lastWallMs === undefined ? 0 : nowMs - actor.lastWallMs;
   const elapsedMonotonicMs =
     actor.lastMonotonicMs === undefined ? 0 : monotonicMs - actor.lastMonotonicMs;
@@ -504,7 +522,6 @@ export function runCronSchedulerInWorker(
     if (userTimezone !== actor.activeHoursUserTimezone) {
       const options = {
         activeHoursUserTimezone: userTimezone,
-        previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
       };
       if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
         collectChanges(
@@ -629,9 +646,10 @@ export function runCronSchedulerInWorker(
       result.jobs.push(...requested.launches.map((entry) => entry.job));
       result.jobs.push(...requested.skipped.flatMap((entry) => (entry.job ? [entry.job] : [])));
     }
-    if (overflow.size > 0 && (actor.startupBatch || result.accepted.length > 0)) {
+    const gating = result.accepted.filter((entry) => !isAgentWork(entry.job));
+    if (overflow.size > 0 && (actor.startupBatch || gating.length > 0)) {
       actor.startupBatch ??= { immediateReceiptIds: new Map(), overflow: new Map() };
-      for (const entry of result.accepted) {
+      for (const entry of gating) {
         actor.startupBatch.immediateReceiptIds.set(entry.runReceipt.receiptId, entry.job.id);
       }
       for (const [id, pending] of overflow) {
@@ -644,18 +662,44 @@ export function runCronSchedulerInWorker(
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
     };
     if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
-      collectChanges(
-        result,
-        scheduleUnownedCronJobsInWorker(database, {
-          storeKey: input.storeKey,
-          options,
-          snapshot: { nowMs },
-        }).outcome,
-      );
+      try {
+        collectChanges(
+          result,
+          scheduleUnownedCronJobsInWorker(database, {
+            storeKey: input.storeKey,
+            options,
+            snapshot: { nowMs },
+          }).outcome,
+        );
+      } catch (err) {
+        if (result.launches.length === 0) {
+          throw err;
+        }
+        createCronMutationLogger(result.logs).warn(
+          { err: String(err) },
+          "cron timer maintenance failed after claims committed; retrying on a later tick",
+        );
+      }
     }
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
-  result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);
+  result.nextWakeAtMs = armActor(
+    input.storeKey,
+    actor,
+    snapshot,
+    currentJobs(),
+    nowMs,
+    command.type === "cron.schedulerRefresh",
+  );
+  if (
+    jobs.size === 0 &&
+    !actor.startupBatch &&
+    !input.requests?.length &&
+    ![...actor.channels.values()].some(({ paused }) => paused) &&
+    listActiveCronRunReceiptJobIdsInDatabase(database.db, input.storeKey).size === 0
+  ) {
+    result.canReleaseLease = true;
+  }
   if (command.type !== "cron.schedulerRefresh") {
     actor.catchupNeeded = false;
     actor.lastWallMs = nowMs;

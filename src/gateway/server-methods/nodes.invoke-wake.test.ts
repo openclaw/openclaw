@@ -18,6 +18,7 @@ import {
   getNodeWakeStateSnapshot,
   resetNodeWakeStateForTest,
 } from "../node-wake-state.test-support.js";
+import { memberAddition } from "../openclaw-id/member-addition.test-support.js";
 import { linkedClaw } from "../openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
 import { expectRecordFields, requireGatewayRecord } from "../test-helpers.assertions.js";
@@ -1718,13 +1719,7 @@ describe("node.invoke APNs wake path", () => {
       const peerKey = `iroh:${"a".repeat(64)}` as const;
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: "member",
-            role: "operator",
-            peer_keys: [peerKey],
-            invite_id: null,
-          }),
+          await claw.sign(memberAddition("member", "operator", [peerKey], null)),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });
@@ -1765,13 +1760,7 @@ describe("node.invoke APNs wake path", () => {
       expectQueuedAction(await pendingPayload(nodeId), { id: localId });
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: "member",
-            role: "operator",
-            peer_keys: [peerKey],
-            invite_id: null,
-          }),
+          await claw.sign(memberAddition("member", "operator", [peerKey], null)),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });

@@ -41,6 +41,8 @@ struct ChatToolActivityItem: Identifiable, Equatable {
     var isLive = false
     /// A result shown at its own position in a split envelope, apart from its call's row.
     var isResultFragment = false
+    var isCatalogTruncated = false
+    var liveReviews: [ChatToolReview] = []
 
     var isVisible: Bool {
         self.activity?.isVisible ?? !self.activityPrepared
@@ -106,7 +108,8 @@ extension ChatToolActivityItem {
             recordedExitCode: result?["exitCode"]?.intValue,
             outcomeDetails: result?["details"],
             outcomeText: output,
-            isLive: true)
+            isLive: true,
+            liveReviews: call.approvalReviews)
     }
 }
 
@@ -304,23 +307,28 @@ extension ChatToolActivityItem {
         return [identity, chatName ?? display.detail].compactMap(\.self).joined(separator: " ")
     }
 
-    private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
-        func plain(_ value: AnyCodable?) -> Any? {
-            guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        }
-        let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
-        let outcome: ChatToolOperationCopy.Outcome = switch self.displayState {
+    private var operationOutcome: ChatToolOperationCopy.Outcome {
+        switch self.displayState {
         case .running: .running
         case .finished: .succeeded
         case .failed: .failed
+        case .unavailable: .unknown
         default: .other
         }
+    }
+
+    private static func plain(_ value: AnyCodable?) -> Any? {
+        guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+    }
+
+    private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
+        let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
         return .init(
             name: call.name ?? "",
-            args: plain(call.args) as? [String: Any] ?? [:],
-            outcome: outcome,
-            details: plain(self.receiptDetails) as? [String: Any],
+            args: Self.plain(call.args) as? [String: Any] ?? [:],
+            outcome: self.operationOutcome,
+            details: Self.plain(self.receiptDetails) as? [String: Any],
             resultText: self.receiptText,
             addressedName: addressedName,
             exitCode: self.exitCode)
@@ -330,6 +338,43 @@ extension ChatToolActivityItem {
     var namesChatInTitle: Bool {
         self.callName == "sessions_send"
     }
+
+    #if os(iOS)
+    private var sendReceipt: (action: String, receipt: [String: Any])? {
+        guard self.namesChatInTitle, !self.isLive else { return nil }
+        let receipt = ChatToolOperationCopy.sessionSendReceipt(
+            details: Self.plain(self.receiptDetails) as? [String: Any], text: self.receiptText)
+        let action = ChatToolOperationCopy.sessionSendAction(outcome: self.operationOutcome, receipt: receipt)
+        guard action != "send", action != "sending",
+              ChatPayloadDecoding.trimmedNonEmptyString(receipt["status"] as? String) != nil else { return nil }
+        return (action, receipt)
+    }
+
+    var sentMessage: ChatSentMessage? {
+        guard let (action, receipt) = self.sendReceipt, let args = self.call.args,
+              let text = args["message"]?.stringValue, ChatPayloadDecoding.trimmedNonEmptyString(text) != nil
+        else { return nil }
+        let requestedKey = ChatPayloadDecoding.trimmedNonEmptyString(args["sessionKey"]?.stringValue)
+        guard let key = ChatPayloadDecoding.trimmedNonEmptyString(receipt["sessionKey"] as? String) ?? requestedKey
+        else { return nil }
+        let uncertainty = ["replyTimedOut", "unconfirmed"].contains(action)
+            ? (receipt["error"] as? String)?.components(separatedBy: "\n\n").first : nil
+        return ChatSentMessage(
+            text: text,
+            action: action,
+            sessionKey: key,
+            label: requestedKey == nil ? self.callLabel : nil,
+            hasReply: ChatPayloadDecoding.trimmedNonEmptyString(receipt["reply"] as? String) != nil,
+            uncertainty: ChatPayloadDecoding.trimmedNonEmptyString(uncertainty))
+    }
+
+    private var isShownAsMessage: Bool {
+        guard self.isResultFragment else { return self.sentMessage?.hasReply == false }
+        return self.sendReceipt.map {
+            ChatPayloadDecoding.trimmedNonEmptyString($0.receipt["reply"] as? String) == nil
+        } ?? false
+    }
+    #endif
 
     /// The chat a call addresses by key (web readAddressedSessionKey, chat-spawned-subagent.ts:190-210).
     var addressedSessionKey: String? {
@@ -439,6 +484,20 @@ extension ChatToolActivityItem {
         self.call.name == "sessions_yield" && self.isConfirmedHandoff
     }
 
+    #if os(iOS)
+    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield", "progress_card", "sessions_send"]
+    #else
+    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield"]
+    #endif
+
+    var isHiddenFromTranscript: Bool {
+        #if os(iOS)
+        if ToolDisplayRegistry.isProgressUpdate(name: self.name, args: self.arguments) { return true }
+        if self.isShownAsMessage { return true }
+        #endif
+        return self.isYieldContext
+    }
+
     /// Yield context is never a tool detail: a running or result-less call and a confirmed receipt
     /// hide; any other yield result stays visible (web chat-sessions-yield.ts:276-300).
     var isYieldContext: Bool {
@@ -480,12 +539,28 @@ extension OpenClawChatMessage {
         return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedSessionsYield)
     }
 
-    /// Whether this row has a tool row to show: hidden yield context alone leaves nothing.
+    #if os(iOS)
+    var recordsProgressUpdate: Bool {
+        self.recordedToolCalls.contains { ToolDisplayRegistry.isProgressUpdate(name: $0.name, args: $0.args) }
+    }
+
+    var recordsSessionSend: Bool {
+        self.recordedToolNames.contains("sessions_send")
+    }
+
+    var recordsOnlyHiddenCalls: Bool {
+        let names = self.recordedToolNames
+        guard !names.isEmpty, names.allSatisfy({ $0 == "progress_card" || $0 == "sessions_send" }) else { return false }
+        return !names.contains("sessions_send") || ChatToolActivity.items(message: self).isEmpty
+    }
+    #endif
+
+    /// Whether this row has a tool row to show: hidden calls alone leave nothing.
     var hasDisplayableToolActivity: Bool {
         let names = self.recordedToolNames
         guard !names.isEmpty else { return false }
-        // Only yield context can hide, so any other tool keeps the row without building items.
-        guard names.allSatisfy({ $0 == "sessions_yield" }) else { return true }
+        // Any other tool keeps the row without building items.
+        guard names.allSatisfy(ChatToolActivityItem.transcriptHiddenToolNames.contains) else { return true }
         return !ChatToolActivity.items(message: self).isEmpty
     }
 
@@ -507,30 +582,47 @@ extension OpenClawChatMessage {
         guard self.presentationRecordedToolResults.contains(where: { carries($0.details) }) else { return false }
         return ChatToolActivity.items(message: self).contains { $0.permissionRequest != nil }
     }
+
+    /// An automatic approval review stays beside its command: the outcome belongs to that call, not to a log.
+    var recordsApprovalReview: Bool {
+        if self.presentationHasLiveReview { return true }
+        let carries = { (details: AnyCodable?) in !ChatToolReview.read(details).isEmpty }
+        if self.isToolResult { return carries(self.details) }
+        if self.content.contains(where: { $0.isToolResult && carries($0.details) }) { return true }
+        // A call split from its result by narration reads the review from the envelope's results.
+        let calls = Set(self.content.filter(\.isToolCall).compactMap(\.id))
+        return self.presentationRecordedToolResults.contains { result in
+            result.id.map(calls.contains) == true && carries(result.details)
+        }
+    }
     #endif
 
     var standsAlone: Bool {
         #if os(iOS)
-        self.recordsSessionLaunch || self.recordsPermissionRequest
+        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsApprovalReview
         #else
         self.recordsSessionLaunch
         #endif
     }
 
-    /// One lowercased display name per tool block, or the result row's tool. A result
-    /// named only by its call's ID takes that call's name.
+    /// One lowercased operation name per tool block, or the result row's tool.
     private var recordedToolNames: [String] {
-        func displayName(_ name: String?, _ args: AnyCodable?) -> String {
-            ToolDisplayRegistry.displayCall(name: name, args: args).name?
+        self.recordedToolCalls.map { call in
+            if ToolDisplayRegistry.isProgressUpdate(name: call.name, args: call.args) { return "progress_card" }
+            return ToolDisplayRegistry.operationName(name: call.name, args: call.args)?
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         }
-        if self.isToolResult { return [displayName(self.toolName, nil)] }
-        return self.content.compactMap { block -> String? in
-            if block.isToolCall { return displayName(block.name, block.arguments) }
+    }
+
+    /// The call behind each tool block, or the result row's tool. A result takes its call's name:
+    /// a dispatcher's own result names the dispatcher, not the tool it ran.
+    private var recordedToolCalls: [(name: String?, args: AnyCodable?)] {
+        if self.isToolResult { return [(self.toolName, nil)] }
+        return self.content.compactMap { block in
+            if block.isToolCall { return (block.name, block.arguments) }
             guard block.isToolResult else { return nil }
-            if let name = block.name { return displayName(name, nil) }
             let call = self.content.first { $0.isToolCall && $0.id != nil && $0.id == block.id }
-            return call.map { displayName($0.name, $0.arguments) } ?? ""
+            return (call?.name ?? block.name, call?.arguments)
         }
     }
 }
@@ -564,7 +656,13 @@ enum ChatToolActivity {
         message: OpenClawChatMessage,
         liveTools: [OpenClawChatPendingToolCall] = []) -> [ChatToolActivityItem]
     {
-        self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
+        var items = self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isHiddenFromTranscript }
+        if message.isCatalogTruncated {
+            for index in items.indices where items[index].resultText != nil || items[index].outcomeText != nil {
+                items[index].isCatalogTruncated = true
+            }
+        }
+        return items
     }
 
     /// A yield receipt's details when they carry its status, else the leading JSON object of its
@@ -688,7 +786,8 @@ enum ChatToolActivity {
                 // Receipts whose result sits in another part of a split message.
                 outcomeDetails: result == nil ? outcome?.details ?? live?.outcomeDetails : nil,
                 outcomeText: result == nil ? outcome?.text ?? live?.outcomeText : nil,
-                isLive: live != nil)
+                isLive: live != nil,
+                liveReviews: live?.liveReviews ?? [])
         }
 
         items.append(contentsOf: remainingResults.map { index, result in
@@ -894,13 +993,20 @@ struct ChatToolActivityRowContent: View {
         Button {
             self.openToolSheet?(self.isRepeated ? self.attempts : [self.item])
         } label: {
-            self.collapsedRow.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            Group {
+                if let status = self.item.reviewStatus {
+                    ChatToolReviewLabel(item: self.item, status: status, attempts: self.attempts.count)
+                } else {
+                    self.collapsedRow
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(self.title)
+                        .accessibilityValue(self.accessibilityValue)
+                }
+            }
+            .chatActionRow()
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(self.title)
-        .accessibilityValue(self.accessibilityValue)
         .accessibilityIdentifier("chat-tool-activity-\(self.item.id)")
         #else
         VStack(alignment: .leading, spacing: 4) {
@@ -1063,7 +1169,6 @@ struct ChatToolActivityRowContent: View {
                 for: self.display.name, icon: self.display.icon, args: self.displayCall.args))
             {
                 Text(verbatim: self.title)
-                    .font(OpenClawChatTypography.callout)
                     .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.tail)
             }
@@ -1133,10 +1238,12 @@ struct ChatToolActivityRowContent: View {
 
     #if os(iOS)
     private static let collapsedSpacing: CGFloat = 8
-    private static let detailMonoSize: CGFloat = 14
+    private static let detailMonoSize: CGFloat = 13
+    private static let detailTruncation = Text.TruncationMode.tail
     #else
     private static let collapsedSpacing: CGFloat = 7
     private static let detailMonoSize: CGFloat = 12
+    private static let detailTruncation = Text.TruncationMode.middle
     #endif
 
     private var showsCollapsedOutcome: Bool {
@@ -1171,7 +1278,7 @@ struct ChatToolActivityRowContent: View {
                 .font(OpenClawChatTypography.mono(size: Self.detailMonoSize, relativeTo: .footnote))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(Self.detailTruncation)
         }
     }
 
@@ -1379,9 +1486,8 @@ struct ChatToolActivityList: View {
         Button { self.openToolSheet?(items) } label: {
             ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.headline(items))
-                    .font(OpenClawChatTypography.callout)
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .chatActionRow()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

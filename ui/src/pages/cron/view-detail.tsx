@@ -8,6 +8,7 @@ import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
 import { isCronJobRunning, resolveCronJobAttention } from "../../lib/cron-status.ts";
 import { jobToForm } from "../../lib/cron/form.ts";
+import { canExecuteCronJob, cronLostAccess } from "../../lib/cron/human-owner.ts";
 import { formatCronCadence } from "../../lib/presenter.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
@@ -29,6 +30,7 @@ import {
   describeScriptCopy,
   TriggerIndicator,
 } from "./view-job-status.tsx";
+import { OwnerDetails } from "./view-owner.tsx";
 import { RunHistory } from "./view-runs.tsx";
 import { CronSuggestionLists } from "./view-suggestions.tsx";
 import type { CronProps, CronPanelMode } from "./view-types.ts";
@@ -48,7 +50,7 @@ export function DetailView(
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
   const attentionJob = () => {
     const job = selectedJob();
-    return job && resolveCronJobAttention(job) ? { job } : undefined;
+    return job && !cronLostAccess(job) && resolveCronJobAttention(job) ? { job } : undefined;
   };
   const historyEmptyHint = () => {
     const job = selectedJob();
@@ -92,13 +94,22 @@ export function DetailView(
           reads={editing() ? props.reads : undefined}
         />
         <NoticeBanner notice={props.notice} />
-        <Show when={selectedJob()?.reauthorizationRequired}>
+        <Show
+          when={
+            selectedJob()?.reauthorizationRequired && !selectedJob()?.transferBlockedBySuspension
+          }
+        >
           <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
         </Show>
         <div id="cron-detail-panel" class="cron-tab-panel">
           {editing() ? (
             <>
-              <Editor {...props} mode={props.mode} phoneLayout={phoneLayout()} />
+              <Editor
+                {...props}
+                mode={props.mode}
+                phoneLayout={phoneLayout()}
+                selectedJob={selectedJob()}
+              />
               <CronSuggestionLists {...props} />
             </>
           ) : (
@@ -185,37 +196,7 @@ function DetailHeader(
             {editStatus()}
           </div>
         ) : undefined}
-        <Show when={props.selectedJob?.pendingOwnerProfileId}>
-          {(pending) => (
-            <div class="cron-detail-description" data-test-id="cron-transfer-pending">
-              {t("cron.form.transferOffered", {
-                name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
-              })}
-              <Show
-                when={
-                  (pending() === props.gateway?.snapshot.selfUser?.id ||
-                    props.selectedJob?.ownerProfileId === props.gateway?.snapshot.selfUser?.id) &&
-                  props.selectedJob &&
-                  props.onAcceptTransfer
-                }
-              >
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  data-test-id="cron-accept-transfer"
-                  disabled={props.busy || !props.connected}
-                  onClick={() => props.selectedJob && props.onAcceptTransfer?.(props.selectedJob)}
-                >
-                  {t(
-                    pending() === props.gateway?.snapshot.selfUser?.id
-                      ? "cron.form.acceptTransfer"
-                      : "cron.form.cancelTransfer",
-                  )}
-                </button>
-              </Show>
-            </div>
-          )}
-        </Show>
+        <Show when={props.selectedJob}>{(job) => <OwnerDetails {...props} job={job()} />}</Show>
         {description() ? (
           <div class="cron-detail-description" data-test-id="cron-detail-description">
             {description()}
@@ -237,7 +218,12 @@ function DetailHeader(
               <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
             ) : props.canManage ? (
               <>
-                <Show when={job.enabled || job.payloadSource?.kind !== "scriptCopy"}>
+                <Show
+                  when={
+                    canExecuteCronJob(props.gateway, job) &&
+                    (job.enabled || job.payloadSource?.kind !== "scriptCopy")
+                  }
+                >
                   <button
                     type="button"
                     class="btn btn--sm cron-run-now"

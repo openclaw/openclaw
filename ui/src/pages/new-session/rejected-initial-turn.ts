@@ -1,8 +1,10 @@
 import type { ApplicationContext } from "../../app/context.ts";
+import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
-import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
+import { normalizeAgentId, resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { admitStoredChatComposerQueueItemResult } from "../chat/composer-queue-persistence.ts";
 import { prepareInitialTurnHandoff } from "../chat/initial-turn-handoff.ts";
@@ -45,14 +47,25 @@ export function retainRejectedInitialTurn(options: {
     agentsList: options.context.agents.state.agentsList,
     hello: gateway.hello,
   };
-  const ownedItem = { ...rejectedItem, storageScope: outboxStorageScope(host) };
+  const ownedItem = {
+    ...rejectedItem,
+    storageScope: outboxStorageScope(host),
+    routingSessionKey: resolveUiConversationIdentity(host, options.sessionKey, rejectedItem.agentId)
+      .sessionKey,
+  };
   const admission = {
     ...captureChatOutboxAdmission(host, rejectedItem.sessionKey, rejectedItem.agentId),
     scope: { sessionKey: rejectedItem.sessionKey, agentId: rejectedItem.agentId },
     awaitingDefaults: false,
   };
-  const persisted =
-    admitStoredChatComposerQueueItemResult(host, admission, ownedItem) === "admitted";
+  const result = admitStoredChatComposerQueueItemResult(host, admission, ownedItem);
+  if (result === "unverified") {
+    showToast({ severity: "error", message: t("chat.queue.admissionUnverified") });
+    // Storage owns serialized attachments. Let the creator release resident
+    // previews, without creating a second send identity or memory handoff.
+    return false;
+  }
+  const persisted = result === "admitted";
   if (!persisted || options.retryAfter) {
     prepareInitialTurnHandoff(
       options.sessionKey,

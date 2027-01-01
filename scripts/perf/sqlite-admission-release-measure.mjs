@@ -10,6 +10,7 @@ import { mock } from "node:test";
 import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { getEnvironmentData } from "node:worker_threads";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [
   sourceRoot,
@@ -233,12 +234,7 @@ for (const touched of scenarios) {
   observer.observe({ entryTypes: ["gc"] });
   const inspector = mode === "allocation" ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const cpu = process.cpuUsage();
   const start = performance.now();

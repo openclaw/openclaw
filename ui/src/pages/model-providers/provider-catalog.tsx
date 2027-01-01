@@ -8,6 +8,7 @@ import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsEmpty } from "../../components/solid/settings-ui.tsx";
 import { Tabs } from "../../components/solid/tabs.tsx";
+import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
@@ -32,7 +33,7 @@ type CatalogEntry = {
   brandId?: string;
   action: string;
   featured?: boolean;
-  select: () => void;
+  select: (trigger: HTMLButtonElement) => void;
   disabled: boolean;
   icon?: string;
   authChoice?: string;
@@ -57,7 +58,11 @@ export function ProviderCatalog(props: {
   disabled: boolean;
   providerQuery?: string;
   searchRef: (element: HTMLInputElement) => void;
-  onConnect: (provider: LoginProvider) => void;
+  onConnect: (provider: LoginProvider, trigger: HTMLButtonElement) => void;
+  connected?: ReadonlySet<string>;
+  accountsOnly?: boolean;
+  onBack?: () => void;
+  description?: string;
   onClose: () => void;
   setup: ModelSetupViewProps;
   active: boolean;
@@ -89,16 +94,21 @@ export function ProviderCatalog(props: {
       label: provider.label,
       brandId: provider.id,
       hint: [
+        ...(provider.authProviders.some((id) =>
+          props.connected?.has(canonicalModelAuthProviderId(id)),
+        )
+          ? [t("modelProviders.catalog.connected")]
+          : []),
         ...provider.choices.map((choice) => choice.label),
         ...(provider.apiKeyProviders.length ? [t("modelProviders.status.apiKey")] : []),
       ].join(" · "),
       action: t("modelProviders.catalog.connect"),
       featured: provider.featured,
       disabled,
-      select: () => props.onConnect(provider),
+      select: (trigger) => props.onConnect(provider, trigger),
     }));
     const detected = result();
-    if (!detected) {
+    if (!detected || props.accountsOnly) {
       return rows;
     }
     const include = (entry: {
@@ -111,7 +121,7 @@ export function ProviderCatalog(props: {
       (!localOnly() || isLocalProviderCategory(entry.brandId)) &&
       matchesProviderSearch(query(), entry);
     for (const option of detected.authOptions ?? []) {
-      if (setup.credentialChoices?.includes(option.id) || !include(option)) {
+      if (option.free || setup.credentialChoices?.includes(option.id) || !include(option)) {
         continue;
       }
       rows.push({
@@ -250,7 +260,7 @@ export function ProviderCatalog(props: {
                 provider: optionLabel(entry()),
               })}
               disabled={entry().disabled}
-              onClick={() => entry().select()}
+              onClick={(event) => entry().select(event.currentTarget)}
             >
               {t("modelProviders.catalog.install")}
             </button>
@@ -293,6 +303,19 @@ export function ProviderCatalog(props: {
       >
         <div class="oc-dialog__header">
           <h2 class="oc-dialog__title">{t("modelProviders.catalog.title")}</h2>
+          <Show when={props.onBack}>
+            <button
+              type="button"
+              class="btn btn--sm btn--ghost"
+              data-models-start-back
+              onClick={() => props.onBack?.()}
+            >
+              {t("modelProviders.start.back")}
+            </button>
+          </Show>
+          <Show when={props.description}>
+            <p class="oc-dialog__description">{props.description}</p>
+          </Show>
           <IconButton
             size={28}
             icon="refresh"

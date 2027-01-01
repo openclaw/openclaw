@@ -1,9 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -46,6 +47,7 @@ import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-re
 import { selectTranscriptReport } from "./session-transcript-report-policy.js";
 import {
   buildTranscriptReportNavigation,
+  readIndexedTranscriptReport,
   readTranscriptReportEvent,
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
@@ -55,6 +57,7 @@ import type {
   SessionTranscriptReportReadResult,
 } from "./session-transcript-worker.types.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function readSessionColdStorageInventoryInWorker(
   options: OpenClawAgentDatabaseOptions,
@@ -106,7 +109,7 @@ function hasCurrentSessionColdActiveProjection(
   database: Pick<OpenClawAgentDatabase, "db">,
   archive: Omit<SessionColdArchive, "archive_blob">,
 ): boolean | undefined {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const index = executeSqliteQueryTakeFirstSync(
     database.db,
     db
@@ -146,6 +149,15 @@ export function readSessionTranscriptReportInWorker(
         }
         const { sessionId } = resolved;
         const archive = readSessionColdTranscript(database.db, sessionId);
+        const selection = { kind: "custom", customTypes: request.customTypes } as const;
+        const indexed = archive
+          ? undefined
+          : readIndexedTranscriptReport(database, sessionId, selection, (seq) =>
+              readTranscriptReportEvent(database, sessionId, seq),
+            );
+        if (indexed) {
+          return ok(indexed.latest);
+        }
         const navigation =
           archive && !hasCurrentSessionColdActiveProjection(database, archive)
             ? buildTranscriptReportNavigation(
@@ -175,7 +187,7 @@ export function readSessionTranscriptReportInWorker(
               readPayload
                 ? asOptionalRecord(JSON.parse(readPayload(seq)))
                 : readTranscriptReportEvent(database, sessionId, seq),
-            { kind: "custom", customTypes: request.customTypes },
+            selection,
           ).latest,
         );
       }),
@@ -389,7 +401,7 @@ export function findSessionTranscriptEventInWorker(
     target.sessionId,
     () => complete(findTranscriptEventMatchingInDatabase(database, request)),
     (archive) => {
-      const active = match.kind === "active-assistant" || match.kind === "canvas-widget";
+      const active = match.kind === "active-assistant" || matchesCurrentBranchOnly(match);
       const matchesVisibleFinal =
         match.kind === "visible-final"
           ? createVisibleAssistantResultEventMatcher(match.runId)

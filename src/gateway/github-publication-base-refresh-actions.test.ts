@@ -153,8 +153,9 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   let commitFetches = 0;
   let cancelAfterScan: AbortController | undefined;
   await write(cwd, ".env.local", "host-private-fixture");
+  type FetchOptions = { input?: string; env?: NodeJS.ProcessEnv };
   const transport = mocks.runCommand.getMockImplementation()!;
-  mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
+  mocks.runCommand.mockImplementation(async (argv: string[], options?: FetchOptions) => {
     if (argv.some((arg) => arg.startsWith("repos/openclaw/openclaw/git/ref/heads/"))) {
       const selected = argv.some((arg) => arg.endsWith(`/${destination}`)) ? destination : "main";
       return commandResult(
@@ -185,9 +186,15 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
       } else {
         commitFetches++;
       }
+      expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
       return await runCommandBuffered(
         argv.map((arg) => (arg === "https://github.com/openclaw/openclaw.git" ? upstreamUrl : arg)),
-        { ...options, cwd, timeoutMs: 10_000 },
+        {
+          ...options,
+          env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+          cwd,
+          timeoutMs: 10_000,
+        },
       );
     }
     if (argv.some((arg) => arg.startsWith("repos/openclaw/openclaw/pulls?head="))) {

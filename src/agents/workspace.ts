@@ -86,7 +86,6 @@ export {
 } from "./workspace-bootstrap-policy.js";
 export {
   loadWorkspaceBootstrapFiles,
-  getWorkspaceFileSourceRelativePath,
   workspaceFilesShareSourceIdentity,
 } from "./workspace-file-read.js";
 export { WORKSPACE_VANISHED_ERROR_CODE } from "./workspace-state-identity.js";
@@ -909,7 +908,9 @@ export async function loadExtraBootstrapFilesWithDiagnostics(
     try {
       if (hasGlobPattern(pattern)) {
         const matches = await resolveExtraBootstrapPatternPaths(resolvedDir, pattern);
-        for (const match of matches) {
+        // Directory order varies across hosts and bridges. Budget each glob in a stable
+        // order while retaining the operator's precedence between patterns.
+        for (const match of matches.toSorted()) {
           resolvedPaths.add(match);
         }
       } else {

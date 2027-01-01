@@ -25,6 +25,29 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+it("checks absent markers and capture roots without throwing on each missing path", () => {
+  const probe = vi.spyOn(fs, "lstatSync");
+  assertNotUpdateCapturePath(source, stateDir);
+  expect(probe.mock.results.some((result) => result.type === "throw")).toBe(false);
+  fs.writeFileSync(marker, markerContent);
+  expect(() => assertNotUpdateCapturePath(source, stateDir)).toThrow("Private update captures");
+});
+
+it.each(["marker", "capture root"])("refuses unreadable %s but tolerates ENOTDIR", (kind) => {
+  const name = kind === "marker" ? markerName : "unrelated-state.update-captures";
+  const original = fs.lstatSync.bind(fs);
+  let code = "ENOTDIR";
+  vi.spyOn(fs, "lstatSync").mockImplementation((file, options) => {
+    if (path.basename(String(file)) === name) {
+      throw Object.assign(new Error(code), { code });
+    }
+    return original(file, options);
+  });
+  assertNotUpdateCapturePath(source, stateDir);
+  code = "EACCES";
+  expectInvalidMarker();
+});
+
 it.each(["oversized", "dangling symlink"])("rejects %s markers", (kind) => {
   if (kind === "dangling symlink") {
     fs.symlinkSync(path.join(root, "missing"), marker);

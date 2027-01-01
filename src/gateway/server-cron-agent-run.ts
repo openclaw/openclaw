@@ -5,6 +5,7 @@ import { executeScheduledPluginCommandDispatch } from "../plugins/plugin-command
 import { listPluginCommandScheduleHosts } from "../plugins/plugin-command-schedule-hosts.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { runPluginCommandScheduledTurn } from "./plugin-command-scheduled-run.js";
+import { startCronRunReview } from "./server-cron-review.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 
 type GatewayCronAgentParams = {
@@ -52,6 +53,7 @@ function createGatewayCronAgentJobRunner(
       sessionKey: `cron:${job.id}`,
       trigger: "cron",
       lane: "cron",
+      onRunCompleted: (run) => startCronRunReview(run, params.resolveGatewayContext),
     });
   };
 }

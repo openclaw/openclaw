@@ -7,6 +7,7 @@ import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { agentCreationRejection } from "../../lib/agents/creation.test-support.ts";
 import "../../lib/toast-host.tsx";
 import "../../lib/toast-view.tsx";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
@@ -33,10 +34,15 @@ const source = {
 const chatAdd = { mode: "chat", source, agentId: "workflow-operator" };
 const sessionKey = "agent:workflow-operator:team-room";
 
-async function prepareDeferredAdd(surface: "card" | "detail") {
+async function mountToastHost() {
   const toast = document.createElement("openclaw-toast-host");
   document.body.append(toast);
   await toast.updateComplete;
+  return toast;
+}
+
+async function prepareDeferredAdd(surface: "card" | "detail") {
+  const toast = await mountToastHost();
   const fixture = createAddSurface(surface, { templatesEnabled: true });
   const { find, addSelector, request, publishEvent } = fixture;
   const original = request.getMockImplementation()!;
@@ -52,11 +58,9 @@ async function prepareDeferredAdd(surface: "card" | "detail") {
     stage: "agent-admitted" | "agent-ready",
     saved = { agentId: "workflow-operator", sessionKey },
   ) {
-    publishEvent({
-      type: "event",
-      event: "templates.add.progress",
-      payload: { requestId: "add-request", stage, ...saved },
-    });
+    publishEvent(
+      gatewayEventFrame("templates.add.progress", { requestId: "add-request", stage, ...saved }),
+    );
   }
   await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
   return { ...fixture, toast, apply, progress };
@@ -66,6 +70,7 @@ describe("Template Add", () => {
   it.each(["resolved", "failed", "disconnected"] as const)(
     "opens card chat immediately while the release identity is still loading: %s",
     async (outcome) => {
+      const toast = await mountToastHost();
       const { find, request, navigate, context, setPhase, setTemplatesEnabled, addSelector } =
         createAddSurface("card", { templatesEnabled: false });
       const original = request.getMockImplementation()!;
@@ -88,11 +93,8 @@ describe("Template Add", () => {
       }
       if (outcome === "failed") {
         detail.reject(new Error("Release unavailable"));
-        await waitForSolid(() =>
-          expect(find("[data-templates-entry] [role=alert]")?.textContent).toContain(
-            "Release unavailable",
-          ),
-        );
+        await waitForSolid(() => expect(toast.textContent).toContain("Release unavailable"));
+        expect(find("[role=alert]")).toBeNull();
         expect(context.chatSubmissions.creating).toBe(false);
       } else {
         const response = (await original("templates.catalog.detail", {})) as {
@@ -161,7 +163,7 @@ describe("Template Add", () => {
   );
 
   it.each(["card", "detail"] as const)(
-    "returns a rolled-back %s Add to the catalog with its error and no agent or chat",
+    "returns a rolled-back %s Add to the catalog with one toast and no agent or chat",
     async (surface) => {
       const { find, request, context, replace, addSelector, toast, apply, progress } =
         await prepareDeferredAdd(surface);
@@ -174,10 +176,11 @@ describe("Template Add", () => {
         context.agents.state.agentsList?.agents.some((agent) => agent.id === "workflow-operator"),
       ).toBe(true);
       apply.reject(agentCreationRejection("ClawHub could not deliver this Template."));
-      const shown = surface === "card" ? "[data-templates-entry] [role=alert]" : "[role=alert]";
       await waitForSolid(() =>
-        expect(find(shown)?.textContent).toContain("ClawHub could not deliver this Template."),
+        expect(toast.textContent).toContain("ClawHub could not deliver this Template."),
       );
+      expect(toast.toasts.map(({ options }) => options.severity)).toEqual(["error"]);
+      expect(find("[role=alert]")).toBeNull();
       expect(replace).toHaveBeenCalledWith("templates", origin);
       expect(context.router.getState().location.pathname).toBe(origin.pathname);
       expect(context.agents.state.pendingAgent).toBeUndefined();
@@ -191,15 +194,15 @@ describe("Template Add", () => {
           context.agents.state.agentsList?.agents.some((agent) => agent.id === "workflow-operator"),
         ).toBe(false),
       );
-      expect(toast.toasts).toHaveLength(0);
       expect(find(addSelector)).toHaveProperty("disabled", false);
       expect(calls(request, "templates.add.apply")).toHaveLength(1);
     },
   );
 
   it.each(["featured", "productivity"])(
-    "shows one failed Add beside the card clicked in %s without disabling either card",
+    "shows one toast for a rejected Add in %s without disabling either card",
     async (shelf) => {
+      const toast = await mountToastHost();
       const { page, request, setTemplatesEnabled } = createPage({ templatesEnabled: false });
       const original = request.getMockImplementation()!;
       request.mockImplementation((method, params, options) => {
@@ -230,55 +233,84 @@ describe("Template Add", () => {
       await waitForSolid(() => expect(buttons()).toHaveLength(2));
       page.querySelector<HTMLButtonElement>(`${shelfSelector} .agents-home__template-add`)!.click();
       await waitForSolid(() =>
-        expect(
-          page.querySelector(`${shelfSelector} .agents-home__template-error`)?.textContent,
-        ).toContain("ClawHub could not deliver this Template."),
+        expect(toast.textContent).toContain("ClawHub could not deliver this Template."),
       );
-      expect(page.querySelectorAll(".agents-home__template-error")).toHaveLength(1);
+      expect(toast.toasts).toHaveLength(1);
+      expect(page.querySelector("[role=alert]")).toBeNull();
       expect(Array.from(buttons(), (button) => button.disabled)).toEqual([false, false]);
       expect(calls(request, "templates.add.apply").map(([, params]) => params)).toEqual([chatAdd]);
     },
   );
 
-  it("shows a rolled-back Add on the catalog page opened after it failed", async () => {
-    const { request, context, wrapper, unmountPage } = createPage({ templatesEnabled: true });
-    await waitForSolid(() => expect(context.agents.state.agentsList).not.toBeNull());
-    unmountPage();
-    const original = request.getMockImplementation()!;
-    request.mockImplementation((method, params, options) =>
-      method === "templates.add.apply"
-        ? Promise.reject(agentCreationRejection("ClawHub could not deliver this Template."))
-        : original(method, params, options),
-    );
-    await addTemplateAgent(
-      context,
-      { entry: workflowOperator, source, agentId: "workflow-operator" },
-      false,
-    );
-    const openCatalog = () => {
-      const view = mountSolid(
-        () =>
-          createComponent(TemplatesPage, {
-            routeData: { basePath: "", location: { pathname: "/templates", search: "", hash: "" } },
-          }),
-        { wrapper },
+  it.each(["error", "early", "late", "new visit", "new Gateway"])(
+    "remounts after Add: %s",
+    async (timing) => {
+      const toast = await mountToastHost();
+      const { request, context, wrapper, unmountPage, page, setRecoveryScope } = createPage({
+        templatesEnabled: true,
+        riskConsentRequired: timing !== "error",
+      });
+      await waitForSolid(() => expect(page.querySelector("[data-templates-entry]")).not.toBeNull());
+      if (timing === "late") {
+        unmountPage();
+      }
+      if (timing === "error") {
+        const original = request.getMockImplementation()!;
+        request.mockImplementation((method, params, options) =>
+          method === "templates.add.apply"
+            ? Promise.reject(agentCreationRejection("ClawHub could not deliver this Template."))
+            : original(method, params, options),
+        );
+      }
+      await addTemplateAgent(
+        context,
+        { entry: workflowOperator, source, agentId: "workflow-operator" },
+        false,
       );
-      onTestFinished(view.unmount);
-      return view;
-    };
-    const reopened = openCatalog();
-    await waitForSolid(() =>
-      expect(
-        reopened.container.querySelector("[data-templates-entry] [role=alert]")?.textContent,
-      ).toContain("ClawHub could not deliver this Template."),
-    );
-    reopened.unmount();
-    const revisited = openCatalog().container;
-    await waitForSolid(() =>
-      expect(revisited.querySelector("[data-templates-entry]")).toBeTruthy(),
-    );
-    expect(revisited.querySelector("[role=alert]")).toBeNull();
-  });
+      if (timing !== "late") {
+        unmountPage();
+      }
+      if (timing === "new visit") {
+        context.navigate("chat", { pathname: "/chat" });
+        context.navigate("templates", { pathname: "/templates" });
+      } else if (timing === "new Gateway") {
+        setRecoveryScope("another-gateway-identity");
+      }
+      const openCatalog = () => {
+        const view = mountSolid(
+          () =>
+            createComponent(TemplatesPage, {
+              routeData: {
+                basePath: "",
+                location: { pathname: "/templates", search: "", hash: "" },
+              },
+            }),
+          { wrapper },
+        );
+        onTestFinished(view.unmount);
+        return view;
+      };
+      const reopened = openCatalog().container;
+      if (timing === "early" || timing === "late") {
+        await waitForSolid(() =>
+          expect(reopened.querySelector(".templates-trust-warning")).not.toBeNull(),
+        );
+        expect(
+          reopened.querySelector(".templates-add-consent__actions .btn.primary")?.textContent,
+        ).toContain("Add anyway");
+      } else {
+        await waitForSolid(() =>
+          expect(reopened.querySelector("[data-templates-entry]")).toBeTruthy(),
+        );
+        expect(reopened.querySelector("[role=alert]")).toBeNull();
+        expect(reopened.querySelector(".templates-add-consent")).toBeNull();
+      }
+      expect(calls(request, "templates.add.apply").map(([, params]) => params)).toEqual([chatAdd]);
+      expect(toast.toasts.map(({ options }) => options.message)).toEqual(
+        timing === "error" ? ["ClawHub could not deliver this Template."] : [],
+      );
+    },
+  );
 
   it.each(["card", "detail", "modal"] as const)(
     "returns a flagged %s release for the user's decision and applies once on duplicate confirmation",
@@ -528,6 +560,34 @@ describe("Template Add", () => {
     expect(request.mock.calls.filter(([method]) => method === "templates.add.apply")).toHaveLength(
       1,
     );
+  });
+
+  it("keeps dismissed consent closed when the catalog remounts on the same visit", async () => {
+    const { find, request, setTemplatesEnabled, addSelector } = createAddSurface("card", {
+      templatesEnabled: true,
+      riskConsentRequired: true,
+    });
+    await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
+    find(addSelector)!.click();
+    await waitForSolid(() => expect(find(".templates-trust-warning")).not.toBeNull());
+    find(".templates-add-consent__actions .btn")!.click();
+    await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
+    setTemplatesEnabled(false);
+    flush();
+    expect(find(addSelector)).toBeNull();
+    setTemplatesEnabled(true);
+    await waitForSolid(() =>
+      expect(find(addSelector) ?? find(".templates-trust-warning")).not.toBeNull(),
+    );
+    expect(find(".templates-trust-warning")).toBeNull();
+    expect(find(addSelector)).toHaveProperty("disabled", false);
+    expect(calls(request, "templates.add.apply")).toHaveLength(1);
+    find(addSelector)!.click();
+    await waitForSolid(() => expect(find(".templates-trust-warning")).not.toBeNull());
+    expect(calls(request, "templates.add.apply").map(([, params]) => params)).toEqual([
+      chatAdd,
+      chatAdd,
+    ]);
   });
 
   it("asks again after a cancelled ClawHub trust warning", async () => {

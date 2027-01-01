@@ -6,7 +6,6 @@ import {
   appendTranscriptEventSnapshotSync,
   appendTranscriptMessageSnapshotSync,
 } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   assertSessionTranscriptInitialWriter,
@@ -20,12 +19,12 @@ import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getSessionCompactionPersistence } from "./session-compaction-persistence.js";
+import { transcriptAppendNeedsReload } from "./session-manager-append-codec.js";
 import { isIndexedSessionEntry, parseOpaqueLeafEntry } from "./session-manager-codec.js";
 import { SessionManagerHydration } from "./session-manager-hydration.js";
 import { prepareSessionManagerSync } from "./session-manager-incognito-scope.js";
 import {
   adoptPersistedMessage,
-  transcriptAppendNeedsReload,
   type PersistRecordOptions,
   type PersistRecordResult,
 } from "./session-manager-persistence-entry.js";
@@ -125,7 +124,7 @@ export class SessionManagerNativePersistence extends SessionManagerHydration {
       if (!isCurrentView()) {
         return;
       }
-      const previous = cloneTranscriptView(this.captureTranscriptView());
+      const previous = this.cloneTranscriptView();
       stageSqliteTransactionState(database, {
         stage: () => {},
         commit: () => {},

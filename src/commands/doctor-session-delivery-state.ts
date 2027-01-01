@@ -1,5 +1,6 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { explainMovedFolder } from "../config/sessions/foreign-agent-folder.js";
 import { scanDoctorSessionEntriesTolerant } from "../config/sessions/session-accessor.js";
 import { SESSION_ENTRY_NUMERIC_FIELDS } from "../config/sessions/session-entry-numeric-snapshot.js";
 import {
@@ -207,6 +208,10 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         deferredWarnings.push(warning);
         continue;
       }
+      const foreign = await explainMovedFolder(params.cfg, scope);
+      if (foreign) {
+        note(foreign.message, "Doctor warning");
+      }
       throw error;
     }
   }
@@ -225,7 +230,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           repaired += rewriteDoctorSessionEntries({
             scope,
             sessionKeys,
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             ...(params.source === "raw"
               ? { rawTransform: params.rawTransform }
               : {
@@ -366,6 +371,9 @@ export async function repairLegacySessionEntryStates(params: {
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");
+      for (const warning of backup.warnings) {
+        note(warning, "Doctor warning");
+      }
       report.repaired = await plan.apply(assertTargetCurrent);
       if (repairedIsoEndedAt > 0) {
         note(

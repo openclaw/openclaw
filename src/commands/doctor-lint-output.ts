@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import { exitCodeFromFindings } from "../flows/doctor-lint-flow.js";
@@ -61,7 +62,7 @@ export function formatDoctorLintFailure(error: unknown) {
           severity: "error",
           source: "doctor",
           message: failure.error.message,
-          fixHint: "Resolve this inspection error, then rerun `openclaw doctor --lint`.",
+          fixHint: `Resolve this inspection error, then rerun \`${formatRecoveryCommand("openclaw doctor --lint")}\`.`,
         },
       ],
     }),

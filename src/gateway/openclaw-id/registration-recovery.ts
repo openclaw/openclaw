@@ -6,6 +6,15 @@ import { isRetryableDiscoveryError, type PublishOutcome } from "./publisher.js";
 
 type Failure = Extract<PublishOutcome, { state: "failed" }>;
 
+export function registrationClawChanged(): Failure {
+  return {
+    state: "failed",
+    code: "claw_changed",
+    message: "this claw was unlinked, so its registration was not sent",
+    retryable: false,
+  };
+}
+
 export async function reconcileRegistration(
   authority: OpenClawIdAuthority,
   client: DiscoveryClient,
@@ -51,12 +60,7 @@ export async function reconcileRegistration(
     ) {
       return !registering || (await authority.registrationSending(record.claw_id))
         ? undefined
-        : {
-            state: "failed",
-            code: "claw_changed",
-            message: "this claw was unlinked, so its registration was not sent",
-            retryable: false,
-          };
+        : registrationClawChanged();
     }
     return {
       state: "failed",

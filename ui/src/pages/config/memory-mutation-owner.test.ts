@@ -127,9 +127,7 @@ it("keeps a later add-on pending through the real configuration owner", async ()
     await waitForSolid(() => {
       expect(activeEngine(view.page)).toBe("other");
       expect(
-        view.page
-          .querySelector(".settings-segmented__input:checked")
-          ?.hasAttribute("aria-disabled"),
+        view.page.querySelector<HTMLSelectElement>("select[aria-label='Memory engine']")?.disabled,
       ).toBe(false);
       expect(addonSwitch(view.page, "Active memory")?.hasAttribute("aria-disabled")).toBe(true);
       expect(view.page.textContent).not.toContain("This engine is disabled");

@@ -246,6 +246,7 @@ class TalkModeManager internal constructor(
   val isSpeaking: StateFlow<Boolean> = _isSpeaking
 
   private val playbackLock = Any()
+  private var currentVoice: Pair<String, String>? = null
 
   private val status = MutableStateFlow(TalkStatus(text = nativeText("Off"), state = TalkStatusState.Off))
   private val currentStatus: TalkStatus get() = status.value
@@ -607,6 +608,7 @@ class TalkModeManager internal constructor(
     }
     realtimeAgentCoordinator.resetTransport()
     configCache.set(TalkConfigCache())
+    synchronized(playbackLock) { currentVoice = null }
     gatewayWorkJob.cancel()
     gatewayWorkJob = SupervisorJob()
     gatewayWorkScope = CoroutineScope(scope.coroutineContext + gatewayWorkJob)
@@ -957,7 +959,6 @@ class TalkModeManager internal constructor(
     val playbackToken = cancelActivePlayback()
     invalidateConfig()
     gatewayWorkScope.launch {
-      ensureConfigLoaded()
       playAssistant(text, playbackToken)
     }
   }
@@ -1103,7 +1104,6 @@ class TalkModeManager internal constructor(
   suspend fun speakAssistantReply(text: String) {
     if (!playbackEnabled) return
     val playbackToken = cancelActivePlayback()
-    ensureConfigLoaded()
     playAssistant(text, playbackToken)
   }
 
@@ -3012,6 +3012,7 @@ class TalkModeManager internal constructor(
     text: String,
     playbackToken: Long,
   ): NativeText? {
+    ensureConfigLoaded()
     val lease = PlaybackLease(playbackToken, checkNotNull(coroutineContext[Job]))
     var shouldResumeAfterSpeak = false
     var failure: NativeText? = null
@@ -3026,17 +3027,28 @@ class TalkModeManager internal constructor(
       ensurePlaybackActive(playbackToken)
       val parsed = TalkDirectiveParser.parse(text)
       if (parsed.unknownKeys.isNotEmpty()) Log.w(tag, "Unknown talk directive keys: count=${parsed.unknownKeys.size}")
-      val directive = parsed.directive
+      val requestedDirective = parsed.directive
       val cleaned = parsed.stripped.trim()
       if (cleaned.isEmpty()) return null
-      synchronized(playbackLock) {
-        ensurePlaybackActive(playbackToken)
-        lastSpokenText = cleaned
-        setStatus(nativeText("Generating voice…"), awaitingAgent = true)
-      }
+      val provider = configCache.get().value.speechProvider
+      val directive =
+        synchronized(playbackLock) {
+          ensurePlaybackActive(playbackToken)
+          lastSpokenText = cleaned
+          setStatus(nativeText("Generating voice…"), awaitingAgent = true)
+          (requestedDirective ?: TalkDirective()).copy(
+            voiceId = requestedDirective?.voiceId ?: currentVoice?.takeIf { it.first == provider }?.second,
+          )
+        }
       try {
         when (val result = talkSpeakClient.synthesize(text = cleaned, directive = directive)) {
           is TalkSpeakResult.Success -> {
+            synchronized(playbackLock) {
+              ensurePlaybackActive(playbackToken)
+              if (requestedDirective?.voiceId != null && requestedDirective.once != true) {
+                currentVoice = result.provider to requestedDirective.voiceId
+              }
+            }
             markAudioPlaybackStarting(playbackToken)
             talkAudioPlayer.play(result.audio)
             ensurePlaybackActive(playbackToken)
@@ -3047,8 +3059,8 @@ class TalkModeManager internal constructor(
             ensurePlaybackActive(playbackToken)
             systemSpeech.speak(
               text = cleaned,
-              locale = TalkModeRuntime.validatedLanguage(directive?.language)?.let(Locale::forLanguageTag) ?: Locale.getDefault(),
-              speechRate = (TalkModeRuntime.resolveSpeed(directive?.speed, directive?.rateWpm) ?: 1.0).toFloat(),
+              locale = TalkModeRuntime.validatedLanguage(directive.language)?.let(Locale::forLanguageTag) ?: Locale.getDefault(),
+              speechRate = (TalkModeRuntime.resolveSpeed(directive.speed, directive.rateWpm) ?: 1.0).toFloat(),
               beforeSpeak = { markAudioPlaybackStarting(playbackToken) },
             )
             ensurePlaybackActive(playbackToken)
@@ -3244,7 +3256,7 @@ class TalkModeManager internal constructor(
     }
   }
 
-  private fun invalidateConfig() {
+  internal fun invalidateConfig() {
     configCache.updateAndGet { it.copy(loaded = false) }
   }
 

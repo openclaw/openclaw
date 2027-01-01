@@ -2,16 +2,20 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { ApplicationProvider, useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ModelDialogHost } from "../model-setup/model-dialog.tsx";
+import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
 import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
 import { modelCatalogRef } from "./data.ts";
-import { buildLoginProviders } from "./login-providers.ts";
+import type { HowToStartAnswer } from "./how-to-start.tsx";
+import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import { ProviderCatalog } from "./provider-catalog.tsx";
 import type { ModelProvidersRouteData } from "./route.ts";
+import { isProviderUsable, providerSignInRejected } from "./view-status.tsx";
 import {
   AddProvider,
   ModelProviders,
@@ -56,19 +60,48 @@ export function ModelProvidersContent(props: {
       props.controller.retryCatalog,
       catalogDiscovering,
     );
+  const [catalogMethod, setCatalogMethod] = createSignal<HowToStartAnswer>();
+  const connectedProviders = createMemo(
+    () =>
+      new Set(
+        cards()
+          .filter((card) => isProviderUsable(card) && !providerSignInRejected(card))
+          .flatMap((card) =>
+            [card.id, ...card.credentialProviderIds].map(canonicalModelAuthProviderId),
+          ),
+      ),
+  );
   const Catalog = (data: { setup: ModelSetupViewProps }) => (
     <ProviderCatalog
-      providers={catalogProviders()}
+      providers={catalogProviders().filter(
+        (provider) =>
+          !catalogMethod() ||
+          (catalogMethod() === "api-key"
+            ? provider.apiKeyProviders.length > 0 ||
+              provider.choices.some((choice) => choice.kind === "secret")
+            : provider.choices.some((choice) => choice.kind !== "secret")),
+      )}
+      connected={connectedProviders()}
+      accountsOnly={Boolean(catalogMethod())}
+      onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
+      description={
+        catalogMethod() === "subscription"
+          ? t("modelProviders.start.subscriptionDescription")
+          : undefined
+      }
       setup={data.setup}
       active={!props.controller.login.busy && !current().props.addProviderOpen}
       disabled={!current().props.canMutate || firstRunState().unresolved}
       providerQuery={current().props.providerQuery}
       searchRef={current().props.catalogSearchRef}
       onClose={() => props.controller.discovery.close()}
-      onConnect={(group) => {
+      onConnect={(group, trigger) => {
         const { login } = props.controller;
-        if (current().props.canMutate && !login.busy && !login.enter(group)) {
-          void login.open(group.authProviders, { select: group.id });
+        if (canConnect()) {
+          login.setReturnFocusTarget(trigger);
+          if (!login.enter(group)) {
+            void login.open(group.authProviders, { select: group.id, returnTarget: trigger });
+          }
         }
       }}
     />
@@ -82,7 +115,11 @@ export function ModelProvidersContent(props: {
       configuredProviders={configuredProviders()}
     />
   );
-  const [firstRunState, setFirstRunState] = createSignal({ unresolved: false, detected: false });
+  const [firstRunState, setFirstRunState] = createSignal<ModelSetupFirstRunState>({
+    unresolved: false,
+    detected: false,
+    candidates: [],
+  });
   const resultsBelow = createMemo<boolean | undefined>((placed) => {
     if (placed !== undefined) {
       return placed;
@@ -103,6 +140,17 @@ export function ModelProvidersContent(props: {
       allowQuickApiKey: true,
     }),
   );
+  const freeStart = createMemo(() => {
+    const choice = findFreeStart(props.controller.mutations.authStatus());
+    return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
+  });
+  // An installed tool without a sign-in, a refused sign-in or a utility model cannot answer.
+  const aiFound = () =>
+    firstRunState().candidates.some(
+      ({ credentials, modelTarget }) => credentials !== false && modelTarget !== "utility",
+    );
+  const canConnect = () =>
+    current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
   );
@@ -133,7 +181,7 @@ export function ModelProvidersContent(props: {
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
           accountRecovery={<Recovery />}
-          firstRunSetup={page.summary}
+          firstRunSetup={page.summary ? () => page.summary : undefined}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
           modelPull={modelPull}
@@ -146,7 +194,22 @@ export function ModelProvidersContent(props: {
               providers.has(card.id) || card.credentialProviderIds.some((id) => providers.has(id))
             );
           }}
-          onDiscover={() => current().props.onDiscover()}
+          freeProvider={freeStart()}
+          aiAlreadyFound={props.firstRun && !firstRunState().detected ? undefined : aiFound()}
+          onStartFree={() => {
+            const free = freeStart();
+            if (free && canConnect()) {
+              props.controller.login.startChoice(free.choice, true);
+            }
+          }}
+          onBrowseProviders={(answer) => {
+            setCatalogMethod(answer);
+            current().props.onDiscover();
+          }}
+          onDiscover={() => {
+            setCatalogMethod(undefined);
+            current().props.onDiscover();
+          }}
           discoverDisabled={!current().props.canMutate}
         />
       }
@@ -209,7 +272,7 @@ export function ModelProvidersContent(props: {
   );
 }
 
-export type ModelProvidersPageProps = {
+type ModelProvidersPageProps = {
   routeData?: ModelProvidersRouteData;
   loaderPending?: boolean;
 };
@@ -232,8 +295,14 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
   );
 }
 
-export function ModelProvidersPageBody(props: ModelProvidersPageProps) {
-  const firstRun = createMemo(() => props.routeData?.firstRun === true);
+function ModelProvidersPageBody(props: ModelProvidersPageProps) {
+  // Until the loader answers, the URL decides. Starting as plain Settings would replace the page,
+  // and drop what the person already chose, once the data arrives.
+  const firstRun = createMemo(
+    () =>
+      props.routeData?.firstRun ??
+      ["1", "explicit"].includes(new URLSearchParams(window.location.search).get("firstRun") ?? ""),
+  );
   return (
     <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>
       <FirstRunModelProviders {...props} />

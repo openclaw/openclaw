@@ -112,7 +112,8 @@ export function bindNativePluginInstanceModuleLoader(
           if (
             kind === "import-statement" &&
             facts?.staticImports &&
-            !facts.staticImports.has(request)
+            !facts.staticImports.has(request) &&
+            !(path.isAbsolute(request) && facts.staticImports.has(pathToFileURL(request).href))
           ) {
             return undefined;
           }

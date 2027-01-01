@@ -447,8 +447,8 @@ struct DebugSettings: View {
                             Text("Test notification queued.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                        case let .error(message):
-                            Text(message)
+                        case let .error(failure):
+                            Text(failure.message)
                                 .font(.caption)
                                 .foregroundStyle(.red)
                         }

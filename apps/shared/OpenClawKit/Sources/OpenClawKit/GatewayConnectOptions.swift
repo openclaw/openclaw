@@ -3,9 +3,12 @@ import OpenClawProtocol
 public enum OpenClawGatewayClientCapability {
     public static let agentKind = "agent-kind"
     public static let approvals = "approvals"
+    public static let chatHistoryUnclippedRun = "chat-history-unclipped-run"
     public static let chatVideoUpload = "chat-video-upload"
     public static let inlineWidgets = "inline-widgets"
     public static let modelSelectionPolicy = "model-selection-policy"
+    public static let sessionEventFieldRefs = "session-event-field-refs"
+    public static let sessionEditorAttachmentWarnings = "session-editor-attachment-warnings"
     public static let personalSessionPins = "personal-session-pins"
     public static let ultrafast = "ultrafast"
     public static let usageRefreshing = "usage-refreshing"
@@ -104,12 +107,15 @@ extension GatewayConnectOptions {
         self.allowStoredDeviceAuth || self.deviceAuthGatewayID != nil
     }
 
-    func applyOptionalConnectParams(to params: inout [String: OpenClawProtocol.AnyCodable]) {
+    func applyOptionalConnectParams(
+        to params: inout [String: OpenClawProtocol.AnyCodable],
+        challenge: GatewayConnectChallenge)
+    {
         if !self.commands.isEmpty {
             params["commands"] = OpenClawProtocol.AnyCodable(self.commands)
         }
         if let computerUse = self.computerUse {
-            params["computerUse"] = computerUse
+            params["computerUse"] = challenge.computerUse(computerUse)
         }
         if let pathEnv = self.pathEnv?.trimmedNonEmpty {
             params["pathEnv"] = OpenClawProtocol.AnyCodable(pathEnv)

@@ -35,6 +35,12 @@ import {
 } from "./state.ts";
 import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizard-runner.ts";
 
+export type ModelSetupFirstRunState = {
+  unresolved: boolean;
+  detected: boolean;
+  candidates: SystemAgentSetupDetectResult["candidates"];
+};
+
 export type ModelSetupPageProps = {
   renderContent?: (
     view: () => import("./view-types.ts").ModelSetupViewProps,
@@ -49,7 +55,7 @@ export type ModelSetupPageProps = {
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
-  onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  onFirstRunState?: (state: ModelSetupFirstRunState) => void;
   resultsBelow?: boolean;
 };
 
@@ -196,7 +202,7 @@ export function createModelSetup(
   const [detectionIdentity, setDetectionRequest] = createSignal<ModelSetupDetection>();
 
   let feedbackState: ModelSetupActivationState | undefined;
-  let reported = { unresolved: false, detected: false };
+  let reported: ModelSetupFirstRunState = { unresolved: false, detected: false, candidates: [] };
 
   function afterRender() {
     if (!connected) {
@@ -211,13 +217,23 @@ export function createModelSetup(
     }
     iconLoader.reconcile();
     firstRun.start();
+    const { client, phase } = context.gateway.snapshot;
+    // Without admin access or on an older Gateway no search runs, so there is nothing to wait for.
+    const cannotDetect = routeData() !== undefined && phase === "connected" && !canUseSetup(client);
     const next = {
       unresolved: firstRun.unresolved,
       detected:
         reported.detected ||
+        cannotDetect ||
         (state.detectionRequest === null && state.pageState.phase !== "loading"),
+      candidates:
+        state.pageState.phase === "ready" ? state.pageState.result.candidates : reported.candidates,
     };
-    if (next.unresolved !== reported.unresolved || next.detected !== reported.detected) {
+    if (
+      next.unresolved !== reported.unresolved ||
+      next.detected !== reported.detected ||
+      next.candidates !== reported.candidates
+    ) {
       reported = next;
       props.onFirstRunState?.(next);
     }

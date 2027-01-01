@@ -3,16 +3,20 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/pro
 import {
   type SessionPlacementTurnParams,
   installSessionPlacementAdmissionProvider,
-  resolveSessionPlacementRuntimeOverride,
   withSessionPlacementTurnAdmission,
 } from "../../agents/session-placement-admission.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
-import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  onAgentEventForRun,
+  rotateAgentEventLifecycleGeneration,
+} from "../../infra/agent-events.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
 import { createCoordinatorTestService } from "./placement-dispatch-coordinator.test-support.js";
+import { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import {
   expectUncalled,
   localResult,
@@ -24,6 +28,7 @@ import {
   ENVIRONMENT_ID,
   OWNER_EPOCH,
   SESSION_ID,
+  attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
   database,
   dispatchInitialWorkerPlacement,
@@ -40,10 +45,8 @@ import {
 
 afterAll(closeStateDatabaseForTest);
 
-async function setup(
-  executionMode: "worker-turn" | "remote-exec",
-  onActivated?: () => Promise<void>,
-) {
+async function setup(onActivated?: () => Promise<void>) {
+  const executionMode = "remote-exec";
   const paused = createDeferredCore();
   const finish = createDeferredCore();
   const waiting = createDeferredCore();
@@ -121,6 +124,7 @@ function startHeldTurn(
     throughAdmission?: boolean;
     onAdmitted?: () => void;
     resolveWorkspace?: WorkerTurnLauncherOptions["resolveWorkspace"];
+    observeDeviceWait?: WorkerTurnLauncherOptions["observeDeviceWait"];
   } = {},
 ) {
   const { environments = readyEnvironment(), throughAdmission, onAdmitted, ...overrides } = options;
@@ -154,84 +158,118 @@ describe("initial worker setup admission", () => {
   beforeEach(setupWorkerTurnLauncherTest);
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
-  it.for(["worker-turn", "remote-exec"] as const)(
-    "holds %s input without agent IO until syncing becomes authoritative and active",
-    async (mode, { signal }) => {
-      const fixture = await setup(mode);
-      const admitted = vi.fn();
+  it("holds remote-exec input without agent IO until syncing becomes authoritative and active", async ({
+    signal,
+  }) => {
+    const fixture = await setup();
+    const admitted = vi.fn();
+    await using held = startHeldTurn(
+      fixture,
+      { ...turn("initial-input"), abortSignal: signal },
+      { environments: readyEnvironment(), onAdmitted: admitted },
+    );
+    const { run, runLocal, environments } = held;
+    const settled = vi.fn();
+    void run.then(settled, settled);
+    await fixture.wait(run, signal);
+    expectUncalled(settled, environments.get, runLocal, environments.startTunnel, admitted);
+    expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
+    fixture.finish.resolve();
+    await fixture.operation;
+    await expect(run).resolves.toMatchObject({ meta: { durationMs: 1 } });
+    expect(runLocal).toHaveBeenCalledOnce();
+    expect(admitted).toHaveBeenCalledOnce();
+    expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+  });
+
+  it("reports a device wait without treating it as a stalled turn", async ({ signal }) => {
+    const fixture = await setup();
+    await withSessionTurn(sessionTarget, async (operation, abortSignal) => {
+      if (!operation) {
+        throw new Error("Expected an admitted turn operation");
+      }
+      const phases: unknown[] = [];
+      const stopListening = onAgentEventForRun("initial-long-wait", (event) => {
+        if (event.stream === "run_status") {
+          phases.push(event.data);
+        }
+      });
+      let reportWait: ((waiting: boolean) => void) | undefined;
       await using held = startHeldTurn(
         fixture,
-        { ...turn("initial-input"), abortSignal: signal },
+        { ...turn("initial-long-wait"), replyOperation: operation, abortSignal },
         {
-          environments: mode === "worker-turn" ? unusedEnvironments() : readyEnvironment(),
-          onAdmitted: admitted,
+          observeDeviceWait: (sessionId, notify) => {
+            expect(sessionId).toBe(SESSION_ID);
+            reportWait = notify;
+            return () => {};
+          },
         },
       );
-      const { run, runLocal, environments } = held;
-      const settled = vi.fn();
-      void run.then(settled, settled);
-      await fixture.wait(run, signal);
-      expectUncalled(settled, environments.get, runLocal, environments.startTunnel, admitted);
-      expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
+      await fixture.wait(held.run, signal);
+      expect(operation.watchdog.snapshot().waits).toEqual([]);
+      reportWait?.(true);
+      const { semanticDeadlineAtMs } = operation.watchdog.snapshot();
+      await expect(operation.watchdog.tick(semanticDeadlineAtMs)).resolves.toMatchObject({
+        action: "observe",
+        reason: "runtime_owned",
+      });
+      reportWait?.(false);
+      expect(operation.watchdog.snapshot().waits).toEqual([]);
+      stopListening();
+      expect(phases).toEqual([
+        { phase: "provisioning_environment" },
+        { phase: "provisioning_environment", reason: "device" },
+        { phase: "provisioning_environment" },
+      ]);
       fixture.finish.resolve();
-      await fixture.operation;
-      if (mode === "worker-turn") {
-        await expect(run).rejects.toThrow("does not match its attached environment");
-        expectUncalled(
-          runLocal,
-          environments.ensureRetainedRunning,
-          environments.startTunnel,
-          environments.acquireTurnCredential,
-        );
-        expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-      } else {
-        await expect(run).resolves.toMatchObject({ meta: { durationMs: 1 } });
-        expect(runLocal).toHaveBeenCalledOnce();
-        expect(admitted).toHaveBeenCalledOnce();
-        expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+      await expect(held.run).resolves.toMatchObject({ meta: { durationMs: 1 } });
+    });
+  });
+
+  it.for(["ready", "stopped"] as const)(
+    "joins pending child placement without a second dispatch (%s)",
+    async (outcome, { signal }) => {
+      const fixture = await setup();
+      const controller = new AbortController();
+      const dispatchChild = vi.fn();
+      const placement = placeChildOnParentProfile(
+        {
+          placements,
+          environments: { get: attachedEnvironment },
+          dispatchChild,
+          waitForInitialPlacement: fixture.waitForInitialPlacement,
+        },
+        {
+          ...sessionTarget,
+          sourceEnvironment: {
+            ...attachedEnvironment(),
+            environmentId: "parent",
+            attachedSessionIds: ["parent-session"],
+          },
+          assertSource: () => {},
+          signal: controller.signal,
+        },
+      );
+      try {
+        await fixture.wait(placement, signal);
+        if (outcome === "stopped") {
+          controller.abort();
+          await expect(placement).rejects.toThrow("outcome is unknown");
+        } else {
+          fixture.finish.resolve();
+          const assertActive = await placement;
+          assertActive();
+        }
+        expect(dispatchChild).not.toHaveBeenCalled();
+      } finally {
+        await fixture.settle(placement);
       }
     },
   );
 
-  it("keeps the worker runtime default when setup finishes during its read", async ({ signal }) => {
-    const fixture = await setup("worker-turn");
-    const reading = createDeferredCore();
-    const resumeRead = createDeferredCore();
-    const readProjection = placements.readProjection.bind(placements);
-    const read = vi.spyOn(placements, "readProjection").mockImplementationOnce(async (...args) => {
-      const projection = await readProjection(...args);
-      reading.resolve();
-      await resumeRead.promise;
-      return projection;
-    });
-    const environments = unusedEnvironments();
-    const uninstall = installSessionPlacementAdmissionProvider(
-      createWorkerSessionTurnPlacementProvider({ environments, placements }),
-    );
-    const runtime = resolveSessionPlacementRuntimeOverride(sessionTarget);
-    void runtime.catch(() => undefined);
-    try {
-      await withinTest(
-        awaitGateBeforeSettlement(reading.promise, runtime, "runtime selection skipped its read"),
-        signal,
-      );
-      fixture.finish.resolve();
-      await fixture.operation;
-      resumeRead.resolve();
-      await expect(runtime).resolves.toBe("openclaw");
-      expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-      expect(environments.startTunnel).not.toHaveBeenCalled();
-    } finally {
-      resumeRead.resolve();
-      fixture.finish.resolve();
-      await Promise.allSettled([runtime, fixture.operation]);
-      uninstall();
-      read.mockRestore();
-    }
-  });
-
   it("refreshes pending-result facts after waiting for initial setup", async ({ signal }) => {
-    const fixture = await setup("remote-exec", async () => {
+    const fixture = await setup(async () => {
       const claim = await placements.claimTurn({
         ...sessionTarget,
         claimId: "setup-result-claim",
@@ -260,7 +298,6 @@ describe("initial worker setup admission", () => {
     "does not execute held input after %s",
     async (change, { signal }) => {
       const fixture = await setup(
-        "remote-exec",
         change === "replacement"
           ? async () => {
               const current = placements.get(SESSION_ID)!;
@@ -308,7 +345,7 @@ describe("initial worker setup admission", () => {
   it.for(["source", "admitted"] as const)(
     "rejects %s authority revoked during setup before workspace IO",
     async (kind, { signal }) => {
-      const fixture = await setup("remote-exec");
+      const fixture = await setup();
       const resolveWorkspace = vi.fn(async () => ({ kind: "local" as const, path: root }));
       using authority = await revocableTurn("revoked-input", kind, "test.setup-source");
       await using held = startHeldTurn(

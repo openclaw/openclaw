@@ -7,10 +7,11 @@ import type { SlackEventScope } from "./event-scope.js";
 type SlackSessionAddress = {
   channelId: string;
   threadTs?: string;
-  eventScope?: SlackEventScope;
+  eventScope?: Pick<SlackEventScope, "teamId">;
 };
 
 type SlackSessionRunTarget = {
+  explicitlyAddressed: boolean;
   route: ResolvedAgentRoute;
   isActive: () => boolean;
 };
@@ -55,6 +56,7 @@ export function registerSlackSessionRun(
   ctx: SlackMonitorContext,
   address: SlackSessionAddress & { requestRootTs?: string },
   route: ResolvedAgentRoute,
+  explicitlyAddressed = false,
 ): () => void {
   const threadTs = address.threadTs ?? address.requestRootTs;
   if (!threadTs) {
@@ -65,7 +67,7 @@ export function registerSlackSessionRun(
   const key = addressKey({ ...address, threadTs }, address.threadTs ? "publisher" : "request");
   const targets = byAddress.get(key) ?? new Set<SlackSessionRunTarget>();
   byAddress.set(key, targets);
-  const target = { route, isActive: () => targets.has(target) };
+  const target = { route, explicitlyAddressed, isActive: () => targets.has(target) };
   targets.add(target);
   return () => {
     targets.delete(target);
@@ -73,6 +75,21 @@ export function registerSlackSessionRun(
       byAddress.delete(key);
     }
   };
+}
+
+export function hasAddressedSlackSessionRun(
+  ctx: Pick<SlackMonitorContext, "app">,
+  address: SlackSessionAddress,
+): boolean {
+  const byAddress = runs.get(ctx.app);
+  for (const kind of ["publisher", "request"] as const) {
+    for (const target of byAddress?.get(addressKey(address, kind)) ?? []) {
+      if (target.explicitlyAddressed) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function getSlackThreadReplySessionKey(

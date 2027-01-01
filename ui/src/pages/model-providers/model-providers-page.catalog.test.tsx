@@ -11,7 +11,7 @@ import {
   createHarness,
   createEmptyModelProvidersRouteData,
 } from "./model-providers-page.test-support.tsx";
-import { ModelProvidersContent, ModelProvidersPageBody } from "./model-providers-page.tsx";
+import { ModelProvidersContent, ModelProvidersPage } from "./model-providers-page.tsx";
 
 useFirstRunFixtures("synthetic-models-recovery-fixture");
 
@@ -60,7 +60,7 @@ it.each([false, true])(
       () => {
         if (firstRun) {
           return (
-            <ModelProvidersPageBody
+            <ModelProvidersPage
               routeData={{ ...createEmptyModelProvidersRouteData(harness.context), firstRun: true }}
             />
           );
@@ -169,7 +169,7 @@ it("keeps the first-run provider trigger focused after terminal recovery and clo
   });
   const page = mountSolid(
     () => (
-      <ModelProvidersPageBody
+      <ModelProvidersPage
         routeData={{ ...createEmptyModelProvidersRouteData(harness.context), firstRun: true }}
       />
     ),
@@ -287,7 +287,7 @@ it.each(["summary", "restored"] as const)(
     }
     const page = mountSolid(
       () => (
-        <ModelProvidersPageBody
+        <ModelProvidersPage
           routeData={{ ...createEmptyModelProvidersRouteData(harness.context), firstRun: true }}
         />
       ),
@@ -309,5 +309,60 @@ it.each(["summary", "restored"] as const)(
     expect(
       harness.request.mock.calls.filter(([method]) => method === "openclaw.setup.auth.start"),
     ).toHaveLength(0);
+  },
+);
+
+it.each([
+  ["missing", "missing", false],
+  ["static", "missing", true],
+  ["missing", "static", true],
+] as const)(
+  "shows connected access in Add provider for %s status and %s key",
+  async (status, keyStatus, connected) => {
+    const harness = createHarness("main");
+    const original = harness.request.getMockImplementation()!;
+    harness.request.mockImplementation(async (method, ...args) =>
+      method === "models.authStatus"
+        ? {
+            ts: 1,
+            providers: [
+              {
+                provider: "openai",
+                displayName: "OpenAI",
+                status,
+                profiles: [
+                  { profileId: "openai:other", type: "api_key", status: "static" },
+                  { profileId: "openai:key", type: "api_key", status: keyStatus },
+                ],
+              },
+            ],
+            providerCapabilities: [
+              { provider: "openai", apiKeySupported: true, quickApiKeySetup: true },
+            ],
+          }
+        : original(method, ...args),
+    );
+    const page = mountSolid(
+      () => {
+        const controller = createModelProviders(harness.context, {
+          routeData: createEmptyModelProvidersRouteData(harness.context),
+        });
+        return <ModelProvidersContent controller={controller} />;
+      },
+      { wrapper: createSolidApplicationContextProvider(harness.context).wrapper },
+    );
+    const trigger = () =>
+      page.container.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+    await waitForSolid(() => expect(trigger()?.disabled).toBe(false));
+    trigger()!.click();
+    const row = () =>
+      page.container.querySelector('[data-models-catalog-provider="account:openai"]');
+    await waitForSolid(() => expect(row()).not.toBeNull());
+    expect(row()!.textContent!.includes("Connected")).toBe(connected);
+    if (!connected) {
+      expect(page.container.querySelector('[data-provider-id="openai"]')?.textContent).toContain(
+        "Test access",
+      );
+    }
   },
 );

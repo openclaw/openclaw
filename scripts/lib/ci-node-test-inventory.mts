@@ -98,7 +98,11 @@ export function listScopedOwnerTestFiles(owner: {
   exclude: string[];
   excludeUnitFastTests?: boolean;
 }): string[] {
-  const unitFastFiles = new Set(owner.excludeUnitFastTests === false ? [] : getUnitFastTestFiles());
+  const unitFastFiles = new Set(
+    owner.excludeUnitFastTests === false
+      ? []
+      : getUnitFastTestFiles(owner.root === "." ? undefined : [`${owner.root}/**/*.test.ts`]),
+  );
   const files = listTrackedTestFiles(owner.root).filter((file) =>
     isStripeEligibleTestFile(file, unitFastFiles),
   );

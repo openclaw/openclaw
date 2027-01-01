@@ -43,7 +43,6 @@ type ReusableSkillSnapshotParams = {
   existingSnapshot?: SkillSnapshot;
   snapshotVersion?: number;
   watch?: boolean;
-  hydrateExisting?: boolean;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
@@ -127,7 +126,7 @@ export async function resolveReusableWorkspaceSkillSnapshot(
   if (
     params.existingSnapshot &&
     !shouldRefresh &&
-    (params.hydrateExisting === false || params.existingSnapshot.resolvedSkills !== undefined)
+    params.existingSnapshot.resolvedSkills !== undefined
   ) {
     return {
       snapshot: params.existingSnapshot,

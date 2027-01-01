@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { MessageChannel } from "node:worker_threads";
+import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import { coerceErrorMessage, toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { requestCliParentTermination } from "../../cli-parent-lifetime.mjs";
 import { RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS } from "../../gateway-shutdown-budget.mjs";
@@ -14,6 +14,7 @@ import {
   type GatewayStateOwnerHeartbeatLoss,
   heartbeatStartup,
   isGatewayStateOwnerLockSnapshotCurrent,
+  remainingHeartbeatMs,
 } from "./gateway-state-owner-heartbeat.runtime.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "./runtime-worker-generation.js";
@@ -91,7 +92,7 @@ export function startGatewayStateOwnerHeartbeat(
       pending.clear();
       port1.unref();
     };
-    port1.on("message", (message: HeartbeatEvent) => {
+    const handleEvent = (message: HeartbeatEvent) => {
       recordWorkerMessage("lifecycle", "from_worker");
       if (message === "parent-lost") {
         requestCliParentTermination();
@@ -109,22 +110,32 @@ export function startGatewayStateOwnerHeartbeat(
           request?.resolve(message.current);
         }
       }
-    });
+    };
+    port1.on("message", handleEvent);
     port1.unref();
     worker.on("error", (err) => {
       const error = new Error(`${coerceErrorMessage(err)}; restart Gateway.`);
       rejectPending(error);
       onLost(error);
     });
+    let termination: Promise<number> | undefined;
     worker.once("exit", () => {
       closed.resolve();
+      for (;;) {
+        const queued = termination ? undefined : receiveMessageOnPort(port1);
+        if (!queued) {
+          break;
+        }
+        const message: HeartbeatEvent = queued.message;
+        if (typeof message !== "object" || message?.type !== "verified") {
+          handleEvent(message);
+        }
+      }
       rejectPending(new Error("Gateway state ownership verification worker stopped"));
     });
-    let termination: Promise<number> | undefined;
     const remainingUntilInspection = () => {
       const renewedAt = Atomics.load(lastBeat, 0);
-      const age = now() - Number(renewedAt);
-      return age < 0 ? 0 : 60_000 - age;
+      return remainingHeartbeatMs(now() - Number(renewedAt), 60_000);
     };
     const inspect = () => {
       const remaining = remainingUntilInspection();

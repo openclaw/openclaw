@@ -1,5 +1,9 @@
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
-import { buildLiveModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildLiveModelProviderConfig,
+  collectEligibleLiveModelCapabilities,
+  readEligibleOpenAICompatibleLiveModelId,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -7,6 +11,7 @@ import {
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
+  asOptionalRecord,
   asPositiveSafeInteger,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -67,25 +72,29 @@ export async function discoverChutesModels(
     fetchGuard: (params) => fetchWithSsrFGuard(withTrustedEnvProxyGuardedFetchMode(params)),
     fallbackToAnonymousOnUnauthorized: true,
     projectRows: (rows): ModelDefinitionConfig[] => {
-      const seen = new Set<string>();
+      const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) => {
+        const record = asOptionalRecord(row);
+        return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
+      });
       const models: ModelDefinitionConfig[] = [];
-      for (const row of rows) {
-        if (!row || typeof row !== "object" || Array.isArray(row)) {
-          continue;
-        }
-        const entry = row as ChutesModelEntry;
-        const id = normalizeOptionalString(entry.id) ?? "";
-        if (!id || seen.has(id)) {
-          continue;
-        }
-        seen.add(id);
+      for (const [id, { representative, chat, audioDecision }] of eligibleCapabilities) {
+        const entry = representative as ChutesModelEntry;
+        const inference =
+          chat === false
+            ? { chat: false }
+            : audioDecision === false
+              ? { chat: true, audioInput: false }
+              : undefined;
         models.push({
           id,
           name: id,
+          ...(inference ? { inference } : {}),
           reasoning: entry.supported_features?.includes("reasoning") === true,
-          input: (entry.input_modalities || ["text"]).filter(
-            (item): item is "text" | "image" => item === "text" || item === "image",
-          ),
+          input: [
+            "text",
+            ...(entry.input_modalities?.includes("image") ? (["image"] as const) : []),
+            ...(chat !== false && audioDecision === true ? (["audio"] as const) : []),
+          ],
           cost: normalizeChutesModelPricing(entry.pricing) ?? {
             input: 0,
             output: 0,

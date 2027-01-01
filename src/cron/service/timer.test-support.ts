@@ -71,7 +71,7 @@ async function runScheduler(state: CronServiceState, startup?: StartupOptions): 
     },
   );
   try {
-    const snapshot = await captureCronSchedulerSnapshot(state);
+    const snapshot = captureCronSchedulerSnapshot(state);
     const result = await lease.execute({
       type: "cron.schedulerStart",
       input: {
@@ -94,7 +94,7 @@ async function runScheduler(state: CronServiceState, startup?: StartupOptions): 
           input: {
             storeKey,
             requests: getCronRunQueueRequests(state),
-            snapshot: await captureCronSchedulerSnapshot(state),
+            snapshot: captureCronSchedulerSnapshot(state),
             nowMs: state.deps.nowMs(),
             monotonicMs: performance.now(),
           },

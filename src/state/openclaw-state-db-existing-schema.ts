@@ -8,6 +8,7 @@ import {
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { SqliteSchemaErrorContext } from "../infra/sqlite-user-version.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   getStateSchemaVersionAdmission,
@@ -95,16 +96,11 @@ export function assertExistingOpenClawStateRuntimeSchema(
     ? getAdmittedSqliteSchemaFacts(database)
     : undefined;
   if (admitted) {
-    assertOpenClawStateRuntimeIntegrity(
-      database,
-      pathname,
-      admitted,
-      integrity,
-      integrityPolicy,
-    )?.();
+    assertOpenClawStateRuntimeIntegrity(database, admitted, integrity, integrityPolicy)?.();
     return;
   }
   let publishIntegrity: (() => void) | undefined;
+  let startupReady = false;
   runSqliteReadSnapshotSync(
     database,
     () => {
@@ -117,7 +113,6 @@ export function assertExistingOpenClawStateRuntimeSchema(
       }
       publishIntegrity = assertOpenClawStateRuntimeIntegrity(
         database,
-        pathname,
         { schemaVersion: currentCookie, userVersion },
         integrity,
         integrityPolicy,
@@ -125,11 +120,12 @@ export function assertExistingOpenClawStateRuntimeSchema(
       const readTable = createSqliteTableContractReader(database);
       assertCurrentStateRuntimeSchema(database, pathname, readTable);
       assertNoLegacyStateRuntimeRepair(database, pathname);
+      startupReady = readStateSchemaContentVersion(database) !== WITHDRAWN_STATE_SCHEMA_VERSION;
     },
     { operationLabel: "state.admission.existing-schema" },
   );
   publishIntegrity?.();
-  publishStateRuntimeSchemaAdmission(database, true);
+  publishStateRuntimeSchemaAdmission(database, startupReady);
 }
 
 export function assertStateDatabaseSchemaAdmission(database: OpenClawStateDatabase): void {

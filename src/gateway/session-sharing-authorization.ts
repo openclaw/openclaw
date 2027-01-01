@@ -26,7 +26,7 @@ import type {
   SessionMutationAuthorization,
 } from "./server-methods/types.js";
 import {
-  isAgentRunStartMethod,
+  resolveSessionRunAccess,
   isSessionArchiveMutation,
   isSessionProfileDependentMethod,
   isRequiredSessionTargetMethod,
@@ -101,7 +101,11 @@ export function prepareSessionMutationAuthorizationRequest(
       : {}),
   };
   params.preparedProfiles?.readCurrent();
-  if (params.method === "chat.send" || params.method === "chat.videoUpload") {
+  if (
+    params.method === "chat.send" ||
+    params.method === "chat.imageUpload" ||
+    params.method === "chat.videoUpload"
+  ) {
     const normalized = resolveChatSendAuthorizationParams(
       params.context.getRuntimeConfig(),
       params.requestParams,
@@ -130,6 +134,10 @@ export function prepareSessionMutationAuthorizationRequest(
     params.method === "sessions.patchMany" && isRecord(params.requestParams)
       ? params.requestParams.patch
       : params.requestParams;
+  const movesSidebarSession =
+    (params.method === "sessions.patch" || params.method === "sessions.patchMany") &&
+    isRecord(patch) &&
+    Object.hasOwn(patch, "sidebarParentKey");
   const requiresCommunicationAuthority =
     ["sessions.create", "sessions.patch", "sessions.patchMany"].includes(params.method) &&
     isRecord(patch) &&
@@ -146,13 +154,13 @@ export function prepareSessionMutationAuthorizationRequest(
       ),
     };
   }
-  const authorizesAgentRun = isAgentRunStartMethod(params.method, params.requestParams);
+  const runAccess = resolveSessionRunAccess(params.method, params.requestParams);
   const bindsProgressLifecycle =
     params.method === "progressCard.put" || params.method === "progressCard.refresh";
   const bindsTalkTarget =
     resolveTalkSessionTargetInput(params.method, params.requestParams, params.client?.connId) !==
     undefined;
-  const adminBypass = isGatewayAdmin(params.client) && !authorizesAgentRun;
+  const adminBypass = isGatewayAdmin(params.client) && !runAccess;
   if (
     !adminBypass &&
     isGatewayClientProfilePending(params.client) &&
@@ -163,7 +171,7 @@ export function prepareSessionMutationAuthorizationRequest(
   return {
     ok: true as const,
     params,
-    authorizesAgentRun,
+    authorizesAgentRun: runAccess === "start",
     bindsProgressLifecycle,
     adminBypass,
     requiresSessionFacts:
@@ -176,9 +184,14 @@ export function prepareSessionMutationAuthorizationRequest(
     targetOwnership: {
       requireOwner:
         requiresCommunicationAuthority ||
+        movesSidebarSession ||
         isSessionArchiveMutation(params.method, params.requestParams) ||
         params.method === "worktrees.restore",
-      ownerAction: requiresCommunicationAuthority ? "change communication settings" : undefined,
+      ownerAction: requiresCommunicationAuthority
+        ? "change communication settings"
+        : movesSidebarSession
+          ? "move sessions in the sidebar"
+          : undefined,
       ownerRefusalMessage:
         params.method === "worktrees.restore"
           ? operatorRefusalText("workspace-not-owned", "restore this workspace")
@@ -244,7 +257,11 @@ export function sessionMutationTargetChanged(method: string, sessionKey: string)
 
 export function expectedSessionMutationTargetError(
   expected: ExpectedSessionMutationTarget | undefined,
-  target: SessionSharingTarget | null,
+  target:
+    | (Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "storePath" | "readSource"> & {
+        entry: Pick<SessionEntry, "sessionId">;
+      })
+    | null,
   method: string,
 ): ErrorShape | null {
   return expected &&

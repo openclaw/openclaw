@@ -1109,6 +1109,21 @@ async function command() {
       }
       process.exit(0);
     }
+    if (scenario.startsWith("receive-eof")) {
+      if (attempt === 1 || scenario === "receive-eof-exhausted") {
+        const newline = scenario === "receive-eof-exhausted" ? "\r\n" : "\n";
+        fs.writeSync(
+          2,
+          `fatal: early EOF${newline}fatal: fetch-pack: invalid index-pack output${newline}`,
+        );
+        process.exit(128);
+      }
+      process.exit(0);
+    }
+    if (scenario === "receive-index-pack") {
+      fs.writeSync(2, "fatal: fetch-pack: invalid index-pack output\n");
+      process.exit(128);
+    }
     if (scenario === "git-exit-124") {
       process.exit(124);
     }
