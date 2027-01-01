@@ -448,9 +448,9 @@ it("remember replays an accepted request once and rejects changed payloads", asy
 });
 
 it.each([
-  { origin: "an earlier fact in the first batch", at: 1, publications: 3 },
-  { origin: "an earlier fact in a later batch", at: 3, publications: 4 },
-  { origin: "a chat save", at: 0 },
+  { origin: "an earlier fact in the first batch", at: 1, own: true, laterSaves: 1 },
+  { origin: "an earlier fact in a later batch", at: 3, own: true, laterSaves: 2 },
+  { origin: "a chat save", at: 0, own: false },
 ])("a grouped note import settles only its own interrupted save ($origin)", async (scenario) => {
   const f = await fixture();
   const facts = [
@@ -489,18 +489,22 @@ it.each([
   const text = facts[scenario.at]!;
   const single = { excerpt: text, items: [{ kind: "fact" as const, text }] };
   const sourceKey = JSON.stringify([f.config.vaultId, "main", "private", file.path]);
-  const requestId = scenario.publications
+  const requestId = scenario.own
     ? publicationRequestId(canonical(["memory-import", sourceKey, file.sha256, single]))
     : randomUUID();
   await expect(
     f
       .stopAt("after-accept")
-      .remember({ ...single, attribution: file.path, requestId }, accessFor(f.owner, true), "agent"),
+      .remember(
+        { ...single, attribution: file.path, requestId },
+        accessFor(f.owner, true),
+        "agent",
+      ),
   ).rejects.toThrow("interrupted");
   const state = async () =>
     (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt?.state;
 
-  if (!scenario.publications) {
+  if (!scenario.own) {
     await expect(save(facts.slice(0, 2))).rejects.toThrow(/publication pending/);
     expect(await state()).toBe("accepted");
     return;
@@ -510,11 +514,15 @@ it.each([
   expect(await state()).toBe("published");
   const { records } = await f.service.records_detail({ kind: "claim" }, f.owner);
   expect(records.map(({ title }) => title).toSorted()).toEqual(facts.toSorted());
+  const laterSaves = new Set<string>();
   for (const { id, title } of records) {
-    expect((await f.record(id)).evidence).toMatchObject([{ verified: true, excerpt: title }]);
+    const { evidence } = await f.record(id);
+    expect(evidence).toMatchObject([{ verified: true, excerpt: title }]);
+    if (facts.indexOf(title) >= 2) {
+      laterSaves.add(evidence![0]!.path);
+    }
   }
-  const { mutations } = await f.service.history({}, f.owner);
-  expect(mutations).toHaveLength(scenario.publications);
+  expect(laterSaves.size).toBe(scenario.laterSaves);
 });
 
 it("remember preserves different assertion dates and origins within calls and against saved claims", async () => {
