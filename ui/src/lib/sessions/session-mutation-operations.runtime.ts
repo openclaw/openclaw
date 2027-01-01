@@ -103,9 +103,10 @@ function finishPlacementAfterReconnect(
   key: string,
   patch: SessionPatch,
   options: SessionPatchOptions,
-  before: GatewaySessionRow | undefined,
+  owner: { placementBefore: GatewaySessionRow | undefined; ownsPlacement: () => boolean },
   lost: unknown,
 ): void {
+  const before = owner.placementBefore;
   const agentId = before?.agentId ?? options.agentId ?? "";
   const fail = (error: unknown) =>
     showToast({
@@ -116,6 +117,9 @@ function finishPlacementAfterReconnect(
     key: `sessions.patch:${agentId}:${key}:${Object.keys(patch).toSorted().join(",")}`,
     group: `sessions.lifecycle:${agentId}:${key}`,
     run: async (client) => {
+      if (!owner.ownsPlacement()) {
+        return;
+      }
       try {
         const retry = await readPlacementForRetry(client, key, patch, options, before, lost);
         if (!retry.saved) {
@@ -126,7 +130,7 @@ function finishPlacementAfterReconnect(
         if (host.snapshot().phase === "connected" || isRejectedSessionMutation(error)) {
           fail(error);
         } else {
-          finishPlacementAfterReconnect(host, key, patch, options, before, lost);
+          finishPlacementAfterReconnect(host, key, patch, options, owner, lost);
         }
       }
     },
@@ -248,7 +252,7 @@ export async function runSessionPatch(
     ownsSettingsPatch: () => boolean;
     placement: SessionPlacement;
     releaseUncertainCategory: () => void;
-    ownsCategory: () => boolean;
+    ownsPlacement: () => boolean;
     placementBefore: GatewaySessionRow | undefined;
     patchRowLocal: ReturnType<typeof createSessionRowLocalPatch>;
   },
@@ -360,7 +364,7 @@ export async function runSessionPatch(
           !changesSessionPlacement(patchParams) ||
           isRejectedSessionMutation(error) ||
           !host.connection.isCurrent(scope) ||
-          !owner.ownsCategory()
+          !owner.ownsPlacement()
         ) {
           throw error;
         }
@@ -372,7 +376,7 @@ export async function runSessionPatch(
           owner.placementBefore,
           error,
         );
-        if (!owner.ownsCategory()) {
+        if (!owner.ownsPlacement()) {
           throw error;
         }
         return requestSessionPatch(scope.client, key, retry.patch, requestOptions);
@@ -471,7 +475,7 @@ export async function runSessionPatch(
   } catch (error) {
     const uncertainPlacement =
       changesSessionPlacement(patchParams) && !writeConfirmed && !isRejectedSessionMutation(error);
-    const superseded = !owner.ownsCategory();
+    const superseded = !owner.ownsPlacement();
     if (uncertainPlacement) {
       finishPreview?.(true);
       finishPreview = undefined;
@@ -491,15 +495,11 @@ export async function runSessionPatch(
     }
     if (!host.connection.isCurrent(scope)) {
       if (uncertainPlacement && !superseded) {
-        finishPlacementAfterReconnect(
-          host,
-          key,
-          patchParams,
-          options,
-          owner.placementBefore,
-          error,
-        );
+        finishPlacementAfterReconnect(host, key, patchParams, options, owner, error);
       }
+      return null;
+    }
+    if (uncertainPlacement && superseded) {
       return null;
     }
     if (uncertainPlacement) {

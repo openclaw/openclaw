@@ -167,7 +167,8 @@ describe("session category mutations", () => {
     const first = h.move("Beta");
     const second = h.move("Gamma");
     h.replies[0]!.reject(new Error("answer lost"));
-    await expect(first).rejects.toThrow("Couldn’t move the session");
+    await expect(first).resolves.toBeNull();
+    expect(h.sessions.state.error).toBeNull();
     h.confirm(1, "Gamma");
     await second;
     expect(h.category()).toBe("Gamma");

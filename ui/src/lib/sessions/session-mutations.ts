@@ -60,6 +60,16 @@ export function createSessionMutations(host: SessionMutationsHost) {
     host.archiveFields,
   );
   const preparedWorkSessionKeys = new Set<string>();
+  const latestPlacements = new Map<string, symbol>();
+  const claimPlacement = (key: string, patchParams: SessionPatch, agentId?: string | null) => {
+    if (!changesSessionPlacement(patchParams)) {
+      return () => true;
+    }
+    const target = JSON.stringify([agentId ?? null, key.trim()]);
+    const claim = Symbol(target);
+    latestPlacements.set(target, claim);
+    return () => latestPlacements.get(target) === claim;
+  };
   const patchRowLocal = createSessionRowLocalPatch(host);
 
   const optimisticPins = createOptimisticPinPatches(host);
@@ -239,6 +249,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
     };
     const placementBefore = host.publishedRow(key);
+    const ownsPlacement = claimPlacement(key, patchParams, options.agentId);
     if (!options.waitFor) {
       startOptimisticPatch();
     }
@@ -323,10 +334,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
           canDispatchSettings,
           ownsSettingsPatch,
           placementBefore,
-          ownsCategory: () =>
-            !categoryPatchToken ||
-            !pendingTarget ||
-            optimisticCategories.owns(pendingTarget, categoryPatchToken),
+          ownsPlacement,
           releaseUncertainCategory() {
             if (categoryPatchToken && pendingTarget) {
               optimisticCategories.settle(pendingTarget, categoryPatchToken, false, false);
@@ -364,8 +372,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     return Promise.resolve(execution);
   };
 
-  const patch: SessionPatchRoute = async (key, patchParams, options = {}) =>
-    deferSessionPatch(
+  const patch: SessionPatchRoute = async (key, patchParams, options = {}) => {
+    const deferred = deferSessionPatch(
       host,
       metadataFields,
       optimisticArchive,
@@ -373,7 +381,13 @@ export function createSessionMutations(host: SessionMutationsHost) {
       key,
       patchParams,
       options,
-    ) ?? patchNow(key, patchParams, options);
+    );
+    if (deferred) {
+      claimPlacement(key, patchParams, options.agentId);
+      return deferred;
+    }
+    return patchNow(key, patchParams, options);
+  };
 
   const patchMany = async (
     targets: SessionsPatchManyParams["targets"],
