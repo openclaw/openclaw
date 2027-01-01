@@ -267,6 +267,7 @@ function admittedPeople(guildInfo: DiscordGuildEntry & { id: string }, name: str
 
 it.each<{
   name: string;
+  server?: Pick<DiscordGuildEntry, "users" | "roles">;
   channels: NonNullable<DiscordGuildEntry["channels"]>;
   unlinked: string[];
   linked: string[];
@@ -318,9 +319,24 @@ it.each<{
     unlinked: ["alice"],
     linked: ["alice"],
   },
+  {
+    name: "lobby",
+    server: bob,
+    channels: { lobby: { users: ["*"] }, "#lobby": { tools: denyExec } },
+    unlinked: everyone,
+    linked: everyone,
+  },
+  {
+    name: "lobby",
+    server: { roles: ["555"] },
+    channels: { lobby: { users: ["*"] }, "#lobby": { users: [] } },
+    unlinked: everyone,
+    linked: everyone,
+    linkedReversed: ["carol"],
+  },
 ])(
   "admits the same people to $name after a restart with $channels",
-  async ({ name, channels: entries, unlinked, linked, linkedReversed = linked }) => {
+  async ({ name, server, channels: entries, unlinked, linked, linkedReversed = linked }) => {
     const keys = Object.keys(entries);
     for (const [order, whenLinked] of [
       [keys, linked],
@@ -336,7 +352,9 @@ it.each<{
             isLinked ? resolvedChannel(input, name) : { input, resolved: false },
           ),
         );
-        const { guildEntries } = await resolve({ guildEntries: { "145": { channels: ordered } } });
+        const { guildEntries } = await resolve({
+          guildEntries: { "145": { ...server, channels: ordered } },
+        });
         const guildInfo = { ...guildEntries?.["145"], id: "145" };
         for (const [scope, admitted] of admittedPeople(guildInfo, name)) {
           expect(admitted, `${scope}, linked: ${isLinked}, ${order.join(" before ")}`).toEqual(
@@ -352,7 +370,13 @@ it.each([
   { name: "café", keys: ["caf", "#caf", "café", "#café", "*"] },
   { name: "lobby", keys: ["lobby", "#lobby", "*"] },
 ])("keeps access and settings of the first entry for $name", async ({ name, keys }) => {
-  const choices = [undefined, {}, alice, { enabled: false }];
+  const choices = [undefined, { tools: denyExec }, alice, { users: ["*"] }, { enabled: false }];
+  const lists = (rule: Pick<DiscordGuildEntry, "users" | "roles">, person: string) =>
+    Boolean(
+      rule.users?.includes("*") ||
+      rule.users?.includes({ alice: "111", bob: "222", carol: "333" }[person] ?? "") ||
+      (person === "carol" && rule.roles?.includes("555")),
+    );
   let combinations: Array<Array<[string, object]>> = [[]];
   for (const key of keys) {
     combinations = combinations.flatMap((entries) =>
@@ -361,7 +385,9 @@ it.each([
   }
   const wrong: string[] = [];
   const otherSettings: string[] = [];
+  const unexplained: string[] = [];
   const cases: Array<{
+    server: Pick<DiscordGuildEntry, "users" | "roles">;
     configured: NonNullable<DiscordGuildEntry["channels"]>;
     named: NonNullable<DiscordGuildEntry["channels"]>[string][];
     byName?: NonNullable<DiscordGuildEntry["channels"]>[string];
@@ -395,7 +421,9 @@ it.each([
       );
       const byName = configured[normalizeDiscordSlug(name)] ?? configured[name] ?? configured["*"];
       const merged = named.length > 0 ? Object.assign({}, ...named.toReversed()) : byName;
-      cases.push({ configured, named, byName, merged });
+      for (const server of [{}, bob, { roles: ["555"] }]) {
+        cases.push({ server, configured, named, byName, merged });
+      }
     }
   }
   const guildId = (index: number) => String(1000 + index);
@@ -412,19 +440,40 @@ it.each([
     );
     const { guildEntries } = await resolve({
       guildEntries: Object.fromEntries(
-        cases.map(({ configured }, index) => [guildId(index), { channels: configured }]),
+        cases.map(({ server, configured }, index) => [
+          guildId(index),
+          { ...server, channels: configured },
+        ]),
       ),
     });
-    for (const [index, { configured, named, byName, merged }] of cases.entries()) {
+    for (const [index, { server, configured, named, byName, merged }] of cases.entries()) {
       const entry = link === "this channel" ? merged : byName;
-      const rules = link === "this channel" ? [entry] : [entry, ...named];
-      const expected = everyone.filter((person) =>
-        rules.every(
-          (rule) => rule && rule.enabled !== false && (!rule.users || person === "alice"),
+      const earlier = everyone.filter((person) => {
+        const rule = { ...server, ...entry };
+        return (
+          entry && entry.enabled !== false && ((!rule.users && !rule.roles) || lists(rule, person))
+        );
+      });
+      const others = link === "this channel" ? [] : named.filter((rule) => rule !== entry);
+      const expected = earlier.filter((person) =>
+        others.every(
+          (rule) =>
+            rule.enabled !== false && (!rule.users || lists({ ...server, ...rule }, person)),
         ),
       );
       const guildInfo = { ...guildEntries?.[guildId(index)], id: guildId(index) };
       for (const [scope, admitted, channelConfig] of admittedPeople(guildInfo, name)) {
+        const refused = earlier.filter((person) => !admitted.includes(person));
+        if (
+          admitted.some((person) => !earlier.includes(person)) ||
+          refused.some((person) =>
+            others.every((rule) => rule.enabled !== false && (!rule.users || lists(rule, person))),
+          )
+        ) {
+          unexplained.push(
+            `${scope}, linked to ${link}, ${JSON.stringify({ server, configured })}`,
+          );
+        }
         const shown = settingsOf(channelConfig);
         if (admitted.length > 0 && shown !== settingsOf(entry)) {
           otherSettings.push(
@@ -433,12 +482,13 @@ it.each([
         }
         if (admitted.join(", ") !== expected.join(", ")) {
           wrong.push(
-            `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${admitted.join(", ")}`,
+            `${scope}, linked to ${link}, ${JSON.stringify({ server, configured })}: ${admitted.join(", ")}`,
           );
         }
       }
     }
   }
   expect(wrong.slice(0, 5)).toEqual([]);
+  expect(unexplained.slice(0, 5)).toEqual([]);
   expect(otherSettings.slice(0, 5)).toEqual([]);
 });

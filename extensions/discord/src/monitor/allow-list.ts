@@ -398,7 +398,8 @@ export function resolveDiscordChannelConfigWithFallback(params: {
     return config;
   }
   const allowed = rules.every((rule) => rule.allowed);
-  return { ...config, allowed, enabled: allowed, nameRules: [config, ...rules] };
+  const listsPeople = rules.filter((rule) => rule.users?.length || rule.roles?.length);
+  return { ...config, allowed, enabled: allowed, nameRules: [config, ...listsPeople] };
 }
 
 type DiscordMentionPolicyParams = {
