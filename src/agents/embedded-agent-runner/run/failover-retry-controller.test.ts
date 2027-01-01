@@ -203,6 +203,10 @@ it("stops asking once the model has been silent for the run's time limit", async
   controller = createRetryController({ runParams: { timeoutMs: 10_000 } });
   advance(70_000);
   await checkRetry(idleRetry);
+  sleep.mockImplementationOnce(async () => advance(20_000));
+  await checkRetry(idleRetry, false);
+  controller = createRetryController({ runParams: { timeoutMs: 10_000 } });
+  await checkRetry(idleRetry);
   advance(9_500);
   await checkRetry(idleRetry, false);
 });

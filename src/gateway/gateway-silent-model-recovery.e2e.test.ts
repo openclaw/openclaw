@@ -632,6 +632,7 @@ it.each([
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toHaveLength(scenario.silences + 2);
     expect(outcome.models.includes(BACKUP)).toBe(scenario.backup === "silent");
+    expect(outcome.models.at(-1)).toBe(scenario.backup === "silent" ? BACKUP : PRIMARY);
     expect(outcome.lastBody.split('"function_call_output"')).toHaveLength(2);
     expect(outcome.status).toBe("ok");
     expect(outcome.shown).toContain(ANSWER);

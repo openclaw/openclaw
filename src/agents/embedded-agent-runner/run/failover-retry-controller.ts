@@ -584,13 +584,14 @@ export function createEmbeddedRunFailoverRetryController(input: {
       ) {
         const now = monotonicNow();
         retries.silentSinceMs ??= now;
+        const deadlineMs =
+          params.timeoutMs > 0
+            ? retries.silentSinceMs + params.timeoutMs
+            : Number.POSITIVE_INFINITY;
         const delayMs = resolveTransientRetryDelayMs({
           retryNumber: retries.idleRetryCount + 1,
           maxDelayMs: SILENT_MODEL_MAX_DELAY_MS,
-          remainingMs:
-            params.timeoutMs > 0
-              ? retries.silentSinceMs + params.timeoutMs - now
-              : Number.POSITIVE_INFINITY,
+          remainingMs: deadlineMs - now,
         });
         if (delayMs === undefined) {
           recordDecision("rejected", "retry_delay_unavailable");
@@ -607,6 +608,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
           SILENT_MODEL_CHECK_INTERVAL_MS,
           () => monotonicNow() - now < delayMs && mailbox?.nextSequence === arrivals,
         );
+        if (monotonicNow() > deadlineMs) {
+          recordDecision("rejected", "retry_delay_unavailable");
+          return false;
+        }
         recordDecision("accepted", "silent_model_wait");
         return true;
       }

@@ -52,19 +52,14 @@ import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
-const sleepClock = vi.hoisted(() => ({ sleptMs: 0 }));
-
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
-  sleepWithAbort: vi.fn(async (ms: number) => {
-    sleepClock.sleptMs += ms;
+  sleepWithAbort: vi.fn(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
   }),
 }));
-
-vi.mock("../../../shared/monotonic-time.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../shared/monotonic-time.js")>();
-  return { ...actual, monotonicNow: () => actual.monotonicNow() + sleepClock.sleptMs };
-});
 
 // mock-isolation: the machine running the tests cannot be taken offline.
 vi.mock("../../../infra/net/network-offline.js", () => ({

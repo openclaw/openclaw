@@ -588,7 +588,7 @@ describe("terminal fallback diagnostics", () => {
       );
     });
   });
-  it("preserves an idle-breaker result without reporting fallback success or trying another model", async () => {
+  it("preserves a terminal timeout result without reporting fallback success or trying another model", async () => {
     await withStopDiagnostics(async (capture) => {
       const terminalResult = { modelFallbackStopReason: "agent_run_terminal_timeout" };
       const run = vi
