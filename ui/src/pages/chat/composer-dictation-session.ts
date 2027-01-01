@@ -37,7 +37,7 @@ type DictationSessionResult = {
   };
 };
 
-type ComposerDictationSessionCallbacks = {
+export type ComposerDictationSessionCallbacks = {
   onError: (message: string, preservesText: boolean) => void;
   onLevel?: (level: number) => void;
   onTranscriptChange: () => void;
@@ -77,8 +77,19 @@ type DictationDestination = ComposerDictationDelivery & {
   ) => void;
 };
 
+export interface DictationSession {
+  readonly inputLevel: RealtimeTalkLevelSignal;
+  readonly recoveryRecordingId?: string;
+  readonly canDeliver: boolean;
+  start(): Promise<void>;
+  finish(requireTranscript?: true): Promise<string>;
+  cancel(preserveRecovery?: boolean): Promise<void>;
+  transcriptSnapshot(): string;
+  markGatewayDisconnected(): boolean;
+}
+
 export class ComposerDictationSessions {
-  private readonly sessions = new Set<ComposerDictationSession>();
+  private readonly sessions = new Set<DictationSession>();
   private tail: Promise<unknown> = Promise.resolve();
   readonly place = placeComposerDictation;
 
@@ -86,7 +97,7 @@ export class ComposerDictationSessions {
     return this.sessions.size;
   }
 
-  current?: ComposerDictationSession;
+  current?: DictationSession;
 
   constructor(
     private readonly composer: EventTarget & {
@@ -97,43 +108,35 @@ export class ComposerDictationSessions {
     private readonly onReady: () => void,
   ) {}
 
-  start(
-    client: GatewayBrowserClient,
-    sessionKey?: string,
-    recovery?: ComposerDictationRecoveryTarget,
-  ) {
+  start(create: (callbacks: ComposerDictationSessionCallbacks) => DictationSession) {
     const changed = () => this.composer.dispatchEvent(new Event("change"));
-    const session = new ComposerDictationSession(
-      client,
-      {
-        onError: (message, preservesText) => {
-          if (this.current !== session && !this.sessions.has(session)) {
-            return;
-          }
-          try {
-            this.options()?.onError(message, { kind: "interrupted", preservesText });
-          } finally {
-            if (this.current === session) {
-              void this.composer.finishActive();
-            } else if (this.sessions.has(session)) {
-              changed();
-            }
-          }
-        },
-        onTranscriptChange: changed,
-        onReady: () => {
+    const session: DictationSession = create({
+      onError: (message, preservesText) => {
+        if (this.current !== session && !this.sessions.has(session)) {
+          return;
+        }
+        try {
+          this.options()?.onError(message, { kind: "interrupted", preservesText });
+        } finally {
           if (this.current === session) {
-            this.onReady();
+            void this.composer.finishActive();
+          } else if (this.sessions.has(session)) {
+            changed();
           }
-        },
+        }
       },
-      { sessionKey, fastFirstFrame: true, recovery },
-    );
+      onTranscriptChange: changed,
+      onReady: () => {
+        if (this.current === session) {
+          this.onReady();
+        }
+      },
+    });
     this.current = session;
     return session.start();
   }
 
-  private async deliver(session: ComposerDictationSession, transcript: string) {
+  private async deliver(session: DictationSession, transcript: string) {
     const options = this.options();
     if (!transcript || !options?.enabled || options.realtimeTalkActive || !session.canDeliver) {
       return false;
@@ -156,7 +159,7 @@ export class ComposerDictationSessions {
     return true;
   }
 
-  commit(session: ComposerDictationSession, wasActive: boolean): Promise<boolean | "deferred"> {
+  commit(session: DictationSession, wasActive: boolean): Promise<boolean | "deferred"> {
     const previous = this.tail;
     this.sessions.add(session);
     const settled = session
@@ -286,7 +289,7 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-export class ComposerDictationSession {
+export class ComposerDictationSession implements DictationSession {
   private readonly input = new RealtimeTalkInputOwner((detail) => this.reportFailure(detail));
   private context: AudioContext | null = null;
   private readonly inputPump = new RealtimeTalkPcmInputPump();

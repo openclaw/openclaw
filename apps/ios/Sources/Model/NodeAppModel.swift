@@ -961,7 +961,9 @@ final class NodeAppModel {
         guard let captureId = self.chatDictationCaptureId else {
             return self.isChatDictationPending ? .starting : .idle
         }
-        guard self.talkMode.isActivePushToTalkCapture(captureId) else { return .processing }
+        guard self.talkMode.isActivePushToTalkCapture(captureId), !self.talkMode.isFinishingOnDeviceDictation else {
+            return .processing
+        }
         return self.talkMode.isListening ? .listening : .starting
     }
 
@@ -3503,6 +3505,12 @@ final class NodeAppModel {
             throw NSError(domain: "ChatDictation", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: String(
                     localized: "No speech heard. Try again and speak near the microphone."),
+            ])
+        }
+        if payload.status == "unavailable" {
+            throw NSError(domain: "ChatDictation", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: String(
+                    localized: "On-device dictation couldn't start. Try again to use Apple's speech recognition."),
             ])
         }
         return payload.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -168,6 +168,7 @@ const nativeDeviceSettingsSnapshotSchema = z.object({
         available: namedDevicesSchema,
       })
       .optional(),
+    dictationEngineAvailable: z.boolean().optional(),
   }),
   updates: z
     .object({
@@ -230,6 +231,7 @@ type NativePanel =
   | "ai-setup"
   | "quick-chat-shortcut"
   | "microphone-test"
+  | "quick-chat-dictation"
   | "browser-import"
   | "connection"
   | "gateways"

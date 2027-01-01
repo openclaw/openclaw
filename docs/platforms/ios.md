@@ -207,6 +207,12 @@ The share extension shows **Sent** once the Gateway accepts the request. Rejecte
 
 A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to `agent.request`; sessions bound to a device folder accept images only. `agents.defaults.mediaMaxMb` and `gateway.http.endpoints.responses.files` set the limits. Errors are `unsupported_attachment_type` and `attachment_too_large`. The share extension does not offer documents yet.
 
+## Chat dictation
+
+Tap the microphone in a chat to dictate. The first time, OpenClaw offers a voice pack of about 35 MB for your language. Once it is downloaded, your audio stays on the iPhone and dictation works offline. Until then, or when your language has no pack, Apple's speech recognition runs.
+
+**Settings → Voice & Talk → Dictation engine** switches between **On this device** and **System**, and lists downloaded packs with **Remove**. Dictation uses the **Language** chosen there.
+
 ## Voice wake + talk mode
 
 - Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Each device starts and stops its own Talk, even in a shared conversation. Voice Wake sends recognized commands to the active session.

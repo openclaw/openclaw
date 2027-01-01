@@ -16,6 +16,8 @@ packages:
     path: ThirdParty/ESPProvision
   OpenClawKit:
     path: ../shared/OpenClawKit
+  OpenClawTinyASR:
+    path: ../shared/OpenClawTinyASR
   Swabble:
     path: ../swabble
   WebRTC:
@@ -92,6 +94,7 @@ targets:
         product: OpenClawChatUI
       - package: OpenClawKit
         product: OpenClawProtocol
+      - package: OpenClawTinyASR
       - package: Swabble
         product: SwabbleKit
       - package: WebRTC
@@ -99,6 +102,13 @@ targets:
       - sdk: AppIntents.framework
       - sdk: HealthKit.framework
     preBuildScripts:
+      - name: Build on-device dictation
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          export PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/local/bin"
+          "$SRCROOT/../shared/OpenClawTinyASR/build.sh" \
+            "$PLATFORM_NAME" "$DERIVED_FILE_DIR/TinyASR" $ARCHS
       - name: SwiftFormat (lint)
         basedOnDependencyAnalysis: false
         inputFileLists:
@@ -131,6 +141,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: "$(OPENCLAW_APP_BUNDLE_ID)"
         PROVISIONING_PROFILE_SPECIFIER: "$(OPENCLAW_APP_PROFILE)"
         TARGETED_DEVICE_FAMILY: "1,2"
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(DERIVED_FILE_DIR)/TinyASR"
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SUPPORTS_LIVE_ACTIVITIES: YES

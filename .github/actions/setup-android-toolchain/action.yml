@@ -21,6 +21,10 @@ inputs:
     description: Install the pinned screenshot emulator images and enable Linux KVM access.
     required: false
     default: "false"
+  install-dictation-toolchain:
+    description: Install Rust and the pinned NDK needed to build the on-device dictation engine.
+    required: false
+    default: "false"
   install-native-deps:
     description: Install the frozen repository dependencies needed for native resource generation; Node and pnpm must already be prepared.
     required: false
@@ -202,6 +206,27 @@ runs:
           )
         fi
         bash "$GITHUB_ACTION_PATH/install-packages.sh" "${packages[@]}"
+
+    - name: Install dictation engine toolchain
+      if: inputs.install-dictation-toolchain == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null; then
+          case "${RUNNER_ARCH}" in
+            ARM64) rustup_host=aarch64 rustup_sha=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+            X64) rustup_host=x86_64 rustup_sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+            *) echo "::error::Unsupported dictation runner architecture: ${RUNNER_ARCH}"; exit 2 ;;
+          esac
+          rustup_init="${RUNNER_TEMP}/rustup-init"
+          curl --proto '=https' --tlsv1.2 -sSf -o "$rustup_init" \
+            "https://static.rust-lang.org/rustup/archive/1.29.4/${rustup_host}-unknown-linux-gnu/rustup-init"
+          echo "$rustup_sha  $rustup_init" | sha256sum --check --quiet
+          chmod +x "$rustup_init"
+          "$rustup_init" -y --profile minimal --default-toolchain none
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+        fi
+        bash "$GITHUB_ACTION_PATH/install-packages.sh" 'ndk;28.2.13676358'
 
     - name: Install native generation dependencies
       if: inputs.install-native-deps == 'true'

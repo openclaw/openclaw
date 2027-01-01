@@ -9,7 +9,7 @@ import {
 } from "../infra/http-content-encoding.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
-import { buildMlDsaWorkerCspHeader, buildPdfPreviewWorkerCspHeader } from "./control-ui-csp.js";
+import { buildPdfPreviewWorkerCspHeader, buildWasmWorkerCspHeader } from "./control-ui-csp.js";
 import { isControlUiCompressibleAsset, type ControlUiRootAsset } from "./control-ui-file.js";
 import { respondPlainText } from "./control-ui-http-utils.js";
 import { matchesHttpIfModifiedSince } from "./http-conditional.js";
@@ -24,7 +24,12 @@ const CONTROL_UI_ASSETS_MISSING_MESSAGE =
 
 const CONTROL_UI_IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const CONTROL_UI_HTML_COMPRESSION_CACHE_MAX_ENTRIES = 4;
-const ML_DSA_WORKER_ASSET = /^assets\/ml-dsa\.worker-[\w-]+\.js$/u;
+const WASM_WORKER_ASSET = /^assets\/(ml-dsa|dictation-engine)\.worker-[\w-]+\.js$/u;
+const DICTATION_DOWNLOAD_SOURCES = [
+  "https://huggingface.co",
+  "https://*.hf.co",
+  "https://raw.githubusercontent.com",
+];
 
 const CONTROL_UI_CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -231,8 +236,12 @@ export function respondControlUiStaticAsset(
       cacheControl = "private, no-store";
     }
   }
-  if (ML_DSA_WORKER_ASSET.test(options.fileRel)) {
-    res.setHeader("Content-Security-Policy", buildMlDsaWorkerCspHeader());
+  const wasmWorker = WASM_WORKER_ASSET.exec(options.fileRel)?.[1];
+  if (wasmWorker) {
+    res.setHeader(
+      "Content-Security-Policy",
+      buildWasmWorkerCspHeader(wasmWorker === "dictation-engine" ? DICTATION_DOWNLOAD_SOURCES : []),
+    );
   }
   const headers = {
     immutable: options.immutable,

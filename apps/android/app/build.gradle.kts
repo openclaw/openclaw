@@ -3,6 +3,7 @@ import groovy.json.JsonSlurper
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.process.ExecOperations
+import org.gradle.work.DisableCachingByDefault
 import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
@@ -85,6 +86,46 @@ abstract class ExtractCloudflareSodium : DefaultTask() {
   }
 }
 
+@DisableCachingByDefault(because = "Cargo tracks its own incremental state.")
+abstract class BuildTinyAsr
+  @Inject
+  constructor(
+    private val execOperations: ExecOperations,
+    private val fileOperations: FileSystemOperations,
+  ) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val inputFiles: ConfigurableFileCollection
+
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:Internal
+    abstract val script: RegularFileProperty
+
+    @get:Internal
+    abstract val ndkDirectory: DirectoryProperty
+
+    @get:Internal
+    abstract val workDirectory: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+      val work = workDirectory.get().asFile
+      execOperations.exec {
+        environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.path)
+        commandLine(listOf("bash", script.get().asFile.path, "android", work.path) + abis.get())
+      }
+      fileOperations.sync {
+        from(work.resolve("jniLibs"))
+        into(outputDirectory)
+      }
+    }
+  }
+
 abstract class GenerateGatewayProtocol : Exec() {
   @get:OutputDirectory
   abstract val outputDirectory: DirectoryProperty
@@ -164,6 +205,10 @@ val browserSignInRecording =
     value.toBooleanStrictOrNull() ?: error("openclawBrowserSignInRecording must be true or false.")
   } ?: false
 
+val tinyAsrNative =
+  providers.environmentVariable("OPENCLAW_TINYASR_NATIVE").orNull == "1" ||
+    optionalOpenClawBuildProperty("openclawTinyAsrNative") == "true"
+
 val androidStoreFile = providers.gradleProperty("OPENCLAW_ANDROID_STORE_FILE").orNull?.takeIf { it.isNotBlank() }
 val androidStorePassword = providers.gradleProperty("OPENCLAW_ANDROID_STORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
 val androidKeyAlias = providers.gradleProperty("OPENCLAW_ANDROID_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
@@ -231,6 +276,22 @@ val generateGatewayProtocol =
 
 androidComponents.onVariants { variant ->
   variant.sources.kotlin?.addGeneratedSourceDirectory(generateGatewayProtocol, GenerateGatewayProtocol::outputDirectory)
+}
+
+if (tinyAsrNative) {
+  val buildTinyAsr =
+    tasks.register<BuildTinyAsr>("buildTinyAsr") {
+      val shared = rootProject.projectDir.resolve("../shared").canonicalFile
+      script.set(shared.resolve("OpenClawTinyASR/build.sh"))
+      inputFiles.from(script, shared.resolve("OpenClawKit/Sources/OpenClawKit/Resources/dictation-packs.json"))
+      abis.set(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
+      ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
+      workDirectory.set(layout.buildDirectory.dir("tinyasr"))
+      outputDirectory.set(layout.buildDirectory.dir("generated/tinyasr/jniLibs"))
+    }
+  androidComponents.onVariants { variant ->
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildTinyAsr, BuildTinyAsr::outputDirectory)
+  }
 }
 
 // NuGet is used only as an upstream native artifact container, never as a managed/runtime dependency.
@@ -351,6 +412,7 @@ android {
   // AndroidX Core 1.19 and Lifecycle 2.11 require API 37 compilation.
   // targetSdk stays separate so runtime behavior changes remain an explicit migration.
   compileSdk = 37
+  if (tinyAsrNative) ndkVersion = "28.2.13676358"
 
   // Release signing is local-only; keep the keystore path and passwords out of the repo.
   signingConfigs {
@@ -386,6 +448,7 @@ android {
     buildConfigField("String", "GIT_COMMIT", "\"$openClawBuildCommit\"")
     buildConfigField("String", "BUILD_TIMESTAMP", "\"$openClawBuildTimestamp\"")
     buildConfigField("boolean", "BROWSER_SIGN_IN_RECORDING", "false")
+    buildConfigField("boolean", "TINYASR_NATIVE", tinyAsrNative.toString())
     ndk {
       abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
     }

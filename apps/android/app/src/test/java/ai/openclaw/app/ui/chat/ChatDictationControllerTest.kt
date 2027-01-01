@@ -199,6 +199,18 @@ class ChatDictationControllerTest {
       controller.interrupt()
       assertEquals("keep", interrupted.await())
       assertEquals(2, released)
+
+      val microphoneLost = async(start = CoroutineStart.UNDISPATCHED) { controller.start() }
+      recognizer.emit(ChatDictationRecognitionEvent.PartialTranscript("before the call"))
+      recognizer.emit(ChatDictationRecognitionEvent.Interrupted)
+      assertEquals("before the call", microphoneLost.await())
+      assertEquals(ChatDictationState.Idle, controller.state.value)
+
+      val captureFailed = async(start = CoroutineStart.UNDISPATCHED) { controller.start() }
+      recognizer.emit(ChatDictationRecognitionEvent.PartialTranscript("before the error"))
+      recognizer.emit(ChatDictationRecognitionEvent.Failed)
+      assertEquals("before the error", captureFailed.await())
+      assertEquals(ChatDictationState.Failure(ChatDictationFailure.Generic), controller.state.value)
     }
 
   @Test

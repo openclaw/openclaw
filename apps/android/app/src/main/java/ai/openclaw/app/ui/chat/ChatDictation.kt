@@ -77,6 +77,10 @@ internal sealed interface ChatDictationRecognitionEvent {
 
   data object EndOfSpeech : ChatDictationRecognitionEvent
 
+  data object Interrupted : ChatDictationRecognitionEvent
+
+  data object Failed : ChatDictationRecognitionEvent
+
   data class PartialTranscript(
     val text: String,
   ) : ChatDictationRecognitionEvent
@@ -297,7 +301,9 @@ internal class ChatDictationController(
     }
   }
 
-  fun interrupt() = settle(null, ChatDictationState.Idle, keepPartial = true)
+  fun interrupt() = interrupt(null)
+
+  private fun interrupt(operation: Long?) = settle(operation, ChatDictationState.Idle, keepPartial = true)
 
   fun cancel() = cancel(null)
 
@@ -325,6 +331,14 @@ internal class ChatDictationController(
         synchronized(lock) {
           if (operation == generation && _state.value.isActive) _state.value = ChatDictationState.Transcribing
         }
+      }
+
+      ChatDictationRecognitionEvent.Interrupted -> {
+        interrupt(operation)
+      }
+
+      ChatDictationRecognitionEvent.Failed -> {
+        settle(operation, ChatDictationState.Failure(ChatDictationFailure.Generic), keepPartial = true)
       }
 
       is ChatDictationRecognitionEvent.PartialTranscript -> {
@@ -417,7 +431,12 @@ internal fun rememberChatDictationController(viewModel: MainViewModel): ChatDict
   val controller =
     remember(context, viewModel) {
       ChatDictationController(
-        recognizer = AndroidChatDictationRecognizer(context),
+        recognizer =
+          OnDeviceDictationRecognizer(
+            context = context,
+            packs = viewModel.dictationPacks,
+            preferredInputDevice = viewModel.preferredAudioInputDevice::value,
+          ),
         requestPermission = viewModel::requestRecordAudioPermission,
         acquireMic = viewModel::tryAcquireDictationMic,
         releaseMic = viewModel::releaseDictationMic,

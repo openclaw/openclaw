@@ -76,6 +76,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.ChatExecApprovalCard
+import ai.openclaw.app.ui.DictationPackOffer
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
 import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
@@ -860,6 +861,27 @@ internal fun ChatScreen(
   val dictationState by dictationController.state.collectAsState()
   val dictationPartialTranscript by dictationController.partialTranscript.collectAsState()
   val dictationActive = dictationState.isActive
+  var offeredDictationPack by remember(composerOwner) { mutableStateOf<String?>(null) }
+
+  fun startDictation() {
+    scope.launch {
+      val ownerSnapshot = composerOwner
+      val transcript = dictationController.start()
+      // Recognition can finish after navigation. Only the composer that started
+      // dictation may receive its transcript; otherwise a late result crosses drafts.
+      if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
+        inputDrafts[ownerSnapshot] =
+          appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
+      }
+    }
+  }
+
+  offeredDictationPack?.let { pack ->
+    DictationPackOffer(viewModel.dictationPacks, pack) {
+      offeredDictationPack = null
+      if (isOnDeviceDictationAvailable(context)) startDictation()
+    }
+  }
 
   fun importPickedMedia(
     lease: ChatComposerMediaLease,
@@ -1344,16 +1366,8 @@ internal fun ChatScreen(
         if (dictationActive) {
           dictationController.finish()
         } else {
-          scope.launch {
-            val ownerSnapshot = composerOwner
-            val transcript = dictationController.start()
-            // Recognition can finish after navigation. Only the composer that started
-            // dictation may receive its transcript; otherwise a late result crosses drafts.
-            if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-              inputDrafts[ownerSnapshot] =
-                appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
-            }
-          }
+          offeredDictationPack = viewModel.dictationPacks.packToOffer()
+          if (offeredDictationPack == null) startDictation()
         }
       },
       talkActive = talkActive,

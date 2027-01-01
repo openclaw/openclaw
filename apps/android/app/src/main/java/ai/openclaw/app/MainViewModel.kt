@@ -60,6 +60,7 @@ import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.DictationPacks
 import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.VoiceWakePreferences
@@ -671,6 +672,8 @@ class MainViewModel internal constructor(
 
   val speakerEnabled: StateFlow<Boolean> = prefs.speakerEnabled
   val preferredAudioInputDevice: StateFlow<String?> = prefs.preferredAudioInputDevice
+  val onDeviceDictation: StateFlow<Boolean> = prefs.onDeviceDictation
+  internal val dictationPacks: DictationPacks get() = nodeApp.dictationPacks
   val voiceWakeEnabled: StateFlow<Boolean> = prefs.voiceWakeEnabled
   val voiceWakeWords: StateFlow<List<String>> = prefs.voiceWakeWords
   val voiceWakeAvailable: StateFlow<Boolean> = runtimeState(initial = false) { it.voiceWakeAvailable }
@@ -1451,6 +1454,8 @@ class MainViewModel internal constructor(
   fun setSpeakerEnabled(enabled: Boolean): Unit = ensureRuntime().setSpeakerEnabled(enabled)
 
   fun setPreferredAudioInputDevice(key: String?): Unit = ensureRuntime().setPreferredAudioInputDevice(key)
+
+  fun setOnDeviceDictation(enabled: Boolean) = prefs.setOnDeviceDictation(enabled)
 
   internal fun observeAudioInputDevices(onChanged: (List<AudioInputDeviceOption>) -> Unit): AutoCloseable = AndroidAudioInputSession.observeAvailableDevices(getApplication(), onChanged)
 

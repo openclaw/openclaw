@@ -20,6 +20,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
+import { DictationEngineSettings } from "./dictation-engine-settings.tsx";
 import { LocalToggleRow } from "./local-toggle-row.tsx";
 import { APPEARANCE_SETTINGS_TARGET_IDS } from "./route-data.ts";
 import { SessionObserverSettings } from "./session-observer-settings-view.tsx";
@@ -444,6 +445,14 @@ export function MediaDevicesSection(props: ConfigProps) {
           setting="local.realtimeTalkInputDeviceId"
         />
         <MediaDeviceField config={props} kind="camera" setting="local.realtimeTalkVideoDeviceId" />
+        <DictationEngineSettings
+          engine={props.dictationEngine ?? "device"}
+          onChange={(engine) =>
+            props.onAppearanceChange({
+              dictationEngine: engine === "gateway" ? engine : undefined,
+            })
+          }
+        />
       </div>
     </section>
   );

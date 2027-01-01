@@ -78,6 +78,7 @@ import ai.openclaw.app.ui.design.agentAvatarSource
 import ai.openclaw.app.ui.design.badgeInitials
 import ai.openclaw.app.uppercaseFirstGraphemeOrNull
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.DictationPackState
 import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.audioInputDeviceOptionFromKey
@@ -658,7 +659,12 @@ private fun VoiceSettingsScreen(
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
-  val dictationAvailable = remember(context) { isOnDeviceDictationAvailable(context) }
+  val systemDictationAvailable = remember(context) { isOnDeviceDictationAvailable(context) }
+  val onDeviceDictation by viewModel.onDeviceDictation.collectAsState()
+  val dictationPackStates by viewModel.dictationPacks.states.collectAsState()
+  val dictationAvailable =
+    systemDictationAvailable ||
+      (onDeviceDictation && dictationPackStates[viewModel.dictationPacks.currentPack()] is DictationPackState.Downloaded)
   val speakerEnabled by viewModel.speakerEnabled.collectAsState()
   val preferredAudioInputDevice by viewModel.preferredAudioInputDevice.collectAsState()
   val voiceCaptureMode by viewModel.voiceCaptureMode.collectAsState()
@@ -821,6 +827,7 @@ private fun VoiceSettingsScreen(
         statusText = if (dictationAvailable) nativeString("Available") else nativeString("Unavailable"),
         ready = dictationAvailable,
       )
+      if (viewModel.dictationPacks.engineIncluded) DictationEnginePanel(viewModel)
       AudioInputDevicePanel(
         devices = audioInputDevices,
         preferredDeviceKey = preferredAudioInputDevice,

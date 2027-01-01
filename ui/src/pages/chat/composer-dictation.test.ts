@@ -5,6 +5,12 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { dictationPacks } from "../../lib/dictation/dictation-packs.ts";
+import type {
+  DictationWorkerReply,
+  DictationWorkerRequest,
+} from "../../lib/dictation/dictation-protocol.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -13,6 +19,11 @@ import { renderComposerVoiceButtonSolid } from "./components/chat-composer-contr
 import { ComposerDictationSession, placeComposerDictation } from "./composer-dictation-session.ts";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { MockDictationAudioContext, type MockAudioProcessor } from "./talk/input.test-support.ts";
+
+vi.mock("../../components/confirm-dialog.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/confirm-dialog.ts")>()),
+  showConfirmDialog: vi.fn(),
+}));
 
 type GatewayListener = (event: GatewayEventFrame) => void;
 const listeners = new Set<GatewayListener>();
@@ -1134,6 +1145,7 @@ it.each([false, true])(
     const prepareSession = vi.fn(() => pending.promise);
     const { controller } = createHarness({ prepareSession, readDictationReady: () => false });
     expect(controller.startDirect()).toBe(true);
+    await vi.dynamicImportSettled();
     expect(prepareSession).toHaveBeenCalledOnce();
     expect(request).not.toHaveBeenCalledWith("talk.session.create", expect.anything());
     if (cancel) {
@@ -1154,3 +1166,142 @@ it.each([false, true])(
     }
   },
 );
+
+describe("on-device dictation", () => {
+  const file = { url: "https://example.test/pack", bytes: 1, sha256: "0" };
+  const model = { pack: file, voiceDetector: file, engine: file, code: "en", vocabulary: "" };
+  let engine: EngineWorker;
+
+  class EngineWorker extends EventTarget {
+    readonly requests: DictationWorkerRequest["type"][] = [];
+    readonly terminate = vi.fn();
+
+    postMessage({ type }: DictationWorkerRequest) {
+      this.requests.push(type);
+    }
+
+    reply(data: DictationWorkerReply) {
+      this.dispatchEvent(new MessageEvent("message", { data }));
+    }
+  }
+
+  async function startOnDevice() {
+    vi.stubGlobal(
+      "Worker",
+      vi.fn(function () {
+        engine = new EngineWorker();
+        return engine;
+      }),
+    );
+    vi.spyOn(dictationPacks, "model").mockResolvedValue(model);
+    const harness = createHarness({ canDictateOnDevice: () => true });
+    expect(harness.controller.startDirect()).toBe(true);
+    await vi.dynamicImportSettled();
+    await waitForFast(() => expect(getUserMedia).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(0);
+    return harness;
+  }
+
+  it("keeps audio on this device and inserts the final text", async () => {
+    const { controller, onCommit } = await startOnDevice();
+    captureAudio();
+    engine.reply({ type: "ready" });
+    engine.reply({ type: "transcript", text: "hello wor" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.connecting).toBe(false);
+    expect(controller.transcript).toBe("hello wor");
+    const finished = controller.finishActive();
+    engine.reply({ type: "transcript", text: "Hello, world." });
+    engine.reply({ type: "done" });
+    expect(await finished).toBe(true);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith("Hello, world.", true);
+    expect(engine.requests).toEqual(["load", "audio", "finish"]);
+    expect(engine.terminate).toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("asks for another tap before using the Gateway when the engine cannot load", async () => {
+    const { controller, onCommit, onError } = await startOnDevice();
+    engine.reply({ type: "failed", reason: "stopped" });
+    await waitForFast(() => expect(onError).toHaveBeenCalledOnce());
+    expect(controller.locksComposer).toBe(false);
+    expect(engine.terminate).toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+
+    expect(controller.startDirect()).toBe(true);
+    await waitForFast(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(0);
+    const upload = createDeferred();
+    request.mockReturnValueOnce(upload.promise);
+    captureAudio();
+    const finished = controller.finishActive();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onCommit).not.toHaveBeenCalled();
+    upload.resolve();
+    await waitForFast(() => expectClosed());
+    transcript("hello Gateway");
+    emit({ type: "close", reason: "completed" });
+    expect(await finished).toBe(true);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith("hello Gateway", true);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("asks for another tap before using the Gateway when a chosen pack cannot be read", async () => {
+    vi.spyOn(dictationPacks, "supported", "get").mockReturnValue(true);
+    const storage = Object.getOwnPropertyDescriptor(navigator, "storage");
+    Object.defineProperty(navigator, "storage", {
+      configurable: true,
+      value: { getDirectory: () => Promise.reject(new DOMException("", "InvalidStateError")) },
+    });
+    patchSettings({ dictationPacks: { "en-es-it-pt": "accepted" } });
+    try {
+      const { controller, onError } = createHarness({ canDictateOnDevice: () => true });
+      expect(controller.startDirect()).toBe(true);
+      await waitForFast(() => expect(onError).toHaveBeenCalledOnce());
+      expect(controller.active).toBe(false);
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+
+      expect(controller.startDirect()).toBe(true);
+      await waitForFast(() =>
+        expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+      );
+      controller.cancel();
+    } finally {
+      patchSettings({ dictationPacks: undefined });
+      if (storage) {
+        Object.defineProperty(navigator, "storage", storage);
+      } else {
+        Reflect.deleteProperty(navigator, "storage");
+      }
+    }
+  });
+
+  it("offers the voice pack once and then dictates through the Gateway", async () => {
+    vi.spyOn(dictationPacks, "supported", "get").mockReturnValue(true);
+    vi.spyOn(dictationPacks, "model").mockResolvedValue(undefined);
+    const offer = vi.mocked(showConfirmDialog).mockResolvedValue(false);
+    try {
+      for (let tap = 1; tap <= 2; tap += 1) {
+        const { controller } = createHarness({ canDictateOnDevice: () => true });
+        expect(controller.startDirect()).toBe(true);
+        await vi.dynamicImportSettled();
+        await waitForFast(() =>
+          expect(
+            request.mock.calls.filter(([method]) => method === "talk.session.create"),
+          ).toHaveLength(tap),
+        );
+        controller.cancel();
+      }
+      expect(offer).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          message:
+            "Download the English voice pack (35 MB). Once it is ready, your audio stays on this device. Until then, dictation uses the Gateway.",
+        }),
+      );
+    } finally {
+      patchSettings({ dictationPacks: undefined });
+    }
+  });
+});

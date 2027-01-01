@@ -159,6 +159,7 @@ struct LocalDeviceSettingsScreen: View {
                 value: snapshot.voice.speakerphoneEnabled,
                 onlyOff: onlyOff)
             self.talkLanguagePicker
+            DictationSettingsRows(localeID: self.appModel.talkMode.dictationLocaleID)
         } header: {
             SettingsSectionTitle("Voice")
         } footer: {

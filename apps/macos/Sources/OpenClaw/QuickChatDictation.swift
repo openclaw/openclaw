@@ -1,4 +1,8 @@
 import Foundation
+import OpenClawKit
+#if OPENCLAW_TINYASR_NATIVE
+import OpenClawTinyASR
+#endif
 
 struct QuickChatDictationTextUpdate: Equatable, Sendable {
     let text: String
@@ -67,7 +71,17 @@ final class QuickChatDictation: @unchecked Sendable {
         case transcript(String)
         case finished
         case failed
+        /// The on-device engine could not load; nothing was transcribed.
+        case onDeviceUnavailable
     }
+
+    #if OPENCLAW_TINYASR_NATIVE
+    static let includesOnDeviceEngine = true
+    private var onDevice: OnDeviceDictation?
+    private var isFinishing = false
+    #else
+    static let includesOnDeviceEngine = false
+    #endif
 
     typealias UpdateHandler = @MainActor @Sendable (Event) -> Void
 
@@ -75,11 +89,11 @@ final class QuickChatDictation: @unchecked Sendable {
     private let capture = SpeechCaptureResources(mode: .dictation)
     private var sessionID = UUID()
 
-    func start(onUpdate: @escaping UpdateHandler) async throws {
+    func start(onDevice files: DictationPackStore.Files? = nil, onUpdate: @escaping UpdateHandler) async throws {
         try await withCheckedThrowingContinuation { continuation in
             self.queue.async {
                 do {
-                    try self.startLocked(onUpdate: onUpdate)
+                    try self.startLocked(onDevice: files, onUpdate: onUpdate)
                     continuation.resume()
                 } catch {
                     self.stopLocked()
@@ -95,10 +109,52 @@ final class QuickChatDictation: @unchecked Sendable {
         }
     }
 
-    private func startLocked(onUpdate: @escaping UpdateHandler) throws {
+    /// Closes the microphone and corrects the text. False when the engine has no final pass to run.
+    func finish(onUpdate: @escaping UpdateHandler) -> Bool {
+        #if OPENCLAW_TINYASR_NATIVE
+        self.queue.sync {
+            guard let onDevice = self.onDevice else { return self.isFinishing }
+            self.onDevice = nil
+            self.isFinishing = true
+            self.capture.stop()
+            let sessionID = self.sessionID
+            Task {
+                let transcript = await onDevice.finish()
+                guard self.queue.sync(execute: { self.sessionID == sessionID }) else { return }
+                await MainActor.run {
+                    if !transcript.isEmpty { onUpdate(.transcript(transcript)) }
+                    onUpdate(.finished)
+                }
+            }
+            return true
+        }
+        #else
+        false
+        #endif
+    }
+
+    private func startLocked(onDevice files: DictationPackStore.Files?, onUpdate: @escaping UpdateHandler) throws {
         self.stopLocked()
         let sessionID = UUID()
         self.sessionID = sessionID
+
+        #if OPENCLAW_TINYASR_NATIVE
+        if let files {
+            let deliver: @Sendable (Event) -> Void = { [weak self] event in
+                self?.queue.async { [weak self] in
+                    guard self?.sessionID == sessionID else { return }
+                    Task { @MainActor in onUpdate(event) }
+                }
+            }
+            let onDevice = OnDeviceDictation(
+                files: files,
+                onTranscript: { deliver(.transcript($0)) },
+                onFailure: { deliver(.onDeviceUnavailable) })
+            self.onDevice = onDevice
+            try self.capture.start(append: onDevice.append)
+            return
+        }
+        #endif
 
         try self.capture.start(localeID: Locale.current.identifier) { [weak self] update in
             guard let self else { return }
@@ -124,5 +180,9 @@ final class QuickChatDictation: @unchecked Sendable {
     private func stopLocked() {
         self.sessionID = UUID()
         self.capture.stop()
+        #if OPENCLAW_TINYASR_NATIVE
+        self.onDevice = nil
+        self.isFinishing = false
+        #endif
     }
 }

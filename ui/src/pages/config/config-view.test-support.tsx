@@ -115,6 +115,7 @@ export const baseProps = () => ({
   themeModeOverridden: false,
   themeModeProvenance: "default" as const,
   themeModeResetValue: "system" as ThemeMode,
+  dictationEngine: undefined,
   fontUi: undefined,
   fontChat: undefined,
   fontUiProvenance: "default" as const,

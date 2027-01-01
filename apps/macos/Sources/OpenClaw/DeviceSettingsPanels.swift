@@ -17,6 +17,12 @@ final class DeviceSettingsPanels: NSObject, NSWindowDelegate {
         }
     }
 
+    func showQuickChatDictation(parentWindow: NSWindow?, onClose: @escaping () -> Void) {
+        self.show(title: String(localized: "Quick Chat dictation"), parentWindow: parentWindow, onClose: onClose) {
+            QuickChatDictationSettingsView()
+        }
+    }
+
     func showMicrophoneTest(parentWindow: NSWindow?, state: AppState, onClose: @escaping () -> Void) {
         let model = DeviceMicrophoneTestModel(state: state)
         self.show(title: String(localized: "Microphone Test"), parentWindow: parentWindow, onClose: onClose) {

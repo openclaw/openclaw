@@ -4,6 +4,8 @@ import ai.openclaw.app.chat.ToolDisplayConfig
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.notifyNativeLocaleChanged
+import ai.openclaw.app.voice.DictationCatalog
+import ai.openclaw.app.voice.DictationPacks
 import ai.openclaw.app.wear.GoogleWearMessageSender
 import ai.openclaw.app.wear.GoogleWearPeerResolver
 import ai.openclaw.app.wear.WearProxyBridge
@@ -55,6 +57,16 @@ class NodeApp : Application() {
   private val runtimeLock = Any()
   private var runtimeInstance: NodeRuntime? = null
   private val nodeServiceControlLock = Any()
+
+  internal val dictationPacks: DictationPacks by lazy {
+    DictationPacks(
+      catalog = assets.open("dictation-packs.json").bufferedReader().use { DictationCatalog.parse(it.readText()) },
+      engineIncluded = BuildConfig.TINYASR_NATIVE,
+      directory = noBackupFilesDir.resolve("dictation"),
+      prefs = prefs,
+      scope = runtimeScope,
+    )
+  }
 
   private class NodeServiceIntent
 

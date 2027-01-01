@@ -1,7 +1,18 @@
 // swift-tools-version: 6.3
 // Package manifest for the OpenClaw macOS companion (menu bar app + IPC library).
 
+import Foundation
 import PackageDescription
+
+// Packaging builds the engine first; ordinary app builds need no Rust and keep the system recognizer.
+let onDeviceDictation = ProcessInfo.processInfo.environment["OPENCLAW_TINYASR_NATIVE"] == "1"
+let dictationPackages: [Package.Dependency] = onDeviceDictation
+    ? [.package(path: "../shared/OpenClawTinyASR")] : []
+let dictationDependencies: [Target.Dependency] = onDeviceDictation
+    ? [.product(name: "OpenClawTinyASR", package: "OpenClawTinyASR")] : []
+let dictationSettings: [SwiftSetting] = onDeviceDictation ? [.define("OPENCLAW_TINYASR_NATIVE")] : []
+let dictationLinkerSettings: [LinkerSetting] = onDeviceDictation
+    ? [.unsafeFlags(["-L\(Context.packageDirectory)/../shared/OpenClawTinyASR/.build/macos"])] : []
 
 let package = Package(
     name: "OpenClaw",
@@ -14,7 +25,7 @@ let package = Package(
         .executable(name: "OpenClaw", targets: ["OpenClaw"]),
         .executable(name: "openclaw-mac", targets: ["OpenClawMacCLI"]),
     ],
-    dependencies: [
+    dependencies: dictationPackages + [
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "3.1.0"),
         .package(url: "https://github.com/swiftlang/swift-subprocess.git", from: "1.0.0"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
@@ -53,7 +64,7 @@ let package = Package(
             ]),
         .executableTarget(
             name: "OpenClaw",
-            dependencies: [
+            dependencies: dictationDependencies + [
                 "OpenClawIPC",
                 "OpenClawDiscovery",
                 "OpenClawCameraPTZNative",
@@ -82,9 +93,10 @@ let package = Package(
                 .copy("Resources/DeviceModels"),
                 .copy("Resources/ProviderIcons"),
             ],
-            swiftSettings: [
+            swiftSettings: dictationSettings + [
                 .enableUpcomingFeature("StrictConcurrency"),
-            ]),
+            ],
+            linkerSettings: dictationLinkerSettings),
         .executableTarget(
             name: "OpenClawMacCLI",
             dependencies: [

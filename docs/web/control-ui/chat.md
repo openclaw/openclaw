@@ -165,7 +165,13 @@ Later requests may omit older clips. Unconfirmed clips remain playable but won�
 
 ### Voice dictation
 
-With recording off or unsupported, dictation requires browser support, microphone permission and Gateway transcription. If prompted, choose **Set up dictation**. Select input beside the mic (mobile: **+ → Microphone options**). Tap to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
+With recording off or unsupported, dictation requires browser support and microphone permission. It runs on this device or through Gateway transcription.
+
+The first time you dictate in a supported language, choose **Download** to get its voice pack (about 35 MB, from Hugging Face and GitHub). Later dictations keep your audio on this device and work without Gateway transcription. Until the download finishes, or after **Not now**, dictation uses the Gateway. If prompted, choose **Set up dictation**.
+
+Under **Settings → Appearance → Microphone and camera**, change **Dictation engine** or download and remove voice packs. Voice packs need HTTPS or localhost.
+
+Select input beside the mic (mobile: **+ → Microphone options**). Tap to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
 
 For possible recovery, reopen an eligible existing non-Incognito chat within 30 minutes using the same browser and account. Gateway restarts erase it.
 

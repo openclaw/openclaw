@@ -117,7 +117,8 @@ extension DashboardWindowController {
                     devices: VoiceWakeDeviceOptions.microphones()),
                 locale: VoiceWakeDeviceOptions.localeSettings(
                     primary: state.voiceWakeLocaleID,
-                    additional: state.voiceWakeAdditionalLocaleIDs)),
+                    additional: state.voiceWakeAdditionalLocaleIDs),
+                dictationEngineAvailable: QuickChatDictation.includesOnDeviceEngine),
             updates: .init(
                 available: updaterAvailable,
                 automatic: self.updater?.automaticallyChecksForUpdates ?? false,

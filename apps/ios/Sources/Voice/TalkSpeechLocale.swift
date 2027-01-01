@@ -64,6 +64,18 @@ enum TalkSpeechLocale {
         return sameLanguage.min()
     }
 
+    /// The language on-device dictation listens in. It covers languages the system recognizer does not,
+    /// so the first preference stands even when the recognizer would skip it.
+    static func dictationLocaleID(
+        phoneSelection: String? = UserDefaults.standard.string(forKey: Self.phoneSelectionKey),
+        gatewaySelection: String?,
+        automaticCandidates: [String]) -> String
+    {
+        [phoneSelection, gatewaySelection].lazy
+            .compactMap { TalkConfigParsing.normalizedExplicitSpeechLocaleID($0) }
+            .first ?? automaticCandidates.first ?? self.fallbackLocaleID
+    }
+
     static func resolvedLanguages(
         directiveLanguage: String?,
         gatewaySelection: String?,

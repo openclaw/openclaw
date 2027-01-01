@@ -9,6 +9,7 @@ export const TALK_SETTINGS = defineSettingsPage({
     "device.voice.locale.primary": { label: "Primary language" },
     "device.voice.locale.additional": { label: "Additional languages" },
     "talkPage.microphoneTest": { label: "Test microphone" },
+    "talkPage.quickChatDictation": { label: "Quick Chat dictation" },
     "talkPage.triggerWords": { label: "Trigger words" },
     "local.talkChimeStart": { label: "Listening chime" },
     "local.talkChimeEnd": { label: "Call end chime" },

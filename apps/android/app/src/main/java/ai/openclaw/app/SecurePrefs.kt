@@ -119,6 +119,9 @@ class SecurePrefs(
     private const val preferredCameraFacingKey = "camera.preferredFacing"
     private const val voiceMicEnabledKey = "voice.micEnabled"
     private const val preferredAudioInputDeviceKey = "voice.preferredAudioInputDevice"
+    private const val onDeviceDictationKey = "dictation.onDevice"
+    private const val offeredDictationPacksKey = "dictation.offeredPacks"
+    private const val acceptedDictationPacksKey = "dictation.acceptedPacks"
     private const val voiceWakeEnabledKey = "voiceWake.enabled"
     private const val voiceWakeWordsKey = "voiceWake.triggerWords"
     private const val appearanceTextScaleKey = "appearance.textScale"
@@ -285,6 +288,17 @@ class SecurePrefs(
   private val _preferredAudioInputDevice =
     MutableStateFlow(plainPrefs.getString(preferredAudioInputDeviceKey, null)?.takeIf(String::isNotBlank))
   val preferredAudioInputDevice: StateFlow<String?> = _preferredAudioInputDevice
+
+  private val _onDeviceDictation = MutableStateFlow(plainPrefs.getBoolean(onDeviceDictationKey, true))
+  val onDeviceDictation: StateFlow<Boolean> = _onDeviceDictation
+
+  internal var offeredDictationPacks: List<String>
+    get() = loadStringList(offeredDictationPacksKey)
+    set(value) = persistStringList(offeredDictationPacksKey, value.distinct())
+
+  internal var acceptedDictationPacks: List<String>
+    get() = loadStringList(acceptedDictationPacksKey)
+    set(value) = persistStringList(acceptedDictationPacksKey, value.distinct())
 
   private val _appearanceTextScale =
     MutableStateFlow(AppearanceTextScale.fromPercent(plainPrefs.all[appearanceTextScaleKey] as? Int))
@@ -949,6 +963,8 @@ class SecurePrefs(
       if (key == null) remove(preferredAudioInputDeviceKey) else putString(preferredAudioInputDeviceKey, key)
     }
   }
+
+  fun setOnDeviceDictation(value: Boolean) = _onDeviceDictation.persistBoolean(onDeviceDictationKey, value)
 
   private fun loadVoiceWakeWords(): List<String> {
     val stored = plainPrefs.getString(voiceWakeWordsKey, null) ?: return VoiceWakePreferences.defaultTriggerWords

@@ -647,6 +647,7 @@ export function createConfigPage(
       },
       onCameraRefresh: () => void mediaDeviceOwner.refresh("camera", true),
       onCameraSelect: mediaDeviceOwner.selectCamera,
+      dictationEngine: settings().dictationEngine,
       gatewayUrl: context.gateway.connection.gatewayUrl,
       configPath: configState.configSnapshot?.path ?? null,
       navRootLabel: renderPageId === "advanced" ? undefined : titleForRoute(renderPageId),

@@ -3,6 +3,8 @@ import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { loadSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -84,10 +86,17 @@ export class ComposerMicrophoneOwner extends EventTarget {
   };
   private stopFocus: (() => void) | undefined;
   canConfigure = true;
+  canDictate = false;
+  private onDeviceReady = false;
   realtimeStatus: ComposerTalkCapabilityStatus = "unknown";
   dictationStatus: ComposerTalkCapabilityStatus = "unknown";
   apiKeyProviders: VoiceApiKeyProviders = {};
   splitTalkMissing: SplitTalkMissing | undefined;
+
+  get menuDictationStatus(): ComposerTalkCapabilityStatus {
+    return this.onDeviceReady ? "ready" : this.dictationStatus;
+  }
+
   private readonly refreshOnFocus = (): void => void this.loadCatalog(!this.open);
 
   subscribe(listener: () => void) {
@@ -108,6 +117,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
         requestedScopes: ["operator.sessions.write"],
         allowedScopes: client?.auth?.scopes ?? [],
       });
+    this.canDictate = canDictate && !externalCatalog;
     const catalogConnected = connected && !externalCatalog && (canRead || canDictate);
     if (
       client === this.catalogClient &&
@@ -156,7 +166,18 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.deviceWatch ??= observeRealtimeTalkDevices(() => void this.discover(requestPermission));
     void this.discover(requestPermission);
     void this.loadCatalog();
+    void this.checkOnDevice();
   };
+
+  private async checkOnDevice(): Promise<void> {
+    this.onDeviceReady =
+      this.canDictate &&
+      loadSettings().dictationEngine !== "gateway" &&
+      (await retryControlUiImport(() => import("../../lib/dictation/dictation-packs.ts"))
+        .then(({ dictationLanguage, dictationPacks }) => dictationPacks.model(dictationLanguage()))
+        .then(Boolean, () => false));
+    this.notify();
+  }
 
   readonly handleClose = (): void => {
     if (!this.open) {

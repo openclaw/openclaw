@@ -420,6 +420,7 @@ function main() {
     ],
     {
       cwd: androidDir,
+      env: { ...process.env, OPENCLAW_TINYASR_NATIVE: "1" },
       stdio: "inherit",
     },
   );

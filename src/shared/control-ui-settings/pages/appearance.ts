@@ -30,6 +30,7 @@ export const APPEARANCE_SETTINGS = defineSettingsPage({
     "local.openLinksExternally": { label: "Open links outside OpenClaw" },
     "local.realtimeTalkInputDeviceId": { label: "Microphone input" },
     "local.realtimeTalkVideoDeviceId": { label: "Camera" },
+    "local.dictationEngine": { label: "Dictation engine" },
     "local.sidebarLiveActivity": { label: "Show live agent activity" },
     "local.sessionDeleteConfirm": { label: "Confirm before deleting sessions" },
     "gateway.controlUi.sessionObserver": { label: "Session observer" },
