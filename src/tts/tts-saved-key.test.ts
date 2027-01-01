@@ -167,7 +167,7 @@ describe("speech with saved API keys", () => {
             ...(endpoint.startsWith("shared-")
               ? {
                   "minimax-portal": {
-                    baseUrl: baseUrl + "/anthropic",
+                    baseUrl,
                     apiKey: provider + ":ordered",
                     models: [],
                   },
