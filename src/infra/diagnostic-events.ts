@@ -521,6 +521,7 @@ export type DiagnosticSkillUsedEvent = DiagnosticSessionEvent & {
 
 type DiagnosticExecProcessCompletedEvent = DiagnosticBaseEvent & {
   type: "exec.process.completed";
+  source?: "cron-command";
   sessionKey?: string;
   target: "host" | "sandbox";
   mode: "child" | "pty";

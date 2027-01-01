@@ -42,7 +42,7 @@ it("exports each command and script tool under its own cron attempt", async () =
             enabled: true,
             traces: true,
             logs: false,
-            metrics: false,
+            metrics: true,
             protocol: "http/protobuf",
             endpoint: "http://127.0.0.1:" + port,
           },
@@ -206,6 +206,12 @@ it("exports each command and script tool under its own cron attempt", async () =
       await service.stop?.(ctx);
     }
     const spans = receiver.capturedSpans;
+    const metrics = receiver.capturedMetrics.map((metric) => metric.name);
+    expect(metrics).toContain("openclaw.tool.execution.duration_ms");
+    expect(metrics).not.toContain("openclaw.exec.duration_ms");
+    expect(receiver.capturedBodyText.metrics?.join("")).not.toMatch(
+      /openclaw[.]cron[.]job_(id|name)/,
+    );
     const attempts = spans.filter((span) => span.name === "openclaw.cron.run");
     expect(attempts).toHaveLength(6);
     expect(new Set(attempts.map((span) => span.traceId)).size).toBe(6);

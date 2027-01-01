@@ -266,6 +266,7 @@ export async function runCronCommandJob(params: {
       const result = produced.result;
       emitDiagnosticEventWithTrustedTraceContext({
         type: "exec.process.completed",
+        source: "cron-command",
         trace,
         target: "host",
         mode: "child",
