@@ -136,6 +136,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     { late: false, status: "answered" },
     { late: true, status: "answered" },
     { late: "checkpoint", status: "answered" },
+    { late: "receipt", status: "answered" },
     { late: true, status: "ready_to_verify" },
     { late: true, status: "action_unresolved" },
   ])(
@@ -190,7 +191,25 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
         releaseCheckpoint.resolve();
       }
       expectToolResult(await response, "Color: Blue");
+      if (late === "receipt") {
+        await harness.notify(answerCompleted("Which color should I use?"));
+      }
       if (!late) {
+        await harness.notify({
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              type: "dynamicToolCall",
+              id: "question-answer",
+              tool: "ask_user",
+              arguments: {},
+              status: "completed",
+              ...toolResponse("Color: Blue"),
+            },
+          },
+        });
         await harness.notify(answerCompleted("I will use Blue."));
       }
       const result = await run;

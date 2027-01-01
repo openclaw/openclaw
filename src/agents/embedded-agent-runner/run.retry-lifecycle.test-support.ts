@@ -57,6 +57,10 @@ describe("direct embedded retry lifecycle", () => {
       const controller = new AbortController();
       const answer = makeRetryAssistant(false, "");
       const input = JSON.stringify({ status: "answered", answers: { color: ["Blue"] } });
+      const mediaUrl = "https://example.test/generated.png";
+      mockedBuildEmbeddedRunPayloads.mockImplementation(({ assistantTexts }) =>
+        assistantTexts.map((text) => ({ text })),
+      );
       mockedRunEmbeddedAttempt.mockImplementationOnce(async () => {
         reportAgentHarnessUnconsumedUserInput([input]);
         if (stopped) {
@@ -66,6 +70,7 @@ describe("direct embedded retry lifecycle", () => {
           assistantTexts: ["Which color should I use?"],
           lastAssistant: answer,
           currentAttemptAssistant: answer,
+          toolMediaUrls: [mediaUrl],
         });
       });
       mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
@@ -87,7 +92,13 @@ describe("direct embedded retry lifecycle", () => {
       if (stopped) {
         await expect(result).rejects.toMatchObject({ name: "AbortError" });
       } else {
-        await result;
+        const completed = await result;
+        expect(completed.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
+          mediaUrl,
+        ]);
+        expect(completed.payloads?.map((payload) => payload.text).join("\n")).toBe(
+          "I will use Blue.",
+        );
       }
       expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(stopped ? 1 : 2);
     },

@@ -617,7 +617,10 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
-          if (attempt.requestBoundaryCompacted && attempt.answerSegments?.length) {
+          if (
+            unconsumedUserInput?.length ||
+            (attempt.requestBoundaryCompacted && attempt.answerSegments?.length)
+          ) {
             refresh.retainAttempt(attempt);
           }
           if (recovery.authRetryPending) {
