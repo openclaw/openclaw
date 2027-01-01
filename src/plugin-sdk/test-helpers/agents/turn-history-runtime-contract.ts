@@ -24,7 +24,7 @@ export type TurnHistoryRun = {
   runId: string;
   prompt: string;
   promptRecorder: Recorder;
-  steerRecorder: (text: string) => Recorder;
+  steerRecorder: (text: string, provenance?: InputProvenance) => Recorder;
 };
 
 export function createTurnHistoryHarness<T extends object, Options, Result>(
@@ -108,7 +108,7 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
           runId,
           prompt: "PROMPT",
           promptRecorder,
-          steerRecorder: (text) => recorder(text, `run-steer-${text}`),
+          steerRecorder: (text, source) => recorder(text, `run-steer-${text}`, source),
         },
         play,
         options,
