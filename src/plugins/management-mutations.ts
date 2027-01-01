@@ -232,6 +232,9 @@ export async function installManagedPlugin(
             : {}),
         invalidateRuntimeCache: params.invalidateRuntimeCache ?? false,
         runtime: { log: () => {} },
+        ...(params.clawhubInstallSource && params.request.mode !== "update"
+          ? { clawhubInstallSource: params.clawhubInstallSource }
+          : {}),
       });
       if (!installed.ok) {
         return throwInstallFailure(installed);
@@ -579,6 +582,7 @@ export async function reloadManagedPlugin(
       ...(reloadGroups ? { reloadGroups } : {}),
       ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
       ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
+      metadata,
       assertInvokerOwned: beforePersistentApply,
     });
     const applied = reloadGroups

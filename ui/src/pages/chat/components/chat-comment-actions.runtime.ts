@@ -298,7 +298,7 @@ export function ChatCommentController(view: {
     }
   });
   onSettled(() => {
-    const root = host.closest(".chat-session-rail") ?? host.closest(".chat");
+    const root = host.closest(".chat");
     const disconnect = root && listen(root, "openclaw-comment-action", handleCommentAction);
     return () => {
       disconnect?.();

@@ -15,6 +15,7 @@ export type AttachmentInput = {
   label: string;
   mime: string;
   imageStorage?: "inline";
+  inspectOnly?: boolean;
 };
 
 export type PreparedAttachment = {
@@ -59,6 +60,14 @@ function readAttachmentImageMetadata(base64: string) {
 
 export async function prepareAttachment(input: AttachmentInput): Promise<PreparedAttachment> {
   const facts = inspectBase64(input.base64, "attachment");
+  if (input.inspectOnly) {
+    const detected = facts && (await sniffMimeDetailsFromBase64(facts));
+    return {
+      sizeBytes: facts?.decodedBytes ?? 0,
+      mime: detected?.mime ?? "application/octet-stream",
+      byteMime: detected?.sniffed,
+    };
+  }
   if (!facts) {
     throw new Error(`attachment ${input.label}: invalid base64 content`);
   }

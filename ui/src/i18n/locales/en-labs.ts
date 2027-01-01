@@ -3,6 +3,11 @@ import { en } from "./en.ts";
 
 const enLabs = {
   labsPage: {
+    audioRecordings: {
+      title: "Audio recordings",
+      description:
+        "Send mic recordings instead of dictating text in Chat and New Session. Agents can also use the read tool to send accessible WAV or MP3 files by path to the selected audio-capable model. File drops work either way.",
+    },
     decisionAssistance: {
       title: "Decision assistance",
       description: "Enable experimental assistance from your configured Decision model.",

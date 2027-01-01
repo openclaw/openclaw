@@ -29,6 +29,7 @@ export async function readSessionTranscriptCohort<T, R>(
   assertCurrent: () => void,
   signal: AbortSignal | undefined,
   caller: "history.hydration" | "history.model-context",
+  readBeforeWriteSettlement = false,
 ): Promise<R> {
   const writeScopes = [
     ...(scope.sessionKey ? collectSessionEntryLookupKeys(scope.sessionKey) : []),
@@ -68,8 +69,11 @@ export async function readSessionTranscriptCohort<T, R>(
       true,
       { signal, caller },
     );
-  const captureMutationWitness = (identity: DatabasePathIdentity) => {
+  const captureMutationWitness = (identity: DatabasePathIdentity, requireToken = false) => {
     const token = readWriteToken(database.path, writeScopes, identity);
+    if (requireToken && token === undefined) {
+      throw new SessionEntryChangedDuringReadError();
+    }
     const assertNative = captureSessionEntryNativeMutationWitness([database]);
     return (currentIdentity: DatabasePathIdentity) => {
       if (readWriteToken(database.path, writeScopes, currentIdentity) !== token) {
@@ -81,10 +85,11 @@ export async function readSessionTranscriptCohort<T, R>(
   for (let attempt = 0; ; attempt++) {
     let assertUnchanged: (currentIdentity: DatabasePathIdentity) => void;
     let value: T;
+    const writeReserved = hasActiveOpenClawAgentWriteReservation(database);
     if (
       attempt === 0 &&
       !getOpenClawAgentDatabaseIfOpen(database)?.db.isTransaction &&
-      !hasActiveOpenClawAgentWriteReservation(database)
+      (!writeReserved || readBeforeWriteSettlement)
     ) {
       let optimistic:
         | {
@@ -98,10 +103,10 @@ export async function readSessionTranscriptCohort<T, R>(
         assertActive();
         const identity = await prepare();
         assertActive();
-        assertUnchanged = captureMutationWitness(identity);
+        assertUnchanged = captureMutationWitness(identity, writeReserved);
         value = await read();
         assertActive();
-        if (hasActiveOpenClawAgentWriteReservation(database)) {
+        if (writeReserved || hasActiveOpenClawAgentWriteReservation(database)) {
           needsAdmittedValidation = true;
         } else {
           const currentIdentity = await prepare();

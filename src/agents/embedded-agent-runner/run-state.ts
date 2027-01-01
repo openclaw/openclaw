@@ -1,3 +1,4 @@
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import {
   isAgentEventLifecycleGenerationCurrent,
@@ -40,6 +41,8 @@ export {
   type EmbeddedRunAttachment,
   type ActiveEmbeddedRunAttachment,
 } from "../../sessions/session-controller.contracts.js";
+
+export const cliHandoff = Symbol("openclaw.cliHandoff");
 
 export type EmbeddedRunCompletionRegistration = {
   toolAuthority: NonNullable<EmbeddedRunRegistration["toolAuthority"]>;
@@ -86,6 +89,19 @@ export function getControllerEmbeddedAttachment(
   const attachment = getSessionControllerEntryForOperation(operation).attachment;
   return attachment && "handle" in attachment && attachment.operation === operation
     ? attachment
+    : undefined;
+}
+
+export function getCurrentControllerEmbeddedRun(
+  runId: string,
+  requiredSessionId?: string,
+): EmbeddedRunAttachment | undefined {
+  const attachment = ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId);
+  const operation = attachment?.operation;
+  return operation &&
+    getControllerEmbeddedAttachment(operation) === attachment &&
+    (requiredSessionId === undefined || selectBySessionId(operation, requiredSessionId))
+    ? selectBySessionId(attachment, operation.sessionId)
     : undefined;
 }
 

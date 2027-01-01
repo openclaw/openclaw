@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,12 +7,14 @@ import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
+import * as startupMigrations from "../commands/doctor-startup-migrations.js";
 import { createConfigIO } from "../config/io.factory.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
@@ -446,5 +449,85 @@ it.each(["canary", "trial", "unreadable trial record"] as const)(
     );
     using original = new DatabaseSync(shared, { readOnly: true });
     expect(original.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "plans startup migrations from one copy of a WAL database on a cross-VM mount",
+  { timeout: 60_000 },
+  async () => {
+    await withOpenClawTestState({ label: "startup-plan-copy" }, async (state) => {
+      await state.writeConfig(startupPrimaryConfig);
+      openOpenClawStateDatabase({ env: state.env });
+      await closeOpenClawStateDatabaseAsync();
+      const shared = state.statePath("state", "openclaw.sqlite");
+      {
+        using db = new DatabaseSync(shared);
+        db.exec("PRAGMA journal_mode=WAL");
+      }
+      const settled = new Date(Date.now() - 60_000);
+      fs.utimesSync(shared, settled, settled);
+      const quarantine = state.statePath("cron", "jobs-quarantine.json");
+      fs.mkdirSync(path.dirname(quarantine), { recursive: true });
+      fs.writeFileSync(quarantine, JSON.stringify({ version: 1, jobs: [] }));
+
+      // Workers classify the mount and make the copies, so they need the same preload.
+      const copyLog = state.path("copies.log");
+      fs.writeFileSync(copyLog, "");
+      const preload = state.path("cross-vm-mount.cjs");
+      fs.writeFileSync(
+        preload,
+        `const fs = require("node:fs");
+const { statfsSync, mkdtempSync } = fs;
+const { mkdtemp } = fs.promises;
+const record = (directory) => {
+  // A shared copy sits in a folder inside its staging folder; count that pair once.
+  if (directory.split("openclaw-sqlite-readonly-").length === 2) {
+    fs.appendFileSync(${JSON.stringify(copyLog)}, directory + "\\n");
+  }
+  return directory;
+};
+fs.statfsSync = function (target, ...args) {
+  const result = statfsSync.call(this, target, ...args);
+  if (String(target).startsWith(${JSON.stringify(path.dirname(shared))})) result.type = 0x01021997;
+  return result;
+};
+fs.mkdtempSync = (...args) => record(mkdtempSync(...args));
+fs.promises.mkdtemp = async (...args) => record(await mkdtemp(...args));
+require("node:module").syncBuiltinESMExports();
+module.exports = () => {
+  Object.assign(fs, { statfsSync, mkdtempSync });
+  fs.promises.mkdtemp = mkdtemp;
+};
+`,
+      );
+      const copies = () => fs.readFileSync(copyLog, "utf8").split("\n").filter(Boolean);
+      const planned: { copies: number; pending: string[] }[] = [];
+      const plan = startupMigrations.planDoctorStartupMigrations;
+      vi.spyOn(startupMigrations, "planDoctorStartupMigrations").mockImplementation(
+        async (params) => {
+          const before = copies().length;
+          const owners = await plan(params);
+          planned.push({
+            copies: copies().length - before,
+            pending: owners.filter((owner) => owner.pending === "work").map((owner) => owner.id),
+          });
+          return owners;
+        },
+      );
+      const restore = createRequire(import.meta.url)(preload) as () => void;
+      try {
+        const result = await withEnvAsync(sqliteWorkerPreloadEnv(preload), () =>
+          withLiveStateReads(() => upgradeStateOnGatewayStart(state.env, () => true)),
+        );
+        expect(result?.status).toBe("upgraded");
+      } finally {
+        restore();
+        syncBuiltinESMExports();
+      }
+      expect(planned[0]).toEqual({ copies: 1, pending: ["cron-payloads"] });
+      expect(copies().filter((directory) => fs.existsSync(directory))).toEqual([]);
+      expect(fs.existsSync(quarantine)).toBe(false);
+    });
   },
 );

@@ -34,6 +34,7 @@ import {
   createNpmLockGuardCommand,
   delegationFailedBeforeRunning,
 } from "../../scripts/check-changed.mts";
+import { isConfigurableTimeoutSource } from "../../scripts/lib/changed-path-facts.mjs";
 import { findTypecheckInertPaths } from "../../scripts/lib/typecheck-inert.mts";
 import { resolveNpmRunner } from "../../scripts/npm-runner.mts";
 import { captureEnv } from "../../src/test-utils/env.js";
@@ -56,7 +57,14 @@ const testNodeExecPath = resolveTestNodeExecPath();
 const githubActivityHelper = ".agents/skills/openclaw-pr-maintainer/scripts/github-activity.sh";
 const tsxImport = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 
-const databaseChecks = ["check:database-workers", "check:sql-portability"];
+const sourceRatchets = [
+  "check:env-var-count",
+  "check:source-comments",
+  "check:assertion-safety",
+  "check:configurable-timeouts",
+  "check:test-timeout-race-ratchet",
+  "check:test-mock-exports",
+];
 
 const gitIdentity = ["-c", "user.email=test@example.com", "-c", "user.name=Test User"];
 const git = (cwd: string, args: string[]) =>
@@ -281,7 +289,7 @@ function runChangedFormatLane(cwd: string, changedPaths: string[]) {
 
 function runChangedCheckWithRecordedCommands(
   failingCommand: string | null,
-  paths = ["docs/.generated/config-baseline.sha256", "src/gateway/server-runtime-state.ts"],
+  paths = ["docs/.generated/config-baseline.counts.json", "src/gateway/server-runtime-state.ts"],
   cwd = repoRoot,
   options: { delegateCompilers?: boolean; failureCode?: number } = {},
 ) {
@@ -358,6 +366,45 @@ if (require.main === module) {
 afterEach(cleanupCorepackPnpmShimDir);
 
 describe("scripts/changed-lanes", () => {
+  it.each(
+    Object.entries({
+      "apps/ios/Client.swift": true,
+      "apps/android/Client.kt": true,
+      "crates/client/src/request.rs": true,
+      "scripts/download.sh": true,
+      Dockerfile: true,
+      "scripts/lib/android-screenshot-diagnostics.sh": false,
+      "apps/android/scripts/voice-e2e.sh": false,
+      "scripts/bench-control-ui-interactions.ts": true,
+      "apps/android/scripts/capture-session-snooze.mjs": true,
+    }),
+  )("selects deadline checks when only %s changes", (file, selected) => {
+    const plan = createChangedCheckPlan(detectChangedLanes([file]), { staged: true });
+    expect(checkArgs(plan, "check:configurable-timeouts")).toEqual(
+      selected ? ["check:configurable-timeouts", "--staged", "--base", "HEAD"] : undefined,
+    );
+  });
+
+  it.each(
+    Object.entries({
+      "src/gateway/live-agent-probes.ts": false,
+      "src/gateway/gateway-cli-backend.live-helpers.ts": false,
+      "src/gateway/gateway-cli-backend.live-probe-helpers.ts": false,
+      "scripts/lib/live-docker-auth.sh": false,
+      "scripts/lib/codex-live-docker-security.sh": false,
+      "scripts/live-docker-normalize-config.ts": false,
+      "extensions/qa-lab/src/live-transports/slack/slack-live.message-observations.ts": true,
+      "src/cli/root-help-live-config.ts": true,
+      "src/gateway/server-live-state.ts": true,
+      "apps/ios/Sources/SessionKey.swift": true,
+      "apps/ios/Tests/ActiveChatSessionPresentationTests.swift": false,
+      "src/gateway/gateway-cli-backend.live.test.ts": false,
+      "apps/macos/README.md": false,
+    }),
+  )("scopes production deadline enforcement for %s", (file, production) => {
+    expect(isConfigurableTimeoutSource(file)).toBe(production);
+  });
+
   it.each(["changed-lanes", "check-changed"])("prints %s help before running checks", (script) => {
     const result = runRepoScript(`scripts/${script}.mjs`, ["--help"], {
       ...createNestedGitEnv(),
@@ -609,8 +656,8 @@ describe("scripts/changed-lanes", () => {
     expect(checked.stderr).toContain("-- src/feature.test.ts");
     expect(checked.stderr).not.toContain("docs/incoming.md");
     expect(checked.stderr).not.toContain("src/unstaged.ts");
-    for (const command of databaseChecks) {
-      expect(checked.stderr).toContain(`${command} --staged`);
+    for (const command of sourceRatchets) {
+      expect(checked.stderr).toContain(`${command} --staged --base ${base}`);
     }
     expect(checked.stderr).toContain(
       `scripts/report-test-temp-creations.mjs --staged --base ${base}`,
@@ -848,8 +895,12 @@ describe("scripts/changed-lanes", () => {
     expect(parseChangedLaneOutput(result.stdout).lanes.all).toBe(true);
   });
 
-  it("targets mixed-owner lint while retaining source checks", () => {
+  it.each([
+    ["config/assertion-safety-baseline.txt", "check:assertion-safety"],
+    ["config/env-var-count-budget.txt", "check:env-var-count"],
+  ])("targets mixed-owner lint while retaining the guard for %s", (baseline, guard) => {
     const result = detectChangedLanes([
+      baseline,
       ".github/workflows/ci.yml",
       "src/gateway/node-registry.ts",
       "extensions/lmstudio/src/models.fetch.ts",
@@ -872,7 +923,7 @@ describe("scripts/changed-lanes", () => {
       );
     }
     const commandNames = plan.commands.map((command) => command.args[0]);
-    expect(commandNames).toContain("check:lint-disables");
+    expect(commandNames).toContain(guard);
     for (const fullLane of ["lint:core", "lint:extensions", "lint:scripts"]) {
       expect(commandNames).not.toContain(fullLane);
     }
@@ -1080,6 +1131,16 @@ describe("scripts/changed-lanes", () => {
     ).toEqual([["--import", "tsx", "scripts/run-stylelint.mts", ...styles]]);
   });
 
+  it("keeps live Docker tooling checks without the production timeout check for its shell helper", () => {
+    const result = detectChangedLanes(["scripts/lib/live-docker-auth.sh"]);
+    const plan = createChangedCheckPlan(result);
+    expectLanes(result.lanes, { liveDockerTooling: true });
+    expect(plan.commands.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["live Docker shell syntax", "live Docker scheduler dry run"]),
+    );
+    expect(checkArgs(plan, "check:configurable-timeouts")).toBeUndefined();
+  });
+
   it("routes live Docker ACP tooling changes through a focused gate", () => {
     const result = detectChangedLanes([
       "scripts/lib/live-docker-auth.sh",
@@ -1242,9 +1303,9 @@ describe("scripts/changed-lanes", () => {
     expect(names).toEqual(
       expect.arrayContaining([
         "format changed files",
+        "environment variable count ratchet",
         "blanket lint disables",
-        "database worker checks",
-        "SQL portability",
+        "assertion SAFETY comment ratchet",
         "dead export scan (skip with OPENCLAW_CHECK_CHANGED_SKIP_DEADCODE=1)",
       ]),
     );
@@ -1328,7 +1389,11 @@ describe("scripts/changed-lanes", () => {
     ],
     [["src/state/openclaw-agent-schema.sql"], [["sqlite:sessions-schema:check"]]],
     [
-      ["scripts/swift-build-cache-metadata.py"],
+      ["scripts/swift-build-cache-metadata.mjs"],
+      [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
+    ],
+    [
+      ["scripts/lib/swift-build-cache-posix.c"],
       [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
     ],
     [
@@ -1344,18 +1409,63 @@ describe("scripts/changed-lanes", () => {
     }
   });
 
-  it.each([false, true])("keeps the comparison base out of full lint (staged=%s)", (staged) => {
-    const result = detectChangedLanes(["pnpm-lock.yaml"]);
-    const plan = createChangedCheckPlan(result, { staged, base: "HEAD" });
-    expect(checkArgs(plan, "lint")).toEqual(staged ? ["lint", "--staged"] : ["lint"]);
-  });
+  it.skipIf(process.platform === "win32")(
+    "rejects an unrecorded staged environment name even when the working tree no longer contains it",
+    () => {
+      const dir = createGitRepo("openclaw-changed-env-budget-");
+      const file = "src/runtime.ts";
+      writeRepoFile(dir, "config/env-var-count-budget.txt", "0\n");
+      writeRepoFile(dir, file, "export const value = 0;\n");
+      commitAll(dir, "initial budget");
+      writeRepoFile(dir, file, "export const value = process.env.OPENCLAW_STAGED_FIXTURE;\n");
+      git(dir, ["add", file]);
+      writeRepoFile(dir, file, "export const value = 1;\n");
 
-  it("checks staged or worktree database sources without a comparison base", () => {
+      const bin = path.join(dir, "bin/pnpm");
+      writeRepoFile(
+        dir,
+        "bin/pnpm",
+        '#!/bin/sh\nif [ "$1" = "check:env-var-count" ]; then shift; exec node "$ENV_CHECKER" "$@"; fi\nexit 0\n',
+      );
+      chmodSync(bin, 0o755);
+      for (const script of [
+        "scripts/run-oxlint.mjs",
+        "scripts/check-native-state-schema-version.mjs",
+      ]) {
+        writeRepoFile(dir, script, "export {};\n");
+      }
+      const env = syntheticCoreTestOwnerEnv(dir, {
+        ...createNestedGitEnv(),
+        CI: "",
+        GITHUB_ACTIONS: "",
+        OPENCLAW_TESTBOX: "",
+        OPENCLAW_CHECK_CHANGED_SKIP_DEADCODE: "1",
+        ENV_CHECKER: path.join(repoRoot, "scripts/check-env-var-count.mts"),
+        PATH: [path.dirname(bin), process.env.PATH].join(path.delimiter),
+      });
+      const check = () =>
+        runRepoScript("scripts/check-changed.mjs", ["--staged", "--base", "HEAD"], env, dir);
+      const rejected = check();
+      expect(rejected.status, rejected.stderr).toBe(1);
+      expect(rejected.stderr).toContain("OPENCLAW_* count 1 exceeds budget 0");
+      git(dir, ["add", file]);
+      const accepted = check();
+      expect(accepted.status, accepted.stderr).toBe(0);
+      expect(accepted.stdout).toContain("OPENCLAW_* count 0/0");
+    },
+  );
+
+  it("forwards staged and worktree bases to source ratchets", () => {
     const result = detectChangedLanes(["src/runtime.ts"]);
     for (const staged of [false, true]) {
       const plan = createChangedCheckPlan(result, { staged, base: "main" });
-      for (const owner of databaseChecks) {
-        expect(checkArgs(plan, owner)).toEqual([owner, ...(staged ? ["--staged"] : [])]);
+      for (const owner of sourceRatchets) {
+        expect(checkArgs(plan, owner)).toEqual([
+          owner,
+          ...(staged ? ["--staged"] : []),
+          "--base",
+          "main",
+        ]);
       }
     }
   });

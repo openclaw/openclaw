@@ -2,13 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { realisticTranscriptText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
@@ -169,7 +166,7 @@ it("serves chat history while another session's usage worker waits for prices", 
       bindSessionRowProjection(createDirectChatContext({ getRuntimeConfig }), () => projection),
       chatScope.sessionKey,
     );
-    const pricingStarted = createDeferred();
+    const pricingStarted = createTestCheckpoint();
     const finishPricing = createDeferred();
     const pricing = vi
       .spyOn(usagePricing, "createUsageCostResolver")
@@ -180,10 +177,7 @@ it("serves chat history while another session's usage worker waits for prices", 
       });
     const reading = requestUsage({ key: usageScope.sessionKey }, "sessions.usage.timeseries");
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(pricingStarted.promise, reading, "Usage never requested pricing"),
-        signal,
-      );
+      await pricingStarted.waitBefore(reading, "Usage never requested pricing", signal);
       const payload = historyPayload(await withinTest(chat("chat.history"), signal));
       expect(payload).toMatchObject({
         sessionId: "other-chat",

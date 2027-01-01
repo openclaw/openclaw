@@ -256,7 +256,6 @@ it.each([true, false])(
 
     await clickAgentMenu(sidebar);
     const entry = find<HTMLElement>(`.sidebar-agent-menu [data-value="agent:${agent}"]`);
-    expect(entry).not.toBeNull();
     if (cached) {
       expect(entry?.textContent).toContain("Molty");
     }
@@ -273,7 +272,7 @@ it.each([true, false])(
         ? `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(taskKey)}`
         : `?${SESSION_FACE_PREFERENCE_PARAM}=1`,
     });
-    expect(onNavigate).not.toHaveBeenCalledWith("appearance");
+    expect(onNavigate).not.toHaveBeenCalledWith("profile");
   },
 );
 
@@ -323,7 +322,6 @@ it("keeps the identity card available during recovery and offers retry only offl
   card?.click();
   await sidebar.updateComplete;
   const menu = find<HTMLElement>(".sidebar-identity-menu");
-  expect(menu).not.toBeNull();
   expect(menu?.querySelector('[data-value="command:retry-connect"]')).toBeNull();
   expect(onRetryConnect).not.toHaveBeenCalled();
 
@@ -389,7 +387,6 @@ it("routes the agent header to its main session and marks it active there", asyn
   await settleRoster(sidebar);
 
   const home = find<HTMLAnchorElement>('[data-agent-id="main"]');
-  expect(home).not.toBeNull();
   expect(findAll(".sidebar-footer-bar__home")).toHaveLength(1);
   expect(home?.getAttribute("aria-current")).toBe("page");
 

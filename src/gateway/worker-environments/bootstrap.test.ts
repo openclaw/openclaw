@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { gunzipSync, zstdCompressSync } from "node:zlib";
 import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
@@ -657,9 +658,9 @@ describe("bootstrapWorker", () => {
       }),
   );
 
-  it.skipIf(process.platform === "win32")(
-    "installs, reuses, and repairs split worker artifacts from an integrity-pinned npm archive",
-    () =>
+  it.skipIf(process.platform === "win32").each(["gz", "zst"])(
+    "installs, reuses, and repairs split worker artifacts from an integrity-pinned npm archive (%s)",
+    (format) =>
       withTestDir({ prefix: "openclaw-worker-bootstrap-npm-artifact-" }, async (root) => {
         const packageRoot = path.join(root, "package");
         const remoteHome = path.join(root, "remote-home");
@@ -667,9 +668,10 @@ describe("bootstrapWorker", () => {
         const bundle = await prepareBundle(root);
         const packagedWorkerRoot = path.join(packageRoot, "dist/worker-artifacts");
         await fs.mkdir(packagedWorkerRoot);
-        await fs.copyFile(
-          bundle.tarballPath,
-          path.join(packagedWorkerRoot, `${bundle.bundleHash}.tar.gz`),
+        const gzip = await fs.readFile(bundle.tarballPath);
+        await fs.writeFile(
+          path.join(packagedWorkerRoot, `${bundle.bundleHash}.tar.${format}`),
+          format === "gz" ? gzip : zstdCompressSync(gunzipSync(gzip)),
         );
         await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
         const packageArchive = path.join(root, "package.tgz");

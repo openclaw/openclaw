@@ -1,5 +1,5 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
-import { captureExecRequestOwners } from "../infra/exec-request-context.js";
+import { captureExecRequestOwners, matchesExecRequestTurn } from "../infra/exec-request-context.js";
 import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
@@ -8,10 +8,15 @@ import {
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { listRunningSessions, listUnclaimedExecExits } from "./bash-process-registry.js";
+import {
+  listRunningSessions,
+  listUnclaimedExecExits,
+  type ProcessSession,
+} from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
+import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import type {
   SessionsYieldClaimResult,
   SessionsYieldIntent,
@@ -61,6 +66,9 @@ export function createRequesterYieldCallback(params: {
   sessionId?: string;
   processScopeKey?: string;
   swarmCollector?: boolean;
+  oneShotCliRun?: boolean;
+  abortSignal?: AbortSignal;
+  modelContextWindowTokens?: number;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
@@ -112,6 +120,21 @@ export function createRequesterYieldCallback(params: {
     agentId: params.requesterAgentId,
   });
   const claimCompletion: YieldCompletionClaim = async (intent) => {
+    if (params.oneShotCliRun && processScopeKey) {
+      const jobs = await import("./embedded-agent-runner/run/attempt-run-jobs.js");
+      const sent: string[] = [];
+      const acknowledge = await jobs.deliverRunJobResults({
+        scopeKey: processScopeKey,
+        signal: params.abortSignal ?? new AbortController().signal,
+        watchdogAttempt: undefined,
+        contextWindowTokens: () => params.modelContextWindowTokens ?? DEFAULT_CONTEXT_TOKENS,
+        context: { ...requesterChat, sessionId: params.sessionId, runId },
+        send: async ({ content }) => void sent.push(content),
+      });
+      if (acknowledge) {
+        return { exitedExecs: [{ text: sent.join("\n"), details: {}, acknowledge }] };
+      }
+    }
     const runtimeClaim = participationCeiling
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);
@@ -120,6 +143,22 @@ export function createRequesterYieldCallback(params: {
     if (requesterChat && runId) {
       const { markRequesterTurnYielded, claimSubagentYield } =
         await import("./subagents/registry/subagent-registry.js");
+      const collectExits = async (exited: ProcessSession[]) => {
+        const { collectFinishedProcess } = await import("./bash-tools.process.js");
+        return {
+          exitedExecs: exited.map((session) => collectFinishedProcess(session, requesterChat)),
+        };
+      };
+      if (!participationCeiling && isSubagentSessionKey(requesterSessionKey)) {
+        const exited = listUnclaimedExecExits(requesterChat, processScopeKey).filter(
+          (session) =>
+            session.exitWakeAfterYield &&
+            matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
+        );
+        if (exited.length > 0) {
+          return collectExits(exited);
+        }
+      }
       const markYielded = () =>
         markRequesterTurnYielded({
           requesterSessionKey: requesterChat.sessionKey,
@@ -146,19 +185,14 @@ export function createRequesterYieldCallback(params: {
       }
       pendingWork = claim === "pending-work";
       completionClaimed ||= claim === "task-children-pending";
+      if (pendingWork) {
+        const exited = listUnclaimedExecExits(requesterChat, processScopeKey);
+        if (exited.length > 0) {
+          return collectExits(exited);
+        }
+      }
     } else if (participationCeiling) {
       return false;
-    }
-    // A probe may finish while the native task claim is pending. Check its result
-    // before arming a still-running sibling, with no await between those decisions.
-    if (pendingWork && requesterChat) {
-      const exited = listUnclaimedExecExits(requesterChat, processScopeKey);
-      if (exited.length > 0) {
-        const { collectFinishedProcess } = await import("./bash-tools.process.js");
-        return {
-          exitedExecs: exited.map((session) => collectFinishedProcess(session, requesterChat)),
-        };
-      }
     }
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {

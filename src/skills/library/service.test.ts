@@ -7,7 +7,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { SKILL_LIBRARY_MAX_FILE_BYTES } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
-import { openOpenClawStateDatabase as openDatabase } from "../../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseAsync as closeDatabase,
+  openOpenClawStateDatabase as openDatabase,
+} from "../../state/openclaw-state-db.js";
 import {
   linkEmail,
   setDisplayName,
@@ -117,8 +120,10 @@ it("materializes without a librarySlug after the library entry row is soft-remov
 });
 it("materializes without a librarySlug after the library entry row is deleted", async () => {
   const { options, stateDir, pins } = await selectedFixture();
+  expect(loadSelection(pins, options)[0]?.librarySlug).toBe("guide");
   const db = requireNativeSqliteDatabase(openDatabase(options).db);
   db.prepare("DELETE FROM skill_library_entries WHERE skill_id = ?").run(pins[0]!.skillId);
+  await closeDatabase();
   const entries = loadSelection(pins, options);
   expect(entries[0]).not.toHaveProperty("librarySlug");
   const commands = buildCommandSpecs(stateDir, { entries });
@@ -613,6 +618,21 @@ it("binds ZIP uploads to the owner and ignores archive order and timestamps for 
     });
   }
   expect(revisions[0]).toBe(revisions[1]);
+});
+it("imports a wrapped ZIP that macOS saved with a __MACOSX folder", async () => {
+  const { lib } = fixture();
+  const { default: JSZip } = await import("jszip");
+  const zip = new JSZip();
+  zip.file("guide/SKILL.md", content);
+  zip.file("__MACOSX/guide/._SKILL.md", "resource fork");
+  const bytes = await zip.generateAsync({ type: "nodebuffer" });
+  const begun = await lib.begin(bytes, "guide");
+  await lib.chunk(begun.uploadId, bytes);
+  const saved = await lib.commit(begun.uploadId);
+  assert.ok("entry" in saved, "Expected publication receipt");
+  const read = await lib.read(saved.entry.skillId);
+  expect(read.content).toBe(content);
+  expect(read.files).toEqual([]);
 });
 it("reserves pending import capacity for other profiles without counting completed receipts", async () => {
   const { actor, options, lib } = fixture();

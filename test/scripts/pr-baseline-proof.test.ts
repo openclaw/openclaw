@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import {
   failRestore,
 } from "./pr-baseline-native.test-support.js";
 import { validReview } from "./pr-review-artifact-fixture.js";
+import { advanceSuccessorMain, bindingRef } from "./pr-workflow-successor.test-support.js";
 
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 const flags = (values: Record<string, string>) => Object.entries(values).flat();
@@ -312,51 +314,6 @@ const boundFixture = reuseBaselineFixture((root) => {
   };
 });
 
-function advanceQualification(
-  f: ReturnType<typeof boundFixture>,
-  advanced: string,
-  advanceTracking = false,
-) {
-  const workflow = f.sourceReview.correction.proofPublication.workflowSource;
-  const marker = f.local("qualification-advanced");
-  const selectionMarker = f.local("selection-advanced");
-  if (advanceTracking) {
-    writeFileSync(
-      join(f.root, "bin/node"),
-      `#!/bin/sh
-set -e
-case " $* " in
-  *' workflow-context-read '*)
-    if [ ! -f '${selectionMarker}' ]; then
-      git -C '${f.repo}' update-ref refs/remotes/origin/main '${advanced}' '${workflow}'
-      printf '%s' '${advanced}' > '${selectionMarker}'
-    fi ;;
-esac
-exec '${process.execPath}' "$@"
-`,
-      { mode: 0o700 },
-    );
-  }
-  const proxy = f.local("advance-main-git.cjs");
-  writeFileSync(
-    proxy,
-    `#!/usr/bin/env node
-const fs = require('node:fs'), cp = require('node:child_process');
-const args = process.argv.slice(2);
-if (args.includes('fetch') && args.some(arg => arg.includes(':refs/openclaw/pr-workflow-qualification/42/')) && !fs.existsSync(${JSON.stringify(marker)})) {
-  cp.execFileSync('git', ['-C', ${JSON.stringify(f.repo)}, 'update-ref', 'refs/heads/main', ${JSON.stringify(advanced)}, ${JSON.stringify(workflow)}]);
-  fs.writeFileSync(${JSON.stringify(marker)}, ${JSON.stringify(advanced)});
-}
-const result = cp.spawnSync(${JSON.stringify(f.extra.OPENCLAW_PR_GIT)}, args, {stdio:'inherit'});
-if (result.error) throw result.error;
-if (result.signal) process.kill(process.pid, result.signal);
-else process.exit(result.status ?? 1);
-`,
-    { mode: 0o755 },
-  );
-  return { marker, selectionMarker, extra: { OPENCLAW_PR_GIT: proxy } };
-}
-
 function workflowAdmission(
   f: ReturnType<typeof boundFixture>,
   phase: string,
@@ -496,53 +453,65 @@ describePosix("proof workflow selection across main advancement", () => {
 });
 
 describePosix("proof baseline with retained predecessor authority", () => {
-  it("retains the reviewed workflow when main advances during handoff and qualification", () => {
-    const f = boundFixture();
-    const workflow = f.sourceReview.correction.proofPublication.workflowSource;
-    const advanced = f.advanceMain("unrelated qualification update");
-    f.git(f.repo, "reset", "--hard", workflow);
-    const { marker, selectionMarker, extra } = advanceQualification(f, advanced, true);
+  function qualify(f: ReturnType<typeof boundFixture>, advanced: string, moveTracking: boolean) {
+    const current = f.sourceReview.correction.proofPublication.workflowSource;
+    f.git(f.repo, "reset", "--hard", current);
+    const { fetched, handoff, extra } = advanceSuccessorMain(
+      { ...f, current, env: { ...f.env, ...f.extra } },
+      advanced,
+      moveTracking ? "tracking-then-qualification" : "qualification",
+    );
+    expect(
+      f.git(f.repo, "rev-parse", "refs/heads/main", "refs/remotes/origin/main").split("\n"),
+    ).toEqual([current, current]);
     const before = nativeState(f);
     const result = f.run(command, f.args, extra);
+    if (moveTracking) {
+      expect(readFileSync(handoff, "utf8").trim().split("\n")).toEqual([current, advanced]);
+    }
+    expect(readFileSync(fetched, "utf8").trim()).toBe(advanced);
+    f.expectSnapshot(f.original);
+    return { before, result };
+  }
+
+  it("retains the reviewed workflow when main advances during handoff and qualification", () => {
+    const f = boundFixture();
+    const advanced = f.advanceMain("unrelated qualification update");
+    const { before, result } = qualify(f, advanced, true);
     nativeTrace(f, "allowed-equivalent-new-main", before, result, 0);
-    expect(readFileSync(selectionMarker, "utf8")).toBe(advanced);
-    expect(existsSync(marker), result.stdout + result.stderr).toBe(true);
-    expect(readFileSync(marker, "utf8")).toBe(advanced);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    const record = JSON.parse(f.readLocal("prepare-baseline.json").toString());
-    expect(record).toMatchObject({
+    expect(JSON.parse(f.readLocal("prepare-baseline.json").toString())).toMatchObject({
       capturedMain: advanced,
       baselineHead: f.baseline,
-      proofSource: { workflowSource: workflow, workflowBinding: f.binding },
+      proofSource: {
+        workflowSource: f.sourceReview.correction.proofPublication.workflowSource,
+        workflowBinding: f.binding,
+      },
     });
-    expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-workflow-bindings/42")).toBe(f.binding);
-    f.expectSnapshot(f.original);
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
     expect(JSON.parse(f.readLocal("correction-review.json").toString()).recommendation).toBe(
       "NEEDS WORK",
     );
   });
 
-  it.each(["content", "mode", "removal", "inventory", "nonancestor"])(
+  it.each(["content", "mode", "removal", "inventory", "nonancestor"] as const)(
     "refuses %s drift at qualification without replacing source authority",
     (fault) => {
       const f = boundFixture();
-      const workflow = f.sourceReview.correction.proofPublication.workflowSource;
       const component = "scripts/lib/record-shared.mjs";
+      const inventory = "scripts/pr-lib/wrapper-components.txt";
       if (fault === "content") {
-        writeFileSync(
-          join(f.repo, component),
-          readFileSync(join(f.repo, component), "utf8") + "\n",
-        );
+        appendFileSync(join(f.repo, component), "\n");
+        f.git(f.repo, "add", component);
+      } else if (fault === "mode") {
+        f.git(f.repo, "update-index", "--chmod=+x", component);
       } else if (fault === "removal") {
         f.git(f.repo, "rm", component);
       } else if (fault === "inventory") {
-        writeFileSync(join(f.repo, "docs/new-component.md"), "new wrapper input\n");
-        const path = join(f.repo, "scripts/pr-lib/wrapper-components.txt");
-        writeFileSync(path, readFileSync(path, "utf8") + "docs/new-component.md\n");
-      }
-      f.git(f.repo, "add", "--all");
-      if (fault === "mode") {
-        f.git(f.repo, "update-index", "--chmod=+x", component);
+        const added = "docs/new-component.md";
+        writeFileSync(join(f.repo, added), "new wrapper input\n");
+        appendFileSync(join(f.repo, inventory), added + "\n");
+        f.git(f.repo, "add", inventory, added);
       }
       const advanced = f.git(
         f.repo,
@@ -550,24 +519,12 @@ describePosix("proof baseline with retained predecessor authority", () => {
         "-S",
         f.git(f.repo, "write-tree"),
         "-p",
-        fault === "nonancestor" ? f.meta.baseRefOid : workflow,
+        fault === "nonancestor" ? f.meta.baseRefOid : f.baseline,
         "-m",
-        "test: qualification drift",
+        "test: qualification drift " + fault,
       );
-      f.git(f.repo, "reset", "--hard", workflow);
-      const { marker, selectionMarker, extra } = advanceQualification(
-        f,
-        advanced,
-        fault === "content",
-      );
-      const before = nativeState(f);
-      const result = f.run(command, f.args, extra);
-      if (fault === "content") {
-        expect(readFileSync(selectionMarker, "utf8")).toBe(advanced);
-      }
-      expect(existsSync(marker), result.stdout + result.stderr).toBe(true);
-      expect(readFileSync(marker, "utf8")).toBe(advanced);
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+      const { before, result } = qualify(f, advanced, fault === "content");
+      expect(result.status, result.stdout + result.stderr).toBeGreaterThan(0);
       expect(result.stderr).toContain(
         fault === "nonancestor"
           ? "Git read failed"
@@ -576,7 +533,6 @@ describePosix("proof baseline with retained predecessor authority", () => {
             : "Current main workflow changed",
       );
       expect(nativeState(f)).toEqual(before);
-      f.expectSnapshot(f.original);
     },
   );
 

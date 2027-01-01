@@ -1679,7 +1679,6 @@ jobs:
       - node_cache_workload
       - vitest_pair
       - vitest_pair_guard
-      - ui_worker_pilot
     if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode != 'gateway-cold-turn-calibration' && inputs.mode != 'ui-worker-pilot' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && startsWith(inputs.dispatch_id, 'full-release-validation-') }}
     permissions:
       contents: read

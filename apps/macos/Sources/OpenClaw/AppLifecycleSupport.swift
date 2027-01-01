@@ -2,6 +2,7 @@ import Darwin
 import Dispatch
 import Foundation
 import Observation
+import OSLog
 import Security
 
 enum AppInstanceLockAcquisition {
@@ -105,14 +106,17 @@ final class UpdateStatus {
 }
 
 #if canImport(Sparkle)
+import AppKit
 import Sparkle
 
 @MainActor
 final class SparkleUpdaterController: NSObject, UpdaterProviding {
-    private lazy var controller = SPUStandardUpdaterController(
-        startingUpdater: false,
-        updaterDelegate: self,
-        userDriverDelegate: nil)
+    private let driver = SparkleUpdateDriver(hostBundle: .main)
+    private lazy var updater = SPUUpdater(
+        hostBundle: .main,
+        applicationBundle: .main,
+        userDriver: self.driver,
+        delegate: self)
     let updateStatus = UpdateStatus()
     private var started = false
     private var gatewayUpdateChannel: String?
@@ -139,9 +143,8 @@ final class SparkleUpdaterController: NSObject, UpdaterProviding {
         }
         self.onStart = onStart
         super.init()
-        let updater = self.controller.updater
-        updater.automaticallyChecksForUpdates = savedAutoUpdate
-        updater.automaticallyDownloadsUpdates = savedAutoUpdate
+        self.updater.automaticallyChecksForUpdates = savedAutoUpdate
+        self.updater.automaticallyDownloadsUpdates = savedAutoUpdate
     }
 
     func start() {
@@ -150,8 +153,33 @@ final class SparkleUpdaterController: NSObject, UpdaterProviding {
         if let onStart = self.onStart {
             onStart()
         } else {
-            self.controller.startUpdater()
+            do {
+                try self.updater.start()
+            } catch {
+                self.started = false
+                let alert = Self.startupFailureAlert(for: error)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    AppActivation.shared.presentAlert(alert)
+                }
+            }
         }
+    }
+
+    static func startupFailureAlert(for error: Error) -> NSAlert {
+        Logger(subsystem: "ai.openclaw", category: "app").error(
+            "Updater failed to start (\((error as NSError).code)): \(error.localizedDescription, privacy: .private)")
+        let sparkle = Bundle(for: SPUUpdater.self)
+        let alert = NSAlert()
+        alert.messageText = sparkle.localizedString(forKey: "Unable to Check For Updates", value: nil, table: "Sparkle")
+        let guidance = sparkle.localizedString(
+            forKey: """
+            The updater failed to start. Please verify you have the latest version of %@ and contact the app developer \
+            if the issue still persists. Check the Console logs for more information.
+            """,
+            value: nil,
+            table: "Sparkle")
+        alert.informativeText = String(format: guidance, "OpenClaw")
+        return alert
     }
 
     func startAfterResolvingGatewayUpdateChannel() {
@@ -168,22 +196,22 @@ final class SparkleUpdaterController: NSObject, UpdaterProviding {
     }
 
     var automaticallyChecksForUpdates: Bool {
-        get { self.controller.updater.automaticallyChecksForUpdates }
-        set { self.controller.updater.automaticallyChecksForUpdates = newValue }
+        get { self.updater.automaticallyChecksForUpdates }
+        set { self.updater.automaticallyChecksForUpdates = newValue }
     }
 
     var automaticallyDownloadsUpdates: Bool {
-        get { self.controller.updater.automaticallyDownloadsUpdates }
-        set { self.controller.updater.automaticallyDownloadsUpdates = newValue }
+        get { self.updater.automaticallyDownloadsUpdates }
+        set { self.updater.automaticallyDownloadsUpdates = newValue }
     }
 
     var isAvailable: Bool {
         self.started
     }
 
-    func checkForUpdates(_ sender: Any?) {
+    func checkForUpdates(_: Any?) {
         guard self.started else { return }
-        self.controller.checkForUpdates(sender)
+        self.updater.checkForUpdates()
     }
 
     func updater(_: SPUUpdater, didDownloadUpdate _: SUAppcastItem) {

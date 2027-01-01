@@ -14,10 +14,7 @@ export function ComposerQuestionDock(props: { panel: QuestionPanelProps | null }
   );
 }
 
-export function createComposerQuestionPanel(
-  readQuestions: () => ComposerQuestions,
-  readTranscriptElement?: () => (() => HTMLElement | null) | undefined,
-) {
+export function createComposerQuestionPanel(readQuestions: () => ComposerQuestions) {
   createEffect(
     () => {
       const questions = readQuestions();
@@ -79,9 +76,6 @@ export function createComposerQuestionPanel(
       onPreviousRequest: () => selectRequest((index - 1 + requests.length) % requests.length),
       onNextRequest: () => selectRequest((index + 1) % requests.length),
     });
-    return {
-      ...panel,
-      getTranscriptElement: readTranscriptElement?.() ?? source.props.getTranscriptElement,
-    };
+    return panel;
   });
 }

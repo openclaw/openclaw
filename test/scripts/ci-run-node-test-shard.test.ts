@@ -295,6 +295,47 @@ afterEach(() => {
 });
 
 describe("scripts/ci-run-node-test-shard.mts", () => {
+  it.each([{ args: ["list"] }, { args: ["--r", ".", "list", "--filesOnly"] }])(
+    "rejects native discovery before CI preparation: %j",
+    async ({ args }) => {
+      const prepare = vi
+        .spyOn(buildPrerequisites, "prepareE2eVitestRuntime")
+        .mockRejectedValue(new Error("unexpected build"));
+      const runChild = vi.fn().mockResolvedValue(0);
+      await expect(
+        runPlans(targetPlans([gatewayE2e]), {
+          env: { OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify(args) },
+          runChild,
+        }),
+      ).rejects.toThrow("Use pnpm test <config> -- list");
+      expect(prepare).not.toHaveBeenCalled();
+      expect(runChild).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    { selectors: ["list", gatewayMethodsConfig] },
+    { selectors: [gatewayMethodsConfig, "--", "list", "--filesOnly"] },
+  ])(
+    "rejects discovery supplied through shard selectors before CI preparation: %j",
+    async ({ selectors }) => {
+      const prepare = vi
+        .spyOn(buildPrerequisites, "prepareE2eVitestRuntime")
+        .mockRejectedValue(new Error("unexpected build"));
+      const runChild = vi.fn().mockResolvedValue(0);
+      await expect(runPlans([group("inventory", selectors)], { runChild })).rejects.toThrow(
+        "Use pnpm test <config> -- list",
+      );
+      expect(prepare).not.toHaveBeenCalled();
+      expect(runChild).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps explicit run list selectors as execution", async () => {
+    const { code, calls } = await recordPlans([group("literal-list", ["run", "list"])]);
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+
   it.each([
     ["target", undefined],
     ["group", undefined],
@@ -412,7 +453,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       "test/scripts/ci-changed-build-selection.test.ts",
       "test/scripts/ci-changed-node-test-plan.integration.test.ts",
       "test/scripts/test-projects.test.ts",
-      "test/scripts/check-database-workers.test.ts",
+      "test/scripts/check-database-worker-ratchet.test.ts",
       "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
       "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
       "test/scripts/database-worker-compat.test.ts",
@@ -611,7 +652,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     {
       targets: [
         "test/scripts/run-vitest.test.ts",
-        "test/scripts/check-database-workers.test.ts",
+        "test/scripts/check-database-worker-ratchet.test.ts",
         "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
         "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
         "test/scripts/database-worker-compat.test.ts",

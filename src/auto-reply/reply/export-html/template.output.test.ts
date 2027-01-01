@@ -130,3 +130,18 @@ it("restores all tree rows when Escape clears a search", async () => {
   expect(search.value).toBe("");
   expect(treeIds()).toEqual(["0", "1", "2"]);
 });
+
+it("moves header token counts to the next unit when they round up to it", async () => {
+  const { document } = await render([
+    { role: "user", content: "hi" },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "hello" }],
+      usage: { input: 999_500, output: 9_960, cacheRead: 999_499, cacheWrite: 9_949 },
+    },
+  ]);
+  const tokens = Array.from(document.querySelectorAll(".header-info .info-item")).find(
+    (item) => item.querySelector(".info-label")?.textContent === "Tokens:",
+  );
+  expect(tokens?.querySelector(".info-value")?.textContent).toBe("↑1.0M ↓10k R999k W9.9k");
+});

@@ -205,12 +205,22 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
               ? 15_000
               : resolveAgentTimeoutMs({ cfg });
           const runId = `slug-gen-${Date.now()}`;
-          const [{ prepareSystemAgentRunAdmission }, { runEmbeddedAgent }, { SessionManager }] =
-            await Promise.all([
-              import("../../../agents/admitted-run-context.js"),
-              import("../../../agents/embedded-agent.js"),
-              import("../../../agents/sessions/session-manager.js"),
-            ]);
+          const [
+            { prepareSystemAgentRunAdmission },
+            { runEmbeddedAgent },
+            { SessionManager },
+            { createScheduledGatewayRunner },
+            { getPluginRuntimeGatewayRequestScope },
+          ] = await Promise.all([
+            import("../../../agents/admitted-run-context.js"),
+            import("../../../agents/embedded-agent.js"),
+            import("../../../agents/sessions/session-manager.js"),
+            import("../../../gateway/scheduled-run-gateway-context.js"),
+            import("../../../plugins/runtime/gateway-request-scope.js"),
+          ]);
+          const runScheduled = createScheduledGatewayRunner(
+            getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+          );
           const preparedRunAdmission = prepareSystemAgentRunAdmission(
             cfg,
             runId,
@@ -218,25 +228,27 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
             "hooks.slug-generator",
           );
           try {
-            const result = await runEmbeddedAgent({
-              preparedRunAdmission,
-              sessionId,
-              sessionKey,
-              sessionManager: SessionManager.inMemory(helperWorkspaceDir),
-              agentId,
-              workspaceDir: helperWorkspaceDir,
-              agentDir,
-              config: cfg,
-              prompt,
-              model: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
-              timeoutMs,
-              runId,
-              disableTools: true,
-              toolsAllow: [],
-              disableTrajectory: true,
-              cleanupBundleMcpOnRunEnd: true,
-              authProfileFailurePolicy: "local",
-            });
+            const result = await runScheduled(() =>
+              runEmbeddedAgent({
+                preparedRunAdmission,
+                sessionId,
+                sessionKey,
+                sessionManager: SessionManager.inMemory(helperWorkspaceDir),
+                agentId,
+                workspaceDir: helperWorkspaceDir,
+                agentDir,
+                config: cfg,
+                prompt,
+                model: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
+                timeoutMs,
+                runId,
+                disableTools: true,
+                toolsAllow: [],
+                disableTrajectory: true,
+                cleanupBundleMcpOnRunEnd: true,
+                authProfileFailurePolicy: "local",
+              }),
+            );
             const payload = result.payloads?.[0];
             const text = payload?.text;
             if (text && !isErrorSlugPayload(payload)) {

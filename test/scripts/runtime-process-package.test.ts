@@ -19,7 +19,7 @@ it("packs every core runtime process without exposing the portable worker graph"
     "dist/state/openclaw-state-lease-heartbeat.worker-postgres-fixture.mjs",
     "dist/process/supervisor/service-child-group-anchor-lineage-fixture.mjs",
   ];
-  const archivePath = `dist/worker-artifacts/${"a".repeat(64)}.tar.gz`;
+  const archivePath = `dist/worker-artifacts/${"a".repeat(64)}.tar.zst`;
   const fixturePaths = [
     ...runtimePaths,
     ...WORKER_BUNDLE_ARTIFACT_PATHS.map((entry) => `dist/worker/${entry}`),

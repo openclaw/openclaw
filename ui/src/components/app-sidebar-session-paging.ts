@@ -22,7 +22,10 @@ import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { sidebarSessionFilter } from "./app-sidebar-session-archive-visibility.ts";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
 import { isIndependentSessionRoot } from "./app-sidebar-session-tree.ts";
-import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
+import {
+  SIDEBAR_SESSION_PAGE_SIZE,
+  sidebarSessionPagination,
+} from "./app-sidebar-session-types.ts";
 import { publishSidebarSessionList, type SidebarContinuation } from "./session-data-events.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
@@ -30,6 +33,7 @@ import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 export async function loadMoreSidebarSessions(
   host: AppSidebarOwner,
   isCurrent: () => boolean,
+  requestedSections?: ReadonlySet<string>,
 ): Promise<void> {
   const grouping = host.effectiveSessionsGrouping();
   const initial = host.getSessionNavigationState();
@@ -41,9 +45,30 @@ export async function loadMoreSidebarSessions(
       .zonedVisibleSections(host.selectedAgentSessionRows(initial))
       .sections.map((group) => [group.id, group.totalRowCount]),
   );
+  const complete = () => {
+    if (!requestedSections) {
+      return visibleTree().some((row) => !previousKeys.has(row.key));
+    }
+    const sections = host.zonedVisibleSections(
+      host.selectedAgentSessionRows(host.getSessionNavigationState()),
+    ).sections;
+    return [...requestedSections].every((id) => {
+      const limit =
+        host.sessionData.visibleSessionLimits.get(sidebarSessionPagination(grouping, id).key) ?? 0;
+      const section = sections.find((candidate) => candidate.id === id);
+      const headerlessOther = id === "ungrouped" && section?.renderHeader === false;
+      return (
+        (!headerlessOther && host.collapsedSessionSections.has(id)) ||
+        (section?.visibleRowCount ?? 0) >= limit
+      );
+    });
+  };
+  if (requestedSections && complete()) {
+    return;
+  }
   let more = await pageSidebarSessions(host.sessionData);
   while (more !== undefined && isCurrent()) {
-    if (visibleTree().some((row) => !previousKeys.has(row.key))) {
+    if (complete()) {
       return;
     }
     const navigation = host.getSessionNavigationState();
@@ -63,6 +88,7 @@ export async function loadMoreSidebarSessions(
     for (const group of host.zonedVisibleSections(rows).sections) {
       const total = group.totalRowCount + (awaiting.get(group.id) ?? 0);
       if (
+        !requestedSections &&
         group.visibleRowCount &&
         total >
           Math.max(group.visibleRowCount, group.visibleLimit, initialTotals.get(group.id) ?? 0)
@@ -187,10 +213,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   });
   let previousWorker: ((key: string) => GatewaySessionRow | undefined) | undefined;
   const mainKeys = new Set<string>();
-  const pendingLineage = new Set<string>();
+  // Replaced, never mutated: the sidebar tree keys its row reuse on this set's identity.
+  let pendingLineage = new Set<string>();
   let placed = new Set<string>();
   const entry: SidebarContinuation = {
-    pendingLineage,
+    get pendingLineage() {
+      return pendingLineage;
+    },
     get scope() {
       return scope;
     },
@@ -417,7 +446,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     const { isSessionHidden } = sidebarSessionFilter(inputs, query.agentId, query.archivedFilter);
     const needed = new Set<string>();
     deferred.clear();
-    pendingLineage.clear();
+    const pending = new Set<string>();
     const stillShown = new Set<string>();
     const baseRows = new Map(base.map((row) => [row.key, row]));
     for (const row of [...base, ...held]) {
@@ -448,13 +477,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         const parent = known ?? workerRow(key);
         if (!parent) {
           if (parent === undefined && !shown) {
-            pendingLineage.add(row.key);
+            pending.add(row.key);
           }
           break;
         }
         current = parent;
       }
-      if (shown || (!pendingLineage.has(row.key) && !deferred.has(row.key))) {
+      if (shown || (!pending.has(row.key) && !deferred.has(row.key))) {
         stillShown.add(row.key);
       }
     }
@@ -462,6 +491,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     previousWorker = (key) =>
       connection && sessions.isConnectionScopeCurrent(connection) ? baseRows.get(key) : undefined;
     placed = stillShown;
+    if (
+      pending.size !== pendingLineage.size ||
+      [...pending].some((key) => !pendingLineage.has(key))
+    ) {
+      pendingLineage = pending;
+    }
     const visible = held.filter((row) => !deferred.has(row.key) || placed.has(row.key));
     for (const [key, lookup] of workers) {
       if (!needed.has(key)) {

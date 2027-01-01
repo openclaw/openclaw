@@ -71,7 +71,7 @@ export type UsageLike = UsageTokenFields & {
 export type NormalizedUsage = UsageTokenFields & {
   cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
     Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
-  costStatus?: "complete" | "unavailable";
+  costStatus?: Usage["cost"]["status"];
 };
 
 export type OpenAiChatCompletionsUsage = ReturnType<typeof toOpenAiChatCompletionsUsage>;
@@ -80,6 +80,14 @@ export type AssistantUsageSnapshot = Usage;
 
 export function makeZeroUsageSnapshot(): AssistantUsageSnapshot {
   return createZeroUsage();
+}
+
+export function resolveUsageTotalTokens(usage: UsageTokenFields): number {
+  const bucketTotal =
+    (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  return typeof usage.total === "number" && Number.isFinite(usage.total)
+    ? Math.max(bucketTotal, usage.total)
+    : bucketTotal;
 }
 
 export function hasNonzeroUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
@@ -120,6 +128,11 @@ export function hasRecordedUsageCost(value: unknown): boolean {
       cost?.totalOrigin === "provider-billed" ||
       USAGE_COST_COMPONENTS.some((key) => (asFiniteNumber(cost?.[key]) ?? 0) !== 0))
   );
+}
+
+/** Whether a reply used tokens or carries a charge, which a provider can report without tokens. */
+export function isBilledUsage(raw?: UsageLike | null): boolean {
+  return hasNonzeroUsage(normalizeUsage(raw)) || hasRecordedUsageCost(raw?.cost);
 }
 
 export function hasObservedModelUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
@@ -276,7 +289,8 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       raw.output_tokens_details?.thinking_tokens,
   );
   const total = normalizeTokenCount(raw.total ?? raw.totalTokens ?? raw.total_tokens);
-  const costTotal = asFiniteNumber(raw.cost?.total);
+  const costStatus = raw.cost?.status;
+  const costTotal = costStatus === "unavailable" ? undefined : asFiniteNumber(raw.cost?.total);
   const cost: NormalizedUsage["cost"] =
     costTotal !== undefined && costTotal >= 0
       ? {
@@ -331,6 +345,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
+    ...(costStatus === "partial" || costStatus === "unavailable" ? { costStatus } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }

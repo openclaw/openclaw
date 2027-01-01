@@ -35,6 +35,7 @@ import type { SidebarLayout } from "./sidebar-layout.ts";
 import type {
   CompactionStatus,
   ChatContextHandoff,
+  ChatRunContinuation,
   FallbackStatus,
   WaitingApprovalStatus,
 } from "./tool-stream-contract.ts";
@@ -80,7 +81,8 @@ export type ChatPageHost = ChatHost &
     userAvatar: string | null;
     embedSandboxMode: EmbedSandboxMode;
     allowExternalEmbedUrls: boolean;
-    automaticallyFetchFavicons: boolean;
+    automaticallyFetchFavicons?: boolean;
+    linkFaviconSlots?: boolean;
     guardianNotices: ChatGuardianNotice[];
     chatComposerFallbackByScope: Record<string, ChatComposerMemoryFallback>;
     chatSendingScopeKey: string | null;
@@ -98,6 +100,7 @@ export type ChatPageHost = ChatHost &
     chatModelCatalogError: string | null;
     chatModelCatalogRefreshFailed?: boolean;
     chatModelCatalogPendingProviders?: readonly string[];
+    chatModelRecording?: ModelCatalogResult["recording"];
     chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
     chatModelCatalogRetired?: boolean;
     chatAccountSelection?: ChatAccountSelection | null;
@@ -118,6 +121,7 @@ export type ChatPageHost = ChatHost &
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
     chatContextHandoff: ChatContextHandoff | null;
+    chatRunContinuation: ChatRunContinuation | null;
     observerDigest: SessionObserverDigest | null;
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;
@@ -166,5 +170,4 @@ export type ChatPageHost = ChatHost &
     beginImageOpen: () => number;
     handleOpenImage: (item: ImageLightboxItem, requestVersion?: number) => void;
     handleCloseImage: () => void;
-    retireSessionCompanion?: (sessionKey: string, agentId?: string | null) => void;
   };

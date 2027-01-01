@@ -28,6 +28,8 @@ import type { UsageCostJsonlCheckpoint } from "./session-cost-usage-rollup-codec
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
 const USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY = 32;
+const MAX_EXACT_ARCHIVE_KEYS = 256;
+const MAX_EXACT_ARCHIVE_KEY_LENGTH = 4096;
 
 type UsageArchiveScope = {
   agentId: string;
@@ -35,8 +37,16 @@ type UsageArchiveScope = {
   includePrimaryAliases: boolean;
 };
 
+export type UsageCostSqliteStats = (
+  | SessionTranscriptStats
+  | { maxSeq: number; lastMutationAtMs: number; eventCount: undefined; sizeBytes: undefined }
+) &
+  Pick<UsageCostTranscriptFile, "generation" | "cold" | "rewriteUpdatedAtMs">;
+
 export type UsageCostCollectionAccess = {
   archiveScope?: UsageArchiveScope;
+  deferredArchives?: ReadonlyMap<string, string>;
+  missingArchivePaths?: Map<string, string | undefined>;
   env?: NodeJS.ProcessEnv;
   listSqliteMetadataStores: (storePath: string) => readonly string[];
   resolveSqliteStorePath: (agentId: string, storePath: string) => string;
@@ -53,11 +63,7 @@ export type UsageCostCollectionAccess = {
   >;
   readSqliteStats: (
     markers: readonly SqliteSessionFileMarker[],
-  ) => Promise<
-    Array<
-      (SessionTranscriptStats & Pick<UsageCostTranscriptFile, "generation" | "cold">) | undefined
-    >
-  >;
+  ) => Promise<Array<UsageCostSqliteStats | undefined>>;
 };
 
 type UsageCostJsonlSource = {
@@ -84,17 +90,26 @@ export function createUsageArchiveIndex(
   >,
 ) {
   const currentKeys = new Map<string, { primary: string; preferred: boolean }>();
+  let exactPaths = true;
   for (const [primary, file] of sources) {
     if (file.kind !== "jsonl") {
       continue;
     }
     for (const sourcePath of [file.sourcePath, ...(file.aliases ?? [])]) {
-      if (sourcePath === primary && !sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+      const compressed = sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX);
+      if (sourcePath === primary && !compressed) {
         continue;
       }
-      const id = sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
-        ? resolveSessionArchiveReadPathPrefix(sourcePath, ".")
-        : sourcePath;
+      const id = compressed ? resolveSessionArchiveReadPathPrefix(sourcePath, ".") : sourcePath;
+      if (exactPaths) {
+        const prior = currentKeys.get(id);
+        exactPaths =
+          !compressed &&
+          sourcePath.length <= MAX_EXACT_ARCHIVE_KEY_LENGTH &&
+          path.isAbsolute(sourcePath) &&
+          !sessionArchiveCachePrefix(sourcePath) &&
+          (!prior || prior.primary === primary);
+      }
       currentKeys.set(id, { primary, preferred: sourcePath === file.sourcePath });
     }
   }
@@ -104,6 +119,11 @@ export function createUsageArchiveIndex(
   const resolve = (key: string) => currentKeys.get(sessionArchiveCachePrefix(key) ?? key);
   const previous = new Map<string, { key: string; updatedAt: number; preferred: boolean }[]>();
   return {
+    get exactKeys() {
+      return exactPaths && currentKeys.size <= MAX_EXACT_ARCHIVE_KEYS
+        ? [...currentKeys.keys()]
+        : undefined;
+    },
     currentKey: (key: string) => resolve(key)?.primary,
     hasPrior: (primary: string) => previous.has(primary),
     remember(key: string, updatedAt: number) {
@@ -134,7 +154,9 @@ export function createUsageArchiveIndex(
 type UsageCostSqliteFile = UsageCostTranscriptFile & { kind: "sqlite" };
 type UsageCostTranscriptSource = UsageCostJsonlSource | UsageCostSqliteFile;
 
-function usageCostTranscriptSourceFile(source: UsageCostTranscriptSource): UsageCostTranscriptFile {
+export function usageCostTranscriptSourceFile(
+  source: UsageCostTranscriptSource,
+): UsageCostTranscriptFile {
   if (source.kind === "sqlite") {
     return source;
   }
@@ -292,6 +314,7 @@ async function readUsageCostSqliteFiles(
       eventCount: stats.eventCount,
       maxSeq: stats.maxSeq,
       generation: stats.generation,
+      rewriteUpdatedAtMs: stats.rewriteUpdatedAtMs,
       cold: stats.cold,
     };
   });
@@ -465,10 +488,14 @@ async function resolveUsageCostTranscriptSources(
 // Reports must match the same file checkpoint as the refresh that wrote
 // the shared key. A primary-only read already has the winning file.
 async function selectTargetedSources(
-  sources: Array<UsageCostTranscriptSource | undefined>,
+  candidates: readonly string[],
   access: UsageCostCollectionAccess,
-  scope: UsageArchiveScope,
 ) {
+  const sources = await resolveUsageCostTranscriptSources(candidates, access);
+  const scope = access.archiveScope;
+  if (!scope) {
+    return sources;
+  }
   const needsSelection = (file: UsageCostJsonlSource) =>
     scope.includePrimaryAliases ||
     !isPrimarySessionTranscriptFileName(path.basename(file.sourcePath));
@@ -500,22 +527,42 @@ async function selectTargetedSources(
       }
     }
   }
-  return sources.map((source) =>
-    source?.kind === "jsonl" && source.sessionId && needsSelection(source)
+  return sources.map((source, index) => {
+    if (!source && access.deferredArchives?.size) {
+      const file = candidates[index]!;
+      return parseSqliteSessionFileMarker(file) ? undefined : byPath.get(path.normalize(file));
+    }
+    return source?.kind === "jsonl" && source.sessionId && needsSelection(source)
       ? byPath.get(path.normalize(source.sourcePath))
-      : source,
-  );
+      : source;
+  });
 }
 
 export async function resolveUsageCostTranscriptFiles(
   sessionFiles: readonly string[],
   access: UsageCostCollectionAccess,
 ): Promise<Array<UsageCostTranscriptFile | undefined>> {
-  const sources = await resolveUsageCostTranscriptSources(sessionFiles, access);
-  const selected = access.archiveScope
-    ? await selectTargetedSources(sources, access, access.archiveScope)
-    : sources;
-  return selected.map((source) => source && usageCostTranscriptSourceFile(source));
+  const deferred = access.deferredArchives;
+  const candidates = deferred?.size
+    ? [...new Set([...sessionFiles, ...deferred.values()])]
+    : sessionFiles;
+  const selected = await selectTargetedSources(candidates, access);
+  const files = selected.map((source) => source && usageCostTranscriptSourceFile(source));
+  if (!deferred?.size) {
+    return files;
+  }
+  const resolved = new Map(candidates.map((file, index) => [file, files[index]]));
+  return sessionFiles.map((file) => {
+    const previous = deferred.get(file);
+    if (previous) {
+      for (const candidate of [file, previous]) {
+        if (!resolved.get(candidate)) {
+          access.missingArchivePaths?.set(candidate, undefined);
+        }
+      }
+    }
+    return resolved.get(file) ?? (previous ? resolved.get(previous) : undefined);
+  });
 }
 
 export async function resolveUsageCostTranscriptPaths(

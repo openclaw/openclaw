@@ -15,9 +15,8 @@ import {
   SHORT_TERM_META_NAMESPACE,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   SHORT_TERM_RECALL_NAMESPACE,
-} from "../dreaming-state.js";
+} from "../memory-core-state.js";
 import { memoryHostWorkspacePrefix } from "./doctor-host-event-sources.js";
-import { reportReview } from "./doctor-memory-reports.js";
 import {
   memoryNoteReader,
   openWorkspace,
@@ -94,10 +93,12 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
   const notes = files ? memoryNoteReader(files) : undefined;
   const unreadable: unknown[] = [];
   const sources = files ? await retiredMemoryFiles(files, (error) => unreadable.push(error)) : [];
+  if (!sources) {
+    return undefined;
+  }
   const corpusPaths = new Set(sources.filter((file) => file.corpus).map((file) => file.relative));
   const checkpoints = new Map<string, () => Promise<void>>();
   const rows: Array<() => Promise<void>> = [];
-  const report = reportReview(workspaceDir, context, files?.rootReal);
   const roots = new Set([workspaceDir, files?.rootReal ?? workspaceDir]);
   const open = (namespace: string, maxEntries = 50000) =>
     context.openPluginStateKeyedStore<unknown>({ namespace, maxEntries });
@@ -206,17 +207,7 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
         continue;
       }
       if (isRecord(event) && event.type === "memory.dream.completed") {
-        completions.push(async () => {
-          if (notes && typeof value.recordedAt === "number") {
-            await report.capture(
-              event,
-              typeof value.sequence === "number" && value.sequence < 0
-                ? undefined
-                : value.recordedAt,
-            );
-          }
-          await removeUnchanged(events, key, value);
-        });
+        completions.push(() => removeUnchanged(events, key, value));
       } else {
         rows.push(() => removeUnchanged(events, key, value));
       }
@@ -256,7 +247,6 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
               const prune = (assertCurrent?: () => void) =>
                 pruneMemoryEntryOrigins({
                   assertCurrent,
-                  workspaceDir,
                   agentIds: [agentId],
                   env,
                   entryKeys: claims.keys(),
@@ -273,11 +263,6 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
         for (const source of sources) {
           if (source.corpus) {
             continue;
-          }
-          for (const event of source.events ?? []) {
-            if (isRecord(event) && typeof event.timestamp === "string") {
-              await report.capture(event);
-            }
           }
           await checkpoints.get(source.relative)?.();
           await source.remove();
@@ -296,10 +281,10 @@ async function workspacePlan(workspaceDir: string, agentIds: string[], { context
 }
 
 export async function planRetiredMemoryState(input: Input) {
-  const plans: Awaited<ReturnType<typeof workspacePlan>>[] = [];
+  const plans: NonNullable<Awaited<ReturnType<typeof workspacePlan>>>[] = [];
   for (const { workspaceDir, agentIds } of await workspaces(input)) {
     const plan = await workspacePlan(workspaceDir, agentIds, input);
-    if (plan.rows.length || plan.sources.length || plan.unreadable.length) {
+    if (plan && (plan.rows.length || plan.sources.length || plan.unreadable.length)) {
       plans.push(plan);
     }
   }
@@ -313,7 +298,8 @@ export async function planRetiredMemoryState(input: Input) {
     files,
     databases: plans.flatMap((plan) => plan.databases),
     databaseWork:
-      rowCount > 0 || plans.some((plan) => plan.sources.some((file) => file.events || file.corpus)),
+      rowCount > 0 ||
+      plans.some((plan) => plan.sources.some((file) => file.journal || file.corpus)),
     preview: unreadable.length
       ? ["- Retry unreadable retired Memory Core files"]
       : plans.length
@@ -339,7 +325,7 @@ export const dreamingStateMigration: PluginDoctorStateMigration = {
     for (const { workspaceDir: dir, agentIds } of await workspaces(params)) {
       const files = await openWorkspace(dir);
       if (files) {
-        const sources = await retiredMemoryFiles(files);
+        const sources = (await retiredMemoryFiles(files)) ?? [];
         if (sources.some((file) => file.corpus)) {
           for (const owner of await agentTargets(agentIds, params.env)) {
             resources.push({ path: owner.path, kind: "sqlite" });

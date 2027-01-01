@@ -9,7 +9,7 @@ doc-schema-version: 1
 
 This page preserves implementation details and compatibility notes as optional
 background. The required invariants stay in the
-[update implementation contract](https://docs.openclaw.ai/install/updating#update-implementation-contract).
+[update implementation contract](https://github.com/openclaw/openclaw/blob/main/src/update/AGENTS.md#update-implementation-contract).
 
 ## Implementation notes
 
@@ -34,8 +34,9 @@ The Gateway's `update.run` and `openclaw update` both use one path:
    Gateway reports ready. After two failed starts, a configuration refusal
    (exit 78), or when the trial budget ends, it restores the previous release
    and recorded raised-floor database preimages.
-   Outside a trial, exit 78 restarts the child with the same crash backoff as
-   other failures: 1, 2, 5, 10, then 30 seconds.
+   Outside a trial, a foreground Gateway that rejects invalid config returns
+   exit 78 to the caller. For an OpenClaw-managed service, the launcher
+   retries after 1, 2, 5, 10, then 30 seconds.
 6. Preparation records refusals, already-current results, and failures before
    activation. It checks for an active trial while holding its preparation lock.
    After activation of a modern launcher trial, only the Gateway that is ready settles the run
@@ -331,7 +332,7 @@ The release CLI uses one client deadline for Gateway requests, status polling,
 restart requests, and a capability-consent retry through a replacement Gateway.
 It retains the latest Gateway-acknowledged `runId` through unavailable status and
 CLI errors, and prints the ID at acknowledgement in human output. An ID alone does
-not confirm completion. See [status and history](https://docs.openclaw.ai/cli/update/status-and-history) for
+not confirm completion. See [status and history](https://docs.openclaw.ai/cli/update#update-status) for
 JSON output shapes.
 Expiry stops client work and joins connection cleanup; it does not cancel an
 accepted server update or invalidate a published trial. Run `openclaw update status`

@@ -107,7 +107,7 @@ describe.runIf(process.platform === "darwin")("native npm staging under Seatbelt
         fs.writeFile(path.join(root, "user.npmrc"), ""),
         fs.writeFile(path.join(root, "global.npmrc"), ""),
       ]);
-      const env = resolveRuntimeWorkerEnv(installerUrl, {
+      const env: NodeJS.ProcessEnv = resolveRuntimeWorkerEnv(installerUrl, {
         ...process.env,
         HOME: root,
         OPENCLAW_HOME: root,

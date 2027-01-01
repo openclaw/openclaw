@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolveTestGitCommits } from "../.github/actions/git-owner/test-prerequisites.mjs";
 import {
   getChangedPathFacts as getHarnessChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
 } from "./lib/changed-path-facts.mjs";
 import { blacksmithRunnerLabel } from "./lib/ci-blacksmith-capacity.mjs";
@@ -157,15 +158,16 @@ const createPluginContractTestShards =
           task: "contracts-plugins",
         },
       ];
+const fullBoat = process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat";
+const nodeTestIncludes = (shard) => [
+  ...(shard.includePatterns ?? []),
+  ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
+];
 const createMatrix = (include) => ({
   include: include.map((row) => {
-    const capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat"
-        ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, [
-            ...(row.includePatterns ?? []),
-            ...(row.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
-        : undefined;
+    const capacity = fullBoat
+      ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, nodeTestIncludes(row))
+      : undefined;
     if (capacity) {
       return { ...row, runner: capacity.runner, runner_label: capacity.runner };
     }
@@ -302,10 +304,9 @@ const nativeGeneratedOnly =
   (
     await import(fromTarget("./scripts/lib/ci-native-generated-scope.mjs"))
   ).isNativeGeneratedOnlyChange(changedPaths);
+const docsOrDataOnly = docsOnly || nodeDataOnly || nativeGeneratedOnly;
 const runNode =
-  !nodeDataOnly &&
-  !nativeGeneratedOnly &&
-  ((scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) && !docsOnly) || toolingOwnerChange);
+  !docsOrDataOnly && (scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) || toolingOwnerChange);
 const runNodeFastOnly =
   runNode &&
   !runtimePullRequest &&
@@ -478,7 +479,10 @@ let runWindows =
   !runNodeFastOnly &&
   isCanonicalRepository;
 const runSkillsPython =
-  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) && !docsOnly && !releaseFastLane;
+  parseCiEnvFlag(process.env.OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS) &&
+  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) &&
+  !docsOnly &&
+  !releaseFastLane;
 const runControlUiI18n =
   scopeEnabled(process.env.OPENCLAW_CI_RUN_CONTROL_UI_I18N) && !docsOnly && !releaseFastLane;
 let runUiTests =
@@ -510,11 +514,9 @@ const includeReleaseOnlyUiTests =
     compatibilityTarget ||
     changedPaths === null);
 const compactUiE2e = supportsUiE2eProjects && !includeReleaseOnlyUiTests;
-// Full main coverage needs ten Control UI shards to stay below the step deadline.
+// Full coverage needs ten Control UI shards to stay below the step deadline.
 let uiE2eJobCount = compactUiE2e
-  ? mainValidation
-    ? 11
-    : 10
+  ? 11
   : supportsUiE2eProjects
     ? 13
     : usesHostedRunnerProfile
@@ -575,14 +577,23 @@ const androidBenchmarkChanged =
   );
 const supportsFormatCheck = targetWorkflow.split("pnpm format:check").length - 1 >= 2;
 const runFormatCheck = !frozenTarget || supportsFormatCheck;
-let runRepositoryChecks = runNode && !frozenTarget && !releaseFastLane;
-const checksFastCoreTasks = runRepositoryChecks
-  ? ["startup-corpus", "coercion-helpers"].map((task) => ({
-      check_name: `checks-fast-${task}`,
-      runtime: "node",
-      task,
-    }))
-  : [];
+const currentCheckProfile = !frozenTarget && !releaseFastLane;
+const runBaselineRatchets =
+  currentCheckProfile &&
+  (runNode
+    ? (proposedCheckScope?.baselineRatchets ?? true)
+    : ordinaryPullRequest &&
+      !docsOrDataOnly &&
+      proposedCheckScope?.baselineRatchets === true &&
+      changedPaths?.some(isConfigurableTimeoutSource) === true);
+const checksFastCoreTasks =
+  runNode && currentCheckProfile
+    ? ["startup-corpus", "coercion-helpers"].map((task) => ({
+        check_name: `checks-fast-${task}`,
+        runtime: "node",
+        task,
+      }))
+    : [];
 if (runNodeFull && !releaseFastLane) {
   checksFastCoreTasks.push(
     { check_name: "checks-fast-bundled-protocol", runtime: "node", task: "bundled-protocol" },
@@ -1095,9 +1106,18 @@ const compactExtensionLint =
 const extensionLintRows = compactExtensionLint
   ? [1, 2, 3].map((stripe) => ({ stripe, stripe_count: 3 }))
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
-const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
+const coreTypeScript = "scripts/run-tsgo-core-test-shards.mts";
+const frozenRunner =
+  frozenTarget &&
+  usesHostedRunnerProfile &&
+  targetWorkflow.includes("hosted-runner-profile-contract-v1") &&
+  existsSync(coreTypeScript)
+    ? readFileSync(coreTypeScript, "utf8")
+    : "";
+const pairCoreTypeStripes =
+  frozenTarget && !(frozenRunner.includes("--stripe") && frozenRunner.includes("--root-stripe"));
+const coreTypeRows = (pairCoreTypeStripes ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
-  runRepositoryChecks &&= proposedCheckScope.repositoryChecks;
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
       !proposedCheckScope.fastTasks.includes(checksFastCoreTasks[index].task) &&
@@ -1362,6 +1382,8 @@ const schemaReaderFloorPaths = [
   "src/state/openclaw-agent-db-metadata.ts",
   "src/state/openclaw-agent-db-metadata-write.ts",
   "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-transcript-v2-schema.ts",
+  "src/infra/database-engine/postgres-schema-fragment.ts",
   "src/state/openclaw-agent-db-schema.ts",
   "src/state/openclaw-state-schema-publication.ts",
 ];
@@ -1469,8 +1491,22 @@ const targetNodeTestShards = compatibilityTarget
     })
   : rawNodeTestShards;
 const nodeTestGroupsCodecPath = "./scripts/lib/ci-node-test-groups-codec.mts";
+const frozenUiPlanPath = "./scripts/lib/ci-ui-test-plan.mts";
+const frozenRealGatewayPlan =
+  runUiRealGateway &&
+  frozenTarget &&
+  !releaseGate &&
+  !compatibilityTarget &&
+  existsSync("test/vitest/vitest.ui-e2e-prebuilt.config.ts") &&
+  existsSync(nodeTestGroupsCodecPath) &&
+  existsSync(frozenUiPlanPath)
+    ? await import(fromTarget(frozenUiPlanPath))
+    : null;
+const realGatewayGroups =
+  uiTestGroups?.e2e ?? frozenRealGatewayPlan?.createUiTestShardGroups?.().e2e;
 const nodeTestGroupsCodec =
-  (targetNodeTestShards.length > 0 || uiTestGroups !== null) && existsSync(nodeTestGroupsCodecPath)
+  (targetNodeTestShards.length > 0 || uiTestGroups !== null || realGatewayGroups) &&
+  existsSync(nodeTestGroupsCodecPath)
     ? await importTargetPlan(nodeTestGroupsCodecPath)
     : null;
 const encodeNodeTestGroups = (groups) => {
@@ -1488,16 +1524,17 @@ if (
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
+const realGatewayPlan = frozenRealGatewayPlan ?? uiTestPlan;
 const plannedUiRealGatewayShards =
   runUiRealGateway &&
-  uiTestGroups &&
-  (!frozenTarget || releaseGate) &&
-  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
-    ? uiTestPlan.createUiRealGatewayTestShards(
-        uiTestGroups.e2e,
+  realGatewayGroups &&
+  typeof realGatewayPlan.createUiRealGatewayTestShards === "function"
+    ? realGatewayPlan.createUiRealGatewayTestShards(
+        realGatewayGroups,
         process.env,
         mainValidation ||
           releaseGate ||
+          frozenTarget ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3
@@ -1657,19 +1694,20 @@ const nodeTestShards = targetNodeTestShards
         targetVolumes = encodeNodeTestGroups(shard.targetVolumes);
       }
     } catch {}
+    // The compiler needs a larger machine on Boat. Hosted runners already have
+    // 16 GiB, so that Boat-only floor must not consume an ordinary CI start.
     let capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat" ||
+      fullBoat ||
       (remainingBoatNodeJobs > 0 &&
         !shard.requiresDist &&
-        ![
-          ...(shard.includePatterns ?? []),
-          ...(shard.targets ?? []),
-          ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-        ].includes(BOAT_HOSTED_PREPARED_WORKSPACE))
-        ? resolveBoatNodeTestCapacity(shard.runner, shard.checkName, minTotalMemoryBytes, [
-            ...(shard.includePatterns ?? []),
-            ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
+        !shard.targets?.includes(BOAT_HOSTED_PREPARED_WORKSPACE) &&
+        !nodeTestIncludes(shard).includes(BOAT_HOSTED_PREPARED_WORKSPACE))
+        ? resolveBoatNodeTestCapacity(
+            shard.runner,
+            shard.checkName,
+            minTotalMemoryBytes,
+            fullBoat ? nodeTestIncludes(shard) : undefined,
+          )
         : undefined;
     if (capacity && nodeRunnerBackend === "github") {
       capacity =
@@ -1720,15 +1758,19 @@ const nodeTestShards = targetNodeTestShards
       cpu_budget: capacity?.cpuBudget ?? shard.cpuBudget,
       predicted_seconds: shard.predictedTestSeconds ?? shard.predictedSeconds,
       targets: shard.targets,
-      requires_go: shardRequiresTests(shard, ["test/scripts/docs-i18n.test.ts"], (plan) => {
-        if (
-          plan.configs?.length &&
-          plan.configs.every((config) => knownToolingConfigs.has(config))
-        ) {
-          return plan.configs.includes(goToolingConfig);
-        }
-        return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
-      }),
+      requires_go: shardRequiresTests(
+        shard,
+        ["test/scripts/docs-i18n.test.ts", "test/scripts/install-smoke-candidate-payload.test.ts"],
+        (plan) => {
+          if (
+            plan.configs?.length &&
+            plan.configs.every((config) => knownToolingConfigs.has(config))
+          ) {
+            return plan.configs.includes(goToolingConfig);
+          }
+          return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
+        },
+      ),
       requires_ripgrep: shardRequiresTests(
         shard,
         [
@@ -1736,7 +1778,8 @@ const nodeTestShards = targetNodeTestShards
           "src/agents/sessions/tools/index.test.ts",
           "src/agents/sessions/tools/grep.byte-path.test.ts",
           "src/agents/filesystem-tools-output-contract.test.ts",
-          "test/scripts/check-database-workers.test.ts",
+          "test/scripts/check-database-worker-ratchet.test.ts",
+          "test/scripts/shrink-ratchet.test.ts",
           "test/scripts/pr-baseline-publication.test.ts",
           "test/scripts/pr-baseline-signing.test.ts",
           "test/scripts/pr-baseline-successor.test.ts",
@@ -2092,7 +2135,7 @@ const manifest = {
   run_discord_component_proof: runDiscordComponentProof,
   run_gateway_watch: runGatewayWatch,
   run_tui_pty: runTuiPty,
-  run_repository_checks: runRepositoryChecks,
+  run_baseline_ratchets: runBaselineRatchets,
   run_checks_fast_core: checksFastCoreTasks.length > 0,
   run_checks_fast: runNodeFull,
   historical_target: historicalTarget,
@@ -2166,6 +2209,7 @@ const manifest = {
     : "",
   check_matrix: createMatrix(runCheck ? checkTasks : []),
   core_type_matrix: createMatrix(coreTypeRows),
+  pair_core_type_stripes: pairCoreTypeStripes,
   lint_core_matrix: createMatrix(coreLintRows),
   lint_extension_matrix: createMatrix(extensionLintRows),
   central_lint_selection_json: "",
@@ -2229,9 +2273,9 @@ const manifest = {
   ),
   run_native_i18n: runNativeI18n,
   run_skills_python_job: runSkillsPython,
-  skills_python_targets_json: resolveSkillsPythonTargets(changedPaths, {
-    full: !ordinaryPullRequest || frozenTarget,
-  }),
+  skills_python_targets_json: runSkillsPython
+    ? resolveSkillsPythonTargets(changedPaths, { full: !ordinaryPullRequest || frozenTarget })
+    : [],
   run_checks_windows: runWindows,
   checks_windows_matrix: createMatrix(windowsShards),
   run_macos_node: runMacosNode,
@@ -2333,7 +2377,7 @@ if (hybridHostedEligible) {
   ).length;
   const hostedPlanner =
     process.env.OPENCLAW_CI_RUNNER_BACKEND === "runson" || nodeRunnerBackend === "runson";
-  const hostedRepositoryChecks =
+  const hostedRatchets =
     hostedPlanner ||
     (workflowEventName === "pull_request" &&
       process.env.OPENCLAW_CI_HEAD_REPOSITORY !== process.env.OPENCLAW_CI_REPOSITORY);
@@ -2358,7 +2402,7 @@ if (hybridHostedEligible) {
     "published-driver-update": count(manifest.run_published_driver_update),
     "native-i18n": count(manifest.run_native_i18n),
     "control-ui-i18n": count(manifest.run_control_ui_i18n && !manifest.reuse_control_ui_i18n_setup),
-    "checks-repository-checks": count(hostedRepositoryChecks && manifest.run_repository_checks),
+    "checks-baseline-ratchets": count(hostedRatchets && manifest.run_baseline_ratchets),
     "checks-fast-core": count(
       manifest.run_checks_fast_core,
       manifest.checks_fast_core_matrix.include.length,
@@ -2518,7 +2562,7 @@ if (releaseFastLane) {
       "### Release fast lane\n\n" +
         "- Admitted by label `release-fast-lane` for release tooling paths.\n" +
         `- Running: ${running}.\n` +
-        "- Skipped: contracts, repository checks, bundled protocol, Bun launcher, additional checks, Control UI, Windows, macOS, iOS, Android, native and Control UI i18n, skills-python.\n" +
+        "- Skipped: contracts, baseline ratchets, bundled protocol, Bun launcher, additional checks, Control UI, Windows, macOS, iOS, Android, native and Control UI i18n, skills-python.\n" +
         (changedNodeTestFallbackReason
           ? `- Node plan: bounded owner selection (${changedNodeTestFallbackReason}).\n`
           : "") +

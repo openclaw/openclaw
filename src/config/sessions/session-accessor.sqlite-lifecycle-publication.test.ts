@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as admission from "../../infra/sqlite-database-admission.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { retainCachedOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-scope.js";
 import * as agentDb from "../../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
@@ -54,7 +54,7 @@ vi.mock("./session-accessor.sqlite-identity.js", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 const transcript = [
   { id: "event", type: "message", message: { role: "user", content: "history" } },
 ];
@@ -84,10 +84,13 @@ beforeEach(() => {
 
 afterEach(async () => {
   failures.publication = undefined;
-  await agentDb.closeOpenClawAgentDatabasesAsync();
-  closeOpenClawStateDatabaseForTest();
-  vi.unstubAllEnvs();
-  resetConfigRuntimeState();
+  try {
+    await closeAgentAndStateDatabasesForTest();
+    tempDirs.cleanup();
+  } finally {
+    vi.unstubAllEnvs();
+    resetConfigRuntimeState();
+  }
 });
 
 it("publishes history changes only after deletion while fresh reads observe sibling protection", async () => {

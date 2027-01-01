@@ -6,13 +6,19 @@ import {
   type SessionPendingInput,
 } from "../../config/sessions/session-accessor.js";
 import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/session-pending-input-history.types.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import {
   getRpcSourceForGateway,
   isRpcSourceQueued,
   listRpcSourceEntriesForTarget,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { isSessionControllerInputBehindStuckRun } from "../../sessions/session-controller.state.js";
+import {
+  getOperationBackendRunIds,
+  isSessionControllerInputBehindStuckRun,
+} from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
@@ -35,6 +41,22 @@ function isWaitingChatInput(source: RpcSourceRef): boolean {
   return isRpcSourceQueued(source) && source.input.phase === "waiting" && !source.input.injection;
 }
 
+function waitingForOwner(source: RpcSourceRef) {
+  const active = source.input.mailbox.owner.active;
+  if (active && !active.result) {
+    for (const runId of getOperationBackendRunIds(active) ?? []) {
+      if (readAutomationDisplayState(runId) !== "ordinary") {
+        return "automation";
+      }
+      const owner = getAgentRunContext(runId);
+      if (owner?.isControlUiVisible === false && owner.projectSessionMessages === false) {
+        return "background";
+      }
+    }
+  }
+  return undefined;
+}
+
 export function captureQueuedChatInputRunIds(
   scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
@@ -52,6 +74,14 @@ export function captureQueuedChatInputRunIds(
   );
 }
 
+function isHeldCommandResult({ state, endCause, message }: SessionPendingInput): boolean {
+  return (
+    state === "cancelled" &&
+    (endCause === "revoked" || endCause === "policy-refused") &&
+    isExecCompletionInputProvenance(message.provenance)
+  );
+}
+
 export function projectPendingInputMessage(
   input: SessionPendingInput,
   maxChars: number,
@@ -63,6 +93,15 @@ export function projectPendingInputMessage(
       role: "user",
       content: [],
       display: false,
+      timestamp: input.acceptedAt,
+      __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}` },
+    };
+  }
+  if (isHeldCommandResult(input)) {
+    return {
+      role: "user",
+      content: [],
+      provenance: { kind: "internal_system", sourceTool: "exec" },
       timestamp: input.acceptedAt,
       __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${input.id}` },
     };
@@ -144,8 +183,22 @@ export async function readChatPendingInputs(
       PENDING_INPUT_DISPLAY_MAX_BYTES / Math.max(page.items.length, 1),
     ),
   }).messages;
+  let waitingFor: ChatPendingInputsPage["waitingFor"];
+  if (chat && options.queuedRunIds) {
+    for (const runId of options.queuedRunIds) {
+      if (hiddenQueuedRunIds.has(runId)) {
+        continue;
+      }
+      const source = getRpcSourceForGateway(runId, options.resolveGatewayContext, chat);
+      if (source && isWaitingChatInput(source)) {
+        waitingFor = waitingForOwner(source);
+        break;
+      }
+    }
+  }
   return {
     ...page,
+    ...(waitingFor ? { waitingFor } : {}),
     ...(options.includeQueueObservation && hasQueuedInput !== undefined ? { hasQueuedInput } : {}),
     ...(options.queuedRunIds
       ? { queuedCount: Math.max(0, options.queuedRunIds.size - hiddenQueuedRunIds.size) }

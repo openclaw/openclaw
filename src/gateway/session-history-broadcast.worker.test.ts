@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -8,6 +9,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import * as projection from "../config/sessions/session-accessor.sqlite-active-projection.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -31,12 +33,7 @@ async function seedBroadcastHistory(storePath: string) {
   runtimeConfigState.value = {};
   setRuntimeConfigSnapshot(runtimeConfigState.value);
   loadGatewaySessionRowMock.mockReturnValue(sessionRow);
-  const target = {
-    agentId: "main",
-    sessionId: "sess-main",
-    sessionKey: "agent:main:main",
-    storePath,
-  };
+  const target = mainSessionTarget("sess-main", "agent:main:main", storePath);
   const entry = { sessionId: target.sessionId, updatedAt: 1 };
   await replaceSessionEntry(target, entry);
   await replaceTranscriptEvents(target, [
@@ -46,12 +43,7 @@ async function seedBroadcastHistory(storePath: string) {
         ["question", null, "user", "Stored question"],
         ["answer", "question", "assistant", "Stored answer"],
       ] as const
-    ).map(([id, parentId, role, content]) => ({
-      type: "message",
-      id,
-      parentId,
-      message: { role, content },
-    })),
+    ).map(([id, parentId, role, content]) => messageEvent(id, parentId, { role, content })),
   ]);
   await waitForSessionTranscriptProjection(target);
   loadAccessorSessionEntryReadOnlyMock.mockReturnValue(entry);
