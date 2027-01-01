@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   paired: vi.fn(),
   send: vi.fn(),
   publicationFinished: vi.fn(),
+  canReceive: vi.fn(),
   target: null as null | Record<string, unknown>,
 }));
 
@@ -64,7 +65,7 @@ vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
 }));
 vi.mock("./session-sharing.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-sharing.js")>()),
-  canReceiveSessionEvent: () => true,
+  canReceiveSessionEvent: mocks.canReceive,
 }));
 
 function browser(
@@ -92,6 +93,29 @@ function setBrowsers(...subscriptions: BoundWebPushSubscription[]) {
       }
       return pairedOperator(deviceId, scopes);
     }),
+  );
+}
+
+function askingBrowser(deviceId: string) {
+  const subscription = browser(deviceId, "identified");
+  subscription.devicePreferences.categories = { agentQuestion: true };
+  return subscription;
+}
+
+function askQuestion(delivery: ReturnType<typeof createNotificationDelivery>, ordinary = true) {
+  const now = Date.now();
+  delivery.handleEvent(
+    "question.requested",
+    {
+      id: "backup-count",
+      agentId: "research",
+      sessionKey: "agent:research:main",
+      questions: [{ question: "How many backups should I keep?" }],
+      createdAtMs: now,
+      expiresAtMs: now + 15 * 60_000,
+      status: "pending",
+    },
+    ordinary ? { ordinaryQuestionNotice: true } : undefined,
   );
 }
 
@@ -137,6 +161,7 @@ beforeEach(() => {
   mocks.target = null;
   mocks.send.mockResolvedValue([]);
   mocks.publicationFinished.mockReset();
+  mocks.canReceive.mockReturnValue(true);
 });
 
 it("uses one summary for detailed browsers and the identified copy for others", async () => {
@@ -150,6 +175,7 @@ it("uses one summary for detailed browsers and the identified copy for others", 
   const sent = await finish(summarize);
 
   expect(summarize).toHaveBeenCalledTimes(1);
+  expect(mocks.send.mock.calls.map(([call]) => call.deliveryOptions.TTL)).toEqual([300, 300]);
   expect(sent).toEqual(
     expect.arrayContaining([
       { body: "Finished its response.", devices: ["laptop"] },
@@ -159,6 +185,132 @@ it("uses one summary for detailed browsers and the identified copy for others", 
       },
     ]),
   );
+});
+
+it.each(["answered", "cancelled", "expired"])(
+  "keeps a question deliverable until its deadline and replaces it when %s",
+  async (status) => {
+    const subscriptions = ["laptop", "phone"].map(askingBrowser);
+    setBrowsers(...subscriptions);
+    mocks.send.mockImplementation(async ({ subscriptions: sent }) =>
+      sent.map((subscription: BoundWebPushSubscription) => ({
+        subscriptionId: subscription.subscriptionId,
+        ok: true,
+      })),
+    );
+    const channel = { deliver: vi.fn(() => {}) };
+    const delivery = createNotificationDelivery([
+      createWebPushNotificationDestination(() => ({})),
+      channel,
+    ]);
+    askQuestion(delivery);
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    const requested = mocks.send.mock.calls[0]![0];
+    expect.soft(requested.deliveryOptions.TTL).toBeGreaterThan(14 * 60);
+    expect.soft(requested.deliveryOptions.TTL).toBeLessThanOrEqual(15 * 60);
+    delivery.handleEvent("question.resolved", {
+      id: "backup-count",
+      status,
+      answers: { answers: { count: ["Seven"] } },
+    });
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+    const settled = mocks.send.mock.calls[1]![0];
+    expect(channel.deliver).toHaveBeenCalledOnce();
+    expect(settled.subscriptions).toEqual(subscriptions);
+    expect(settled.payload).toMatchObject({
+      tag: requested.payload.tag,
+      body: "Question updated.",
+      url: "chat/research",
+      renotify: false,
+    });
+    expect(settled.deliveryOptions).toMatchObject({
+      topic: requested.deliveryOptions.topic,
+      TTL: 60 * 60,
+    });
+  },
+);
+
+it("settles an in-flight question only on original browsers that retain access", async () => {
+  const subscriptions = ["allowed", "revoked", "left-chat", "rejected", "uncertain", "rebound"].map(
+    askingBrowser,
+  );
+  setBrowsers(...subscriptions);
+  const firstSend = createDeferred<import("../infra/push-web.js").WebPushSendResult[]>();
+  mocks.send.mockReturnValueOnce(firstSend.promise);
+  const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
+  askQuestion(delivery);
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  delivery.handleEvent("question.resolved", { id: "backup-count", status: "answered" });
+  await Promise.resolve();
+  expect(mocks.send).toHaveBeenCalledOnce();
+
+  const current = subscriptions.map((subscription) =>
+    subscription.deviceId === "rebound"
+      ? { ...subscription, userProfileId: "another-person" }
+      : subscription,
+  );
+  setBrowsers(...current, askingBrowser("new-browser"));
+  mocks.paired.mockReturnValue(
+    mocks.paired().filter((device: { deviceId: string }) => device.deviceId !== "revoked"),
+  );
+  mocks.canReceive.mockImplementation(
+    ({ client, sessionKeys }) =>
+      sessionKeys.includes("agent:research:main") && client.connect.device.id !== "left-chat",
+  );
+  subscriptions[0]!.devicePreferences.enabled = false;
+  firstSend.resolve(
+    subscriptions.map((subscription) => ({
+      subscriptionId: subscription.subscriptionId,
+      endpoint: subscription.endpoint,
+      ok: !["rejected", "uncertain"].includes(subscription.deviceId),
+      ...(subscription.deviceId === "rejected" ? { statusCode: 410 } : {}),
+    })),
+  );
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+  expect(
+    mocks.send.mock.calls[1]![0].subscriptions.map(
+      (subscription: BoundWebPushSubscription) => subscription.deviceId,
+    ),
+  ).toEqual(["allowed", "uncertain"]);
+});
+
+it("keeps incognito questions limited to a browser currently approved as admin", async () => {
+  const { canReceiveSessionEvent } =
+    await vi.importActual<typeof import("./session-sharing.js")>("./session-sharing.js");
+  mocks.canReceive.mockImplementation(canReceiveSessionEvent);
+  mocks.target = {
+    agentId: "research",
+    storePath: "/sessions",
+    canonicalKey: "agent:research:main",
+    entry: { sessionId: "private-chat", incognito: true },
+  };
+  const admin = askingBrowser("admin");
+  setBrowsers(admin, askingBrowser("member"), askingBrowser("unapproved"));
+  const memberScopes = ["operator.read", "operator.questions"];
+  mocks.paired.mockReturnValue([
+    pairedOperator("admin", ["operator.admin"]),
+    pairedOperator("member", memberScopes),
+    { ...pairedOperator("unapproved", ["operator.admin"]), approvedScopes: memberScopes },
+  ]);
+  const destination = createWebPushNotificationDestination(() => ({}));
+  askQuestion(createNotificationDelivery([destination]));
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]![0].subscriptions).toEqual([admin]);
+
+  mocks.paired.mockReturnValue([pairedOperator("admin", memberScopes)]);
+  await destination.resolveQuestion!("backup-count");
+  expect(mocks.send).toHaveBeenCalledOnce();
+});
+
+it("leaves unmarked question notifications at five minutes without a replacement", async () => {
+  setBrowsers(askingBrowser("laptop"));
+  const destination = createWebPushNotificationDestination(() => ({}));
+  const delivery = createNotificationDelivery([destination]);
+  askQuestion(delivery, false);
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]![0].deliveryOptions.TTL).toBe(300);
+  await destination.resolveQuestion!("backup-count");
+  expect(mocks.send).toHaveBeenCalledOnce();
 });
 
 it.each([

@@ -332,11 +332,14 @@ describe("notification recipient recheck", () => {
     mocks.canReceive.mockReturnValue(true);
   });
 
-  it("checks session visibility against the snapshot for session events", () => {
+  it.each([false, true])("checks question session visibility (broadcast scope: %s)", (scoped) => {
     const intent = resolveEventNotificationIntent(
       "question.requested",
-      { id: "q1" },
-      { agentId: "research", sessionKeys: ["agent:research:thread.1"] },
+      { id: "q1", agentId: "research", sessionKey: "agent:research:thread.1" },
+      {
+        ordinaryQuestionNotice: true,
+        ...(scoped ? { agentId: "research", sessionKeys: ["agent:research:thread.1"] } : {}),
+      },
     )!;
     const snapshot = { cfg: {}, sessions: new Map() };
     expect(intent.sessionScoped).toBe(true);

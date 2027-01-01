@@ -57,6 +57,8 @@ export type NotificationIntent = {
   sessionKeys: readonly string[];
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
+  visibilityFromDevice?: true;
+  question?: { id: string; expiresAtMs: number };
   recipient?: NotificationRecipient;
   questionPending?: () => boolean;
   sessionScoped?: true;
@@ -149,7 +151,11 @@ export function resolveEventNotificationIntent(
     return null;
   }
   const agentId = normalizeOptionalString(opts?.agentId ?? value.agentId);
-  const sessionKeys = opts?.sessionKeys ?? [];
+  const questionSessionKey =
+    event === "question.requested" && opts?.ordinaryQuestionNotice
+      ? normalizeOptionalString(value.sessionKey)
+      : undefined;
+  const sessionKeys = opts?.sessionKeys ?? (questionSessionKey ? [questionSessionKey] : []);
   const routing = {
     ...(agentId ? { agentId } : {}),
     sessionKeys,
@@ -173,6 +179,15 @@ export function resolveEventNotificationIntent(
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
+      ...(questionSessionKey && !opts?.sessionKeys
+        ? { visibilityScopes: [ADMIN_SCOPE], visibilityFromDevice: true }
+        : {}),
+      ...(opts?.ordinaryQuestionNotice &&
+      questionId &&
+      typeof value.expiresAtMs === "number" &&
+      Number.isFinite(value.expiresAtMs)
+        ? { question: { id: questionId, expiresAtMs: value.expiresAtMs } }
+        : {}),
       urgency: "normal",
       sessionScoped: true,
       ...routing,

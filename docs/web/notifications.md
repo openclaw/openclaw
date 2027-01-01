@@ -59,6 +59,8 @@ Without a signed-in profile, these settings apply only to this browser.
 
 Selecting a notification opens its approval, question, conversation, or automation run. You always approve or answer in the Control UI.
 
+An ordinary question can reach an offline browser while it is still waiting for an answer. Once answered, cancelled, or expired, its browser alert is replaced with **Question updated**, without the answer. That update can arrive for up to an hour and opens the conversation. Browsers that lost access receive no update. This does not apply to requests for secrets or approvals of messages between agents, and it does not send another message in linked chat apps. Alerts received before a Gateway restart are not updated.
+
 ### Message detail
 
 | Level          | What a notification shows                                                                                                                                  |
