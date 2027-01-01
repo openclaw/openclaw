@@ -1416,10 +1416,7 @@ export async function syncWorkspaceSkills(params: {
       if (replacements.length) {
         sandboxRuntime?.onQualified?.(
           replacements.filter(
-            (row) =>
-              !pendingRuntimePlans.has(row.identity) &&
-              !retainedUsage.has(row.identity) &&
-              selectedRuntime.get(row.identity)?.destination === row.destination,
+            (row) => selectedRuntime.get(row.identity)?.destination === row.destination,
           ),
         );
       }
@@ -1432,6 +1429,7 @@ export async function syncWorkspaceSkills(params: {
         canCacheUsage &&
         !failedPlanIndices.size &&
         !runtimePending.size &&
+        !pendingRuntimePlans.size &&
         plans.every((plan) => plan.destinationPath)
       ) {
         syncedSkillsUsageCache.set(targetSkillsDir, {

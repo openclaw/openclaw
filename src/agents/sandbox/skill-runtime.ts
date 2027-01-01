@@ -106,7 +106,10 @@ export async function admitSandboxSkillRuntime(params: {
     params.rootIdentity,
     params.guestSkillsDir,
   ]);
-  const cached = params.requireFresh ? undefined : admittedRuntimes.get(admissionKey);
+  if (params.requireFresh) {
+    admittedRuntimes.delete(admissionKey);
+  }
+  const cached = admittedRuntimes.get(admissionKey);
   if (
     cached &&
     params.verifyExisting &&

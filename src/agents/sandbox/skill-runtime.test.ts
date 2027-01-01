@@ -113,6 +113,21 @@ it.each([
   },
 );
 
+it("requires fresh guest execution before retiring a predecessor even when the host stamp matches", async () => {
+  const f = setup();
+  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "bundled" });
+  f.run.mockResolvedValue({
+    code: 126,
+    stdout: Buffer.alloc(0),
+    stderr: Buffer.from("Permission denied"),
+  });
+  expect(await admitSandboxSkillRuntime({ ...f.input, requireFresh: true })).toMatchObject({
+    kind: "pending",
+  });
+  expect(await admitSandboxSkillRuntime(f.input)).toMatchObject({ kind: "pending" });
+  expect(f.input.verifyExisting).not.toHaveBeenCalled();
+});
+
 it.each(["missing", "replaced", "retained", "refused"])(
   "rechecks a cached sandbox runtime when its files are %s",
   async (state) => {

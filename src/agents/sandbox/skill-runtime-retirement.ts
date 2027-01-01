@@ -22,7 +22,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     assertSandboxRegistryRetirementCurrent,
   } = await import("./registry.js");
   const { withSandboxContainerLifecycle } = await import("./container-lifecycle.js");
-  const { hasActiveContainerUsage } = await import("./container-usage.js");
+  const { hasOtherActiveContainerUsage } = await import("./container-usage.js");
   const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
   const { entries } = await readRegistry({ workspaceDir: params.workspaceDir });
   params.assertCurrent();
@@ -40,7 +40,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     params.assertCurrent();
     for (const entry of held) {
       assertSandboxRegistryRetirementCurrent("container", entry);
-      if (hasActiveContainerUsage(entry, params.setupUse)) {
+      if (hasOtherActiveContainerUsage(entry, params.setupUse)) {
         throw new Error("Sandbox generation still has an active command.");
       }
     }
@@ -82,7 +82,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
         if (
           !current ||
           current.workspaceDir !== params.workspaceDir ||
-          hasActiveContainerUsage(current, params.setupUse)
+          hasOtherActiveContainerUsage(current, params.setupUse)
         ) {
           return;
         }

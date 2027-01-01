@@ -733,6 +733,12 @@ it("keeps the last committed selection of each stopped context through idle reti
   await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("context B update");\n');
   await f.publish();
   const [latestB] = await f.sync();
+  f.admission
+    .mockResolvedValueOnce({ kind: "pending", reason: "Permission denied" })
+    .mockResolvedValueOnce({ kind: "pending", reason: "Permission denied" });
+  expect(await f.qualify()).toEqual([]);
+  expect(f.admission).toHaveBeenLastCalledWith(expect.objectContaining({ requireFresh: true }));
+  await fs.access(contextB!.readPath);
   const qualified = await f.qualify();
   expect(qualified.map((row) => row.contextKey)).toEqual([f.selection.contextKey]);
   const retire = () =>
@@ -1058,7 +1064,7 @@ it.each(["cold", "document", "directory"] as const)(
     expect(await fs.readFile(second!.readPath, "utf8")).toContain("Packaged helper");
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
-      qualified: [],
+      qualified: await f.qualify(),
       assertCurrent: () => {},
       retire: async (run) => run(() => {}),
     });

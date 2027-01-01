@@ -25,9 +25,13 @@ export function isSandboxContainerInUse(scopeKey: string): boolean {
   return uses.has(usageKey(scopeKey));
 }
 
-export function hasActiveContainerUsage(
+export function hasActiveContainerUsage(entry: SandboxRegistryEntry): boolean {
+  return hasOtherActiveContainerUsage(entry, undefined);
+}
+
+export function hasOtherActiveContainerUsage(
   entry: SandboxRegistryEntry,
-  setupUse?: () => void,
+  setupUse: (() => void) | undefined,
 ): boolean {
   const active = uses.get(usageKey(entry.sessionKey));
   return (
