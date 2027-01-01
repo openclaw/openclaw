@@ -662,7 +662,7 @@ async function resumeRestartStore(
     const resumeEntry = async (
       sessionKey: string,
       snapshotEntry: InternalSessionEntry,
-      { assertCurrent: assertRecoveryCurrent }: RestartCompletionCustody,
+      { assertCurrent: assertRecoveryCurrent, holdReadBy }: RestartCompletionCustody,
       stop?: AbortSignal,
     ): Promise<{ accessUnavailable: unknown } | undefined> => {
       const assertWanted = () => {
@@ -975,6 +975,7 @@ async function resumeRestartStore(
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
                     ...interruptedResult?.options,
+                    continuesRunId: interruptedResult && marker.sourceRunId,
                     ...(unresolved &&
                       !browser &&
                       !memoryImport &&
@@ -1004,7 +1005,8 @@ async function resumeRestartStore(
             if (unreadTask) {
               resumedInputIds.add(unreadTask.row.input_id);
             }
-            replacement = memoryImport ? receipt.settled : undefined;
+            replacement = memoryImport || interruptedResult ? receipt.settled : undefined;
+            holdReadBy(marker.sourceRunId, receipt.settled);
             summary.record(agentId, sessionKey, "resumed", pendingShellCalls);
           } catch (error) {
             signal.throwIfAborted();

@@ -419,8 +419,7 @@ export function isRecoverablePause(run: SubagentRunRecord) {
     !run.completion?.terminalReply &&
     !isSubagentResumeStopped(run) &&
     resolveSubagentChildAuthority(run).status === "verified" &&
-    (!delivery ||
-      (delivery.status === "pending" && !delivery.deliveredAt && !delivery.readByRunId)) &&
+    (!delivery || (delivery.status === "pending" && !delivery.deliveredAt)) &&
     !resultsBeingRead.has(run.runId),
   );
 }

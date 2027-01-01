@@ -8,7 +8,7 @@ export type SubagentCompletionDeliveryState = {
   consumedPrivately?: true;
   /** The parent won't read this result, but it stays readable in the helper's own chat. */
   discardedAt?: number;
-  /** The parent's turn that was still reading the result when an older version stopped. */
+  /** The parent's turn that reads the result. */
   readByRunId?: string;
 };
 

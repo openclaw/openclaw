@@ -550,6 +550,42 @@ it.each([
   }),
 );
 
+it.each([
+  ["result", {}],
+  [
+    "question",
+    {
+      outcome: undefined,
+      pauseReason: "sessions_yield",
+      waitForMessage: true,
+      pauseMessage: "Which one?",
+    },
+  ],
+] as const)("goes on with a helper's %s however often its reader is cut off", (kind, state) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const chat = { agentId: "main", sessionKey: "agent:main:main", sessionId: "parent-session" };
+    replaceSessionEntrySync(chat, { sessionId: chat.sessionId, updatedAt: 100 });
+    const say = (idempotencyKey: string) =>
+      appendTranscriptMessage(chat, {
+        message: { role: "user", content: "Go on", timestamp: 90, idempotencyKey },
+      });
+    await say(kind === "question" ? "subagent:helper:paused" : "subagent:helper");
+    finishedRun(state);
+    const storePath = resolvePhysicalSessionStorePath(chat);
+    for (let cut = 1; cut <= 5; cut += 1) {
+      const found = await findInterruptedResult({ ...chat, storePath }, "reader", undefined);
+      expect(found?.owed.originFacts?.subagent?.label, `cut ${cut}`).toBe("Weather check");
+      await found?.options?.onAdopted?.("reader");
+      expect(subagentRuns.get("helper")?.delivery).toMatchObject({
+        status: "pending",
+        readByRunId: "reader",
+      });
+      await say(`restart-${cut}`);
+    }
+  }),
+);
+
 it("gives an automation the result only while it is still at work", async () => {
   const automation = {
     requesterSessionKey: "agent:main:cron:job:run:one",
