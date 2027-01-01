@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
@@ -15,6 +16,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../../plugins/runtime.js";
+import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { createOutboundTestPlugin } from "../../../test-utils/channel-plugins.js";
@@ -81,7 +83,7 @@ const jobs: Array<[id: string, before: Partial<CronJob>, after?: Partial<CronJob
       delivery: announce,
     },
   ],
-  ["unreadable", { name: "Unreadable", sessionTarget: "session:\0", delivery: announce }],
+  ["unreadable", { name: "Unreadable", agentId: "damaged", delivery: announce }],
   ["named", { delivery: { ...announce, accountId: "default" } }],
   [
     "inherits-named",
@@ -97,7 +99,9 @@ const jobs: Array<[id: string, before: Partial<CronJob>, after?: Partial<CronJob
 it("keeps the previous default bot only for automations that relied on it", async () => {
   await withOpenClawTestState({ label: "qqbot-cron-accounts" }, async (state) => {
     const cfg: OpenClawConfig = {
-      agents: { entries: { main: {}, chatting: {}, talking: {}, alerting: {}, bound: {} } },
+      agents: {
+        entries: { main: {}, chatting: {}, talking: {}, alerting: {}, bound: {}, damaged: {} },
+      },
       cron: {
         agents: { alerting: { failureAlert: { channel: "qqbot", accountId: "default" } } },
       },
@@ -123,6 +127,9 @@ it("keeps the previous default bot only for automations that relied on it", asyn
         },
       );
     }
+    const damaged = resolveOpenClawAgentSqlitePath({ agentId: "damaged", env: state.env });
+    fs.mkdirSync(path.dirname(damaged), { recursive: true });
+    fs.writeFileSync(damaged, "not a SQLite database");
     const store = state.statePath("cron", "jobs.json");
     const inactive = state.statePath("cron", "inactive.json");
     await saveCronJobsStore(inactive, {
