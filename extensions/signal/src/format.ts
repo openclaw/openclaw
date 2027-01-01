@@ -115,14 +115,25 @@ export function markdownToSignalText(
 }
 
 function chunkSignalIRByParagraph(ir: MarkdownIR, limit: number): MarkdownIR[] {
-  const codeSpans = ir.styles.filter(
-    (span) => span.style === "code" || span.style === "code_block",
-  );
+  let styleIndex = 0;
+  let codeEnd = 0;
   const paragraphs: Array<{ start: number; end: number }> = [];
   let start = 0;
   for (const match of ir.text.matchAll(/\n[\t ]*\n+/g)) {
     const end = match.index + match[0].length;
-    if (codeSpans.some((span) => span.start <= match.index && end <= span.end)) {
+    // A blank line can straddle two fences. Walk the ordered styles once,
+    // extending coverage only across touching ranges, never across prose.
+    while (styleIndex < ir.styles.length) {
+      const span = ir.styles[styleIndex];
+      if (!span || span.start > Math.max(match.index, codeEnd)) {
+        break;
+      }
+      if (span.style === "code" || span.style === "code_block") {
+        codeEnd = Math.max(codeEnd, span.end);
+      }
+      styleIndex++;
+    }
+    if (codeEnd >= end) {
       continue;
     }
     if (match.index > start) {
