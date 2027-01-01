@@ -18,7 +18,9 @@ const settle = (pending: Promise<unknown>) => pending.then(yieldToDashboard);
 function fakeElement() {
   const classes = new Set(["hidden"]);
   const listeners = new Map<string, () => unknown>();
+  const children: unknown[] = [];
   return {
+    children,
     className: "",
     classList: {
       contains: (name: string) => classes.has(name),
@@ -38,9 +40,14 @@ function fakeElement() {
       assert.ok(listener);
       return listener();
     },
-    append() {},
+    append(...nodes: unknown[]) {
+      children.push(...nodes);
+    },
     removeAttribute() {},
-    replaceChildren() {},
+    replaceChildren(...nodes: unknown[]) {
+      children.length = 0;
+      children.push(...nodes);
+    },
     setAttribute() {},
   };
 }
@@ -264,6 +271,39 @@ test.each(["", "?mode=connectionSettings"])(
     }
   },
 );
+
+test("discovered Gateway rejection shows the native reason and clears on retry", async () => {
+  const reason =
+    "This gateway cannot be opened directly because its resolved addresses are not all private.";
+  let attempts = 0;
+  const h = await mountDashboard("", undefined, undefined, async (command) => {
+    if (command === "discover_gateways") {
+      return [{ name: "Office", host: "office.example", port: 18789, tls: true }];
+    }
+    if (command === "connect_discovered_gateway") {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject(new Error(reason)) : { phase: "connected" };
+    }
+    return { phase: "unconfigured" };
+  });
+  h.click("#welcome-continue");
+  await h.tick(2);
+  const cards = h.element("#gateway-list").children as Array<{ click: () => unknown }>;
+  assert.equal(cards.length, 1);
+  const card = cards[0];
+  assert.ok(card);
+  card.click();
+  await h.tick(1);
+  assert.equal(h.text("#discovery-status"), "CONNECT FAILED");
+  assert.equal(h.text("#discovery-feedback"), reason);
+  assert.equal(h.hidden("#discovery-feedback"), false);
+  card.click();
+  await h.tick(1);
+  assert.equal(attempts, 2);
+  assert.equal(h.text("#discovery-status"), "WINDOW OPENED");
+  assert.equal(h.text("#discovery-feedback"), "");
+  assert.equal(h.hidden("#discovery-feedback"), true);
+});
 
 test("automatic setup failure returns to Gateway choices with the native error", async () => {
   const setupError = "Bundled runtime could not be installed.";
