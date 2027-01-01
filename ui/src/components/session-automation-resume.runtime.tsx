@@ -37,11 +37,11 @@ export async function reviewPausedAutomations(
   const read = async (enabled: "all" | "disabled") => {
     const jobs = await readSessionAutomations(scope, [session], isCurrent, enabled);
     if (!jobs) {
-      throw new Error(t("sessionsView.resumeFailed"));
+      throw new Error(t("sessionsView.automationsUnchecked"));
     }
     return jobs;
   };
-  const jobs = (await read("disabled")).filter(eligible);
+  const jobs = (await read("disabled").catch(() => read("disabled"))).filter(eligible);
   if (!isCurrent()) {
     return;
   }
@@ -99,7 +99,7 @@ export async function reviewPausedAutomations(
     return;
   }
   const chosen = jobs.filter((job) => selection.has(job.id));
-  const pending = new Set(chosen);
+  const pending = new Set<CronJob>(chosen);
   type Outcome = "resumeSkipped" | "resumeEnabled" | "resumePaused" | "resumeSucceeded";
   const results = new Map<CronJob, Outcome>();
   const record = (job: CronJob, message: Outcome) => {

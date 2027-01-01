@@ -1393,13 +1393,20 @@ function pluginSelectors(registration, source) {
   return ids.map((canonicalModelId) => ({ canonicalModelId }));
 }
 
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile */
+function runtimeProfile(profile) {
+  const { sources: _sources, ...metadata } = profile.metadata;
+  return { ...profile, metadata };
+}
+
 /** @param {readonly ProfileSource[]} sources */
 export async function generateModelProfileModules(sources = profileSources) {
   /** @type {Map<string, string>} */
   const outputs = new Map();
   const baseTarget = `${profileDir}/base.generated.ts`;
-  const yaml = readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8");
-  const base = parseAgentProfileV2Yaml(yaml);
+  const base = parseAgentProfileV2Yaml(
+    readFileSync(new URL(`${profileDir}/base.yml`, root), "utf8"),
+  );
   const entries = sources.map(([exportStem, source, binding]) => ({
     exportStem,
     source,
@@ -1439,7 +1446,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       [
         header,
         "export const BASE_MODEL_PROFILE_YAML =",
-        "  " + JSON.stringify(yaml) + ";",
+        "  " + JSON.stringify(JSON.stringify(runtimeProfile(base))) + ";",
         "",
         "// Workers and headless tools read these tables without loading the profile registry.",
         `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
@@ -1546,7 +1553,9 @@ export async function generateModelProfileModules(sources = profileSources) {
     }
     const declaration = [
       `const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
-      "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
+      "  '" +
+        JSON.stringify(runtimeProfile(profile)).replaceAll("\\", "\\\\").replaceAll("'", "\\'") +
+        "',",
       ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
       "",
     ].join("\n");
