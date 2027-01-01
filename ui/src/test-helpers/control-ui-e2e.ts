@@ -848,9 +848,8 @@ function installControlUiMockGateway(
       isRecord(view) &&
       view.raw === null &&
       view.parsed === null &&
-      view.valid !== false &&
-      view.exists !== false &&
-      (hasRawConfig(file) || hasRawConfig(configState))
+      (hasRawConfig(file) ||
+        (hasRawConfig(configState) && !preferenceFixtures.sameValue(view, file)))
     );
   }
 
@@ -870,6 +869,19 @@ function installControlUiMockGateway(
 
   function selectConfigFixture(next: unknown) {
     if (projectsConfigFile(next, configFixture)) {
+      if (configState && isRecord(next) && !hasOwn(next, "raw") && next.hash === configState.hash) {
+        for (const key of ["configRevisionHash", "appliedConfigHash"] as const) {
+          const value = next[key];
+          if (value === null || typeof value === "string") {
+            configState[key] = value;
+          }
+        }
+        if (next.applyFailed === true) {
+          configState.applyFailed = true;
+        } else if (hasOwn(next, "applyFailed") || hasOwn(next, "appliedConfigHash")) {
+          delete configState.applyFailed;
+        }
+      }
       persistMockConfig();
       return;
     }

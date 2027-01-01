@@ -468,9 +468,13 @@ it.for(["empty", "raw", "parsed"] as const)(
   },
 );
 
-it.for(["config.set", "config.apply"] as const)(
-  "keeps the saved %s revision when the configured file repeats",
-  async (method, { gatewayPage }) => {
+it.for(
+  ["config.set", "config.apply"].flatMap((method) =>
+    ["full", "parsed"].map((reply) => ({ method, reply })),
+  ),
+)(
+  "keeps the saved $method revision and reads the $reply apply status",
+  async ({ method, reply }, { gatewayPage }) => {
     const seed = { hash: "original", raw: "{}", config: {} };
     const script = createControlUiMockGatewayInitScript({
       methodResponses: { "config.get": seed },
@@ -491,9 +495,9 @@ it.for(["config.set", "config.apply"] as const)(
     };
     gateway.setMethodResponse("config.get", seed);
     expect(await request("repeat", "config.get", {})).toMatchObject(expected);
-    for (const hash of [seed.hash, saved.hash]) {
+    for (const [id, hash] of Object.entries({ initial: seed.hash, saved: saved.hash })) {
       gateway.setMethodResponse("config.get", { config: seed.config, hash });
-      expect(await request(`parsed-${hash}`, "config.get", {})).toMatchObject(expected);
+      expect(await request(`parsed-${id}`, "config.get", {})).toMatchObject(expected);
     }
     const refresh = { ...seed, appliedConfigHash: "earlier", applyFailed: true };
     gateway.setMethodResponse("config.get", refresh);
@@ -511,13 +515,28 @@ it.for(["config.set", "config.apply"] as const)(
     const latest = await reloaded.request("reload", "config.get", {});
     expect(latest).toMatchObject(expected);
     expect(latest).not.toHaveProperty("applyFailed");
-    const failed = { ...expected, applyFailed: true };
-    getGateway(gatewayPage.window).setMethodResponse("config.get", failed);
+    const status = {
+      hash: saved.hash,
+      config: saved.config,
+      appliedConfigHash: "earlier",
+      applyFailed: true,
+    };
+    const failed = { ...expected, ...status };
+    getGateway(gatewayPage.window).setMethodResponse(
+      "config.get",
+      reply === "full" ? failed : status,
+    );
     expect(await reloaded.request("failed", "config.get", {})).toMatchObject(failed);
+    gatewayPage.execute(script);
+    const retry = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await retry.request("status", "config.get", {})).toMatchObject(failed);
     expect(
-      await reloaded.request("save-again", method, { raw: seed.raw, baseHash: saved.hash }),
+      await retry.request("save-again", method, { raw: seed.raw, baseHash: saved.hash }),
     ).toMatchObject({ ok: true, config: seed.config, hash: "mock-config-hash-2" });
-    expect(await reloaded.request("retried", "config.get", {})).not.toHaveProperty("applyFailed");
+    const retried = await retry.request("retried", "config.get", {});
+    expect(retried).not.toHaveProperty("applyFailed");
+    expect(retried.appliedConfigHash).toBe(method === "config.apply" ? retried.hash : "earlier");
   },
 );
 
@@ -556,7 +575,7 @@ it.for(["config.set", "config.apply"] as const)(
 
 it.for(
   ["config.set", "config.apply"].flatMap((method) =>
-    ["earlier", "saved"].map((revision) => ({ method, revision })),
+    ["earlier", "saved", "invalid", "missing"].map((revision) => ({ method, revision })),
   ),
 )(
   "keeps the saved $method file separate from a limited view of the $revision revision",
@@ -574,8 +593,18 @@ it.for(
     const file = revision === "earlier" ? seed : { ...seed, hash: "replacement" };
     gateway.setMethodResponse("config.get", file);
     const saved = await request("save", method, { raw, baseHash: file.hash });
-    const hash = revision === "earlier" ? file.hash : saved.hash;
-    const view = { hash, raw: null, parsed: null, config: {}, applyFailed: true };
+    const hash = revision === "saved" ? saved.hash : file.hash;
+    const view = {
+      hash,
+      raw: null,
+      parsed: null,
+      config: {},
+      applyFailed: true,
+      ...(revision === "invalid"
+        ? { valid: false, exists: true, hash: "older", configRevisionHash: null }
+        : {}),
+      ...(revision === "missing" ? { exists: false, valid: true, hash: "absent" } : {}),
+    };
     gateway.setMethodResponse("config.get", view);
     expect(await request("limited", "config.get", {})).toEqual(view);
     gateway.setMethodResponse("config.get", file);
