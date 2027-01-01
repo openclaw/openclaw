@@ -15,7 +15,9 @@ import {
 } from "node:fs";
 import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { resolveFixturePath } from "./fixture-path.mts";
 import { createPodmanMeasurement, measurementFailed } from "./sandbox-podman-measure.mjs";
 import {
   freshTrials,
@@ -26,7 +28,7 @@ import {
 
 const read = (file) => readFileSync(file, "utf8");
 const json = (file) => JSON.parse(read(file));
-const hash = (bytes) => createHash("sha256").update(bytes).digest();
+const payloadDigest = (bytes) => createHash("sha256").update(bytes).digest();
 const chunk = Buffer.allocUnsafe(256 * 1024);
 function digest(file) {
   const hash = createHash("sha256");
@@ -43,7 +45,7 @@ function digest(file) {
     closeSync(fd);
   }
 }
-const inode = (file) => statSync(file, { bigint: true }).ino;
+const fileInode = (file) => statSync(file, { bigint: true }).ino;
 const dependencyFile = (workspace) => join(workspace, "node_modules/fixture-dependency/data-0");
 const stringify = (value, space) =>
   JSON.stringify(value, (_, v) => (typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v), space) +
@@ -87,7 +89,7 @@ function options() {
   return {
     ...values,
     pairs,
-    root: resolve(values.root),
+    root: resolveFixturePath(values.root),
     interruptGrace: Number(values["interrupt-grace-ms"]),
   };
 }
@@ -120,10 +122,10 @@ async function generate(root, source, tools) {
   const block = Buffer.allocUnsafe(17742);
   for (let i = 0; i < 62000; i++) {
     if (i % 256 === 0) {
-      await new Promise((resolve) => setImmediate(resolve));
+      await setImmediate();
       tools.stop.signal.throwIfAborted();
     }
-    block.fill(hash(String(i)));
+    block.fill(payloadDigest(String(i)));
     writeFileSync(join(payload, String(i).padStart(5, "0")), block);
   }
   const pkg = join(root, "package");
@@ -325,7 +327,7 @@ async function main() {
       env,
       before,
       installed,
-      inode: inode(dependency),
+      inode: fileInode(dependency),
       digest: digest(dependency),
     };
     if (persistent) {
@@ -367,7 +369,7 @@ async function main() {
     assert.equal(resumed["/tmp/openclaw-deps"].usedBytes, 0);
     const checkDependency = () => {
       const file = dependencyFile(workspace);
-      assert.equal(inode(file), fixture.inode);
+      assert.equal(fileInode(file), fixture.inode);
       assert.equal(digest(file), fixture.digest);
     };
     if (!persistent) {

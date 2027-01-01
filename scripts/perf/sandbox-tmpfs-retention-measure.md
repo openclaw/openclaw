@@ -102,7 +102,8 @@ measure_tmpfs --root "$BENCH/persistent" --source "$BENCH/fresh/source" --persis
   measurements.
 
 A failed command, interrupt or output error stops the run. Discard partial
-results. The driver removes captured container IDs. The default
+results. The driver removes captured container IDs with `podman rm -f --time 0`.
+The default
 `--interrupt-grace-ms 1000` gives cleanup five seconds during interruption.
 Check the private store for a container whose create command returned no ID.
 Verify that the store is empty before disposing of the fixture host.

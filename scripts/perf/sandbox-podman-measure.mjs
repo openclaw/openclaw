@@ -138,7 +138,7 @@ export function createPodmanMeasurement(
     for (const id of captured) {
       captured.delete(id);
       try {
-        await run(["rm", "-f", id]);
+        await run(["rm", "-f", "--time", "0", id]);
       } catch (error) {
         errors.push(`${id}: ${error.message}`);
       }

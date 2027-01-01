@@ -209,7 +209,7 @@ function expectPairRemoved(root: string) {
   const lines = readFileSync(path.join(root, "log"), "utf8").trim().split("\n");
   expect(lines.filter((row) => row.startsWith("create "))).toHaveLength(2);
   expect(lines.filter((row) => row.startsWith("rm ")).toSorted()).toEqual(
-    [1, 2].map((n) => "rm -f " + String(n).padStart(64, "0")),
+    [1, 2].map((n) => "rm -f --time 0 " + String(n).padStart(64, "0")),
   );
 }
 
@@ -465,7 +465,7 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
       expect(stderr).toContain("FAILED (exit 1)");
       expect(removed).toEqual(
         (failure === "inspect" || failure === "shutdown" ? [1, 2] : [2]).map(
-          (n) => "rm -f " + String(n).padStart(64, "0"),
+          (n) => "rm -f --time 0 " + String(n).padStart(64, "0"),
         ),
       );
     },

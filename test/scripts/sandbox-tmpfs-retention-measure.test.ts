@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mts";
@@ -40,7 +40,7 @@ it("runs the pause controls first and excludes both from fresh results", () => {
     const n = trial.label.startsWith("AA")
       ? 999
       : Number(trial.label.slice(1)) + (trial.arm === "A" ? 0 : 10);
-    return { ...trial, ...cycle(n), setup: { guestCpuMs: n } };
+    return Object.assign({ setup: { guestCpuMs: n } }, trial, cycle(n));
   });
   const summary = summarizeFresh(rows);
   expect(summary.A).toMatchObject({
@@ -67,7 +67,7 @@ it("balances the persistent groups and slots without blending the two A0 series"
   ]);
   const rows = trials.map((trial) => {
     const n = ((trial.pair * 7) % 20) + 1;
-    return { ...trial, ...cycle(n + (trial.group === "AB" ? 100 : 0)) };
+    return Object.assign({}, trial, cycle(n + (trial.group === "AB" ? 100 : 0)));
   });
   const summary = summarizePersistent(rows);
   expect(summary.AA).toMatchObject({
@@ -90,7 +90,11 @@ const rootless = process.platform === "linux" && process.getuid?.() !== 0;
 function fixture() {
   const root = dirs.make("tmpfs-retention-");
   const source = path.join(root, "source");
-  const output = path.join(root, "output");
+  const physical = path.join(root, "physical");
+  const target = path.join(physical, "target");
+  mkdirSync(target, { recursive: true });
+  symlinkSync(target, path.join(root, "current"));
+  const output = path.join(physical, "output");
   const capture = path.join(root, "capture.json");
   const command = (name: string, body: string) =>
     writeFileSync(path.join(root, name), "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
@@ -161,7 +165,7 @@ esac`,
         "--no-install",
         script,
         "--root",
-        output,
+        path.join(root, "current") + "/../output",
         "--before",
         capture,
         "--after",
@@ -175,7 +179,13 @@ esac`,
       ],
       { encoding: "utf8", env: { HOME: root, PATH: root, ROOT: root } },
     );
-  return { output, run, commands: path.join(root, "commands"), bytes };
+  return {
+    output,
+    lexical: path.join(root, "output"),
+    run,
+    commands: path.join(root, "commands"),
+    bytes,
+  };
 }
 
 describe.runIf(rootless)("rootless tmpfs driver", () => {
@@ -189,10 +199,11 @@ describe.runIf(rootless)("rootless tmpfs driver", () => {
   });
 
   it("hashes the final short chunk and removes all three fixtures after a failed stop", () => {
-    const { output, commands, run, bytes } = fixture();
+    const { output, lexical, commands, run, bytes } = fixture();
     const result = run();
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("injected stop failure");
+    expect(existsSync(lexical)).toBe(false);
     expect(result.stderr.trimEnd()).toMatch(
       /\[sandbox-tmpfs-retention-measure\] FAILED \(exit 1\)$/u,
     );
@@ -201,7 +212,7 @@ describe.runIf(rootless)("rootless tmpfs driver", () => {
     });
     const lines = readFileSync(commands, "utf8").trim().split("\n");
     expect(lines.filter((line) => line.startsWith("rm "))).toEqual(
-      [1, 2, 3].map((id) => "rm -f " + String(id).padStart(64, "0")),
+      [1, 2, 3].map((id) => "rm -f --time 0 " + String(id).padStart(64, "0")),
     );
     expect(existsSync(path.join(output, "samples.jsonl"))).toBe(false);
     expect(existsSync(path.join(output, "summary.json"))).toBe(false);
