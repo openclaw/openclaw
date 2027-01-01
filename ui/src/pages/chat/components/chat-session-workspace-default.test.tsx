@@ -226,7 +226,7 @@ it("keeps missing metadata and disables only the unavailable download", async ()
     true,
   );
   mounted.getByRole("button", { name: "Preview" }).click();
-  expect(open).toHaveBeenCalledExactlyOnceWith("missing.md", "session", undefined);
+  expect(open).toHaveBeenCalledExactlyOnceWith("missing.md", "session", undefined, undefined);
   expect(download).not.toHaveBeenCalled();
 });
 

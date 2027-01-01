@@ -547,22 +547,19 @@ export function loadSessionWorkspace(
 
 type WorkspaceBrowser = NonNullable<SessionWorkspaceListResult["browser"]>;
 
-function withContentMatches(
+const withContentMatches = (
   names: WorkspaceBrowser,
   contents: WorkspaceBrowser,
   truncated = names.truncated || contents.truncated,
-): WorkspaceBrowser {
+): WorkspaceBrowser => {
   const named = names.entries.filter((entry) => !entry.match);
   const listed = new Set(named.map((entry) => entry.path));
   return {
     ...names,
-    entries: [
-      ...named,
-      ...contents.entries.filter((entry) => entry.match && !listed.has(entry.path)),
-    ],
-    ...(truncated ? { truncated } : {}),
+    truncated,
+    entries: [...named, ...contents.entries.filter((e) => e.match && !listed.has(e.path))],
   };
-}
+};
 
 function searchSessionWorkspaceContents(
   state: SessionWorkspaceHost,
@@ -570,30 +567,21 @@ function searchSessionWorkspaceContents(
   search: string,
   isCurrentListing: () => boolean,
 ) {
-  const request = requestWorkspaceFiles(state, workspace, "", search, true);
-  const contentSearch = { search, request };
+  const contentSearch = { search, request: requestWorkspaceFiles(state, workspace, "", search, true) };
   workspace.contentSearch = contentSearch;
-  const settle = () => {
+  const finish = (browser?: WorkspaceBrowser) => {
+    const list = workspace.list;
+    if (browser && isCurrentListing() && list?.browser) {
+      workspace.list = { ...list, browser: withContentMatches(list.browser, browser) };
+    }
     if (workspace.contentSearch === contentSearch) {
       delete workspace.contentSearch;
     }
     sessionWorkspaceForHost(state).publish();
   };
-  const merge = (contents: WorkspaceBrowser | undefined, root: string | undefined) => {
-    const list = workspace.list;
-    if (isCurrentListing() && list?.browser && list.root === root) {
-      workspace.list = {
-        ...list,
-        browser: contents
-          ? withContentMatches(list.browser, contents)
-          : { ...list.browser, truncated: true },
-      };
-    }
-    settle();
-  };
-  request.then(
-    (files) => (files?.browser ? merge(files.browser, files.root) : settle()),
-    () => merge(undefined, workspace.list?.root),
+  contentSearch.request.then(
+    (files) => finish(files?.root === workspace.list?.root ? files?.browser : undefined),
+    () => finish({ path: "", entries: [], truncated: true }),
   );
 }
 

@@ -559,7 +559,7 @@ it.each([400, 820, 1280])(
     await userEvent.keyboard("{Tab}");
     expect(document.activeElement?.getAttribute("aria-label")).toBe(next);
     await userEvent.keyboard("{Enter}");
-    expect(opened.at(-1)).toEqual([next, "workspace", undefined]);
+    expect(opened.at(-1)).toEqual([next, "workspace", undefined, undefined]);
     await userEvent.fill(mounted.getByRole("searchbox"), "file-490");
     await waitForSolid(() => {
       expect(container.querySelector(".workspace-desktop__catalog")).not.toBeNull();
