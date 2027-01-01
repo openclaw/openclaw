@@ -209,6 +209,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         fetchFn: fetch,
         provider: "zai",
+        taskId,
         label: "Z.AI generated video download",
         requestFailedMessage: "Z.AI generated video download failed",
         maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

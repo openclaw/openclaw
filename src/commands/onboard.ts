@@ -12,6 +12,7 @@ import { assertSupportedRuntime } from "../infra/runtime-guard.js";
 import { resolveProviderMatch } from "../plugins/provider-auth-choice-helpers.js";
 import {
   type ProviderAuthChoiceMetadata,
+  resolveManifestProviderAuthChoice,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
 import { resolveProviderInstallCatalogEntries } from "../plugins/provider-install-catalog.js";
@@ -432,6 +433,18 @@ const GUIDED_SAFE_ONBOARD_KEYS = new Set([
   "suppressGatewayTokenOutput",
 ]);
 
+/** Guided setup owns the free start: it keeps the free model and saves the account separately. */
+function resolveFreeStart(opts: OnboardOptions): string | undefined {
+  const choice =
+    opts.authChoice === undefined
+      ? undefined
+      : resolveManifestProviderAuthChoice(opts.authChoice, {
+          env: process.env,
+          includeUntrustedWorkspacePlugins: false,
+        });
+  return choice?.onboardingFree ? choice.choiceId : undefined;
+}
+
 function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
   if (opts.classic === true) {
     return true;
@@ -440,7 +453,11 @@ function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
     return true;
   }
   return Object.entries(opts).some(
-    ([key, value]) => !GUIDED_SAFE_ONBOARD_KEYS.has(key) && value !== undefined && value !== false,
+    ([key, value]) =>
+      !GUIDED_SAFE_ONBOARD_KEYS.has(key) &&
+      value !== undefined &&
+      value !== false &&
+      !(key === "authChoice" && resolveFreeStart(opts)),
   );
 }
 
@@ -477,9 +494,14 @@ export async function setupWizardCommand(
   if (!validatePreflightOptions(normalizedOpts, runtime)) {
     return;
   }
-  if (normalizedOpts.workspace?.trim()) {
+  const workspace = normalizedOpts.workspace?.trim();
+  if (normalizedOpts.reset && workspace === "") {
+    reject("Invalid --workspace: Provide a directory or omit --workspace.");
+    return;
+  }
+  if (workspace) {
     const { validateSetupWorkspacePath } = await import("../wizard/setup.workspace.js");
-    const error = validateSetupWorkspacePath(normalizedOpts.workspace.trim());
+    const error = validateSetupWorkspacePath(workspace);
     if (error) {
       reject(`Invalid --workspace: ${error}`);
       return;
@@ -495,6 +517,13 @@ export async function setupWizardCommand(
   ) {
     reject(
       "--team supports local guided or non-interactive onboarding. Remove classic, remote, or import options.",
+    );
+    return;
+  }
+  const freeStart = normalizedOpts.nonInteractive ? undefined : resolveFreeStart(normalizedOpts);
+  if (freeStart && wantsClassicInteractiveSetup(normalizedOpts)) {
+    reject(
+      `--auth-choice ${normalizedOpts.authChoice} uses guided setup. Remove options that need classic setup, such as --classic, --mode, or --skip-channels.`,
     );
     return;
   }
@@ -590,7 +619,8 @@ export async function setupWizardCommand(
       : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) => {
           const { runGuidedOnboarding } = await import("./onboard-guided.js");
           const ready = createDeferredCore();
-          const guided = runGuidedOnboarding(setupOpts, setupRuntime, {
+          const guidedOpts = freeStart ? { ...setupOpts, authChoice: freeStart } : setupOpts;
+          const guided = runGuidedOnboarding(guidedOpts, setupRuntime, {
             onForegroundGatewayReady: () => {
               foregroundGateway = guided;
               ready.resolve();

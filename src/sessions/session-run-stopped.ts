@@ -8,7 +8,12 @@ import type { SessionStopSource } from "./session-controller.stop.js";
 
 const log = createSubsystemLogger("sessions/stop");
 
-type SessionRunStoppedListener = (event: PluginHookRunStoppedEvent) => void;
+type SessionRunStoppedEvent = PluginHookRunStoppedEvent & {
+  wholeChat: boolean;
+  keptQueued: boolean;
+};
+
+type SessionRunStoppedListener = (event: SessionRunStoppedEvent) => void;
 
 const SESSION_RUN_STOPPED_LISTENERS = resolveGlobalSet<SessionRunStoppedListener>(
   Symbol.for("openclaw.sessionRunStoppedListeners"),
@@ -40,6 +45,8 @@ export function notifySessionRunStopped(params: {
   source: ExplicitRunStopSource;
   sessions: Iterable<{ agentId?: string; sessionKey?: string }>;
   runIds: Iterable<string>;
+  wholeChat?: boolean;
+  keptQueued?: boolean;
 }): void {
   const sessions = new Map<string, { agentId: string; sessionKey: string }>();
   for (const { agentId, sessionKey } of params.sessions) {
@@ -52,7 +59,12 @@ export function notifySessionRunStopped(params: {
     sessions: [...sessions.values()],
     runIds: [...new Set([...params.runIds].map((runId) => runId.trim()).filter(Boolean))],
   };
-  notifyListeners(SESSION_RUN_STOPPED_LISTENERS, event, (error) => {
+  const listenerEvent = {
+    ...event,
+    wholeChat: params.wholeChat ?? params.source !== "client-run",
+    keptQueued: params.keptQueued ?? params.source === "client-run",
+  };
+  notifyListeners(SESSION_RUN_STOPPED_LISTENERS, listenerEvent, (error) => {
     log.warn(`run stopped listener failed: ${formatErrorMessage(error)}`);
   });
   const runner = getGlobalHookRunner();

@@ -269,6 +269,7 @@ it("releases managed workspace admission while the helper waits for exchange com
       await action();
     },
     async checkpoint() {},
+    async reportSyncFailure() {},
     [Symbol.dispose]() {},
   });
   const capability = preparePluginToolExecutionCapabilities({ sandbox: fixture.sandbox })(() => {});
@@ -358,7 +359,11 @@ it("streams plugin commands through the backend process on a backend without a l
     capability.sandbox!.run({ argv: ["helper", "literal; argument"], input: "request" }),
   ).resolves.toEqual({ stdout: "remote-out", stderr: "remote-err", code: 4 });
   expect(buildExecSpec).toHaveBeenCalledWith(
-    expect.objectContaining({ command: "'helper' 'literal; argument'", stdin: true }),
+    expect.objectContaining({
+      command: "'helper' 'literal; argument'",
+      argv: ["helper", "literal; argument"],
+      stdin: true,
+    }),
   );
   expect(remote.written).toEqual(["request"]);
   expect(remote.dispose).toHaveBeenCalledOnce();

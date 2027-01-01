@@ -83,6 +83,8 @@ exceptions are "Decide authority once" in the root `AGENTS.md`.
   Its committed-range mode requires a clean checkout. Follow the documented
   target-directory and base selection instead of changing the branch under review.
   This is a source workflow, not an npm or Homebrew package installation.
+  To keep compact history, [opt in on the first review](https://github.com/openclaw/clawsweeper/blob/main/.agents/skills/local-clawsweeper-review/SKILL.md#choose-history-before-the-first-review).
+  For PRs, read `reports[].review_action` in JSON or `review_action=` on stderr.
 
 Both tools use the configured model service. Send only material you are
 authorized to share with that service. Local review also works from fork
@@ -90,8 +92,12 @@ checkouts without adding fork workflows, labels, or repository configuration.
 
 ### Report the actual review
 
-In the PR's **Evidence** section, name the tool, reviewed base and head or local
-change snapshot, effective priority or coverage, outcome, and remaining findings.
+Keep the PR description focused on the problem, change and impact. Record the
+review tool, reviewed range or snapshot, coverage, outcome and unresolved
+findings in the review record. If readers need those details, link a public
+review or summarize them in the discussion. Describe any remaining risk in
+the PR itself.
+
 A smoke run, filtered result, failed run, or incomplete review is not a clean
 review of the complete change. Describe unavailable tools and remaining gaps
 instead of claiming success. Never switch tools to hide findings or bypass a refusal.
@@ -113,8 +119,6 @@ cases and responds with labels, comments, or closures.
 
 Barnacle may act when:
 
-- a PR body is mostly empty or missing problem context;
-- a PR has no useful evidence;
 - a docs-only, test-only, refactor-only, CI-only, or infra change lacks linked
   maintainer context;
 - a change looks like it belongs in ClawHub or a plugin instead of core;
@@ -178,14 +182,18 @@ whether the author was asked to provide proof or make other updates.
 
 ## Improve a PR during review
 
-Once Barnacle, ClawSweeper, or a maintainer responds, use that feedback as the
-next-step checklist for the PR.
+In local and hosted ClawSweeper reviews, P3 advice and rating guidance alone
+don't warrant more edits or a re-review. When a successful, current review says
+to hand off, check that blockers are resolved, required checks pass, and proof
+is current. Then stop iterating and leave the PR for maintainer review.
+Handoff is not merge approval.
 
-1. Read ClawSweeper's `Rank-up moves:` and `Proof guidance:` as the action list
-   for that PR. Ratings and labels are review signals, not fixed merge targets.
-2. Push the requested code or docs change, and update the PR description when
-   the problem, solution, user impact, or evidence has changed.
-3. Add the requested proof, using evidence that matches the change.
+1. In hosted ClawSweeper feedback, check **Next action** and the requirements
+   under **Before merge**.
+2. Push fixes for real blockers and explain any disagreement with reviewers.
+   Update the PR description when the problem, solution, impact or known limitations change.
+3. Provide the required proof in the discussion or link the relevant result.
+   Follow any specific evidence requirements for the change.
 4. Resolve addressed review conversations yourself. Reply and leave a
    conversation open only when you need maintainer or reviewer judgment.
 5. Ask for a re-review only when needed and after the branch, PR description,
@@ -196,7 +204,7 @@ next-step checklist for the PR.
    link, current status, and the specific question or remaining evidence.
 
 Keep the PR body current. Comments help with discussion, but the PR
-description is the durable summary maintainers and automation revisit.
+description should stand on its own for maintainers and contributors.
 
 `status: ⏳ waiting on author` means the next action is with the PR author:
 update the branch, PR description, proof, or reply with the missing context
@@ -216,8 +224,11 @@ Redacting sensitive data is the contributor's responsibility. Remove secrets,
 tokens, private URLs, user data, and unrelated logs before posting proof.
 
 OpenClaw also uses a separate [Barnacle inactivity lifecycle](../ci/scheduled-workflows.md#barnacle-inactivity-lifecycle).
-Its human-activity clock, full notice grace and durable holds apply independently
-of advisory review labels. Coordinate with the maintainer working on an active item.
+If your PR is [waiting for a maintainer](../ci/scheduled-workflows.md#waiting-for-a-maintainer)
+for review, a proof decision or CI authorization, you don't need to post a
+keepalive. Barnacle pauses inactivity notices and closure for verified handoffs.
+When the next step returns to you, you get a fresh inactivity window and full
+notice grace. Advisory labels and a reviewer request alone do not pause the clock.
 
 ## Maintainer review artifacts
 
@@ -327,7 +338,7 @@ Before asking for help, check:
 
 - the PR description is current;
 - the latest commit contains the requested change;
-- CI has finished, or the PR body explains why any remaining failure is
+- CI has finished, or the discussion explains why any remaining failure is
   unrelated to the PR;
 - the latest review request was made as a PR comment:
   `@clawsweeper re-review`;

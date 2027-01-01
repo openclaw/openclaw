@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { captureExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
@@ -9,6 +10,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetTurnSender,
   renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
@@ -25,12 +27,16 @@ import type {
 } from "../gateway/server-methods/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { runWithChildDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
   execRequestAbortSignal,
+  hasUnansweredUserReplyExecRequestOwner,
   readExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
@@ -48,6 +54,7 @@ import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
   getInProcessGatewayRequestContext,
+  getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { wrapExternalContent } from "../security/external-content.js";
@@ -58,11 +65,12 @@ import {
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
 } from "../sessions/user-turn-transcript-processing.js";
-import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import { enqueueOwedTurn, openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -74,6 +82,7 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  releaseExitWait,
   settleNotifyOnExit,
   tail,
   type ProcessSession,
@@ -94,6 +103,7 @@ export function prepareExecExitNotification(
   subagentSession: boolean,
   sessionsYieldAvailable: boolean,
   runtimePolicySessionKey?: string,
+  replyOnExit = false,
 ): Promise<void> | undefined {
   if (!session.notifyOnExit || !session.sessionKey) {
     return undefined;
@@ -131,6 +141,15 @@ export function prepareExecExitNotification(
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
+      if (replyOnExit) {
+        session.replyOnExit = true;
+      }
+      session.execDelivery = captureExecExitDelivery(
+        target,
+        session.notifyDeliveryContext,
+        replyOnExit,
+        hiddenSubagent || session.mcpTask === true,
+      );
     },
     (error: unknown) => {
       if (!hiddenSubagent) {
@@ -160,6 +179,13 @@ export async function awaitExecsForYield(
     if (session.independentService && runId) {
       session.wakeOwners = wakeOwners;
     }
+    const continues = runId ? getAgentRunContext(runId)?.resumesRunId : undefined;
+    if (
+      runId &&
+      (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
+    ) {
+      session.resumeOwnerRunId = runId;
+    }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {
       writes.push(write);
@@ -188,7 +214,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun !== undefined ||
+      session.resumesYieldedRun === false ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
@@ -222,6 +248,8 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
+  const owners = notificationOwners(session);
+  let answerOwed = false;
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
     runOutsideAsyncWorkScope(() =>
@@ -234,17 +262,24 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               sessionKey: eventSessionKey,
               source: "exec" as const,
               contextKey: id,
+              deliver: session.execDelivery ? false : undefined,
               sourceTurnId: id,
               sourceRunId: session.startedByRunId,
               deliveryContext: session.notifyDeliveryContext,
               expectedTarget: target,
             },
-            notificationOwners(session),
+            owners,
           ),
         );
         session.stallNotice = notice;
+        void notice.accepted.then(() => {
+          answerOwed = hasUnansweredUserReplyExecRequestOwner(owners);
+        });
         void notice.settled.then((outcome) => {
           session.stallNotice = null;
+          if (answerOwed && session.resumesYieldedRun) {
+            setExecRequestOwnersUnansweredUserReply(owners, true);
+          }
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
@@ -264,7 +299,8 @@ export async function maybeNotifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
-  resolveGatewayContext: GatewayContextResolver = getInProcessGatewayRequestContext,
+  resolveGatewayContext: GatewayContextResolver = getPluginRuntimeGatewayRequestScope()
+    ?.resolveGatewayContext ?? getInProcessGatewayRequestContext,
 ) {
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
@@ -347,10 +383,16 @@ function prepareExecExitWake(
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s";
   const header = session.mcpTask
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
-    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
-  const recent = session.tail;
-  const present = (text: string) =>
-    text && session.mcpTask ? wrapExternalContent(text, { source: "api" }) : text;
+    : `Exec ${status} (${session.id}, ${renderExecExitLabel(session)}, ${duration})`;
+  const imageLines = new Set(session.mcpTaskImages?.split("\n"));
+  const textLines = session.mcpTaskImages
+    ? session.aggregated.split("\n").filter((line) => !imageLines.has(line))
+    : [];
+  const text = textLines.join("\n").trimEnd();
+  const recent = text ? tail(text) : session.tail;
+  const imageChars = text ? session.aggregated.length - text.length : 0;
+  const present = (value: string) =>
+    value && session.mcpTask ? wrapExternalContent(value, { source: "api" }) : value;
   const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
@@ -359,7 +401,7 @@ function prepareExecExitWake(
       ? renderExecOutputFile(session.outputFile)
       : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
     summary = [header, earlier, log].filter(Boolean).join("\n");
-  } else if (output && session.totalOutputChars > recent.length) {
+  } else if (output && session.totalOutputChars - imageChars > recent.length) {
     const preview = `${header}, last ${recent.length} of ${session.totalOutputChars} output chars`;
     if (session.outputFile) {
       summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
@@ -376,18 +418,35 @@ function prepareExecExitWake(
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
-export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  return captureOrdinaryOperatorRecoverySource(
-    target && readSessionEventTargetOperatorAuthority(target),
-  );
+/** Who asked for a command: from its completion target, or from the tool call when it has none. */
+export function captureExecSource(target: SessionEventTarget | undefined) {
+  return {
+    operatorSource: captureOrdinaryOperatorRecoverySource(
+      target
+        ? readSessionEventTargetOperatorAuthority(target)
+        : getGatewayToolCallerIdentity()?.operatorAuthority,
+    ),
+    sourcePolicy: target && captureSourcePolicy(target, readSessionEventTargetTurnSender(target)),
+  };
+}
+
+type Requester = ReturnType<typeof readSessionEventTargetOperatorAuthority>;
+
+/** Returns nothing once the permission has ended. */
+function holdRequester(requester: Requester) {
+  try {
+    return requester?.retain?.();
+  } catch {
+    return undefined;
+  }
 }
 
 export async function captureOwedRequesterTarget(
   to: ChatRef,
-  source: unknown,
+  saved: { operatorSource?: unknown; sourcePolicy?: unknown } | undefined,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
-  requester?: ReturnType<typeof readSessionEventTargetOperatorAuthority>,
+  requester?: Requester,
 ): Promise<{ target: SessionEventTarget; release: () => void }> {
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
@@ -399,43 +458,49 @@ export async function captureOwedRequesterTarget(
   const restore = scheduled
     ? restoreScheduledAutomationOperator
     : restoreGatewayQueuedOperatorRecovery;
-  const admitted = await restore({
+  const releaseHeld = holdRequester(requester);
+  const checked = await restore({
     agentId: to.agentId,
     context,
-    source,
-    liveAuthority: requester?.retain ? undefined : requester,
+    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : saved?.operatorSource,
+    liveAuthority: releaseHeld || !requester?.retain ? requester : undefined,
+    held: releaseHeld !== undefined,
     assertCurrent,
+  }).catch((error: unknown) => {
+    releaseHeld?.();
+    throw error;
   });
-  let assertAuthorized = () => {};
-  let target: SessionEventTarget;
+  const admitted = {
+    authority: checked.authority,
+    release: () => {
+      releaseHeld?.();
+      checked.release();
+    },
+  };
+  const authorized = scheduled
+    ? { ...admitted, assertCurrent }
+    : await prepareSessionPrincipalRunAuthority({
+        ...to,
+        profileId: admitted.authority.profileId,
+        preserveRecordedSource: true,
+        retainForRun: true,
+        participationCeiling: admitted.authority.participationCeiling,
+        restored: admitted,
+        context,
+        assertCurrent,
+      });
   try {
-    target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
-      operatorAuthority: admitted.authority,
-      assertCurrent: () => {
-        assertCurrent();
-        assertAuthorized();
-      },
+    const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+      operatorAuthority: authorized.authority,
+      assertCurrent: authorized.assertCurrent,
+      restored: { policy: saved?.sourcePolicy },
     });
+    bindGatewayContextResolver(target, context.resolveGatewayContext);
+    return { target, release: authorized.release };
   } catch (error) {
-    admitted.release();
+    authorized.release();
     throw error;
   }
-  bindGatewayContextResolver(target, context.resolveGatewayContext);
-  if (scheduled) {
-    return { target, release: admitted.release };
-  }
-  const authorized = await prepareSessionPrincipalRunAuthority({
-    ...to,
-    sessionId: target.sessionId,
-    profileId: admitted.authority.profileId,
-    preserveRecordedSource: true,
-    participationCeiling: admitted.authority.participationCeiling,
-    restored: admitted,
-    context,
-    assertCurrent,
-  });
-  assertAuthorized = authorized.assertCurrent;
-  return { target, release: authorized.release };
 }
 
 const CRON_RETRY_MS = 1_000;
@@ -447,7 +512,7 @@ const CRON_RETRY_MS = 1_000;
  * command itself never waits: the receipt is returned after the first attempt. Every attempt checks
  * permission. Either result tries again while that check isn't possible.
  */
-async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
+async function deliverOnce({ owed, admit, options, diagnosticTrace }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
   const endUnread = (cause: SessionPendingInputEndCause) =>
     withhold(owed, cause).catch((error: unknown) =>
@@ -464,24 +529,13 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
   let admissions = openAdmissions();
   /** Returns nothing while permission can't be checked or the chat's queue is full. */
-  const enqueue = async () => {
+  const attempt = async () => {
     admissions.release();
     admissions = openAdmissions();
     try {
       const target = await admissions.admit(admit);
       stopped?.throwIfAborted();
-      return enqueueSessionEvent(owed.text, {
-        ...options,
-        agentId: owed.to.agentId,
-        sessionKey: owed.to.sessionKey,
-        source: "exec",
-        sourceRunId: owed.originFacts?.sourceRunId,
-        mcpTask: owed.originFacts?.mcpTask,
-        execResultStored: stored,
-        contextKey: owed.id,
-        sourceTurnId: owed.id,
-        expectedTarget: target,
-      });
+      return enqueueOwedTurn({ owed, options }, target, stored);
     } catch (error) {
       const queueFull = stored && error instanceof SystemEventQueueFullError;
       if (!queueFull && !isOperatorAuthorityUnavailable(error)) {
@@ -490,6 +544,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       return undefined;
     }
   };
+  const enqueue = () => runWithChildDiagnosticTraceContext(diagnosticTrace, attempt);
   let receipt: Awaited<ReturnType<typeof enqueue>>;
   try {
     receipt = await enqueue();
@@ -556,6 +611,9 @@ async function notifyOnExit(
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
+      ...(session.resumesYieldedRun && session.resumeOwnerRunId
+        ? { resumesRunId: session.resumeOwnerRunId }
+        : {}),
     },
     notificationOwners(session),
   );
@@ -569,21 +627,28 @@ async function notifyOnExit(
       return;
     }
     try {
+      const captured = captureExecSource(target);
       const operatorSource =
         session.operatorSource ??
-        captureExecRequesterSource(target) ??
+        captured.operatorSource ??
         ({
           kind: "unavailable",
           reason: "no-source",
         } as const);
+      const launch = session.execDelivery;
+      const execDelivery =
+        launch && session.exitReason === "spawn-error" ? { visibility: launch.visibility } : launch;
       const owed: Owed = {
         id: `exec:${processSessionInstanceId(session)}`,
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
+        restartTraceparent: session.restartTraceparent,
         originFacts: {
           operatorSource,
+          sourcePolicy: session.sourcePolicy ?? captured.sourcePolicy,
           sourceRunId: session.startedByRunId,
+          execDelivery,
           mcpTask: session.mcpTask,
         },
       };
@@ -613,30 +678,32 @@ async function notifyOnExit(
           }
           const { operatorSource: savedSource } = session;
           const authority = readSessionEventTargetOperatorAuthority(target);
-          const holdRequester = () => {
-            try {
-              return authority?.retain?.();
-            } catch {
-              return undefined;
-            }
-          };
           const neverHadSource = !authority?.retain && isMissingOwedExecRequester(operatorSource);
-          const context = resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
+          const findGateway = () =>
+            resolveGatewayContext() ?? getGatewayContextResolver(target)?.();
+          const gateway = findGateway();
           const admitRequester = (
             source: unknown,
             assertCurrent = () => {},
             requester?: typeof authority,
-          ) => captureOwedRequesterTarget(owed.to, source, context, assertCurrent, requester);
+          ) =>
+            captureOwedRequesterTarget(
+              owed.to,
+              { operatorSource: source, sourcePolicy: session.sourcePolicy },
+              gateway ?? findGateway(),
+              assertCurrent,
+              requester,
+            );
           const wake: OwedWake = {
             owed,
+            diagnosticTrace: session.diagnosticTrace,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource
               ? () => admitRequester(savedSource, () => target.assertCurrent?.())
               : async (share) => {
-                  const release = holdRequester();
-                  if (!authority || release || neverHadSource) {
-                    return { target, release };
+                  if (!authority || neverHadSource) {
+                    return { target };
                   }
                   const requester = await share(authority, () =>
                     admitRequester(operatorSource, undefined, authority),
@@ -644,8 +711,9 @@ async function notifyOnExit(
                   return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
             options: eventOptions,
+            onStartFailed: () => releaseExitWait(session),
           };
-          const release = holdRequester();
+          const release = holdRequester(authority);
           session.exitNoticeStored = stored;
           beginNotifyOnExit(session);
           const settle = () => {

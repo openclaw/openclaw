@@ -369,6 +369,11 @@ function isBlockedTrustedResolvedIpv6Address(address: string): boolean {
   return isBlockedSpecialUseIpv6Address(parsed);
 }
 
+export function isLocalhostOrIpLiteral(url: URL): boolean {
+  const { hostname } = url;
+  return hostname === "localhost" || parseCanonicalIpAddress(hostname) !== undefined;
+}
+
 function isExplicitLoopbackHostname(hostname: string): boolean {
   return (
     hostname === "localhost" ||

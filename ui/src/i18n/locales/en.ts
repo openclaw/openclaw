@@ -599,7 +599,7 @@ const startupEnglish = {
     runStatusReadError: "Couldn’t check the update status. {error}",
     skippedGuidance: "Update skipped. {guidance}",
     outcomeUnknown:
-      "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.",
+      "Couldn’t find the result of this update. Check its status before trying again.",
     triage: {
       hostHint:
         "If Ask OpenClaw is unavailable, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.",
@@ -1453,6 +1453,7 @@ const startupEnglish = {
     recovery: {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
+      offline: "Waiting for network",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
@@ -1513,6 +1514,7 @@ const startupEnglish = {
       creatingWorktree: "Creating worktree",
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
+      waitingForDevice: "Waiting for the device to reconnect",
       startingFromSnapshot: "Starting from snapshot",
       allocating: "Allocating cloud device",
       booting: "Booting cloud device",
@@ -1526,7 +1528,7 @@ const startupEnglish = {
       memoryFlushing: "Saving conversation memory",
       startingModel: "Waiting for a response",
       waitingForLocalModel: "Waiting for the local model to respond",
-      waitingForModelSlot: "Waiting for a free model slot",
+      waitingForModelSlot: "Waiting for a model slot. Your request will continue automatically.",
       waitingForState: "Temporarily busy—waiting",
     },
     archivedSessionDisabled: "This session is archived. Unarchive it to continue the conversation.",

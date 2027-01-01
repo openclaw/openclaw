@@ -677,44 +677,56 @@ describe("Codex native configuration lifecycle", () => {
     },
   );
 
-  it.each(["missing issuer", "policy present at admission"] as const)(
-    "refuses an unowned route before native dispatch when %s",
-    async (restriction) => {
-      const fixture = await createAgentLifecycleHarness({
-        respond: async (method) => {
-          if (method === "thread/start") {
-            return threadStartResult("unexpected-thread");
-          }
-          return readNativeConfig(method);
-        },
+  it.each([
+    "missing issuer",
+    "policy present at admission",
+    "Access-only role at admission",
+  ] as const)("refuses an unowned route before native dispatch when %s", async (restriction) => {
+    const fixture = await createAgentLifecycleHarness({
+      respond: async (method) => {
+        if (method === "thread/start") {
+          return threadStartResult("unexpected-thread");
+        }
+        return readNativeConfig(method);
+      },
+    });
+    const closeHost =
+      restriction === "missing issuer"
+        ? undefined
+        : await bindProductionHarnessHostCapabilitiesForTest(params, {
+            profileId: "restricted-caller",
+            scopes: ["operator.read", "operator.write"],
+            rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
+            ...(restriction === "policy present at admission"
+              ? { modelPolicy: { models: [], allows: () => false } }
+              : {}),
+          });
+    if (restriction === "missing issuer") {
+      params.hostCapabilities = createCodexTestHostCapabilities({
+        retainSourceAuthority: undefined,
       });
-      const closeHost =
-        restriction === "missing issuer"
-          ? undefined
-          : await bindProductionHarnessHostCapabilitiesForTest(params, {
-              profileId: "restricted-caller",
-              scopes: ["operator.write"],
-              modelPolicy: { models: [], allows: () => false },
-            });
-      if (restriction === "missing issuer") {
-        params.hostCapabilities = createCodexTestHostCapabilities({
-          retainSourceAuthority: undefined,
-        });
-      }
-      try {
-        await expect(startOrResumeThread(lifecycleParams(fixture.client))).rejects.toThrow(
-          "cannot enforce your operator role's model policy",
-        );
-        expect(
-          fixture.request.mock.calls.some(([method]) =>
-            ["thread/start", "thread/resume", "thread/fork", "turn/start"].includes(method),
-          ),
-        ).toBe(false);
-      } finally {
-        closeHost?.();
-      }
-    },
-  );
+    }
+    try {
+      await expect(startOrResumeThread(lifecycleParams(fixture.client))).rejects.toMatchObject({
+        message:
+          restriction === "Access-only role at admission"
+            ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
+            : "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.",
+        userMessage:
+          restriction === "Access-only role at admission"
+            ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
+            : undefined,
+        summaryAsTitle: restriction === "Access-only role at admission" ? true : undefined,
+      });
+      expect(
+        fixture.request.mock.calls.some(([method]) =>
+          ["thread/start", "thread/resume", "thread/fork", "turn/start"].includes(method),
+        ),
+      ).toBe(false);
+    } finally {
+      closeHost?.();
+    }
+  });
 
   it("preserves the native user-home provider through start and resume", async () => {
     const nativeProvider = "native-proxy";

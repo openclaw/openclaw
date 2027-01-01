@@ -19,7 +19,9 @@ import {
   analyzeArgvCommand,
   createExecApprovalPolicySnapshot,
   ensureExecApprovalsSnapshot,
+  evaluateShellAllowlistWithAuthorization,
   getLegacyExecApprovalsAgentError,
+  matchesWindowsPowerShellScriptRule,
   minSecurity,
   maxAsk,
   normalizeExecApprovals,
@@ -29,13 +31,22 @@ import {
   resolveExecApprovalsFromFile,
   updateExecApprovals,
   type ExecAsk,
+  type ExecAllowlistEntry,
   type ExecCommandSegment,
   type ExecApprovalsFile,
   type ExecApprovalsSnapshot,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
-import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
-import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
+import {
+  hasLauncherParent,
+  preparedLauncherBinding,
+  resolveExecutableRealPath,
+} from "../infra/exec-command-resolution.js";
+import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
+import {
+  extractShellWrapperCommand,
+  resolveShellWrapperTransportArgv,
+} from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -47,6 +58,8 @@ import {
   NODE_TERMINAL_UPLOAD_COMMAND,
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
 } from "../infra/node-commands.js";
+import { buildNodeShellCommand } from "../infra/node-shell.js";
+import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
 import { logWarn } from "../logger.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
@@ -117,33 +130,69 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
   argv: string[];
+  allowlist: ExecAllowlistEntry[];
   rawCommand?: string | null;
   cwd: string | null | undefined;
   env: Record<string, string> | undefined;
   strictInlineEval?: boolean;
 }) {
   const cwd = params.cwd ?? undefined;
-  const shellWrapper = extractShellWrapperCommand(params.argv, params.rawCommand);
+  const shellWrapper = requiresFullPowerShellArgv(params.argv)
+    ? undefined
+    : extractShellWrapperCommand(params.argv, params.rawCommand);
   let segments: ExecCommandSegment[];
   let complete = true;
-  if (shellWrapper.isWrapper) {
+  if (shellWrapper?.isWrapper) {
     if (!shellWrapper.command) {
       return { complete: false, patterns: [] };
     }
-    const authorizationPlan = await planShellAuthorization({
+    const windows = process.platform === "win32";
+    const analysis = await evaluateShellAllowlistWithAuthorization({
       command: shellWrapper.command,
+      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      transportArgv: params.argv,
+      allowlist: windows ? params.allowlist : [],
+      safeBins: new Set(),
       cwd,
       env: params.env,
       platform: process.platform,
     });
-    if (!authorizationPlan.ok) {
+    if (!analysis.analysisOk) {
       return { complete: false, patterns: [] };
     }
-    const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
-    segments = candidates
-      .filter((candidate) => candidate.allowAlways)
-      .map((candidate) => candidate.sourceSegment);
-    complete = segments.length === candidates.length;
+    if (windows && !analysis.segments[0]?.resolution?.dispatch) {
+      const transport = buildNodeShellCommand(shellWrapper.command, process.platform);
+      const rule = analysis.segmentAllowlistEntries[0];
+      const { windowsScriptBinding } = analysis;
+      if (
+        transport.length === params.argv.length &&
+        transport.every((arg, index) => arg === params.argv[index]) &&
+        analysis.allowlistSatisfied &&
+        rule?.source === "allow-always" &&
+        windowsScriptBinding &&
+        matchesWindowsPowerShellScriptRule(
+          analysis.segments,
+          cwd,
+          rule,
+          transport,
+          windowsScriptBinding,
+        )
+      ) {
+        return {
+          complete: true,
+          windowsScriptBinding,
+          patterns: [{ pattern: rule.pattern, argPattern: rule.argPattern }],
+        };
+      }
+      return { complete: false, patterns: [] };
+    }
+    const candidates = analysis.authorizationPlan?.ok
+      ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
+      : undefined;
+    segments = analysis.segments.filter(
+      (_, index) => !candidates || candidates[index]?.allowAlways,
+    );
+    complete = segments.length === analysis.segments.length;
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
@@ -152,13 +201,45 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     segments = analysis.segments;
   }
   const coverage = await resolveAllowAlwaysPatternCoverage({
+    directNodeAllowlist: shellWrapper?.isWrapper ? undefined : params.allowlist,
     segments,
+    transportArgv: params.argv,
     cwd,
     env: params.env,
     platform: process.platform,
     strictInlineEval: params.strictInlineEval,
   });
-  return { ...coverage, complete: coverage.complete && complete };
+  const launchers = [
+    ...(segments[0]?.resolution?.transport ?? []),
+    ...segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
+  ];
+  const dispatch = [];
+  if (cwd && process.platform !== "win32") {
+    for (const [index, launcher] of launchers.entries()) {
+      const { resolvedPath: invocation, resolvedRealPath: target, rawExecutable } = launcher;
+      if (!invocation || !target) {
+        break;
+      }
+      let rawTarget: string | undefined;
+      if (hasLauncherParent(rawExecutable)) {
+        const raw = rawExecutable.startsWith("/") ? rawExecutable : `${cwd}/${rawExecutable}`;
+        rawTarget = await resolveExecutableRealPath(raw);
+        if (rawTarget !== target) {
+          throw new Error("Cannot verify the launcher path. Use its absolute path without '..'.");
+        }
+      }
+      dispatch.push({
+        invocation,
+        target,
+        binding: preparedLauncherBinding(params.argv, cwd, index, launcher, rawTarget),
+      });
+    }
+  }
+  return {
+    ...coverage,
+    complete: coverage.complete && complete,
+    ...(dispatch.length && dispatch.length === launchers.length ? { dispatch } : {}),
+  };
 }
 
 export type { NodeInvokeRequestPayload } from "./invoke-types.js";
@@ -274,6 +355,10 @@ export async function handleInvoke(
   const invocationClient = createNodeHostInvocationClient(client, runtime.signal);
   try {
     const command = frame.command ?? "";
+    const deadline =
+      frame.timeoutMs && frame.timeoutMs > 0
+        ? { at: performance.now() + frame.timeoutMs, timeoutMs: frame.timeoutMs }
+        : undefined;
     const response = createNodeInvokeResponder(invocationClient, frame);
     if (
       (command === NODE_WORKER_DESKTOP_COMPUTER_COMMAND && !runtime.workerComputer) ||
@@ -593,7 +678,18 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
-          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
+          ...(preferMacAppExecHost
+            ? {
+                execHost: "app",
+                appSupportsCwdArgvV2:
+                  bindApproval &&
+                  (await supportsExecHostApprovalFormat(
+                    execPolicy.approvals,
+                    runtime.signal,
+                    deadline,
+                  )),
+              }
+            : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
@@ -601,6 +697,8 @@ export async function handleInvoke(
           allowAlwaysCoverage: bindApproval
             ? await buildSystemRunAllowAlwaysCoverage({
                 argv: prepared.plan.argv,
+                allowlist:
+                  execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
                 rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
                 cwd: prepared.plan.cwd,
                 env: prepared.env,
@@ -641,6 +739,7 @@ export async function handleInvoke(
     await handleSystemRunInvoke({
       params,
       skillBins,
+      deadline,
       signal: runtime.signal,
       runCommand,
       sendNodeEvent: async (event, payload) => {

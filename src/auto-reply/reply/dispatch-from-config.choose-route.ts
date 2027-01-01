@@ -555,7 +555,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     | { payload: ReplyPayload; deliveryId: string; recordProcessed: () => void }
     | undefined;
   if (state.allowInboundHandlers && !restrictedRuntime && hookRunner?.hasHooks("before_dispatch")) {
-    const beforeDispatchSessionKey = sessionStoreEntry.sessionKey ?? sessionKey;
+    const beforeDispatchSessionKey = sessionStoreEntry.routedSessionKey ?? sessionKey;
     const pluginSubagentRequester = createPluginSubagentRequesterContext({
       sessionKey: beforeDispatchSessionKey,
       origin: {

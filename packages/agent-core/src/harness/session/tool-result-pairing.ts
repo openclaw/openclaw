@@ -132,6 +132,18 @@ export function isSyntheticMissingToolResult(message: {
   );
 }
 
+export function isPlaceholderToolResult(message: AgentMessage): boolean {
+  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
+    return false;
+  }
+  const [block] = message.content;
+  return !(
+    message.content.length === 1 &&
+    block?.type === "text" &&
+    isStoppedRunToolResultText(block.text)
+  );
+}
+
 function normalizeToolResultName(
   message: ToolResultMessage,
   fallbackName?: string,

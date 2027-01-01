@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { omit, Show } from "solid-js";
+import { createMemo, omit, onSettled, Show } from "solid-js";
 import { iconData } from "../../../components/icon-data.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
@@ -25,8 +25,11 @@ export function syncToolDisclosureOverflow(event: Event, content: HTMLElement | 
 
 export function ToolIcon(props: {
   name: string;
+  placeholder?: boolean;
   tool?: { toolName: string; pluginToolIcons?: PluginToolIcons };
 }) {
+  const shown = createMemo(() => (props.placeholder ? undefined : props.tool));
+  onSettled(() => shown()?.pluginToolIcons?.shown?.(shown()!.toolName));
   const activityIcon = () => props.tool?.pluginToolIcons?.get(props.tool.toolName);
   const fallbackIcon = () => {
     // SAFETY: Own icon-data keys are the IconName union; unknown names use its puzzle entry.

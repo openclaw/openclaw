@@ -33,7 +33,10 @@ import {
   readSessionEntryReplacementState,
   type SessionEntryReplacementState,
 } from "./session-accessor.sqlite-replacement-read.js";
-import { commitSessionEntryReplacementsInDatabase } from "./session-accessor.sqlite-replacement-state.js";
+import {
+  commitSessionEntryReplacementsInDatabase,
+  encodeTranscriptBlocks,
+} from "./session-accessor.sqlite-replacement-state.js";
 import type {
   SqliteSessionEntryReplacement,
   SessionEntryReplacementCommit,
@@ -65,6 +68,7 @@ import {
   composeSessionSourceAssertion,
   prepareSessionSourceEffect,
 } from "./session-source-authority.js";
+import type { TranscriptInitialization } from "./session-transcript-initialization.types.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
@@ -79,7 +83,7 @@ type CreationProjection = {
   scope: ResolvedSqliteScope & { path: string; env: NodeJS.ProcessEnv };
   sessionKey: string;
   creationSnapshot: SessionCreationSnapshot & { databaseIdentity: string };
-  initializeTranscript?: { sessionKey: string; sessionId: string; cwd?: string };
+  initializeTranscript?: TranscriptInitialization;
   onWriterAdmitted?: () => void;
 };
 
@@ -503,7 +507,12 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               consumePendingReset: params.consumePendingReset,
               ownerAssignment: params.ownerAssignment,
               labelClaim: params.labelClaim,
-              preparedTranscript: params.preparedTranscript,
+              preparedTranscript: params.preparedTranscript && {
+                sessionKey: params.preparedTranscript.sessionKey,
+                sessionId: params.preparedTranscript.sessionId,
+                encodedBlocks: encodeTranscriptBlocks(params.preparedTranscript.events),
+                sharedFork: params.preparedTranscript.sharedFork,
+              },
               maintenance,
             };
             if (!useWorker) {

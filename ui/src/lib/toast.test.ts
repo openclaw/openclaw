@@ -95,6 +95,33 @@ describe("shared toast", () => {
     expect(titles(host)).toEqual(["Other"]);
   });
 
+  it("names the target of equal actions without changing their visible text", async () => {
+    const host = await mountHost();
+    for (const chat of ["Billing token=example-secret-123456", "Operations"]) {
+      showToast({
+        severity: "warning",
+        message: "Still on",
+        dedupeKey: chat,
+        actionLabel: "Pause",
+        actionTargets: ["“Cookie: cleanup”", chat],
+        onAction: () => {},
+      });
+    }
+    await settleHost(host);
+    const actions = [...host.querySelectorAll(".app-toast__action")];
+    expect(actions.map((action) => action.textContent)).toEqual(["Pause", "Pause"]);
+    const names = actions.map((action) => action.getAttribute("aria-label"));
+    expect(names).toEqual([
+      expect.stringMatching(/^Pause: “Cookie: .*, Operations$/),
+      expect.stringMatching(/^Pause: “Cookie: .*, Billing token=/),
+    ]);
+    expect(names.join(" ")).not.toContain("example-secret-123456");
+    expect(names.join(" ")).not.toContain("cleanup");
+    showToast({ severity: "warning", message: "Plain", actionLabel: "Undo", onAction: () => {} });
+    await settleHost(host);
+    expect(host.querySelector(".app-toast__action")?.hasAttribute("aria-label")).toBe(false);
+  });
+
   it("keeps equal copy distinct by key and replaces only the matching notice", async () => {
     const host = await mountHost();
     const firstDismiss = vi.fn();
