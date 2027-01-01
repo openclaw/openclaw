@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
@@ -1122,8 +1122,13 @@ function userHome() {
   }
 }
 
+export function sameWindowsVolume(left: string, right: string) {
+  const root = (path: string) => win32.parse(win32.resolve(path)).root.toLowerCase();
+  return root(left) === root(right);
+}
+
 function onCheckoutDrive(path: string) {
-  return !isAbsolute(relative(process.cwd(), path));
+  return process.platform !== "win32" || sameWindowsVolume(process.cwd(), path);
 }
 
 export function withConfiguredHook<T>(
@@ -1144,7 +1149,7 @@ export function withConfiguredHook<T>(
     if (home && file && onCheckoutDrive(file)) {
       return run({ home, file });
     }
-    const temp = tmpdir();
+    const temp = process.platform === "win32" ? realpathSync(tmpdir()) : tmpdir();
     const stage = toolStage(onCheckoutDrive(temp) ? temp : process.cwd(), "prek");
     if (stage) {
       try {

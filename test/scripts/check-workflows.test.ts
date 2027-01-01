@@ -31,6 +31,7 @@ import {
   stageZizmor,
   workflowCacheAclAllowed,
   windowsGoCommandSuffixes,
+  sameWindowsVolume,
   zizmorWheel,
 } from "../../scripts/lib/workflow-lint-tools.mts";
 import { createGatewayTaskSupervisorProbe } from "../../src/daemon/schtasks.task-supervisor.native-test-support.js";
@@ -1392,6 +1393,13 @@ describe("check-workflows", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("keeps pre-commit configs on the same drive or UNC share as the checkout", () => {
+    expect(sameWindowsVolume("C:/work", "c:\\cache")).toBe(true);
+    expect(sameWindowsVolume("C:/work", "D:/cache")).toBe(false);
+    expect(sameWindowsVolume("//host/share/work", "\\\\HOST\\share\\cache")).toBe(true);
+    expect(sameWindowsVolume("//host/work/repo", "//host/cache/hooks")).toBe(false);
   });
 
   it("probes and runs the matching Windows npm prek entry with literal arguments", () => {
