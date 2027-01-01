@@ -24,6 +24,8 @@ import {
   listWorkshopSkills,
   pruneArchivedWorkshopSkill,
   readWorkshopArchivedAtMs,
+  resolveEffectiveArchivedAtMs,
+  settlePendingPruneTombstones,
   WorkshopWriteError,
 } from "./library.js";
 import { getWorkshopRuntime, readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
@@ -167,6 +169,7 @@ export async function runWorkshopDecayPass(
 
   const pruned: string[] = [];
   if (stage2Allowed()) {
+    await settlePendingPruneTombstones(config, agentId);
     const archivedThisPass = new Set(archived.map((change) => change.skillName));
     const pruneBeforeMs = nowMs - LABS_ARCHIVE_PRUNE_DAYS * DAY_MS;
     const [archivedSkills, archiveChanges] = await Promise.all([
@@ -188,9 +191,7 @@ export async function runWorkshopDecayPass(
       const decision = evaluateArchivedSkillPruneDecision({
         nowMs,
         live: entry.live,
-        archivedAtMs:
-          durableArchivedAtMs ??
-          (latestChange?.action === "archive" ? latestChange.createdAtMs : undefined),
+        archivedAtMs: resolveEffectiveArchivedAtMs(durableArchivedAtMs, latestChange),
         newestVersionCreatedAtMs: entry.versions[0]?.createdAtMs,
         cronReferenced: mentionsSkill(cronText, entry.name),
         smartDecayEnabled: true,

@@ -44,9 +44,9 @@ async function ensureBaseline(agentId: string, nowMs: number, initialTurns?: Dai
 }
 
 function shouldCountObservedTurn(
-  turn: Readonly<{ trigger?: string; sessionKey?: string; jobId?: string }>,
+  turn: Readonly<{ trigger?: string; sessionKey?: string; jobId?: string; countTurn?: boolean }>,
 ): boolean {
-  if (turn.jobId?.trim()) {
+  if (turn.countTurn === false || turn.jobId?.trim()) {
     return false;
   }
   const trigger = turn.trigger?.trim().toLowerCase();
@@ -81,6 +81,7 @@ export async function noteUnusedArchiveTurn(
     trigger?: string;
     sessionKey?: string;
     jobId?: string;
+    countTurn?: boolean;
   }>,
   nowMs = Date.now(),
 ): Promise<void> {

@@ -173,7 +173,8 @@ export function registerSkillWorkshopReview(api: OpenClawPluginApi): void {
       return;
     }
     try {
-      await noteUnusedArchiveTurn(agentId, ctx).catch((error: unknown) => {
+      const turnNote = event.success === false ? { ...ctx, countTurn: false } : ctx;
+      await noteUnusedArchiveTurn(agentId, turnNote).catch((error: unknown) => {
         workshopLog().warn(`unused skill archive turn note failed: ${formatErrorMessage(error)}`);
       });
       const config = readWorkshopRuntimeConfig();

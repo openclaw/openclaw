@@ -921,6 +921,15 @@ describe("archiveUnusedWorkshopSkills", () => {
         },
         startMs + 2 * DAY_MS + i * 1000,
       );
+      await noteUnusedArchiveTurn(
+        "main",
+        {
+          agentHarnessId: "codex",
+          sessionKey: "agent:main:main",
+          countTurn: false,
+        },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
     }
     expect(await runWorkshopDecayPass(labsConfig, "main", day10)).toEqual({
       archived: [],
@@ -1083,19 +1092,26 @@ describe("archiveUnusedWorkshopSkills", () => {
       expect(await fs.stat(versionDir)).toBeTruthy();
 
       await createNamed("evicted-history");
-      await lib.archiveWorkshopSkill(ctx, { name: "evicted-history" });
-      const evictedEntry = (await versions()).find((item) => item.name === "evicted-history")!;
+      const realDateNow = Date.now;
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(oldMs);
+      try {
+        await lib.archiveWorkshopSkill(ctx, { name: "evicted-history" });
+      } finally {
+        nowSpy.mockRestore();
+      }
       const evictedDir = path.join(
         resolveWorkshopSkillsDir({}, "main"),
         ".archive",
         "evicted-history",
       );
+      const evictedEntry = (await versions()).find((item) => item.name === "evicted-history")!;
       const evictedOldId = `${new Date(oldMs).toISOString().replace(/[-:.]/g, "")}-archive`;
-      await fs.rename(
-        path.join(evictedDir, evictedEntry.versions[0]!.id),
-        path.join(evictedDir, evictedOldId),
-      );
-      await fs.writeFile(path.join(evictedDir, ".archived-at"), `${oldMs}\n`);
+      if (evictedEntry.versions[0]!.id !== evictedOldId) {
+        await fs.rename(
+          path.join(evictedDir, evictedEntry.versions[0]!.id),
+          path.join(evictedDir, evictedOldId),
+        );
+      }
       for (let i = 0; i < 505; i += 1) {
         await recordWorkshopChange({
           id: `evict-${i}`,
@@ -1111,10 +1127,52 @@ describe("archiveUnusedWorkshopSkills", () => {
         await lib.pruneArchivedWorkshopSkill(
           { config: labsConfig, agentId: "main" },
           { name: "evicted-history" },
-          Date.now() - 30 * DAY_MS,
+          realDateNow() - 30 * DAY_MS,
         ),
       ).toBe(true);
       expect((await versions()).some((item) => item.name === "evicted-history")).toBe(false);
+
+      await createNamed("rollback-kept");
+      await lib.archiveWorkshopSkill(ctx, { name: "rollback-kept" });
+      const rollbackDir = path.join(
+        resolveWorkshopSkillsDir({}, "main"),
+        ".archive",
+        "rollback-kept",
+      );
+      const rollbackEntry = (await versions()).find((item) => item.name === "rollback-kept")!;
+      const rollbackOldId = `${new Date(oldMs).toISOString().replace(/[-:.]/g, "")}-archive`;
+      await fs.rename(
+        path.join(rollbackDir, rollbackEntry.versions[0]!.id),
+        path.join(rollbackDir, rollbackOldId),
+      );
+      await fs.writeFile(path.join(rollbackDir, ".archived-at"), `${oldMs}\n`);
+      await recordWorkshopChange({
+        id: "stable-undo-archive",
+        agentId: "main",
+        skillName: "rollback-kept",
+        action: "archive",
+        actor: "user",
+        summary: "archived after rollback undo",
+        createdAtMs: realDateNow(),
+      });
+      expect(
+        await lib.pruneArchivedWorkshopSkill(
+          { config: labsConfig, agentId: "main" },
+          { name: "rollback-kept" },
+          realDateNow() - 30 * DAY_MS,
+        ),
+      ).toBe(false);
+      expect((await versions()).some((item) => item.name === "rollback-kept")).toBe(true);
+
+      const staleTombstone = path.join(
+        resolveWorkshopSkillsDir({}, "main"),
+        ".archive",
+        ".pruning-interrupted",
+      );
+      await fs.mkdir(staleTombstone, { recursive: true });
+      await fs.writeFile(path.join(staleTombstone, "SKILL.md"), "leftover");
+      await lib.settlePendingPruneTombstones(labsConfig, "main");
+      await expect(fs.stat(staleTombstone)).rejects.toThrow();
 
       const outsideRoot = path.join(
         path.dirname(resolveWorkshopSkillsDir({}, "main")),

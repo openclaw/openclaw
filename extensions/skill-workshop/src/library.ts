@@ -26,6 +26,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import { recoverDetachedRestore } from "./restore-undo-recovery.js";
+import { workshopLog } from "./runtime.js";
 import {
   prepareSkillMutation,
   withSkillLock,
@@ -65,12 +66,62 @@ const ARCHIVED_AT_FILE = ".archived-at";
 export const NEW_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 async function writeArchivedAtMs(versionsDir: string, atMs: number): Promise<void> {
-  await fs.mkdir(versionsDir, { recursive: true });
-  const archiveDir = await root(versionsDir);
-  await archiveDir.write(ARCHIVED_AT_FILE, `${Math.floor(atMs)}\n`, {
-    encoding: "utf8",
-    overwrite: true,
-  });
+  try {
+    await fs.mkdir(versionsDir, { recursive: true });
+    const archiveDir = await root(versionsDir);
+    await archiveDir.write(ARCHIVED_AT_FILE, `${Math.floor(atMs)}\n`, {
+      encoding: "utf8",
+      overwrite: true,
+    });
+  } catch (error) {
+    workshopLog().warn(`archived timestamp write skipped: ${formatErrorMessage(error)}`);
+  }
+}
+
+export function resolveEffectiveArchivedAtMs(
+  durableArchivedAtMs: number | undefined,
+  latestChange: Pick<WorkshopChange, "action" | "createdAtMs"> | undefined,
+): number | undefined {
+  if (latestChange && latestChange.action !== "archive") {
+    return undefined;
+  }
+  if (latestChange?.action === "archive") {
+    return Math.max(durableArchivedAtMs ?? 0, latestChange.createdAtMs);
+  }
+  return durableArchivedAtMs;
+}
+
+export async function settlePendingPruneTombstones(
+  config: OpenClawConfig,
+  agentId: string,
+): Promise<void> {
+  const skillsRoot = resolveWorkshopSkillsDir(config, agentId);
+  const archiveRoot = path.join(skillsRoot, ARCHIVE_DIR);
+  const archiveRootStat = await fs.lstat(archiveRoot).catch(ignoreMissingPath);
+  if (!archiveRootStat || archiveRootStat.isSymbolicLink() || !archiveRootStat.isDirectory()) {
+    return;
+  }
+  const entries = await fs
+    .readdir(archiveRoot, { withFileTypes: true })
+    .catch((error: unknown) => ignoreMissingPath(error) ?? []);
+  for (const entry of entries) {
+    if (!entry.name.startsWith(".pruning-") || entry.isSymbolicLink() || !entry.isDirectory()) {
+      continue;
+    }
+    try {
+      await removePathWithinRoot({
+        rootDir: skillsRoot,
+        relativePath: `${ARCHIVE_DIR}/${entry.name}`,
+        recursive: true,
+        force: true,
+        symlinks: "reject",
+      });
+    } catch (error) {
+      workshopLog().warn(
+        `pending archive tombstone cleanup failed: entry=${entry.name} ${formatErrorMessage(error)}`,
+      );
+    }
+  }
 }
 
 async function readArchivedAtMs(versionsDir: string): Promise<number | undefined> {
@@ -684,16 +735,12 @@ export async function pruneArchivedWorkshopSkill(
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
       return false;
     }
-    const durableArchivedAtMs = await readArchivedAtMs(paths.versionsDir);
-    let archivedAtMs = durableArchivedAtMs;
-    if (archivedAtMs === undefined) {
-      const latestChange = (await listWorkshopChanges(ctx.agentId, { limit: 500 })).find(
-        (change) => change.skillName === params.name,
-      );
-      if (latestChange?.action === "archive") {
-        archivedAtMs = latestChange.createdAtMs;
-      }
-    }
+    const [durableArchivedAtMs, changes] = await Promise.all([
+      readArchivedAtMs(paths.versionsDir),
+      listWorkshopChanges(ctx.agentId, { limit: 500 }),
+    ]);
+    const latestChange = changes.find((change) => change.skillName === params.name);
+    const archivedAtMs = resolveEffectiveArchivedAtMs(durableArchivedAtMs, latestChange);
     if (archivedAtMs === undefined || archivedAtMs > pruneBeforeMs) {
       return false;
     }
@@ -706,13 +753,19 @@ export async function pruneArchivedWorkshopSkill(
     const tombstonePath = path.join(archiveRoot, tombstoneName);
     ctx.assertLive?.();
     await fs.rename(paths.versionsDir, tombstonePath);
-    await removePathWithinRoot({
-      rootDir: paths.root,
-      relativePath: `${ARCHIVE_DIR}/${tombstoneName}`,
-      recursive: true,
-      force: true,
-      symlinks: "reject",
-    });
+    try {
+      await removePathWithinRoot({
+        rootDir: paths.root,
+        relativePath: `${ARCHIVE_DIR}/${tombstoneName}`,
+        recursive: true,
+        force: true,
+        symlinks: "reject",
+      });
+    } catch (error) {
+      workshopLog().warn(
+        `committed archive prune cleanup deferred: skill=${params.name} ${formatErrorMessage(error)}`,
+      );
+    }
     return true;
   });
 }
@@ -745,7 +798,13 @@ export async function restoreWorkshopSkill(
         await staged.write(file, buffer, { mode });
       }
     });
-    await fs.unlink(path.join(paths.versionsDir, ARCHIVED_AT_FILE)).catch(ignoreMissingPath);
+    await fs.unlink(path.join(paths.versionsDir, ARCHIVED_AT_FILE)).catch((error: unknown) => {
+      try {
+        ignoreMissingPath(error);
+      } catch (unexpected) {
+        workshopLog().warn(`archived timestamp cleanup skipped: ${formatErrorMessage(unexpected)}`);
+      }
+    });
     const summary =
       params.summary ??
       (target.action === "archive"
