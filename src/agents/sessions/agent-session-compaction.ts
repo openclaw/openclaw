@@ -729,6 +729,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
         optional: writer !== undefined,
+        lastingFacts: writer?.lastingFacts,
         cold: bound(
           writer
             ? writer.createRequest(async (toolResultMaxChars) =>

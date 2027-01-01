@@ -10,6 +10,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerCapabilityCli } from "../capability-cli.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { registerModelCapabilityCommands } from "./model.js";
+import { resolveLocalCapabilityRuntimeConfig } from "./shared.js";
 
 const mocks = await vi.hoisted(async () => ({
   runtime: (await import("../test-runtime-mock.js")).createInertRuntime(vi),
@@ -347,3 +348,60 @@ it("rejects --file before sending it to a text-only local model", async () =>
       'Model "openai/gpt-5.4" does not accept image input, so --file cannot be sent to it. Use an image-capable model, run openclaw infer image describe, or add --gateway to describe images for text-only models.',
     );
   }));
+
+const haikuAliasConfig = {
+  agents: { defaults: { models: { "anthropic/claude-haiku-4-5": { alias: "haiku" } } } },
+};
+
+it("resolves a configured model alias for local --model runs", async () => {
+  vi.mocked(resolveLocalCapabilityRuntimeConfig).mockResolvedValueOnce(haikuAliasConfig);
+  mocks.complete.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+  await runModel("--local", "--model", "haiku");
+  expect(mocks.acquire.mock.calls[0]?.[0]).toMatchObject({
+    modelRef: "anthropic/claude-haiku-4-5",
+  });
+});
+
+it("resolves a configured model alias for Gateway --model runs", async () =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig(haikuAliasConfig);
+    mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
+    await runModel("--gateway", "--model", "haiku");
+    expect(mocks.callGateway.mock.calls[0]?.[0]?.params).toMatchObject({
+      provider: "anthropic",
+      model: "claude-haiku-4-5",
+    });
+  }));
+
+it.each([
+  ["quick", "claude-haiku-4-5@home"],
+  ["quick@work", "claude-haiku-4-5@work"],
+  ["dated@work", "claude-opus-4-6@20260101@work"],
+])("sends alias %s with one auth profile", async (alias, model) =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig({
+      agents: {
+        defaults: {
+          models: {
+            "anthropic/claude-haiku-4-5@home": { alias: "quick" },
+            "anthropic/claude-opus-4-6@20260101": { alias: "dated" },
+          },
+        },
+      },
+    });
+    mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
+    await runModel("--gateway", "--model", alias);
+    expect(mocks.callGateway.mock.calls[0]?.[0]?.params).toMatchObject({
+      provider: "anthropic",
+      model,
+    });
+  }),
+);
+
+it("still rejects a bare --model that is not a configured alias", async () => {
+  vi.mocked(resolveLocalCapabilityRuntimeConfig).mockResolvedValueOnce(haikuAliasConfig);
+  await expect(runModel("--local", "--model", "sonnet")).rejects.toThrow(
+    "Model overrides must use the form <provider/model>.",
+  );
+  expect(mocks.acquire).not.toHaveBeenCalled();
+});
