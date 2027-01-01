@@ -1,4 +1,3 @@
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatReasoningMessage } from "../agents/embedded-agent-utils.js";
 import { compactProgressText } from "../shared/text-truncate.js";
 import { type CodeRegion, findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
@@ -83,21 +82,20 @@ function normalizeReasoningProgressInput(text: string): string {
 }
 
 export function formatReasoningProgressDisplayLine(text: string, maxChars: number): string {
-  const normalizedText = normalizeReasoningProgressInput(text);
-  const formatted = normalizeReasoningProgressLine(formatReasoningMessage(normalizedText));
-  if (!formatted) {
-    return "";
+  const normalized = normalizeReasoningProgressInput(text);
+  if (normalized.includes("<")) {
+    const formatted = normalizeReasoningProgressLine(formatReasoningMessage(normalized));
+    const italic = formatted.match(/^_(.*)_$/u);
+    if (!italic) {
+      return compactProgressText(formatted, maxChars);
+    }
+    return formatPreparedReasoningLine((italic[1] ?? "").trim(), maxChars);
   }
-  if (
-    Array.from(sliceUtf16Safe(formatted, 0, (Math.max(0, maxChars) + 1) * 2)).length <= maxChars
-  ) {
-    return formatted;
-  }
-  const italic = formatted.match(/^_(.*)_$/u);
-  if (!italic) {
-    return compactProgressText(formatted, maxChars);
-  }
-  const body = compactProgressText((italic[1] ?? "").trim(), Math.max(1, maxChars - 2));
+  return formatPreparedReasoningLine(normalized, maxChars);
+}
+
+function formatPreparedReasoningLine(text: string, maxChars: number): string {
+  const body = compactProgressText(text, Math.max(1, maxChars - 2));
   return body ? `_${body}_` : "";
 }
 
@@ -186,20 +184,44 @@ export function resolveCommentaryLineId(commentary: {
   return `commentary:${commentary.normalized}`;
 }
 
+function reusableReasoningEnd(raw: string, normalized: string): string | undefined {
+  if (normalized.length <= "> Thinking...".length) {
+    return undefined;
+  }
+  if (raw.includes("<")) {
+    const name = THINKING_TAG_NAMES.find((tag) => raw.startsWith(`<${tag}>`));
+    if (!name || normalized.startsWith("_")) {
+      return undefined;
+    }
+    const next = raw.indexOf("<", 1);
+    if (next === -1) {
+      return "";
+    }
+    const end = `</${name}>`;
+    return next === raw.length - end.length && raw.endsWith(end) && !/[`~\r\n\t]/u.test(raw)
+      ? end
+      : undefined;
+  }
+  if (normalized.startsWith("_") && normalized.endsWith("_")) {
+    return raw.endsWith("_") && !/\s_$/u.test(raw) ? "_" : undefined;
+  }
+  return "";
+}
+
 export function createReasoningProgressAccumulator() {
   let rawText = "";
   let normalized = "";
-  let canAppend = false;
+  let end: string | undefined;
   return {
     reset() {
       rawText = "";
       normalized = "";
-      canAppend = false;
+      end = undefined;
     },
     format(text: string, maxChars: number): string {
-      // The compositor may have removed a previous snapshot before display.
-      if (canAppend && text === normalized) {
-        return `_${compactProgressText(text, Math.max(1, maxChars - 2))}_`;
+      if (end !== undefined && text === normalized) {
+        const body = end === "_" ? text.slice(1, -1).trim() : text;
+        return formatPreparedReasoningLine(body, maxChars);
       }
       return formatReasoningProgressDisplayLine(text, maxChars);
     },
@@ -207,21 +229,29 @@ export function createReasoningProgressAccumulator() {
       if (!text) {
         return "";
       }
-      if (canAppend) {
-        const cumulative = text.startsWith(rawText);
-        const suffix = cumulative ? text.slice(rawText.length) : text;
+      if (end !== undefined) {
+        const prefix = end ? rawText.slice(0, -end.length) : rawText;
+        const cumulative =
+          text.length >= rawText.length && text.endsWith(end) && text.startsWith(prefix);
+        const suffix = cumulative ? text.slice(prefix.length, text.length - end.length) : text;
         const shortDelta =
+          !end &&
           !options?.snapshot &&
           text.length < normalized.length &&
           !text.trimStart().startsWith("_") &&
           !REASONING_PROGRESS_HEADING_RE.test(text);
-        if ((cumulative || shortDelta) && !suffix.includes("<")) {
-          // A whitespace-only update compares equal after normalization. Keep
-          // the original separator until a later update contributes content.
+        if (
+          (cumulative || shortDelta) &&
+          !suffix.includes("<") &&
+          !(end && end !== "_" && /[`~\r\n\t]/u.test(suffix)) &&
+          !(end === "_" && /\s$/u.test(suffix)) &&
+          !(!end && normalized.startsWith("_") && suffix.trimEnd().endsWith("_"))
+        ) {
           const trimmed = collapseReasoningWhitespace(suffix);
           if (trimmed) {
-            const separator = /\s$/u.test(rawText) || /^\s/u.test(suffix) ? " " : "";
-            normalized += separator + trimmed;
+            const separator = /\s$/u.test(prefix) || /^\s/u.test(suffix) ? " " : "";
+            const next = separator + trimmed;
+            normalized = end === "_" ? normalized.slice(0, -1) + next + "_" : normalized + next;
             rawText = cumulative ? text : rawText + text;
           }
           return normalized;
@@ -229,12 +259,7 @@ export function createReasoningProgressAccumulator() {
       }
       rawText = mergeReasoningProgressText(rawText, text, options);
       normalized = normalizeReasoningProgressLine(rawText);
-      // A short prefix may still become a heading. Tags can reinterpret
-      // earlier text, and a trailing underscore can complete an italic span.
-      canAppend =
-        normalized.length > "> Thinking...".length &&
-        !normalized.startsWith("_") &&
-        !rawText.includes("<");
+      end = reusableReasoningEnd(rawText, normalized);
       return normalized;
     },
   };

@@ -1,29 +1,56 @@
 import { describe, expect, it, vi } from "vitest";
-import { createReasoningProgressAccumulator } from "./progress-draft-status-text.js";
+import {
+  createReasoningProgressAccumulator,
+  formatReasoningProgressDisplayLine,
+} from "./progress-draft-status-text.js";
 
 describe("reasoning progress", () => {
-  it.each([false, true])(
-    "avoids repeated tag scans for plain updates (snapshot=%s)",
-    (snapshot) => {
-      const progress = createReasoningProgressAccumulator();
-      const start = "Checking the first source";
-      let full = start;
-      progress.merge(start, { snapshot });
-      const scans = vi.spyOn(String.prototype, "matchAll");
-      let merged = "";
-      try {
-        for (let i = 0; i < 100; i++) {
-          full += " again";
-          merged = progress.merge(snapshot ? full : " again", { snapshot });
-        }
-        expect(scans).not.toHaveBeenCalled();
-      } finally {
-        scans.mockRestore();
+  it.each([
+    ["", "", false],
+    ["", "", true],
+    ["<think>", "", false],
+    ["<think>", "</think>", true],
+    ["_", "", false],
+    ["Thinking\n\n_", "_", true],
+  ] as const)("avoids repeated tag scans for %s…%s (snapshot=%s)", (open, close, snapshot) => {
+    const progress = createReasoningProgressAccumulator();
+    const start = "Checking the first source";
+    let full = start;
+    progress.merge(open + start + close, { snapshot });
+    const scans = vi.spyOn(String.prototype, "matchAll");
+    let merged = "";
+    try {
+      for (let i = 0; i < 100; i++) {
+        full += " again";
+        merged = progress.merge(snapshot ? open + full + close : " again", { snapshot });
       }
-      expect(merged).toBe(full);
-      expect(progress.format(merged, 18)).toBe("_Checking the…_");
-    },
-  );
+      progress.format(merged, 18);
+      expect(scans).not.toHaveBeenCalled();
+    } finally {
+      scans.mockRestore();
+    }
+    expect(merged).toBe(open.includes("_") ? `_${full}${close}` : full);
+    expect(progress.format(merged, 18)).toBe(open === "_" ? "__Checking the…_" : "_Checking the…_");
+  });
+
+  it.each([
+    [
+      "<think>Checking the first source</think>",
+      "<think>Checking the first source `</think>` again</think>",
+    ],
+    ["<think>Checking the first source</think>", "<think>Checking the first source</think>hidden"],
+    ["_Checking the first source_", "_Checking the first source_ again"],
+    ["Checking the first source", "Checking the first source `<think>` again"],
+  ])("preserves parser semantics when %s becomes %s", (start, replacement) => {
+    const progress = createReasoningProgressAccumulator();
+    progress.merge(start, { snapshot: true });
+    const merged = progress.merge(replacement, { snapshot: true });
+    const fresh = createReasoningProgressAccumulator().merge(replacement);
+    expect(merged).toBe(fresh);
+    for (const limit of [1, 18, 100]) {
+      expect(progress.format(merged, limit)).toBe(formatReasoningProgressDisplayLine(fresh, limit));
+    }
+  });
 
   it("isolates simultaneous previews and formats the visible suffix after work", () => {
     const first = createReasoningProgressAccumulator();

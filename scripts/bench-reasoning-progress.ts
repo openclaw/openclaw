@@ -1,4 +1,3 @@
-// Run with pnpm exec tsx scripts/bench-reasoning-progress.ts on each revision.
 import { performance } from "node:perf_hooks";
 import {
   createReasoningProgressAccumulator,
