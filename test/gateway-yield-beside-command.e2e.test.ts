@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -29,6 +30,7 @@ it.skipIf(process.platform === "win32").for([
     void failed.promise.catch(() => {});
     const result = "COMMAND_RESULT_READY";
     const childTurns: number[] = [];
+    let childRunId: string | undefined;
     let parentRead = false;
     let sequence = 0;
     const reservation = await reserveTestPortListener({
@@ -73,6 +75,7 @@ it.skipIf(process.platform === "win32").for([
               reply("RESULT_READ");
               parentRead = true;
             } else if (hasOutput) {
+              childRunId ??= /runId\W+([\da-f-]{36})/u.exec(text)?.[1];
               reply("ROOT_REPLY");
             } else {
               call([{ name: "sessions_spawn", args: { task: "CHILD_TASK", context: "isolated" } }]);
@@ -80,7 +83,7 @@ it.skipIf(process.platform === "win32").for([
           } else if (!hasOutput) {
             const args = {
               exec: {
-                command: "sleep 3; printf 'COMMAND_RESULT_%s' READY",
+                command: `while [ ! -e '${finishPath}' ]; do sleep 0.1; done; printf 'COMMAND_RESULT_%s' READY`,
                 background: true,
               },
               sessions_yield: {},
@@ -105,6 +108,7 @@ it.skipIf(process.platform === "win32").for([
       ),
       env: restartResumeEnv,
     });
+    const finishPath = instance.state.path("finish-command");
     let client: Awaited<ReturnType<typeof connectRestartClient>> | undefined;
     await runQaGatewayFixture(
       async () => {
@@ -118,11 +122,24 @@ it.skipIf(process.platform === "win32").for([
         });
         await Promise.race([
           failed.promise,
+          vi.waitFor(() => expect(childRunId).toBeDefined(), { timeout: 30_000, interval: 50 }),
+        ]);
+        expect(
+          await client.request(
+            "agent.wait",
+            { runId: childRunId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          ),
+        ).toMatchObject({ status: "ok", yielded: true });
+        await writeFile(finishPath, "");
+        await Promise.race([
+          failed.promise,
           vi.waitFor(() => expect(parentRead).toBe(true), { timeout: 60_000, interval: 50 }),
         ]);
         await setTimeout(3_000, undefined, { signal });
         expect(childTurns).toEqual([1]);
       },
+      async () => writeFile(finishPath, ""),
       async () => {
         await client?.stopAndWait();
       },
