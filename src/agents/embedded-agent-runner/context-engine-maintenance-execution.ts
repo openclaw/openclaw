@@ -15,7 +15,7 @@ import type {
   ContextEngineMaintenanceResult,
   ContextEngineRuntimeContext,
 } from "../../context-engine/types.js";
-import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
+import { withSessionManagerRewrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { resolveContextEngineCapabilities } from "./context-engine-capabilities.js";
 import type { ContextEngineMaintenanceParams } from "./context-engine-maintenance.types.js";
@@ -86,7 +86,7 @@ function buildContextEngineMaintenanceRuntimeContext(
           );
         }
         const manager = sessionManager;
-        return await withSessionManagerWrite(manager, () => {
+        return await withSessionManagerRewrite(manager, () => {
           abortSignal?.throwIfAborted();
           assertActive?.();
           return rewriteTranscriptEntriesInSessionManager({

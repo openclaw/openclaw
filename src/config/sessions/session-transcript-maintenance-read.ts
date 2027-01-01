@@ -49,7 +49,6 @@ import { readTranscriptContextVersionInTransaction } from "./session-accessor.sq
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { readWithCanonicalSessionAdmission } from "./session-canonical-key.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
-import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type {
   SessionTranscriptMaintenanceRead,
   SessionTranscriptMaintenanceFacts,
@@ -57,6 +56,7 @@ import type {
 import {
   REWRITE_PAGE_ROWS,
   selectTranscriptMaintenanceSuffix,
+  assertTranscriptRewriteVersion,
   selectTranscriptRewritePage,
   resolveRewriteKeptTargets,
 } from "./session-transcript-maintenance-suffix.js";
@@ -79,9 +79,6 @@ import {
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
-// A resident sibling selected before the next write has no active positions.
-// Reconstruct its ancestry from navigation columns only, stopping at the
-// selected event so later branches never enter this page.
 function readLocalBranchPage(
   projection: CurrentTranscriptProjection,
   leaf: string,
@@ -121,7 +118,12 @@ function readLocalBranchPage(
     const { seq, bytes } = metadata[index]!;
     return { id, seq, bytes: bytes + 1 };
   });
-  return selectTranscriptRewritePage(rows, retainedIds, path[start - 1]?.id ?? null);
+  return selectTranscriptRewritePage(
+    rows,
+    retainedIds,
+    path[start - 1]?.id ?? null,
+    (row) => row.bytes,
+  );
 }
 
 function readRewritePage(
@@ -190,6 +192,7 @@ function readRewritePage(
     page.slice(start - offset),
     request.retainedIds,
     start > 0 ? page[0]!.id : null,
+    (row) => row.bytes,
   );
 }
 
@@ -335,9 +338,7 @@ export function readSessionTranscriptMaintenance(
             "Transcript suffix crosses the current-turn admission fence",
           );
         }
-        if (!sameSessionTranscriptContextVersion(request.version, version)) {
-          throw new Error("Session transcript changed before rewrite preparation");
-        }
+        assertTranscriptRewriteVersion(request.version, version);
         const { rewrite, omitted } = readRewritePage(projection, request);
         const events = [
           ...readTranscriptReportEvents(
@@ -359,6 +360,7 @@ export function readSessionTranscriptMaintenance(
         };
       });
       if (snapshot.kind !== "value") {
+        assertTranscriptRewriteVersion(request.version, snapshot.version);
         throw new SessionTranscriptProjectionUnavailableError(resolved.sessionId);
       }
       return snapshot.value;

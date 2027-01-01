@@ -6,10 +6,16 @@ import {
   resolveSqliteReadScope,
   toDatabaseOptions,
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../../config/sessions/session-transcript-index.js";
+import {
+  startSessionTranscriptIndexReconcile,
+  waitForSessionTranscriptProjection,
+} from "../../../config/sessions/session-transcript-reconcile.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
+import { runOpenClawAgentWriteTransaction } from "../../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -23,6 +29,7 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { installEmbeddedAttemptStreamGuards } from "./attempt-stream.js";
+import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 export async function createStreamCustodyFixture(
   makeRoot: () => string,
@@ -32,7 +39,7 @@ export async function createStreamCustodyFixture(
       Parameters<typeof createTestSession>[0]
     >["withSessionWriteSettlement"];
     toolNames?: string[];
-    thinkingRecovery?: boolean;
+    thinkingRecovery?: boolean | "rebuilding";
     onIdleTimeout?: (error: Error) => void;
     deferStreamGuards?: boolean;
     model?: typeof testModel;
@@ -54,8 +61,8 @@ export async function createStreamCustodyFixture(
     storePath: path.join(root, "agents", "main", "sessions", "sessions.json"),
   };
   await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: Date.now() });
-  const manager = SessionManager.open(target, root);
-  manager.appendMessage({ role: "user", content: "Synthetic history", timestamp: 1 });
+  const seed = SessionManager.open(target, root);
+  seed.appendMessage({ role: "user", content: "Synthetic history", timestamp: 1 });
   const owner = createAssistant(model, [{ type: "text", text: "Synthetic history owner" }]);
   if (options.thinkingRecovery) {
     owner.content.unshift({
@@ -64,7 +71,31 @@ export async function createStreamCustodyFixture(
       thinkingSignature: "c3ludGhldGljLXNpZ25hdHVyZQ==",
     });
   }
-  manager.appendMessage(owner);
+  seed.appendMessage(owner);
+  const database = toDatabaseOptions(resolveSqliteReadScope(target));
+  const openRebuildingView = async () => {
+    await seed.appendMessageAsync({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      content: "",
+      display: true,
+      details: {},
+      timestamp: 2,
+      excludeFromContext: true,
+    });
+    await waitForSessionTranscriptProjection(target);
+    const view = await SessionManager.openAsync(
+      target,
+      root,
+      resolveEmbeddedSessionContextLimits({}),
+    );
+    runOpenClawAgentWriteTransaction(
+      (db) => markSessionTranscriptIndexDirtyInTransaction(db.db, target.sessionId),
+      database,
+    );
+    return view;
+  };
+  const manager = options.thinkingRecovery === "rebuilding" ? await openRebuildingView() : seed;
   const assistants = () =>
     manager
       .getBranch()
@@ -180,7 +211,6 @@ export async function createStreamCustodyFixture(
       if (!managerTarget) {
         throw new Error("Fixture manager lost its durable target");
       }
-      const database = toDatabaseOptions(resolveSqliteReadScope(target));
       expect(resolveOpenClawAgentSqlitePath(database)).toBe(
         resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteReadScope(managerTarget))),
       );
@@ -189,7 +219,9 @@ export async function createStreamCustodyFixture(
         await release.promise;
       });
       await entered.promise;
-      return { release: release.resolve, work };
+      const startReconcile = () =>
+        startSessionTranscriptIndexReconcile({ ...database, preferredSessionId: target.sessionId });
+      return { release: release.resolve, work, startReconcile };
     },
   };
 }

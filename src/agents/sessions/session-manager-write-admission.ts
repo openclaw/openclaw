@@ -122,19 +122,36 @@ export function runSessionManagerWrite<T>(
   );
 }
 
+type SessionManagerOwner = Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">;
+type AdmittedWork<T, Admission = SessionManagerWriteAdmission> = (
+  admission?: Admission,
+) => T | Promise<T>;
+type RewriteWork<T> = AdmittedWork<T, Pick<SessionManagerWriteAdmission, "assertCurrent">>;
+type AfterWrite<T> = (written: T) => T | Promise<T>;
+
 export function withSessionManagerWrite<T>(
-  manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
-  write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
-  afterWriteAdmission?: (written: T) => T | Promise<T>,
+  manager: SessionManagerOwner,
+  write: AdmittedWork<T>,
+  afterWriteAdmission?: AfterWrite<T>,
 ): Promise<T> {
-  return trackAsyncWork(() => withSessionManagerDatabaseWrite(manager, write, afterWriteAdmission));
+  return trackAsyncWork(() => withSessionManagerAdmission(manager, { write, afterWriteAdmission }));
 }
 
-async function withSessionManagerDatabaseWrite<T>(
-  manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
-  write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
-  afterWriteAdmission?: (written: T) => T | Promise<T>,
+export function withSessionManagerRewrite<T>(
+  manager: SessionManagerOwner,
+  rewrite: RewriteWork<T>,
 ): Promise<T> {
+  return trackAsyncWork(() => withSessionManagerAdmission(manager, { rewrite }));
+}
+
+async function withSessionManagerAdmission<T>(
+  manager: SessionManagerOwner,
+  work:
+    | { write: AdmittedWork<T>; afterWriteAdmission?: AfterWrite<T> }
+    | { rewrite: RewriteWork<T> },
+): Promise<T> {
+  const write = "rewrite" in work ? work.rewrite : work.write;
+  const afterWriteAdmission = "write" in work ? work.afterWriteAdmission : undefined;
   const assertOwner = captureSessionManagerWriteAssertion(manager);
   assertOwner?.();
   const target = manager.getSessionTarget();
@@ -190,6 +207,12 @@ async function withSessionManagerDatabaseWrite<T>(
         );
       }),
     );
+  }
+  if ("rewrite" in work) {
+    return runSessionManagerWrite(manager, async () => {
+      assertManager();
+      return work.rewrite({ assertCurrent });
+    });
   }
   const options = toDatabaseOptions(resolveSqliteReadScope(identity));
   options.env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);

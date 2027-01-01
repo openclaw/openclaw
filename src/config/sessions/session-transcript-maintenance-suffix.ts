@@ -1,4 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { SessionTranscriptMaintenanceCheckpoint } from "./session-transcript-hydration.types.js";
 import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 import { resolveCanonicalParentId } from "./transcript-tree.js";
@@ -45,10 +47,20 @@ export function selectTranscriptMaintenanceSuffix(
 
 export const REWRITE_PAGE_ROWS = 128;
 
-export function selectTranscriptRewritePage<Row extends { id: string; bytes: number }>(
+export function assertTranscriptRewriteVersion(
+  expected: SessionTranscriptContextVersion,
+  observed: SessionTranscriptContextVersion | undefined,
+) {
+  if (!sameSessionTranscriptContextVersion(expected, observed)) {
+    throw new Error("Session transcript changed before rewrite preparation");
+  }
+}
+
+export function selectTranscriptRewritePage<Row extends { id: string }>(
   rows: readonly Row[],
   retainedIds: readonly string[],
   parentId: string | null,
+  byteLength: (row: Row) => number,
 ) {
   const retained = new Set(retainedIds);
   const order: string[] = [];
@@ -56,15 +68,13 @@ export function selectTranscriptRewritePage<Row extends { id: string; bytes: num
   let bytes = 0;
   for (const row of rows) {
     const held = retained.has(row.id);
-    if (
-      order.length === REWRITE_PAGE_ROWS ||
-      (!held && omitted.length && bytes + row.bytes > 1024 * 1024)
-    ) {
+    const size = held ? 0 : byteLength(row);
+    if (order.length === REWRITE_PAGE_ROWS || (omitted.length && bytes + size > 1024 * 1024)) {
       return { rewrite: { parentId, order, nextEntryId: row.id }, omitted };
     }
     order.push(row.id);
     if (!held) {
-      bytes += row.bytes;
+      bytes += size;
       omitted.push(row);
     }
   }

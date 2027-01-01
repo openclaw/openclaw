@@ -95,6 +95,7 @@ import {
 } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
+  withSessionManagerRewrite,
   withSessionManagerWrite,
 } from "./session-manager-write-admission.js";
 import {
@@ -331,7 +332,7 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   async prepareTranscriptRewriteAsync(options?: { firstChangedEntryId?: string }) {
-    return withSessionManagerWrite(this, async (writeAdmission) => {
+    return withSessionManagerRewrite(this, async (writeAdmission) => {
       this.assertTranscriptWriteActive();
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const target = this.persistenceTarget;

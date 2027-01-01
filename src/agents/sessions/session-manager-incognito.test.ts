@@ -27,6 +27,7 @@ import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
+import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { SessionTranscriptMessageCommittedError } from "./session-manager-message-error.js";
 import { keepPendingResults } from "./session-manager-view-types.js";
 import {
@@ -472,6 +473,44 @@ it("drains incognito reset windows with retained tool pairs and reports later re
   await expect(drainVisible({ ...target, start: "reset-window" })).resolves.toMatchObject({
     ids: [fresh],
   });
+});
+
+it("rejects full rewrite preparation after the memory owner closes", async () => {
+  const { target, binding } = await create("rewrite-closed-owner");
+  const manager = await SessionManager.openAsync(target);
+  await manager.appendMessageAsync(makeUserMessage("before close", 1));
+  memorySessionActorOwners.closeDatabase(binding);
+  await expect(manager.prepareTranscriptRewriteAsync()).rejects.toThrow(
+    "Incognito session actor owner is closed",
+  );
+});
+
+it("pages missing incognito entries by encoded bytes without charging retained rows", async () => {
+  const { target } = await create("rewrite-page-bytes");
+  const manager = await SessionManager.openAsync(target);
+  const text = "界".repeat(130_000);
+  const append = async (timestamp: number) =>
+    expectDefined(
+      await manager.appendMessageAsync(makeUserMessage(text, timestamp)),
+      "large entry",
+    );
+  const retained = await append(1);
+  const first = await append(2);
+  const second = await append(3);
+  const third = await append(4);
+  const reader = prepareSessionManagerHydration(target, { manager });
+  const { version } = await reader.readMaintenance({ operation: "version" });
+  assert(version);
+  const read = (entryId: string) =>
+    reader.readMaintenance({ operation: "rewrite", version, entryId, retainedIds: [retained] });
+  const start = await read(retained);
+  expect(start.rewrite?.order).toEqual([retained, first, second]);
+  expect(start.rewrite?.nextEntryId).toBe(third);
+  expect(start.events).toHaveLength(2);
+  const end = await read(third);
+  expect(end.rewrite?.order).toEqual([third]);
+  expect(end.rewrite?.nextEntryId).toBeUndefined();
+  expect(end.events).toHaveLength(1);
 });
 
 it.each(["new root", "earlier leaf", "resident sibling"])(

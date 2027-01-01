@@ -134,7 +134,6 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
         order: ["start", "abandoned"],
       });
       expect(sibling.events).toEqual([]);
-      // Even a payload-free navigation scan must stop before the later branch.
       const siblingRows = reads.rowCounts.transcript - beforeSibling;
       expect(siblingRows).toBeGreaterThan(0);
       expect(siblingRows).toBeLessThan(gap.length);

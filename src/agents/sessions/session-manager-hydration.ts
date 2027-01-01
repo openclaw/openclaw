@@ -9,7 +9,12 @@ import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
-import { REWRITE_PAGE_ROWS } from "../../config/sessions/session-transcript-maintenance-suffix.js";
+import {
+  assertTranscriptRewriteVersion,
+  REWRITE_PAGE_ROWS,
+} from "../../config/sessions/session-transcript-maintenance-suffix.js";
+import { recoverSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-recovery.js";
+import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import {
@@ -84,11 +89,12 @@ export class SessionManagerHydration extends SessionManagerCore {
     let parentId: string | null = null;
     let previous: string | undefined;
     const pendingLeaf = this.pendingDeliberateAppend ? this.leafId : null;
+    let recovered = false;
     let entryId: string | undefined = firstId;
     while (entryId !== undefined) {
       const retained = visible.slice(cursor, cursor + REWRITE_PAGE_ROWS);
-      const page = await reader.readMaintenance({
-        operation: "rewrite",
+      const request = {
+        operation: "rewrite" as const,
         version,
         entryId,
         pendingLeafId: pendingLeaf ?? undefined,
@@ -105,16 +111,32 @@ export class SessionManagerHydration extends SessionManagerCore {
           requested.add(kept);
           return [kept];
         }),
+      };
+      const page = await reader.readMaintenance(request).catch(async (error: unknown) => {
+        if (recovered || !isRebuildingSessionTranscript(error, target)) {
+          throw error;
+        }
+        recovered = true;
+        const signal = AbortSignal.timeout(3_000);
+        const assertRecovery = () => {
+          signal.throwIfAborted();
+          assertCurrent();
+          reader.assertCurrent();
+        };
+        assertRecovery();
+        await recoverSessionTranscriptProjection(target, signal, assertRecovery);
+        assertRecovery();
+        return reader.readMaintenance(request);
       });
       assertCurrent();
       reader.assertCurrent();
       const { rewrite } = page;
+      assertTranscriptRewriteVersion(version, page.version);
       if (
-        !sameSessionTranscriptContextVersion(page.version, version) ||
         rewrite?.order[0] !== entryId ||
         (previous !== undefined && rewrite.parentId !== previous)
       ) {
-        throw new Error("Session transcript changed before rewrite preparation");
+        throw new Error("Invalid transcript rewrite continuation");
       }
       if (previous === undefined) {
         parentId = rewrite.parentId;

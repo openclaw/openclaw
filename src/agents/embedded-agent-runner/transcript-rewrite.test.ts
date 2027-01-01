@@ -23,6 +23,7 @@ import { seedUnindexedTranscriptForTest } from "../../config/sessions/session-ac
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -656,6 +657,7 @@ it.each([
   "later turn",
   "omitted rewind",
   "omitted tail",
+  "rebuilding tail",
   "branch before visible",
   "branch before hidden",
   "resident sibling",
@@ -702,14 +704,20 @@ it.each([
       resolveEmbeddedSessionContextLimits({}),
     );
     const pending = scenario === "branch before visible" || scenario === "branch before hidden";
-    if (scenario === "resident sibling") {
+    const selectedTail = scenario === "omitted tail" || scenario === "rebuilding tail";
+    if (scenario === "rebuilding tail") {
+      runOpenClawAgentWriteTransaction(
+        (database) => markSessionTranscriptIndexDirtyInTransaction(database.db, target.sessionId),
+        { agentId: target.agentId, path: resolveSessionTranscriptDatabasePath(target) },
+      );
+    } else if (scenario === "resident sibling") {
       const question = expectDefined(questionId, "question");
       await view.appendLeafControlAsync({ targetId: question, appendParentId: question });
       await view.appendMessageAsync(asAppendMessage(makeUserMessage("alternative", 2)));
       await view.branchAsync(expectDefined(answerId, "resident answer"));
     } else if (pending) {
       await view.branchAsync(expectDefined(answerId, "answer entry"));
-    } else if (scenario !== "omitted tail") {
+    } else if (!selectedTail) {
       view.appendLeafControl({
         targetId: expectDefined(answerId, "answer entry"),
         appendParentId: expectDefined(laterId, "later entry"),
@@ -719,8 +727,7 @@ it.each([
     const roles = (manager: SessionManager) =>
       getBranchMessages(manager).map((message) => message.role);
     expect(roles(view)).toEqual(["user", "assistant"]);
-    const expected =
-      scenario === "omitted tail" ? ["user", "assistant", "custom"] : ["user", "assistant"];
+    const expected = selectedTail ? ["user", "assistant", "custom"] : ["user", "assistant"];
     const persisted =
       scenario === "resident sibling"
         ? ["user", "user"]

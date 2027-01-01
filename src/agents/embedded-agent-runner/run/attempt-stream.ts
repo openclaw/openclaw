@@ -25,7 +25,7 @@ import {
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
-import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
+import { withSessionManagerRewrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
 import { settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
@@ -124,7 +124,7 @@ export function installEmbeddedAttemptStreamGuards(
   }
   const repairRejectedThinkingReplay = async (): Promise<void> => {
     try {
-      await withSessionManagerWrite(sessionManager, async () => {
+      await withSessionManagerRewrite(sessionManager, async () => {
         abortSignal.throwIfAborted();
         const repair = await repairRejectedThinkingReplayInSessionManager({
           sessionManager,

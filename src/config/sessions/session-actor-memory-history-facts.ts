@@ -58,7 +58,6 @@ import {
   selectSessionTranscriptAccountingTail,
 } from "./session-transcript-accounting-policy.js";
 import { SQLITE_USAGE_TAIL_MAX_EVENTS } from "./session-transcript-accounting.types.js";
-import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type {
   SessionTranscriptMaintenanceFacts,
   SessionTranscriptMaintenanceRead,
@@ -66,6 +65,7 @@ import type {
 import {
   REWRITE_PAGE_ROWS,
   selectTranscriptMaintenanceSuffix,
+  assertTranscriptRewriteVersion,
   selectTranscriptRewritePage,
   resolveRewriteKeptTargets,
 } from "./session-transcript-maintenance-suffix.js";
@@ -309,9 +309,7 @@ function maintenance(
 
   if (request.operation === "rewrite") {
     const version = window.hot.transcript.version;
-    if (!sameSessionTranscriptContextVersion(request.version, version)) {
-      throw new Error("Session transcript changed before rewrite preparation");
-    }
+    assertTranscriptRewriteVersion(request.version, version);
     const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
     const selected = tree.hasInvalidLeafControl
       ? []
@@ -322,16 +320,13 @@ function maintenance(
     if (start < 0) {
       throw new Error("Transcript rewrite entry is not on the selected path");
     }
-    const rows = selected.slice(start, start + REWRITE_PAGE_ROWS + 1).map(({ id, index }) => {
-      const row = window.events[index]!;
-      return { id, bytes: row.serializedBytes, event: row.event };
-    });
     const { rewrite, omitted } = selectTranscriptRewritePage(
-      rows,
+      selected.slice(start, start + REWRITE_PAGE_ROWS + 1),
       request.retainedIds,
       selected[start - 1]?.id ?? null,
+      ({ index }) => Buffer.byteLength(window.events[index]!.eventJson) + 1,
     );
-    const events = omitted.map((row) => row.event);
+    const events = omitted.map(({ entry }) => entry);
     const keptTargets = resolveRewriteKeptTargets(request.firstKeptIds, events, (id) =>
       getTranscriptControlParent(tree.byId.get(id)),
     );

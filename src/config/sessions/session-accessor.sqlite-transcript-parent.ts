@@ -440,6 +440,13 @@ export function assertRecordingLeaf(
   }
 }
 
+function readNavigationIdentity(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  query: ReturnType<typeof selectTranscriptNavigationIdentity>,
+) {
+  return executeSqliteQueryTakeFirstSync(database.db, query.select("ti.seq").limit(1));
+}
+
 function readActiveTranscriptAppendParentId(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -458,10 +465,7 @@ function readActiveTranscriptAppendParentId(
     ? undefined
     : prepared && !actor
       ? prepared.latest
-      : executeSqliteQueryTakeFirstSync(
-          database.db,
-          selectTranscriptAppendParentIdentity(database, sessionId),
-        );
+      : readNavigationIdentity(database, selectTranscriptAppendParentIdentity(database, sessionId));
   const resolveFromNavigation = () =>
     scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId)).appendParentId;
   if (!retainedNavigation && !latest) {
@@ -541,8 +545,8 @@ export function createKeptControlReader(
     database,
     resolved: { sessionId },
   } = projection;
-  const navigation = selectTranscriptNavigationIdentity(database, sessionId).select("ti.seq");
-  const read = (q: typeof navigation) => executeSqliteQueryTakeFirstSync(database.db, q.limit(1));
+  const navigation = selectTranscriptNavigationIdentity(database, sessionId);
+  const read = (q: typeof navigation) => readNavigationIdentity(database, q);
   let tree: ReturnType<typeof scanSessionTranscriptTree> | undefined;
   const fromNavigation = (id: string, seq: number) => {
     const rows = readTranscriptNavigationEvents(database, sessionId, seq);
@@ -567,8 +571,6 @@ export function createKeptControlReader(
       return undefined;
     }
     if (!leaf) {
-      // A missing identity may just be an imported message. Only a leaf needs
-      // the earlier navigation to resolve its selected target.
       const row = findUnindexedNavigationEntry(projection, id, beforeSeq);
       return row && isSessionTranscriptLeafControl(row.event)
         ? fromNavigation(id, row.event_seq)
@@ -593,7 +595,7 @@ export function createKeptControlReader(
     const needsReplay = () => {
       const controls = prior.where("ti.event_type", "=", "leaf").orderBy("ti.seq", "desc");
       const firstUse = new Map<string, number>();
-      for (const row of iterateSqliteQuerySync(database.db, controls)) {
+      for (const row of iterateSqliteQuerySync(database.db, controls.select("ti.seq"))) {
         if (row.seq >= reset.seq) {
           return true;
         }
@@ -611,7 +613,7 @@ export function createKeptControlReader(
         return false;
       }
       const references = prior.where("ti.event_id", "in", sqliteStringSet([...firstUse.keys()]));
-      for (const row of iterateSqliteQuerySync(database.db, references)) {
+      for (const row of iterateSqliteQuerySync(database.db, references.select("ti.seq"))) {
         const entry = parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
         if (entry && row.seq < (firstUse.get(entry.id) ?? 0)) {
           firstUse.delete(entry.id);
