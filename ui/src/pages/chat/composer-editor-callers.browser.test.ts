@@ -1927,6 +1927,30 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
+    it("keeps paste and typing steps before a skill choice while activation is pending", async () => {
+      const { f, input } = withSkill("");
+      const pasted = "https://example.org/notes ";
+      const query = `${pasted}Use $cla`;
+      const picked = `${pasted}Use $clawhub `;
+      focusComposerInput(input);
+      f.edit(pasted, { inputType: "insertFromPaste", data: pasted });
+      f.edit(query, { data: "Use $cla" });
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.value().draft).toBe(picked);
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      f.expectValue(picked);
+      for (const value of [query, pasted, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(value);
+      }
+      for (const value of [pasted, query, picked]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+        f.expectValue(value);
+      }
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
     it("undoes and redoes a person picked after a native paste", async () => {
       const f = composerFixture(kind, "");
       vi.useRealTimers();
@@ -1951,6 +1975,16 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
       f.refresh();
       expect(f.value()).toEqual({ draft: "Ask @Bo", mentions: [] });
+      for (const draft of ["Ask ", ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        expect(f.value()).toEqual({ draft, mentions: [] });
+      }
+      for (const draft of ["Ask ", "Ask @Bo"]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+        f.refresh();
+        expect(f.value()).toEqual({ draft, mentions: [] });
+      }
       await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
       f.refresh();
       expect(f.value()).toEqual(picked);

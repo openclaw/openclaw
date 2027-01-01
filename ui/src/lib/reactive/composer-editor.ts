@@ -76,12 +76,14 @@ export function createReferenceComposerBinding(
           node,
           getMentions,
           application,
-          pick?.next === node.value ? pick.before : entryHistory,
+          entryHistory,
           avatarUrls,
           reason,
           editing,
           previousInput,
-          webScheme.test(node.value) ? journal : undefined,
+          webScheme.test(node.value) || journal.at(-1)?.after.value === node.value
+            ? journal
+            : undefined,
         );
         if (editor) {
           pick = undefined;
@@ -126,9 +128,9 @@ export function createReferenceComposerBinding(
         editing?.inputType === "insertText" ? editing.value : undefined,
       );
     }
-    function recordInput(inputType: string) {
+    function recordInput(inputType: string, beforePick?: typeof entryHistory) {
       pick = undefined;
-      previousInput = entryHistory;
+      previousInput = beforePick ?? entryHistory;
       const prior = editing;
       const continues = prior && prior.inputType === inputType && !startsGroup;
       editing = isGrouped(inputType)
@@ -141,7 +143,7 @@ export function createReferenceComposerBinding(
         : undefined;
       startsGroup = false;
       const hasUrl = webScheme.test(node.value);
-      if (hasUrl || !hasCompletedSkill()) {
+      if (beforePick || hasUrl || !hasCompletedSkill()) {
         entryHistory = snapshot();
         if (previousInput) {
           const history = inputType?.startsWith("history");
@@ -207,10 +209,10 @@ export function createReferenceComposerBinding(
         pick = { next, before: snapshot() };
       },
       request: () => {
-        if (pick?.next !== node.value) {
+        if (pick?.next === node.value) {
+          recordInput("insertReplacementText", pick.before);
+        } else if (entryHistory?.value !== node.value) {
           pick = undefined;
-        }
-        if (entryHistory?.value !== node.value) {
           editing = undefined;
           startsGroup = false;
           journal.length = 0;

@@ -241,7 +241,7 @@ export function mountReferenceComposerEditor(
     application,
     reason === "transfer"
       ? undefined
-      : nativeHistory?.value === input.value && !people.length
+      : nativeHistory?.value === input.value && (!people.length || journal?.length)
         ? (editHistory(nativeHistory) ?? previousInput)
         : nativeHistory,
     avatarUrls,
