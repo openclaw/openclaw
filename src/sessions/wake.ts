@@ -240,7 +240,6 @@ function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undef
   const retry = Number(FAILED_TURN_RETRY_ID.exec(owed.id)?.[1] ?? 0) + 1;
   if (
     outcome.status !== "failed" ||
-    outcome.executionStarted !== true ||
     outcome.retryable === false ||
     outcome.delivered === true ||
     outcome.deliveryAttempted === true ||
