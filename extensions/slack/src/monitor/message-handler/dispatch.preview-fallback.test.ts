@@ -374,7 +374,7 @@ async function dispatchNativeProgressScenario(
   }: Pick<DispatchOptions, "cfg" | "replyToMode"> & {
     finalPayload?: TestReplyPayload | null;
     replies?: TestDispatchSequenceEntry[];
-    progress?: { style: "card"; label?: string; toolProgress?: boolean };
+    progress?: { style: "card"; label?: string; toolProgress?: boolean; commentary?: boolean };
   } = {},
 ) {
   mockedNativeStreaming = true;
@@ -1462,6 +1462,51 @@ it.each(["final", "progress", "block"] as const)(
     }
   },
 );
+
+it("closes a narration stream whose first card is accepted at completion", async () => {
+  const session = { ...createNativeStreamSession(), stoppedBySlack: false };
+  startSlackStreamMock.mockResolvedValueOnce(session);
+  appendSlackStreamMock.mockImplementationOnce(async () => {
+    session.stoppedBySlack = true;
+  });
+
+  await dispatchNativeProgressScenario([], {
+    cfg: PROGRESS_LINK_CONFIG,
+    replies: [textReply("Checking the build.", "block")],
+  });
+
+  expectMockCallArgFields(startSlackStreamMock, 0, { text: "Checking the build.", chunks: [] });
+  expectNativeProgressAppend(0, [
+    planUpdate("Thinking"),
+    expect.objectContaining({ id: "openclaw_summary", status: "complete" }),
+  ]);
+  expectMockCallArgFields(stopSlackStreamMock, 0, { session, chunks: [planUpdate("Stopped")] });
+});
+
+it("does not add a card on Stop after a text-only narration rollover", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const first = createNativeStreamSession();
+  const next = { ...createNativeStreamSession(), stoppedBySlack: true };
+  startSlackStreamMock.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+
+  await dispatchNativeProgressScenario(
+    [
+      preamble("Checking the build.", "first", "end"),
+      checkpoint(async () => {
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+      }),
+      preamble("Checking the tests.", "second", "end"),
+    ],
+    { finalPayload: null, progress: { style: "card", commentary: true } },
+  );
+
+  expectMockCallArgFields(startSlackStreamMock, 1, {
+    text: expect.stringContaining("Checking the tests."),
+    chunks: [],
+  });
+  expect(stopSlackStreamMock).toHaveBeenCalledOnce();
+  expect(mockRecord(stopSlackStreamMock).session).toBe(first);
+});
 
 it("keeps retired task rows off a stopped text-only final after rotation", async () => {
   const card = createNativeStreamSession();

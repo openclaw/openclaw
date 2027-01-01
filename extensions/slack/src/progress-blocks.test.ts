@@ -355,7 +355,7 @@ describe("native Slack progress stream chunks", () => {
     ]);
   });
 
-  it("terminalizes orphaned rows when a plan snapshot shrinks", () => {
+  it("leaves pending steps alone on Stop but terminalizes them when a plan shrinks", () => {
     const first = reconcileSlackNativeTaskChunks({
       previous: EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
       chunks: buildSlackProgressStreamChunks({
@@ -368,6 +368,10 @@ describe("native Slack progress stream chunks", () => {
         ],
       }),
     });
+    expect(buildSlackStoppedProgressChunks(first.snapshot)).toEqual([
+      planUpdate("Stopped"),
+      taskUpdate("plan_step_2", "Patch code", "complete"),
+    ]);
     const shrunk = reconcileSlackNativeTaskChunks({
       previous: first.snapshot,
       chunks: buildSlackProgressStreamChunks({

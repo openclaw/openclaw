@@ -89,8 +89,13 @@ export function createSlackNativeProgressStream(params: {
   markPendingPlaced: (lineIds: Iterable<string>) => void;
 }) {
   const { delivery, transport, replyPlan, runtime } = params;
-  let snapshot: SlackNativeStreamSnapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
-  let snapshotSession = delivery.streamSession;
+  let acceptedCard:
+    | { session: SlackStreamSession; snapshot: SlackNativeStreamSnapshot }
+    | undefined;
+  const currentSnapshot = () =>
+    acceptedCard && acceptedCard.session === delivery.streamSession
+      ? acceptedCard.snapshot
+      : EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
   let narration = { rendered: "", source: "" };
   let completionSent = false;
   let rolledTaskIds = new Set<string>();
@@ -142,7 +147,11 @@ export function createSlackNativeProgressStream(params: {
   }): AnyChunk[] | undefined => {
     const { draft } = build;
     const lines = resolveCurrentMessageLines(draft);
-    if (params.summaryRow && !summaryAliasTaskId && snapshot.tasks.has(SLACK_SUMMARY_TASK_ID)) {
+    if (
+      params.summaryRow &&
+      !summaryAliasTaskId &&
+      currentSnapshot().tasks.has(SLACK_SUMMARY_TASK_ID)
+    ) {
       const firstCommentary = lines.find((line) => line.id?.startsWith("commentary:"));
       summaryAliasTaskId = firstCommentary && resolveSlackNativeLineTaskId(firstCommentary);
     }
@@ -213,12 +222,14 @@ export function createSlackNativeProgressStream(params: {
       : 0);
 
   const planCompletion = (finalInProgressStatus: SlackProgressFinalStatus) => {
+    const session = delivery.streamSession;
+    const previous = currentSnapshot();
     const draft = params.getSnapshot();
     const lines = resolveCurrentMessageLines(draft);
     const narrationUpdate = resolveNarrationUpdate(
       resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
     );
-    const hasRetirableNativeTasks = [...snapshot.tasks.values()].some(
+    const hasRetirableNativeTasks = [...previous.tasks.values()].some(
       (task) => task.status !== "complete" && task.status !== "error",
     );
     if (
@@ -232,7 +243,7 @@ export function createSlackNativeProgressStream(params: {
       return undefined;
     }
     const { chunks, snapshot: completed } = reconcileSlackNativeTaskChunks({
-      previous: snapshot,
+      previous,
       finalStatus: finalInProgressStatus,
       chunks: buildCurrentMessageChunks({ draft, completed: true, finalInProgressStatus }),
     });
@@ -241,7 +252,7 @@ export function createSlackNativeProgressStream(params: {
         ? [{ type: "markdown_text" as const, text: narrationUpdate.delta }, ...(chunks ?? [])]
         : chunks,
       commit() {
-        commitSnapshot(completed, draft);
+        commitSnapshot(completed, draft, session);
         commitNarration(narrationUpdate.next);
         completionSent = true;
       },
@@ -260,7 +271,7 @@ export function createSlackNativeProgressStream(params: {
 
   const forgetCurrentMessage = () => {
     rolledMessages += 1;
-    snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
+    acceptedCard = undefined;
     planSteps.onMessage = undefined;
     summaryAliasTaskId = undefined;
   };
@@ -289,7 +300,12 @@ export function createSlackNativeProgressStream(params: {
   const commitSnapshot = (
     accepted: SlackNativeStreamSnapshot,
     draft: ChannelProgressDraftCompositorSnapshot,
+    session = delivery.streamSession,
   ) => {
+    if (!session || (!accepted.planTitle && accepted.tasks.size === 0)) {
+      acceptedCard = undefined;
+      return;
+    }
     const summaryIsCommentary =
       summaryAliasTaskId !== undefined &&
       accepted.tasks.has(SLACK_SUMMARY_TASK_ID) &&
@@ -299,7 +315,10 @@ export function createSlackNativeProgressStream(params: {
           line.id?.startsWith("commentary:") &&
           resolveSlackNativeLineTaskId(line) === summaryAliasTaskId,
       );
-    snapshot = summaryIsCommentary ? { ...accepted, summaryIsCommentary } : accepted;
+    acceptedCard = {
+      session,
+      snapshot: summaryIsCommentary ? { ...accepted, summaryIsCommentary } : accepted,
+    };
   };
 
   const openMessage = async (open: {
@@ -339,8 +358,10 @@ export function createSlackNativeProgressStream(params: {
     if (!retainedThreadTs) {
       replyPlan.markSent();
     }
-    commitSnapshot(planned.snapshot, open.draft);
-    snapshotSession = delivery.streamSession;
+    commitSnapshot(
+      planned.update.chunks.length ? planned.snapshot : EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
+      open.draft,
+    );
     planSteps.onMessage = planned.planStepIds;
     return {
       accepted: true,
@@ -390,7 +411,7 @@ export function createSlackNativeProgressStream(params: {
     let tooLongRetried = false;
     const unsentRows = params.rollover
       ? (buildRunningChunks(params.getSnapshot()) ?? []).filter(
-          (chunk) => chunk.type === "task_update" && !snapshot.tasks.has(chunk.id),
+          (chunk) => chunk.type === "task_update" && !currentSnapshot().tasks.has(chunk.id),
         ).length
       : 0;
     const maxRounds = SLACK_STREAM_ROLLOVER_BASE_ROUNDS + 2 * (countOwedRows() + unsentRows);
@@ -399,9 +420,6 @@ export function createSlackNativeProgressStream(params: {
         return { sent, settled: true };
       }
       await delivery.rotateInterruptedStream();
-      if (snapshotSession !== delivery.streamSession) {
-        snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
-      }
       const released = params.rollover ? await params.releasePending() : false;
       const draft = params.getSnapshot();
       const narrationUpdate = resolveNarrationUpdate(
@@ -419,7 +437,7 @@ export function createSlackNativeProgressStream(params: {
       if (params.rollover) {
         admitUnshownPlanRows(text, pendingCardChunks());
       }
-      const previous = snapshot;
+      const previous = currentSnapshot();
       const full = buildRunningChunks(draft);
       const reconciled = reconcileSlackNativeTaskChunks({ previous, chunks: full });
       const chunks = reconciled.chunks;
@@ -499,7 +517,6 @@ export function createSlackNativeProgressStream(params: {
         if (!hadSession && !retainedThreadTs) {
           replyPlan.markSent();
         }
-        snapshotSession = delivery.streamSession;
         commitText();
         if (chunks?.length) {
           commitSnapshot(reconciled.snapshot, draft);
@@ -553,7 +570,7 @@ export function createSlackNativeProgressStream(params: {
     }
     const draft = params.getSnapshot();
     const roll = await rollMessage({
-      previous: snapshot,
+      previous: currentSnapshot(),
       full: buildRunningChunks(draft),
       reason: rejected ? "msg_too_long" : delivery.streamLedger.expiring ? "age" : "budget",
     });
@@ -577,7 +594,7 @@ export function createSlackNativeProgressStream(params: {
       discardSlackStreamPendingText(rejected);
     }
     const draft = params.getSnapshot();
-    const previous = snapshot;
+    const previous = currentSnapshot();
     const finalStatus = params.answerStatus();
     const completion = completionSent ? undefined : buildCompletionChunks(finalStatus);
     const size = delivery.streamLedger.size;
@@ -642,7 +659,7 @@ export function createSlackNativeProgressStream(params: {
         delivery.streamSession &&
         !(
           await rollMessage({
-            previous: snapshot,
+            previous: currentSnapshot(),
             full: buildRunningChunks(draft),
             reason: "budget",
           })
@@ -687,7 +704,7 @@ export function createSlackNativeProgressStream(params: {
 
   return {
     get snapshot() {
-      return snapshot;
+      return currentSnapshot();
     },
     get narrationRenderedText() {
       return narration.rendered;
@@ -703,18 +720,13 @@ export function createSlackNativeProgressStream(params: {
     planCompletion,
     buildCompletionChunks,
     buildStoppedChunks() {
-      if (
-        !snapshotSession ||
-        snapshotSession !== delivery.streamSession ||
-        (!snapshot.planTitle && snapshot.tasks.size === 0)
-      ) {
-        return undefined;
-      }
-      return buildSlackStoppedProgressChunks(snapshot, params.explicitTitle);
+      return acceptedCard && acceptedCard.session === delivery.streamSession
+        ? buildSlackStoppedProgressChunks(acceptedCard.snapshot, params.explicitTitle)
+        : undefined;
     },
     send,
     reset() {
-      snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
+      acceptedCard = undefined;
       summaryAliasTaskId = undefined;
       narration = { rendered: "", source: "" };
       completionSent = false;

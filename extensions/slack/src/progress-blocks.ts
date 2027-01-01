@@ -560,19 +560,19 @@ export function buildSlackStoppedProgressChunks(
   explicitTitle?: string,
 ) {
   const { title, status } = finalStates.stopped;
-  const chunks: AnyChunk[] = [
-    {
-      type: "plan_update",
-      title: compactTitle(explicitTitle ?? title, SLACK_PROGRESS_CHUNK_TEXT_MAX),
-    },
-  ];
-  if (
-    previous.tasks.get(SLACK_SUMMARY_TASK_ID)?.status === "in_progress" &&
-    !previous.summaryIsCommentary
-  ) {
-    chunks.push({ type: "task_update", id: SLACK_SUMMARY_TASK_ID, title, status });
+  const planTitle = compactTitle(explicitTitle ?? title, SLACK_PROGRESS_CHUNK_TEXT_MAX);
+  const chunks: AnyChunk[] = [];
+  if (planTitle !== previous.planTitle) {
+    chunks.push({ type: "plan_update", title: planTitle });
   }
-  return reconcileSlackNativeTaskChunks({ previous, chunks }).chunks ?? [];
+  for (const [id, row] of previous.tasks) {
+    if (row.status !== "in_progress") {
+      continue;
+    }
+    const placeholder = id === SLACK_SUMMARY_TASK_ID && !previous.summaryIsCommentary;
+    chunks.push({ type: "task_update", id, title: placeholder ? title : row.title, status });
+  }
+  return chunks;
 }
 
 const SLACK_TASK_FIELD_SEPARATOR = " · ";
