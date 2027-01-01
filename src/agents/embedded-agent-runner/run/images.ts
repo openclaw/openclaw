@@ -820,6 +820,16 @@ async function materializePromptMediaMessages(
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
+  // Use the same pre-projection identity for original audio and history hints.
+  const admitted =
+    options.sendOggVoiceNotes && options.admittedInputs?.length
+      ? new Map<unknown, AgentMessage>(
+          options.admittedInputs.map(
+            (input) =>
+              [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
+          ),
+        )
+      : undefined;
   const historyNotes = new Map<number, string[]>();
   if (options.readableNotes) {
     const copies = new Map<string, MediaFact[]>();
@@ -849,6 +859,13 @@ async function materializePromptMediaMessages(
           candidates.push(fact);
         } else {
           options.readableNotes.set(uri, uri);
+        }
+        // Steering must not append a new hint to an accepted persistent input.
+        if (
+          options.preserveAudioHistory &&
+          admitted?.has(Reflect.get(message, admittedInput) ?? message)
+        ) {
+          continue;
         }
         const refs = historyNotes.get(index) ?? [];
         refs.push(uri);
@@ -1018,13 +1035,7 @@ async function materializePromptMediaMessages(
   if (!options.preserveAudioHistory) {
     beforeHistory?.(audioBudget);
   }
-  if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
-    // Reuse the input binding established before sender and timestamp projection.
-    const admitted = new Map<unknown, AgentMessage>(
-      options.admittedInputs.map(
-        (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
-      ),
-    );
+  if (admitted) {
     for (const [index, source] of messages.entries()) {
       const transcript = admitted.get(Reflect.get(source, admittedInput) ?? source);
       const current = hydrated?.[index];

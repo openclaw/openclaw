@@ -890,3 +890,73 @@ it.skipIf(!ffmpeg).each([0, 1])(
     });
   },
 );
+
+it.skipIf(!ffmpeg).each([false, true])(
+  "persistent steering preserves original note read=%s",
+  async (allow) => {
+    const { createReadAudioReceiver } = await import("../../agents/read-audio.js");
+    await withOpenClawTestState({ label: "ogg-persistent" }, async (state) => {
+      const inbound = path.join(state.stateDir, "media", "inbound");
+      await fs.mkdir(inbound, { recursive: true });
+      await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
+      const current = {
+        role: "user" as const,
+        content: "note",
+        timestamp: 1,
+        __openclaw: {
+          media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
+        },
+      };
+      const owner = new AbortController().signal;
+      createReadAudioReceiver(owner, true, true);
+      const params = {
+        workspaceDir: state.stateDir,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        preserveAudioHistory: true,
+        readAudioOwner: owner,
+        admittedInputs: [{ runtimeMessage: current, transcriptMessage: current }],
+      };
+
+      const tools = allow
+        ? [
+            {
+              name: "read",
+              description: "read",
+              parameters: { type: "object" as const, properties: {} },
+            },
+          ]
+        : [];
+      const first = await materializeProviderContext({
+        ...params,
+        context: { messages: [current], tools },
+      });
+      const original = JSON.stringify(first.messages[0]);
+      expect(original.includes(voiceNote.toString("base64"))).toBe(true);
+      const follow = { role: "user" as const, content: "continue", timestamp: 2 };
+      const next = await materializeProviderContext({
+        ...params,
+        admittedInputs: [
+          ...params.admittedInputs,
+          { runtimeMessage: follow, transcriptMessage: follow },
+        ],
+        context: { messages: [current, follow], tools },
+      });
+      const after = JSON.stringify(next.messages[0]);
+      expect(after.includes(voiceNote.toString("base64"))).toBe(true);
+      expect(after.includes("Voice note:")).toBe(original.includes("Voice note:"));
+      expect(after === original).toBe(true);
+      const laterOwner = new AbortController().signal;
+      createReadAudioReceiver(laterOwner, true, true);
+      const later = await materializeProviderContext({
+        ...params,
+        readAudioOwner: laterOwner,
+        admittedInputs: [{ runtimeMessage: follow, transcriptMessage: follow }],
+        context: { messages: [current, follow], tools },
+      });
+      const history = JSON.stringify(later.messages[0]);
+      expect(history.includes("Voice note:")).toBe(allow);
+      expect(history.includes(voiceNote.toString("base64"))).toBe(false);
+    });
+  },
+);
