@@ -316,6 +316,40 @@ it("Stop with pauseQueued holds a steer the stopped reply did not take", async (
   expect(input.paused).toBe(true);
 });
 
+it.each([{ pauseQueued: true as const }, {}])(
+  "Stop says whether the queue is paused only when asked to pause it: %j",
+  async (params) => {
+    const fixture = await setup(params);
+    await fixture.stop();
+    const [ok, payload] = fixture.respond.mock.calls[0] ?? [];
+    expect(ok).toBe(true);
+    expect(payload?.queuePaused).toBe(params.pauseQueued);
+    expect(readPausedAt() !== undefined).toBe(params.pauseQueued === true);
+  },
+);
+
+it("Stop with pauseQueued reports no pause when no message is waiting", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  retireSessionControllerInput(fixture.queued.input);
+  await fixture.queued.input.settlement.promise;
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+    true,
+    { ok: true, abortedRunId: "active", status: "aborted", queuePaused: false },
+  ]);
+  expect(readPausedAt()).toBeUndefined();
+});
+
+it("Stop with pauseQueued reports no pause when it cancels the only message, still being prepared", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  fixture.queued.adapter.foregroundInput = true;
+  fixture.queued.input.phase = "preparing";
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: false });
+  expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, true]);
+  expect(readPausedAt()).toBeUndefined();
+});
+
 it("Stop with pauseQueued releases the messages again when the pause cannot be saved", async () => {
   const fixture = await setup({ pauseQueued: true });
   fixture.active.input.abortSignal.addEventListener("abort", fixture.revoke, { once: true });
@@ -336,6 +370,7 @@ it("Stop with pauseQueued stops the own reply but does not hold someone else's m
   registerRpcSource("foreign", foreign);
   await fixture.stop();
   expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
+  expect(fixture.respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: false });
   expect([fixture.active, fixture.queued, foreign].map(aborted)).toEqual([true, false, false]);
   expect(foreign.input.paused).toBeUndefined();
   expect(readPausedAt()).toBeUndefined();

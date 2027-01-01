@@ -267,9 +267,11 @@ describe("Agents API native session receipts", () => {
         expect(outcome).toMatchObject({ kind: "settled", value: { turn: { id: currentTurn.id } } });
         expect(inputTypes).toEqual(["agent.session.input.message"]);
         expect(onReconcile.mock.calls.map(([turn]) => turn.id)).toEqual(
-          priorStatus === "completes before input"
-            ? [priorTurn.id, currentTurn.id]
-            : [currentTurn.id],
+          {
+            active: [priorTurn.id, priorTurn.id],
+            completed: [currentTurn.id],
+            "completes before input": [priorTurn.id, currentTurn.id, priorTurn.id, currentTurn.id],
+          }[priorStatus],
         );
         if (priorStatus !== "completed") {
           expect(onReconcile.mock.calls[0]?.[1]).toContainEqual({
@@ -730,7 +732,17 @@ function createProjection() {
   const events: AgentEvent[] = [];
   const emit = (event: AgentEvent) => void events.push(event);
   const params = createAttemptParams();
-  const projection = new AgentsApiMessageProjection(params, "session-fixture", emit, () => {});
+  const projection = new AgentsApiMessageProjection(
+    params,
+    {
+      append: async (messages) =>
+        messages.map((message) => ({ message, messageId: "saved", appended: true })),
+      user: async () => {},
+    },
+    "session-fixture",
+    emit,
+    () => {},
+  );
   return { projection, events };
 }
 

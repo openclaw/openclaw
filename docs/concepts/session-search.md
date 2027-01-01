@@ -77,6 +77,11 @@ Excerpts are not masked and can contain credentials.
 Accents are ignored. When a Chinese, Japanese, or Korean query finds no whole-word
 match, OpenClaw retries it as literal text.
 
+Names copied from macOS, such as Korean or Japanese filenames, are found with the
+spelling you type. With SQLite, messages saved by an earlier release can still be
+missed until you run `openclaw doctor --fix` once. Doctor doesn't update PostgreSQL
+stores, so those older messages stay hard to find there.
+
 Imported and rewound sessions are indexed in the background, starting with your next
 search.
 

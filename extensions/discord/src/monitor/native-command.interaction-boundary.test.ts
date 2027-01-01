@@ -379,6 +379,20 @@ it.each([
   { name: "a # parent that lists the sender", key: "#café", users: [USER], expected: ["exec"] },
   { name: "a # parent that lists another sender", key: "#café", users: ["1"], expected: ["exec"] },
   { name: "a parent matched by its full name", key: "café", users: [USER], expected: ["read"] },
+  {
+    name: "a parent named like another channel's ID",
+    key: "222222222222222222",
+    parentName: "222222222222222222",
+    users: [USER],
+    expected: ["exec"],
+  },
+  {
+    name: "a parent named like another channel's # ID",
+    key: "#222222222222222222",
+    parentName: "222222222222222222",
+    users: [USER],
+    expected: ["exec"],
+  },
 ])("uses the access check's entry for a command in a thread with $name", async (row) => {
   const cfg: OpenClawConfig = {
     ...createConfig(),
@@ -398,7 +412,7 @@ it.each([
   harness.get.mockImplementation(async (path) =>
     path === `/channels/${THREAD}`
       ? { id: THREAD, type: ChannelType.PublicThread, parent_id: CHANNEL, name: "topic" }
-      : { id: CHANNEL, type: ChannelType.GuildText, name: "café" },
+      : { id: CHANNEL, type: ChannelType.GuildText, name: row.parentName ?? "café" },
   );
   const command = harness.client.handleInteraction(
     createInternalInteractionPayload({

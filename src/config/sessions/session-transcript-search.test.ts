@@ -4,6 +4,10 @@ import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  sqliteSessionIdWriteScope,
+  withSqliteDatabaseWriteScope,
+} from "../../infra/sqlite-database-admission.js";
+import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
   isOpenClawAgentDatabaseOpen,
@@ -244,7 +248,7 @@ describe("searchSessionTranscripts", () => {
   });
 
   it.each(["경비정산", "レポート", "café"])(
-    "finds %s in either Unicode form when the query is decomposed",
+    "finds %s in either Unicode form whichever form the query uses",
     async (word) => {
       const decomposed = word.normalize("NFD");
       await appendUserMessage("composed", "agent:main:main", `Please review ${word}.pdf`);
@@ -254,7 +258,7 @@ describe("searchSessionTranscripts", () => {
           .map((hit) => hit.sessionId)
           .toSorted();
       expect(await sessions(decomposed)).toEqual(["composed", "decomposed"]);
-      expect(await sessions(word)).toContain("composed");
+      expect(await sessions(word)).toEqual(["composed", "decomposed"]);
     },
   );
 
@@ -433,6 +437,42 @@ describe("searchSessionTranscripts", () => {
     expect(search("needle", { sessionKeys: [sessionKey] })).not.toHaveProperty(
       "archivedTranscriptsExcluded",
     );
+  });
+
+  it("finds a decomposed filename after restoring a session archived by an earlier release", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", paths.stateDir);
+    const sessionKey = "agent:main:archived";
+    const scope = transcriptScope("old", sessionKey);
+    const filename = "경비정산.pdf".normalize("NFD");
+    await appendUserMessage("old", sessionKey, `Saved ${filename}`);
+    await replaceSessionEntry(scope, { sessionId: "current", updatedAt: Date.now() });
+    const options = { agentId: "main", env: env() };
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(scope.sessionId)], () => {
+        db.prepare("UPDATE session_transcript_fts SET text = ? WHERE session_id = ?").run(
+          `Saved ${filename}`,
+          scope.sessionId,
+        );
+      });
+      db.prepare(
+        "UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1 WHERE session_id = ?",
+      ).run(scope.sessionId);
+    }, options);
+    await withEnvAsync({ OPENCLAW_STATE_DIR: paths.stateDir }, () =>
+      runSessionColdStorageMaintenance({
+        config: {
+          agents: { entries: { main: {} } },
+          session: {
+            store: resolveOpenClawAgentSqlitePath(options),
+            maintenance: { coldStorage: { enabled: true, afterDays: 30 } },
+          },
+        },
+      }),
+    );
+    await restoreSessionColdTranscript(scope);
+    expect(search("경비정산", { sessionKeys: [sessionKey] }).hits).toEqual([
+      expect.objectContaining({ sessionId: "old", sessionKey }),
+    ]);
   });
 
   it("matches an unfinished final word in prefix mode while preserving literal AND queries", async () => {
