@@ -411,8 +411,8 @@ function isCommandLookup(argv: string[]): boolean {
   return lookup;
 }
 
-export function resolveMutableShellStep(command: string[]) {
-  const { policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command);
+export function resolveMutableShellStep(command: string[], context?: "posix-shell") {
+  const { policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command, undefined, context);
   let blockedCommand: "lookup" | "unbound" | undefined;
   if (blockedWrapper === "command") {
     blockedCommand = isCommandLookup(command) ? "lookup" : "unbound";

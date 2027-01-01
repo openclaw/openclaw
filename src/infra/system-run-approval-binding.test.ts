@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import { resolveUnpinnedAutoApprovalEligibility } from "./exec-auto-approval-eligibility.js";
@@ -1508,25 +1509,47 @@ describe("mutable file operand binding", () => {
       const file = path.join(dir, "report.sh");
       fs.mkdirSync(dir);
       fs.writeFileSync(path.join(cwd, "report.sh"), "echo neighbor");
-      for (const prefix of [
-        `/usr/bin/env -C "${dir}"`,
-        "env --chdir=sub",
-        "env -C ignored -C sub",
-        "env -C . env -C sub",
-        "command env -Csub",
-        "command env env -C sub",
-      ]) {
+      const checkScript = async (prefix: string) => {
         const command = {
           kind: "argv" as const,
           argv: ["bash", "-lc", `${prefix} /bin/sh ./report.sh >out`],
         };
         fs.writeFileSync(file, "echo original");
         const binding = await bind(command, cwd);
-        expect(scriptPaths(binding)).toEqual([file]);
+        expect(scriptPaths(binding), prefix).toEqual([file]);
         await expectRevalidation(binding, cwd);
         fs.writeFileSync(file, "echo revised");
         await expectRevalidation(binding, cwd, false);
+      };
+      for (const prefix of [
+        `/usr/bin/env -C "${dir.replaceAll("\\", "/")}"`,
+        "env --chdir=sub",
+        "env -C ignored -C sub",
+        "env -C . env -C sub",
+        "command env -Csub",
+        "command env env -C sub",
+      ]) {
+        await checkScript(prefix);
       }
+      await withMockedPlatform("win32", async () => {
+        await checkScript("env -Csub");
+        await checkScript("command env -C sub");
+        await checkScript("command env -Csub");
+        await checkScript("builtin command env -Csub");
+        await checkScript("exec env -Csub");
+        for (const prefix of [
+          "command -p env",
+          "exec -c env",
+          "command ".repeat(MAX_DISPATCH_WRAPPER_DEPTH + 1),
+        ]) {
+          const argv = ["bash", "-lc", `${prefix} sh ./report.sh >out`];
+          const result = await prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv },
+            cwd,
+          });
+          expect(result.ok, prefix).toBe(false);
+        }
+      });
       const command = {
         kind: "argv" as const,
         argv: ["bash", "-lc", "env -C sub /bin/sh ./report.sh >out"],

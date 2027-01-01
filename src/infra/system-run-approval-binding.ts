@@ -773,6 +773,10 @@ function preservesEnvLookup(name: string, value: string | undefined): boolean {
   return name === "-C" || name === "--chdir";
 }
 
+function resolvePayloadWrappers(argv: string[]) {
+  return resolveExecWrapperTrustPlan(argv, undefined, "posix-shell");
+}
+
 function redirectedLoginCommand(
   words: string[],
   directories: string[],
@@ -833,7 +837,7 @@ function redirectedLoginCommand(
   if (env || SHELL_BUILTIN_DISPATCHERS.has(argv[0] ?? "") || argv[0] === "exec") {
     let normalized = child;
     for (;;) {
-      const plan = resolveExecWrapperTrustPlan(normalized);
+      const plan = resolvePayloadWrappers(normalized);
       if (!plan.policyBlocked) {
         child = normalized;
         break;
@@ -865,14 +869,14 @@ function redirectedLoginCommand(
     }
   }
   if (needsAbsolutePath || assignments.some((word) => word.startsWith("PATH="))) {
-    const chain = resolveExecWrapperTrustPlan(prefixChangesLookup ? argv : child).dispatchChain;
+    const chain = resolvePayloadWrappers(prefixChangesLookup ? argv : child).dispatchChain;
     if (!chain?.every(([file]) => path.isAbsolute(file ?? ""))) {
       return needsAbsolutePath
         ? { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE }
         : UNBOUND_LOOKUP;
     }
   }
-  const step = resolveMutableShellStep(child);
+  const step = resolveMutableShellStep(child, "posix-shell");
   if (step.blockedCommand === "lookup" || (argv.length === 1 && argv[0] === "exec")) {
     return [];
   }
@@ -954,7 +958,7 @@ async function shellExpansionSpans(source: string, shell: string) {
           !words?.[0] ||
           [".", "source", "eval"].includes(words[0]) ||
           isEnvAssignmentToken(words[0]) ||
-          resolveExecWrapperTrustPlan(words).dispatchChain?.length !== 1 ||
+          resolvePayloadWrappers(words).dispatchChain?.length !== 1 ||
           extractShellWrapperInlineCommand(words) !== null ||
           hasUnquotedShellExpansionSource(command.text, shell === "zsh")
         ) {
@@ -1182,7 +1186,7 @@ async function prepareMutableFileBindingsForArgv(params: {
           payloadCwd = captured.snapshot.cwd;
         }
         if (expansions.size) {
-          const { policyArgv } = resolveExecWrapperTrustPlan(command);
+          const { policyArgv } = resolvePayloadWrappers(command);
           const offset = payloadArgv.length - policyArgv.length;
           const target = await resolveSystemRunMutableFileOperandTarget({
             argv: policyArgv,
@@ -1235,7 +1239,9 @@ async function prepareMutableFileBindingsForArgv(params: {
       }
       let bindingArgv = payloadArgv;
       if (SHELL_BUILTIN_DISPATCHERS.has(payloadArgv[0] ?? "") || payloadArgv[0] === "exec") {
-        const plan = resolveExecWrapperTrustPlan(payloadArgv);
+        const plan = redirectedLogin
+          ? resolvePayloadWrappers(payloadArgv)
+          : resolveExecWrapperTrustPlan(payloadArgv);
         if (plan.policyBlocked) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
