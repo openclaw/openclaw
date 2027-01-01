@@ -697,6 +697,34 @@ describe("fal image-generation provider", () => {
 
   it.each([
     {
+      label: "GPT Image 2 at 4K",
+      model: "openai/gpt-image-2",
+      aspectRatio: "16:9",
+      resolution: "4K" as const,
+      expectedBody: { image_size: { width: 3840, height: 2160 } },
+    },
+    {
+      label: "GPT Image 2 at 1K",
+      model: "openai/gpt-image-2",
+      aspectRatio: "16:9",
+      resolution: "1K" as const,
+      expectedBody: { image_size: { width: 1024, height: 576 } },
+    },
+    {
+      label: "GPT Image 2 at 2K",
+      model: "openai/gpt-image-2",
+      aspectRatio: "3:2",
+      resolution: "2K" as const,
+      expectedBody: { image_size: { width: 2048, height: 1365 } },
+    },
+    {
+      label: "GPT Image 2 at a wide ratio",
+      model: "openai/gpt-image-2",
+      aspectRatio: "4:1",
+      resolution: "4K" as const,
+      expectedBody: { image_size: { width: 4096, height: 1024 } },
+    },
+    {
       label: "Nano Banana 2 Lite",
       model: "google/nano-banana-2-lite",
       aspectRatio: "3:2",

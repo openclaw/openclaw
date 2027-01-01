@@ -349,12 +349,12 @@ function aspectRatioToDimensions(
   };
 }
 
-function resolveFalGptImageEditSize(aspectRatio: string, edge: number): FalImageSize {
+function resolveFalGptImageSize(aspectRatio: string, edge: number): FalImageSize | undefined {
   const { widthRatio, heightRatio } = parseAspectRatioParts(aspectRatio);
   const landscape = widthRatio >= heightRatio;
   const ratio = landscape ? widthRatio / heightRatio : heightRatio / widthRatio;
   if (ratio > GPT_IMAGE_MAX_ASPECT_RATIO) {
-    return aspectRatioToDimensions(aspectRatio, 1024);
+    return undefined;
   }
   const requestedPixels = (edge * edge) / ratio;
   const pixels = Math.min(GPT_IMAGE_MAX_PIXELS, Math.max(GPT_IMAGE_MIN_PIXELS, requestedPixels));
@@ -403,10 +403,13 @@ function resolveFalImageSize(
     : undefined;
   if (
     edge &&
-    hasInputImages &&
+    (hasInputImages || req.resolution === "4K") &&
     FAL_GPT_IMAGE_2_MODELS.some((model) => model === req.model?.trim())
   ) {
-    return resolveFalGptImageEditSize(normalizedAspectRatio || "1:1", edge);
+    const imageSize = resolveFalGptImageSize(normalizedAspectRatio || "1:1", edge);
+    if (imageSize !== undefined) {
+      return imageSize;
+    }
   }
   if (normalizedAspectRatio) {
     if (edge && !hasInputImages) {
