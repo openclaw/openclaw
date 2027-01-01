@@ -592,6 +592,41 @@ it("restores a cold rewrite suffix outside the writer before repeating its read"
   expect(staged.sessionManager.getLeafId()).toBe("history-assistant");
 });
 
+it("cancels a nested rewrite while reading its bounded suffix", async () => {
+  const { scope, manager } = await openSession();
+  await appendUser(manager, "keep");
+  const firstChangedEntryId = await appendUser(manager, "edit");
+  await waitForSessionTranscriptProjection(scope);
+  const view = await SessionManager.openAsync(scope, undefined, { maxEvents: 1, maxBytes: 64_000 });
+  const before = await loadTranscriptEvents(scope);
+  const controller = new AbortController();
+  const reason = new Error("cancelled during suffix read");
+  const prepare = transcriptHydration.prepareSessionTranscriptHydration;
+  using hydration = vi
+    .spyOn(transcriptHydration, "prepareSessionTranscriptHydration")
+    .mockImplementationOnce((...args) => ({
+      ...prepare(...args),
+      readMaintenance: async (request) => {
+        assert(request.operation === "rewrite");
+        const signal = args[2];
+        assert(signal === controller.signal, "missing rewrite owner signal");
+        const held = createDeferred<never>();
+        signal.addEventListener("abort", () => held.reject(signal.reason), { once: true });
+        queueMicrotask(() => controller.abort(reason));
+        return held.promise;
+      },
+    }));
+  await expect(
+    withSessionManagerRewrite(
+      view,
+      () => view.prepareTranscriptRewriteAsync({ firstChangedEntryId }),
+      { abortSignal: controller.signal },
+    ),
+  ).rejects.toBe(reason);
+  expect(hydration).toHaveBeenCalledOnce();
+  expect(await loadTranscriptEvents(scope)).toEqual(before);
+});
+
 it("cancels a waiting rewrite before the previous manager write finishes", async () => {
   const manager = SessionManager.inMemory();
   const started = createDeferred();

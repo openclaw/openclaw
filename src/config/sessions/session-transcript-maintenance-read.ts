@@ -95,21 +95,31 @@ function readLocalBranchPage(
   if (throughSeq === undefined) {
     throw new Error("Transcript rewrite entry is not on the selected path");
   }
+  const navigation = selectTranscriptNavigationRows(database, sessionId).select([
+    "seq",
+    transcriptEventHeaderReadBytesSql().as("bytes"),
+  ]);
   const metadata = executeSqliteQuerySync(
     database.db,
-    selectTranscriptNavigationRows(database, sessionId, throughSeq).select([
-      "seq",
-      transcriptEventHeaderReadBytesSql().as("bytes"),
-    ]),
+    navigation.where("seq", "<=", throughSeq),
   ).rows;
-  const tree = scanSessionTranscriptTree(
-    metadata.map((row) => JSON.parse(row.event_json) as unknown),
-  );
-  const path = tree.hasInvalidLeafControl
-    ? []
-    : selectSessionTranscriptTreePathNodes(tree, leaf).filter(({ entry }) =>
-        shouldProjectActiveEvent(entry),
-      );
+  const selected = () => {
+    const tree = scanSessionTranscriptTree(
+      metadata.map((row) => JSON.parse(row.event_json) as unknown),
+    );
+    return tree.hasInvalidLeafControl ? [] : selectSessionTranscriptTreePathNodes(tree, leaf);
+  };
+  let branch = selected();
+  if (branch[0]?.parentId) {
+    for (const row of iterateSqliteQuerySync(
+      database.db,
+      navigation.where("seq", ">", throughSeq),
+    )) {
+      metadata.push(row);
+    }
+    branch = selected();
+  }
+  const path = branch.filter(({ entry }) => shouldProjectActiveEvent(entry));
   const start = path.findIndex(({ id }) => id === entryId);
   if (start < 0 || path.at(-1)?.id !== leaf) {
     throw new Error("Transcript rewrite entry is not on the selected path");

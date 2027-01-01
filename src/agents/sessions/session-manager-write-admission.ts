@@ -65,28 +65,37 @@ const managerWriterQueues = resolveGlobalSingleton(
   () => new WeakMap<object, Map<string, StoreWriterQueue>>(),
 );
 
+type SessionManagerWriteAssertion = (() => void) & { signal?: AbortSignal };
+
 const managerWriteAssertions = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionManagerWriteAssertions"),
-  () => new AsyncLocalStorage<ReadonlyMap<object, () => void>>(),
+  () => new AsyncLocalStorage<ReadonlyMap<object, SessionManagerWriteAssertion>>(),
 );
 
 export function withSessionManagerWriteAssertion<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget">,
   assertCurrent: () => void,
   run: () => T,
+  signal?: AbortSignal,
 ): T {
   const assertions = new Map(managerWriteAssertions.getStore());
   const parent = assertions.get(manager);
-  const assertBound = () => {
+  const assertBound: SessionManagerWriteAssertion = () => {
     parent?.();
     assertCurrent();
   };
   assertBound();
+  assertBound.signal =
+    parent?.signal && signal
+      ? AbortSignal.any([parent.signal, signal])
+      : (signal ?? parent?.signal);
   assertions.set(manager, assertBound);
   return managerWriteAssertions.run(assertions, run);
 }
 
-export function captureSessionManagerWriteAssertion(manager: object): (() => void) | undefined {
+export function captureSessionManagerWriteAssertion(
+  manager: object,
+): SessionManagerWriteAssertion | undefined {
   return managerWriteAssertions.getStore()?.get(manager);
 }
 
@@ -164,10 +173,7 @@ export function withSessionManagerRewrite<T>(
   rewrite: RewriteWork<T>,
   owner?: { abortSignal?: AbortSignal; assertActive?: () => void },
 ): Promise<T> {
-  const run = () =>
-    trackAsyncWork(() =>
-      withSessionManagerAdmission(manager, { rewrite, signal: owner?.abortSignal }),
-    );
+  const run = () => trackAsyncWork(() => withSessionManagerAdmission(manager, { rewrite }));
   return owner
     ? withSessionManagerWriteAssertion(
         manager,
@@ -176,6 +182,7 @@ export function withSessionManagerRewrite<T>(
           owner.assertActive?.();
         },
         run,
+        owner.abortSignal,
       )
     : run();
 }
@@ -184,13 +191,13 @@ async function withSessionManagerAdmission<T>(
   manager: SessionManagerOwner,
   work:
     | { write: AdmittedWork<T>; afterWriteAdmission?: AfterWrite<T>; scope: WriteScope }
-    | { rewrite: RewriteWork<T>; signal?: AbortSignal },
+    | { rewrite: RewriteWork<T> },
 ): Promise<T> {
   const write = "rewrite" in work ? work.rewrite : work.write;
   const afterWriteAdmission = "write" in work ? work.afterWriteAdmission : undefined;
   const assertOwner = captureSessionManagerWriteAssertion(manager);
   assertOwner?.();
-  const signal = "rewrite" in work ? work.signal : undefined;
+  const signal = "rewrite" in work ? assertOwner?.signal : undefined;
   const runWithManager = (fn: () => Promise<T>) => runSessionManagerWrite(manager, fn, signal);
   const target = manager.getSessionTarget();
   if (!target) {

@@ -50,7 +50,10 @@ import type {
   PreparedSessionTranscriptReload,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
-import { TranscriptRewriteReadPending } from "./session-manager-write-admission.js";
+import {
+  captureSessionManagerWriteAssertion,
+  TranscriptRewriteReadPending,
+} from "./session-manager-write-admission.js";
 
 function isPreparedCheckpoint(event: unknown, entryId: string): event is CompactionEntry {
   if (!isIndexedSessionEntry(event) || event.type !== "compaction" || event.id !== entryId) {
@@ -85,7 +88,10 @@ export class SessionManagerHydration extends SessionManagerCore {
     if (cursor < 0) {
       throw new Error("Transcript rewrite target is no longer selected");
     }
-    const reader = prepareSessionManagerHydration(target, { manager: this });
+    const reader = prepareSessionManagerHydration(target, {
+      manager: this,
+      signal: captureSessionManagerWriteAssertion(this)?.signal,
+    });
     const order = new Set<string>();
     const keptTargets = new Map<string, string>();
     const requested = new Set<string>();

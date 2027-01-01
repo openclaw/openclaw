@@ -666,6 +666,7 @@ it.each([
   "branch before visible",
   "branch before hidden",
   "resident sibling",
+  "imported sibling",
 ] as const)(
   "preserves the selected continuation through thinking repair (%s)",
   async (scenario) => {
@@ -701,6 +702,32 @@ it.each([
             asAppendMessage({ role: "user", content: "later turn", timestamp: 1 }),
           )
         : omittedId;
+    if (scenario === "imported sibling") {
+      const rows = (await loadTranscriptEvents(target)).filter(isRecord);
+      const message = (id: unknown) =>
+        expectDefined(
+          rows.find((row) => row.id === id),
+          "seed entry",
+        );
+      const seeded = replaceTranscriptEventsSync(target, [
+        { type: "session", id: target.sessionId, version: 3 },
+        { ...message(answerId), appendMode: "side" },
+        { ...message(questionId), appendMode: "side" },
+        {
+          type: "leaf",
+          id: "selected",
+          parentId: questionId,
+          targetId: answerId,
+          appendParentId: answerId,
+        },
+        message(omittedId),
+      ]);
+      expect(seeded).toBe(true);
+      const stored = (await loadTranscriptEvents(target)).filter(isRecord);
+      expect(
+        stored.map((row) => row.id).filter((id) => id === answerId || id === questionId),
+      ).toEqual([answerId, questionId]);
+    }
     await waitForSessionTranscriptProjection(target);
 
     const view = await SessionManager.openAsync(
@@ -714,7 +741,8 @@ it.each([
       scenario === "navigation after rebuild" ||
       scenario === "cancel before rebuild";
     const selectedTail = scenario === "omitted tail" || rebuilding;
-    if (scenario === "resident sibling") {
+    const sibling = scenario === "resident sibling" || scenario === "imported sibling";
+    if (sibling) {
       const question = expectDefined(questionId, "question");
       await view.appendLeafControlAsync({ targetId: question, appendParentId: question });
       await view.appendMessageAsync(asAppendMessage(makeUserMessage("alternative", 2)));
@@ -732,12 +760,11 @@ it.each([
       getBranchMessages(manager).map((message) => message.role);
     expect(roles(view)).toEqual(["user", "assistant"]);
     const expected = selectedTail ? ["user", "assistant", "custom"] : ["user", "assistant"];
-    const persisted =
-      scenario === "resident sibling"
-        ? ["user", "user"]
-        : pending
-          ? ["user", "assistant", "custom"]
-          : [...expected];
+    const persisted = sibling
+      ? ["user", "user"]
+      : pending
+        ? ["user", "assistant", "custom"]
+        : [...expected];
     if (scenario === "branch before visible") {
       persisted.push("user");
     }
