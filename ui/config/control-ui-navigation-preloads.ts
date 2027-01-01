@@ -37,6 +37,8 @@ const entries = {
   palette: ["components/command-palette.tsx"],
   ...chatMenus,
   "chat-next": [
+    "pages/chat/chat-live-events.runtime.ts",
+    "components/markdown-live.ts",
     ...Object.values(chatMenus).flat(),
     ...composerMenus,
     "pages/chat/components/chat-composer-queue.tsx",
