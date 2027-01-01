@@ -19,7 +19,6 @@ import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fall
 import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
 import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import { isSubagentSessionKey } from "../../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
@@ -28,7 +27,7 @@ import { readToolGrant } from "../../shared/tool-grant.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
-import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import { isChatExecCompletion, resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
   hasUnansweredExecRequestUserReply,
   resolveEffectiveRunTerminalReplyExpectation,
@@ -110,9 +109,7 @@ export function resolveModelFallbackOptions(
     config,
     (!isHostGeneratedInputProvenance(run.inputProvenance) &&
       resolveReplyRunTrigger({ followupRun: { run } }) === "user") ||
-      (run.internalEventExecution?.execCompletion &&
-        !run.subagentSpawnLineage &&
-        !isSubagentSessionKey(run.sessionKey))
+      isChatExecCompletion(run)
       ? "chat"
       : undefined,
   );

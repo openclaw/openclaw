@@ -389,6 +389,30 @@ describe("executeAgentTurn: CLI credential selection", () => {
       });
       expect(state.runCliAgentMock).toHaveBeenCalledTimes(3);
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      if (completion) {
+        applyModelOverrideToSessionEntry({ entry, selection: { provider: runtime, model } });
+        for (const origin of ["mcp", "scheduled"]) {
+          followupRun.run.inputProvenance = {
+            kind: "internal_system",
+            sourceTool: "exec",
+            mcpTask: origin === "mcp" ? true : undefined,
+          };
+          followupRun.run.internalEventExecution = {
+            onStarted: vi.fn(),
+            onTerminal: vi.fn(),
+            execCompletion: true,
+            scheduledOrigin: origin === "scheduled" ? true : undefined,
+          };
+          expect(await runTurn()).toMatchObject({
+            kind: "success",
+            runResult: { payloads: [{ text: "native reply" }] },
+          });
+          expect(
+            state.runEmbeddedAgentEntryMock.mock.lastCall?.[0].modelResolve?.modelSelectionLocked,
+            origin,
+          ).not.toBe(true);
+        }
+      }
     },
   );
 });

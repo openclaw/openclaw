@@ -819,6 +819,8 @@ describe("ordinary session event execution", () => {
     { label: "visible child", sessionKey: "agent:main:task:child", spawned: true, expected: [] },
     { label: "legacy hidden child", sessionKey: "agent:main:subagent:child", expected: [] },
     { label: "exec stall", sessionKey: "agent:main:main", stall: true, expected: [] },
+    { label: "MCP completion", sessionKey: "agent:main:main", mcp: true, expected: [] },
+    { label: "scheduled completion", sessionKey: "agent:main:main", scheduled: true, expected: [] },
     { label: "other event", sessionKey: "agent:main:main", otherEvent: true, expected: [] },
   ])("keeps the selected model policy on completion: $label", async (testCase) => {
     const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
@@ -833,10 +835,12 @@ describe("ordinary session event execution", () => {
       inputProvenance: {
         kind: "internal_system",
         sourceTool: "otherEvent" in testCase ? "plugin" : "exec",
+        mcpTask: "mcp" in testCase ? true : undefined,
       },
       internalEventExecution: {
         ...createEventExecution(),
         execCompletion: "stall" in testCase || "otherEvent" in testCase ? undefined : true,
+        scheduledOrigin: "scheduled" in testCase ? true : undefined,
       },
       config: {
         agents: {
