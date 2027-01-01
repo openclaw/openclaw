@@ -858,8 +858,11 @@ function protectedPrekHome(dir: string) {
       continue;
     }
     for (const entry of readdirSync(root, { withFileTypes: true })) {
-      const dir = join(root, entry.name);
-      if (!safe(dir) || (entry.isDirectory() && !files.every((file) => safe(join(dir, file))))) {
+      const child = join(root, entry.name);
+      if (
+        !safe(child) ||
+        (entry.isDirectory() && !files.every((file) => safe(join(child, file))))
+      ) {
         return undefined;
       }
     }
@@ -892,6 +895,7 @@ function writePrekConfig(home: string, bytes: Buffer) {
   ) {
     return file;
   }
+  return undefined;
 }
 
 /** Keep the normalized hook config registered so prek GC preserves its offline environment. */

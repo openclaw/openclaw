@@ -187,12 +187,13 @@ describe("check-workflows", () => {
       `exit ${scenario.zizmorStatus ?? 0}`,
     ]);
     writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
-    const run = (skip = "") =>
+    const home = tempDirs.make("workflow-home-");
+    const run = (skip = "", userHome = home) =>
       spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
         encoding: "utf8",
         env: {
-          HOME: temp,
+          HOME: userHome,
           XDG_CACHE_HOME: temp,
           PRE_COMMIT_HOME: path.join(temp, "hooks"),
           SKIP: skip,
@@ -293,6 +294,15 @@ describe("check-workflows", () => {
           expect(fallback.status, fallback.stderr).toBe(0);
           expect(readFileSync(marker, "utf8")).toMatch(/^prek run/u);
           expect(statSync(file).mode & 0o777).toBe(0o770);
+          if (file === temp) {
+            const store = readFileSync(`${marker}.home`, "utf8").trimEnd();
+            expect(store).toBe(path.join(home, ".cache", "openclaw", "check-workflows", "prek"));
+            writeFileSync(marker, "");
+            const blocked = run("", temp);
+            expect(blocked.status).toBe(1);
+            expect(blocked.stderr).toContain("Set PREK_HOME to a private writable directory");
+            expect(readFileSync(marker, "utf8")).toBe("");
+          }
         } finally {
           chmodSync(file, 0o700);
         }
@@ -1092,16 +1102,27 @@ describe("check-workflows", () => {
       const base = realpathSync(tempDirs.make("workflow-prek-"));
       const requested = path.join(base, "private", "hooks-store");
       try {
-        vi.stubEnv("HOME", base);
         vi.stubEnv("XDG_CACHE_HOME", path.join(base, "cache"));
-        vi.stubEnv("PREK_HOME", "~/private/hooks-store");
+        vi.stubEnv("PREK_HOME", requested);
         const first = preparePrekConfig("one");
         const link = path.join(base, "current");
         const physical = path.join(base, "private", "linked");
         mkdirSync(physical, { recursive: true });
         symlinkSync(physical, link);
-        vi.stubEnv("PREK_HOME", "~/current/../hooks-store");
-        expect(preparePrekConfig("one")).toEqual(first);
+        const probe = spawnSync(
+          testNodeExecPath,
+          [
+            "--input-type=module",
+            "-e",
+            'import {preparePrekConfig} from "./scripts/lib/workflow-lint-tools.mts"; console.log(JSON.stringify(preparePrekConfig("one")));',
+          ],
+          {
+            encoding: "utf8",
+            env: { ...process.env, HOME: base, PREK_HOME: "~/current/../hooks-store" },
+          },
+        );
+        expect(probe.status, probe.stderr).toBe(0);
+        expect(JSON.parse(probe.stdout)).toEqual(first);
         expect(existsSync(path.join(base, "hooks-store"))).toBe(false);
         expect(first.home).toBe(requested);
         expect(preparePrekConfig("one")).toEqual(first);
