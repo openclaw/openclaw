@@ -153,7 +153,8 @@ vi.mock("../send.shared.js", async (importOriginal) => ({
     discordTargetMocks.resolveDiscordTargetChannelId(target, opts),
 }));
 
-vi.mock("../draft-stream.js", () => ({
+vi.mock("../draft-stream.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../draft-stream.js")>()),
   createDiscordDraftStream: (
     params: Parameters<typeof deliveryMocks.createDiscordDraftStream>[0],
   ) => deliveryMocks.createDiscordDraftStream(params),
