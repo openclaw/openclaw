@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -88,6 +87,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -111,10 +111,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -448,6 +446,7 @@ internal fun ChatScreen(
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
   val attachmentNotices by composerState.attachmentNotices.collectAsState()
+  val shareReviews by composerState.shareReviews.collectAsState()
   val shareOwnerRevision by viewModel.chatShareDraftOwnerRevision.collectAsState()
   val chatShareDraft =
     remember(chatShareDrafts, composerOwner, mainSessionKey, shareOwnerRevision) {
@@ -709,7 +708,7 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    if (claimed.placement != ChatDraftPlacement.Replace) focusComposer(ComposerFocus.End)
+    focusComposer(ComposerFocus.End)
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -725,32 +724,8 @@ internal fun ChatScreen(
     val share = chatShareDraft ?: return@LaunchedEffect
     val ownerSnapshot = composerOwner
     viewModel.withChatShareDraftLease(share.id, ownerSnapshot) {
-      val staged =
-        withContext(Dispatchers.IO) {
-          stageChatShareDraft(share) { attachment ->
-            loadSharedAttachment(resolver, attachment)
-          }
-        }
       if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@withChatShareDraftLease
-      if (viewModel.chatShareDraftForOwner(ownerSnapshot, mainSessionKey)?.id != share.id) {
-        return@withChatShareDraftLease
-      }
-      // A non-resumed Activity must not acknowledge into its hidden composer; the next visible
-      // Activity keeps the process-owned head and retries the complete import instead.
-      if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-        return@withChatShareDraftLease
-      }
-      // Keep the head pending through both mutations: Send stays gated until text and images
-      // have been merged together, and disposal before this point leaves the head for retry.
-      inputDrafts[ownerSnapshot] =
-        mergeSharedChatText(sharedText = staged.text, currentInput = inputDrafts[ownerSnapshot])
-      composerState.addAttachments(
-        ownerSnapshot,
-        staged.attachments,
-        omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
-        unsupportedCount = staged.unsupportedAttachmentCount,
-        unreadableMetadataCount = staged.unreadableMetadataCount,
-      )
+      viewModel.importChatShare(ownerSnapshot, share)
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
   }
@@ -1094,6 +1069,10 @@ internal fun ChatScreen(
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
+    val hasShareDraft by remember(composerOwner, inputDrafts, attachments) {
+      derivedStateOf { attachments.isNotEmpty() || inputDrafts[composerOwner].isNotBlank() }
+    }
+    val shareReview = shareReviews[composerOwner]?.takeIf { hasShareDraft || it.skipped.isNotEmpty() }
     val composerNotices: @Composable () -> Unit = {
       TalkSetupNotice(
         check = talkSetupCheck,
@@ -1219,7 +1198,24 @@ internal fun ChatScreen(
         onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
         onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
         onRetryAttachment = { id -> viewModel.retryChatComposerAttachment(id) },
-        shareReview = {},
+        shareNotices = { modifier ->
+          shareReview?.let { review ->
+            ChatShareNotices(
+              skipped = review.skipped,
+              attachments = attachments,
+              hasDraft = hasShareDraft,
+              onRetry = { id -> viewModel.retryChatComposerAttachment(id) },
+              onDismiss = { composerState.clearShareReview(composerOwner) },
+              modifier = modifier,
+            )
+          }
+        },
+        shareDestination =
+          shareReview?.let { review ->
+            { onOpenDetails ->
+              ChatShareDestination(viewModel.chatComposerAgentName(composerOwner), activeSessionTitle, review.skipped, attachments, onOpenDetails)
+            }
+          },
         voiceNoteState = voiceNoteState,
         voiceNoteElapsedMs = voiceNoteElapsedMs,
         voiceNoteLevel = voiceNoteLevel,
