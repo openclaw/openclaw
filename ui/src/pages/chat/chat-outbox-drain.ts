@@ -316,7 +316,12 @@ export function findAdvancingChatInput(host: ChatHost): ChatQueueItem | undefine
   const blocked = new Set<string>();
   return chatOutboxHead(host, host.chatQueue, (item) => {
     const { sendState: state, sessionKey = host.sessionKey, agentId } = item;
-    if (state === "submitting" || state === "sending" || state === "executing-command") {
+    if (
+      state === "submitting" ||
+      state === "waiting-model" ||
+      state === "sending" ||
+      state === "executing-command"
+    ) {
       return true;
     }
     const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId);
