@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createPendingImageAttachmentFromBytes,
   detectImageMimeFromMagicBytes,
@@ -134,6 +134,25 @@ describe("tui-image-attachments", () => {
     expect(parsePastedImageFilePaths("/tmp/notes.txt")).toBeNull();
     expect(parsePastedImageFilePaths("/tmp/shot.png /tmp/notes.txt")).toBeNull();
     expect(parsePastedImageFilePaths("screenshot.png")).toBeNull();
+  });
+
+  it("stops scanning a pasted draft at the first word that cannot be an image path", () => {
+    const draft = Array.from({ length: 500 }, (_, index) => `line ${index} of a draft`).join("\n");
+    const patternChecks = vi.spyOn(RegExp.prototype, "test");
+    expect(parsePastedImageFilePaths(draft)).toBeNull();
+    const checks = patternChecks.mock.calls.length;
+    patternChecks.mockRestore();
+
+    expect(checks).toBeLessThan(20);
+  });
+
+  it("accepts unquoted paths with spaces and apostrophes on their own lines", () => {
+    expect(
+      parsePastedImageFilePaths("/tmp/My Shot.png\r\n\r\n/tmp/it's here.jpg", {
+        platform: "linux",
+      }),
+    ).toEqual(["/tmp/My Shot.png", "/tmp/it's here.jpg"]);
+    expect(parsePastedImageFilePaths("/tmp/My Shot.png\nplain text")).toBeNull();
   });
 
   it("resolves existing pasted image files and loads them from disk", async () => {

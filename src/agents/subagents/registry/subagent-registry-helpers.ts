@@ -8,6 +8,7 @@ import type {
   SessionEntryCurrentFacts,
 } from "../../../config/sessions/session-entry-current.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
 import {
   isTerminalSessionStatus,
   type InternalSessionEntry,
@@ -23,6 +24,7 @@ import { recordGatewaySessionRunFailure } from "../../../sessions/session-run-er
 import { truncateUtf8Prefix } from "../../../utils/utf8-truncate.js";
 import { cleanupMaterializedSubagentAttachments } from "../subagent-attachment-cleanup.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
+import { keepsUndeliveredSubagentResult } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -49,19 +51,19 @@ const ANNOUNCE_RETRY_BACKOFF = {
   jitter: ANNOUNCE_RETRY_JITTER,
 };
 
-const FROZEN_RESULT_TEXT_MAX_BYTES = 100 * 1024;
+export const FROZEN_RESULT_TEXT_MAX_BYTES = 100 * 1024;
 
-export function capFrozenResultText(resultText: string): string {
+export function capFrozenResultText(
+  resultText: string,
+  maxBytes = FROZEN_RESULT_TEXT_MAX_BYTES,
+): string {
   const trimmed = resultText.trim();
   const totalBytes = Buffer.byteLength(trimmed, "utf8");
-  if (totalBytes <= FROZEN_RESULT_TEXT_MAX_BYTES) {
+  if (totalBytes <= maxBytes) {
     return trimmed;
   }
   const notice = `\n\n[truncated: frozen completion output exceeded ${Math.round(FROZEN_RESULT_TEXT_MAX_BYTES / 1024)}KB (${Math.round(totalBytes / 1024)}KB)]`;
-  const maxPayloadBytes = Math.max(
-    0,
-    FROZEN_RESULT_TEXT_MAX_BYTES - Buffer.byteLength(notice, "utf8"),
-  );
+  const maxPayloadBytes = Math.max(0, maxBytes - Buffer.byteLength(notice, "utf8"));
   const payload = truncateUtf8Prefix(trimmed, maxPayloadBytes);
   return `${payload}${notice}`;
 }
@@ -131,6 +133,9 @@ export async function persistSubagentSessionTiming(
     : undefined;
   const update = (sessionEntry: InternalSessionEntry) => {
     const settled = options?.settledQueuedCancellation;
+    if (isIndependentSessionOwnedByAnotherRun(sessionEntry, entry.runId)) {
+      return null;
+    }
     if (
       settled &&
       (entry.collect !== true ||
@@ -340,8 +345,8 @@ export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenCl
     : entry.cleanup === "delete" &&
         (!isSubagentPausedByYield(entry) ||
           (!entry.waitForMessage && subagentRuns.isCompletionAuthorityRetired(entry)))
-      ? entry.delivery?.discardReason === "task-missing"
-        ? (entry.delivery.discardedAt ?? endedAt)
+      ? entry.delivery?.discardReason === "task-missing" || keepsUndeliveredSubagentResult(entry)
+        ? (entry.delivery?.discardedAt ?? endedAt)
         : endedAt
       : undefined;
   const archiveAfterMs =

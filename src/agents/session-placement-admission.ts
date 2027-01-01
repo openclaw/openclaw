@@ -37,11 +37,13 @@ import type {
   LocalTurnPlacementClaim,
   RequiredSessionPlacementAdmission,
 } from "./session-placement-admission.types.js";
+import { withoutSessionPlacementComputer } from "./session-placement-computer.js";
 import {
   resolveSessionPlacementForcedTerminalSettlement,
   resolveSessionPlacementTurnSettlementAssertion,
   withoutSessionPlacementForcedTerminalSettlement,
 } from "./session-placement-forced-terminal-settlement.js";
+import { withoutSessionSkillResources } from "./session-placement-skill-resources.js";
 import { withSessionPlacementTurnInput } from "./session-placement-turn-input.js";
 import {
   getGatewayToolCallerIdentity,
@@ -237,6 +239,12 @@ function withPlacementTurnCallerScope<T>(
     : withoutGatewayToolCallerIdentity(() => runWithoutOwnedSessionTranscriptWrites(task));
 }
 
+function withoutInheritedPlacementScopes<T>(task: () => Promise<T>): Promise<T> {
+  return withoutSessionPlacementForcedTerminalSettlement(() =>
+    withoutSessionPlacementComputer(() => withoutSessionSkillResources(task)),
+  );
+}
+
 export async function withSessionPlacementTurnAdmission(
   claim: LocalTurnPlacementClaim,
   params: SessionPlacementTurnParams,
@@ -337,7 +345,7 @@ async function executeAdmittedSessionPlacementTurn(
     },
   );
   const result = await withPlacementTurnCallerScope(params, () =>
-    withoutSessionPlacementForcedTerminalSettlement(() =>
+    withoutInheritedPlacementScopes(() =>
       provider
         ? provider.executeTurn(claim, params, runAdmittedLocalTurn, admitTurn, assertCurrent)
         : runAdmittedLocalTurn(),
@@ -443,7 +451,7 @@ export async function withLocalSessionPlacementTurnSettlement(
           }
         };
         const result = await withPlacementTurnCallerScope(options, () =>
-          withoutSessionPlacementForcedTerminalSettlement(() =>
+          withoutInheritedPlacementScopes(() =>
             provider
               ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
               : runLocal(),

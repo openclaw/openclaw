@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","Последняя отправка","2026-10-14T14:27:39.835Z"]
 ["workboard.detailLastSeen","Last seen {time}","Последнее обнаружение: {time}","2026-10-14T14:27:31.244Z"]
 ["workboard.detailNoSessionYet","No session yet","Сеанса пока нет","2026-10-14T14:27:31.244Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Заметка не подтверждена. Проверьте раздел «Активность» перед повторной публикацией.","2027-01-01T04:35:12.150Z"]
 ["workboard.detailNotifications","Notifications","Уведомления","2026-10-14T14:27:31.244Z"]
 ["workboard.detailOccurrences","{count} occurrences","Количество повторений: {count}","2026-10-14T14:27:31.244Z"]
 ["workboard.detailOpenManually","Open a session manually","Открыть сеанс вручную","2026-10-14T14:27:31.244Z"]

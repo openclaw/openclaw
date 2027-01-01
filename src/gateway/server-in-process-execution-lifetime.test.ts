@@ -53,7 +53,7 @@ describe("in-process Gateway original execution ownership", () => {
     },
   );
 
-  it.for(["raw", "typed"] as const)(
+  it.for(["raw", "typed", "observation"] as const)(
     "keeps %s execution alive after acceptance until its Gateway can release dependencies",
     async (surface, { signal }) => {
       const fixture = await createKernelFixture(`gateway-${surface}-execution`);
@@ -75,11 +75,13 @@ describe("in-process Gateway original execution ownership", () => {
         await kernel.kernel.unlockStartupMethods();
         kernel.kernel.markSidecarsReady();
         const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
+        client.connectionSignal = surface === "observation" ? AbortSignal.abort() : undefined;
         const methodRegistry = createGatewayMethodRegistry([
           {
             name: "lifetime.rawTail",
             owner: { kind: "aux", area: "gateway-lifetime-proof" },
             scope: "operator.admin",
+            ...(surface === "observation" ? { lifetime: "observation" as const } : {}),
             handler: async ({ respond }: Parameters<GatewayRequestHandler>[0]) => {
               respond(true, accepted);
               await originalCompletion;
@@ -101,7 +103,7 @@ describe("in-process Gateway original execution ownership", () => {
         expect(getAsyncWorkSignal()).toBeUndefined();
         const options = { client, context: kernel.gatewayRequestContext, methodRegistry };
         request =
-          surface === "raw"
+          surface !== "typed"
             ? dispatchGatewayRequestInProcessRaw("lifetime.rawTail", {}, options)
             : createInternalAgentTurnFacade({
                 client,

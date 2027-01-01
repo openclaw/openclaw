@@ -24,6 +24,7 @@ import { signalExitCode } from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
+  useE2eSource,
   resolveVitestCliEntry,
   prepareVitestRuntime,
 } from "./lib/vitest-build-prerequisites.mts";
@@ -61,7 +62,8 @@ import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
   selectVitestWorkerPreset,
-  shouldUseRuntimeOnlyVitestWorkers,
+  canRunE2eFromSource,
+  canUseRuntimeVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
@@ -1125,7 +1127,12 @@ export async function runVitest(
   const canonicalSelection = canonicalRootRun && !hasExplicitVitestProjectArg(vitestArgs);
   const invocationEnv =
     canonicalSelection && relativeConfig === E2E_VITEST_CONFIG
-      ? { ...env, ...(await prepareE2eVitestRuntime(env)) }
+      ? {
+          ...env,
+          ...(invocations.every((cliArgs) => canRunE2eFromSource(cliArgs, env))
+            ? useE2eSource()
+            : await prepareE2eVitestRuntime(env)),
+        }
       : env;
   if (canonicalSelection && relativeConfig) {
     const code = await prepareVitestRuntime(
@@ -1149,7 +1156,7 @@ export async function runVitest(
             (canonicalSelection &&
               (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" ||
                 relativeConfig === "test/vitest/vitest.extension-browser.config.ts" ||
-                shouldUseRuntimeOnlyVitestWorkers(
+                canUseRuntimeVitestWorkers(
                   relativeConfig,
                   vitestArgs,
                   invocationEnv,

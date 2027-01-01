@@ -171,7 +171,13 @@ async function appendPreparedSessionTranscriptTurn(
       if (key) {
         keys.add(key);
       }
-      return !append.workerPreparation || (!append.predicate && !repeated);
+      return (
+        !append.workerPreparation ||
+        (!repeated &&
+          (!append.predicate ||
+            (append.predicate.kind === "message-unsaved" &&
+              !append.workerPreparation.prepareMessageAfterIdempotencyCheckAsync)))
+      );
     });
   const inputActor =
     !nativeReservation && (await getSessionInputActor(resolved, options.resolveRuntimeTarget));

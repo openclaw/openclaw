@@ -175,7 +175,6 @@ export type SidebarRecentSession = Readonly<{
   channelSession?: boolean;
   channelPresentation?: SessionChannelPresentation;
   workSession?: boolean;
-  acpSession?: boolean;
   worktreeId?: string;
   workspaceKind?: "worktree" | "checkout";
   execNode?: string;
@@ -218,6 +217,7 @@ export type SidebarRecentSession = Readonly<{
   parentSessionKey?: string;
   spawnedBy?: string;
   forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
+  isSideChat?: boolean;
   status?: SessionRunStatus;
   lastRunError?: string;
   createdAt?: number;

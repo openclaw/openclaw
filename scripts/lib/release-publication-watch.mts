@@ -515,7 +515,11 @@ function printSnapshot(snapshot: PublicationWatchSnapshot, json: boolean): void 
       `pending approval: run=${approval.runId} environment=${approval.environment} canApprove=${approval.canApprove ?? "unknown"} https://github.com/${snapshot.repository}/actions/runs/${approval.runId}`,
     );
   }
-  if (snapshot.pendingApprovals.some((approval) => !approval.fastTrackExpiresAt)) {
+  if (snapshot.pendingApprovals.some((approval) => approval.environment === "docker-release")) {
+    console.log(
+      "next: for resumed stable closeout after GitHub activation and separate verified Docker publication, leave the duplicate docker-release gate waiting until the closeout manifest is recorded. Do not approve, reject, or cancel it. Approve ordinary Docker and other eligible gates individually via the pending_deployments API; the initial fast-track npm-release gate requires a human release manager.",
+    );
+  } else if (snapshot.pendingApprovals.some((approval) => !approval.fastTrackExpiresAt)) {
     console.log(
       "next: approve pending gates now with pnpm release:approve or the pending_deployments API; only a fast-track publish run's initial npm-release gate waits for a human release manager.",
     );

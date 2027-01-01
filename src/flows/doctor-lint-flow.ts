@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
@@ -50,7 +50,7 @@ export const stateSchemaHealthCheck: HealthCheck = {
     if (!state) {
       return [];
     }
-    const command = formatCliCommand("openclaw doctor --fix", ctx.env);
+    const command = formatRecoveryCommand("openclaw doctor --fix", ctx.env);
     const unavailable = state.journal.status === "unavailable" ? state.journal : undefined;
     const recovery: Omit<HealthFinding, "message"> = {
       checkId: "core/doctor/agent-deletion-journal",

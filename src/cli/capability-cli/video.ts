@@ -10,6 +10,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { Command } from "commander";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { positiveDurationError } from "../../shared/positive-duration.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { registerMediaUnderstandingCommand } from "./media-understanding-command.js";
 import { formatEnvelopeForText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
@@ -22,6 +23,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
     .command("video")
     .description("Video generation and description")
     .option("--agent <id>", "Agent whose model and auth state should be used");
+  applyParentDefaultHelpAction(videoCommand.helpCommand(true));
 
   videoCommand
     .command("generate")

@@ -57,12 +57,28 @@ suite.define(() => {
         await page.getByRole("switch", { name: /^Draft:/ }).click();
         const composer = page.locator(".new-session-page__composer");
         const menu = composer.locator(".agent-chat__capability-menu");
-        await composer.getByRole("button", { name: "Add attachment" }).click();
-        await menu.locator('[data-value="open-skills"]').click();
-        await menu.locator('[data-value="skill:skill-0"]').waitFor();
         const panel = menu.locator(".oc-menu");
-        await panel.evaluate(async (element) => {
-          await Promise.all(element.getAnimations().map((animation) => animation.finished));
+        await composer.getByRole("button", { name: "Add attachment" }).click();
+        await expect.poll(() => panel.getAttribute("data-phase")).toBe("open");
+        const openSkills = menu.locator('[data-value="open-skills"]');
+        await openSkills.waitFor();
+        await panel.click({ trial: true });
+        const rootHeight = await panel.evaluate(
+          (element) => element.getBoundingClientRect().height,
+        );
+        await openSkills.click();
+        await menu.locator('[data-value="skill:skill-0"]').waitFor();
+        await expect
+          .poll(() =>
+            panel.evaluate(
+              (element, initialHeight) =>
+                element.getBoundingClientRect().height > initialHeight &&
+                element.getAnimations().every((animation) => animation.playState === "finished"),
+              rootHeight,
+            ),
+          )
+          .toBe(true);
+        await panel.evaluate((element) => {
           element.addEventListener("transitionrun", (event) => {
             if (event.target === element) {
               for (const animation of element.getAnimations()) {

@@ -1,4 +1,5 @@
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
@@ -18,6 +19,7 @@ import {
   type UpdateSchemaRefusalDatabase,
 } from "../state/openclaw-update-schema-refusal.js";
 import { formatCliCommand } from "./command-format.js";
+import { readCommandSecretFailure } from "./command-secret-failure.js";
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { getCliFailureContext, installProcessFailureListener } from "./failure-context.js";
@@ -140,6 +142,7 @@ const EXPECTED_CLI_ERROR_NAMES = new Set([
   "LocalStateOwnerError",
   "CompletionCacheMissingError",
   "CompletionProfileEncodingError",
+  "WorktreeSourceInspectionTimeoutError",
 ]);
 
 export function isExpectedCliError(error: unknown): error is Error {
@@ -264,13 +267,21 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const isPluginUpdateCommand = commandPath[0] === "plugins" && commandPath[1] === "update";
   const isNodeRunCommand = commandPath[0] === "node" && commandPath[1] === "run";
   const showUpdateDiagnostics = ["0", "1"].includes(env.OPENCLAW_UPDATE_IN_PROGRESS ?? "");
-  if (
-    isGatewayTransportError(options.error) &&
-    !showDebugDetails &&
-    !showUpdateDiagnostics &&
-    !isUpdateCommand
-  ) {
+  if (isGatewayTransportError(options.error) && !showUpdateDiagnostics && !isUpdateCommand) {
     const error = options.error;
+    const showStartHint =
+      error.requestDispatched === false &&
+      error.socketCode === "ECONNREFUSED" &&
+      error.matchesLocalGatewayConfig === true &&
+      (commandPath[0] === "agent" || (commandPath[0] === "gateway" && commandPath[1] === "health"));
+    const startHint = showStartHint
+      ? [
+          `Start it with \`${formatCliCommand("openclaw gateway run", env)}\`, or \`${formatCliCommand("openclaw gateway start", env)}\` for an installed background service.`,
+        ]
+      : [];
+    if (showDebugDetails) {
+      return [...resolveExpectedCliOutput(error).humanOutput.trimEnd().split("\n"), ...startHint];
+    }
     return [
       error.kind === "timeout"
         ? "OpenClaw took too long to respond."
@@ -280,11 +291,20 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
       ...(error.requestDispatched
         ? ["Your request may have completed. Check its result before trying again."]
         : []),
+      ...startHint,
       `Check the Control UI or run \`${formatCliCommand("openclaw gateway status", options.env)}\` in your terminal.`,
     ];
   }
   if (isExpectedCliError(options.error)) {
     const output = resolveExpectedCliOutput(options.error);
+    if (
+      commandPath[0] === "agents" &&
+      commandPath[1] === "add" &&
+      options.error.name === "LocalStateOwnerError" &&
+      extractErrorCode(options.error) === "OWNER_REFUSED"
+    ) {
+      return [sanitizeTerminalText(output.humanOutput.trimEnd())];
+    }
     return output.humanOutputWritten ? [] : output.humanOutput.trimEnd().split("\n");
   }
 
@@ -322,6 +342,7 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     if (extractErrorCode(options.error) === "CONFIG_READ_FAILED") {
       return [`[openclaw] ${options.title}`, reason(options.error)];
     }
+    const secretFailure = errors.map(readCommandSecretFailure).find(Boolean);
     const showReason = isInvalidConfigError(options.error)
       ? !options.error.diagnosticEmitted
       : isUpdateCommand ||
@@ -341,7 +362,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
     return [
       `[openclaw] ${options.title}`,
-      ...(showReason ? [reason(options.error)] : []),
+      ...(secretFailure
+        ? [reason(secretFailure.reason)]
+        : showReason
+          ? [reason(options.error)]
+          : []),
       nextStep,
     ];
   }

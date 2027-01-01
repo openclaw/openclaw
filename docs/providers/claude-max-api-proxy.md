@@ -17,10 +17,8 @@ This is not an officially sanctioned path. Anthropic has
 blocked some subscription usage outside Claude Code in the past. Check
 Anthropic's current billing rules before you rely on this.
 
-Requests go through `claude -p`, which draws from your subscription's
-usage limits. See Anthropic's [Agent SDK plan
-article](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
-and [Billing and `claude -p`](/providers/anthropic).
+Requests go through `claude -p`. See [Claude CLI billing](/providers/anthropic#billing-and-claude-p)
+for plan limits and extra usage.
 </Warning>
 
 For production or shared automation, use an Anthropic API key. To use your Claude login

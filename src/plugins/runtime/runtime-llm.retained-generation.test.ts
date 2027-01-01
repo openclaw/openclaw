@@ -15,6 +15,7 @@ import {
 } from "../../agents/simple-completion.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ContextEngineFactoryResources } from "../../context-engine/registry.resources.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { setGatewayPluginMetadataSnapshot } from "../current-plugin-metadata-snapshot.js";
 import { resetPluginLoaderTestStateForTest } from "../loader.test-fixtures.js";
@@ -109,6 +110,7 @@ it("admits new completions from a retained engine context after another plugin r
       }
     });
   } finally {
+    await closeAgentAndStateDatabasesForTest();
     roots.cleanup();
   }
 });
