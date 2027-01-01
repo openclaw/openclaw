@@ -486,6 +486,7 @@ export function describeFailedMedia(text: string | undefined, labels: string[]):
 }
 
 type DeliverRepliesParams = {
+  runId?: string;
   replies: ReplyPayload[];
   cfg?: import("openclaw/plugin-sdk/config-contracts").OpenClawConfig;
   ownerAgentId?: string;
@@ -688,6 +689,7 @@ async function deliverReplyPlan(
     let contentForSentHook =
       reply.text || (reply.audioAsVoice === true ? resolveVoiceFallbackText(reply) : "") || "";
     const sentHookContext = {
+      runId: params.runId,
       sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
       chatId: params.chatId,
       accountId: params.accountId,

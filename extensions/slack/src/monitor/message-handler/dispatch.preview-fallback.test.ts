@@ -569,6 +569,7 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
         }
         mockedQueuedDispatchCounts[entry.kind] += 1;
         const dispatcher = createReplyDispatcher({
+          getRunId: () => "slack-run",
           deliver: params.delivery.deliver,
           onError: params.delivery.onError,
         });
@@ -825,10 +826,11 @@ it.each([
     const participantRuns: string[] = [];
     const dispatchReplyFromConfig: NonNullable<
       Parameters<typeof dispatchPreparedSlackMessage>[0]["ctx"]["dispatchReplyFromConfig"]
-    > = async ({ ctx, dispatcher }) => {
+    > = async ({ ctx, dispatcher, replyOptions }) => {
       if (!ctx.AgentId) {
         throw new Error("Expected participant agent identity");
       }
+      replyOptions?.onPreparedAgentRunStart?.({ runId: ctx.AgentId, transcriptStart: null });
       participantRuns.push(ctx.AgentId);
       return {
         queuedFinal: dispatcher.sendFinalReply({
@@ -877,6 +879,7 @@ it.each([
       expect(emitSlackMessageSentHooksMock).toHaveBeenCalledWith(
         expect.objectContaining({
           sessionKeyForInternalHooks: `agent:${agentId}:slack:channel:c123:thread:${THREAD_TS}`,
+          runId: agentId,
           success: true,
         }),
       );
@@ -2238,7 +2241,7 @@ it.each([true, false])(
     expect(appendSlackStreamMock).toHaveBeenCalledOnce();
     expectNoCalls(stopSlackStreamMock, deliverRepliesMock);
     expect(emitSlackMessageSentHooksMock).toHaveBeenCalledTimes(2);
-    expectSentHook(0, "already visible");
+    expectSentHook(0, "already visible", { runId: "slack-run" });
     expectMockCallArgFields(emitSlackMessageSentHooksMock, 1, {
       content: "stopped reply",
       success: acknowledged,
@@ -2317,6 +2320,7 @@ it("normalizes only authored preview text when blocks own their fallback", async
   expect(normalizeSlackOutboundTextMock).toHaveBeenCalledTimes(1);
   expect(normalizeSlackOutboundTextMock).toHaveBeenCalledWith("**Summary**", { tableMode: "code" });
   expectMockCallArgFields(finalizeSlackPreviewEditMock, 0, { text: "**Summary**" });
+  expectMockCallArgFields(emitSlackMessageSentHooksMock, 0, { runId: "slack-run" });
 });
 
 it.each(["plain", "detailed"] as const)(

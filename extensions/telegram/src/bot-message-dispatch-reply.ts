@@ -182,6 +182,7 @@ async function flushBufferedFinalAnswer(turn: Turn, currentPayloadVisible = fals
       turn,
       controls.payload,
       controls.payload.text ?? "",
+      settlement?.runId,
       controls.buttons,
       settlement?.onPlatformSendDispatch,
       settlement?.assertPlatformSendAuthorized,
@@ -406,6 +407,7 @@ async function deliverReplyWithNormalization(
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
     await turn.materializeAnswerLaneBeforeRotation();
     const result = await sendPayload(turn, effectivePayload, {
+      runId: info.runId,
       durable: true,
       onPlatformSendDispatch: info.onPlatformSendDispatch,
       assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
@@ -440,6 +442,7 @@ async function deliverReplyWithNormalization(
       const settlement = createDeferred<LivePreviewDeliveryResult>();
       settleBufferedFinalAsNotVisible(turn);
       turn.bufferedFinalSettlement = {
+        runId: info.runId,
         visibleReplySent: false,
         onPlatformSendDispatch: info.onPlatformSendDispatch,
         onPlatformSendRejected: info.onPlatformSendRejected,
@@ -463,6 +466,7 @@ async function deliverReplyWithNormalization(
         const delivery = await sendPayload(
           turn,
           applyTextToPayload(effectivePayload, segment.text),
+          { runId: info.runId },
         );
         return toTelegramReplyDeliveryResult(turn, delivery.visibleReplySent);
       }
@@ -494,7 +498,7 @@ async function deliverReplyWithNormalization(
       info.kind === "block" &&
       effectivePayload.isCompactionNotice === true
     ) {
-      const delivery = await sendPayload(turn, effectivePayload);
+      const delivery = await sendPayload(turn, effectivePayload, { runId: info.runId });
       return toTelegramReplyDeliveryResult(turn, delivery.visibleReplySent);
     }
     const ownedByQueuedRotation = isQueuedAnswerBlock(
@@ -520,6 +524,7 @@ async function deliverReplyWithNormalization(
       !hasMediaOrControls;
     if (skipTextOnlyBlock || suppressProgressAnswerBlock) {
       turn.activeAnswerBlockDelivery = {
+        runId: info.runId,
         payload: effectivePayload,
         text:
           payload.textMode === "delta"
@@ -578,6 +583,7 @@ async function deliverReplyWithNormalization(
             turn,
             effectivePayload,
             segment.text,
+            info.runId,
             telegramButtons,
             info.onPlatformSendDispatch,
             info.assertPlatformSendAuthorized,
@@ -589,6 +595,7 @@ async function deliverReplyWithNormalization(
             text: segmentText,
             payload: lanePayload,
             infoKind: info.kind,
+            runId: info.runId,
             buttons: telegramButtons,
             ...(isAskUserPayload ? { finalizePreview: true } : {}),
             onPlatformSendDispatch: info.onPlatformSendDispatch,
@@ -601,7 +608,7 @@ async function deliverReplyWithNormalization(
       info.kind !== "final" &&
       (result.kind === "preview-finalized" || result.kind === "preview-finalized-partial");
     if (finalizedPreview) {
-      await handlePreviewFinalizedResult(turn, result, lanePayload);
+      await handlePreviewFinalizedResult(turn, result, lanePayload, info.runId);
       if (isAskUserPayload && result.kind === "preview-finalized") {
         registerTelegramQuestionDeliveryForMessage(turn, effectivePayload, {
           messageId: result.delivery.messageId,
@@ -611,6 +618,7 @@ async function deliverReplyWithNormalization(
     }
     if (segment.lane === "answer" && info.kind === "block" && result.kind === "preview-updated") {
       turn.activeAnswerBlockDelivery = {
+        runId: info.runId,
         payload: lanePayload,
         text: segmentText,
         buttons: telegramButtons,
@@ -651,6 +659,7 @@ async function deliverReplyWithNormalization(
       ? applyTextToPayload(effectivePayload, "")
       : effectivePayload;
   const deliveryResult = await sendPayload(turn, deliveryPayload, {
+    runId: info.runId,
     durable: info.kind === "final",
     onPlatformSendDispatch: info.onPlatformSendDispatch,
     assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,

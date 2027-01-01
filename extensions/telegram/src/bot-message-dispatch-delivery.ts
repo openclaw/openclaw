@@ -260,6 +260,7 @@ export async function sendPayload(
       accountId: turn.context.route.accountId,
       agentId: turn.context.route.agentId,
       ctxPayload: turn.context.ctxPayload,
+      runId: options.runId,
       plan,
       info: { kind: "final" },
       replyToMode: effectiveReplyToMode,
@@ -300,6 +301,7 @@ export async function sendPayload(
         try {
           const notice = await deliverStructuredReplies({
             ...createDeliveryBaseOptions(turn),
+            runId: options.runId,
             replyToMode: partial ? "off" : effectiveReplyToMode,
             replies: [{ ...source, text, mediaUrl: undefined, mediaUrls: undefined }],
             silent,
@@ -340,6 +342,7 @@ export async function sendPayload(
       : createTelegramTranscriptMirror(turn, sourceTurn);
     const result = await deliverStructuredReplies({
       ...createDeliveryBaseOptions(turn),
+      runId: options?.runId,
       replyToMode: effectiveReplyToMode,
       transcriptMirror: options?.durable ? transcriptMirror : undefined,
       replies: [effectivePayload],
@@ -398,12 +401,14 @@ export async function handlePreviewFinalizedResult(
   turn: Turn,
   result: LaneDeliveryResult,
   payload: ReplyPayload,
+  runId?: string,
 ): Promise<void> {
   if (result.kind !== "preview-finalized" && result.kind !== "preview-finalized-partial") {
     return;
   }
   if (!turn.isSuperseded()) {
     emitTelegramMessageSentHooks({
+      runId,
       sessionKeyForInternalHooks: turn.context.ctxPayload.SessionKey,
       chatId: String(turn.context.chatId),
       accountId: turn.context.route.accountId,
@@ -509,6 +514,7 @@ export async function deliverFinalAnswerText(
   turn: Turn,
   answerPayload: ReplyPayload,
   text: string,
+  runId?: string,
   buttons?: TelegramInlineButtons,
   onPlatformSendDispatch?: () => Promise<void>,
   assertPlatformSendAuthorized?: () => void,
@@ -549,6 +555,7 @@ export async function deliverFinalAnswerText(
       logVerbose(`telegram progress discard failed: ${formatErrorMessage(error)}`);
     });
     const deliveryResult = await sendPayload(turn, applyTextToPayload(finalPayload, finalText), {
+      runId,
       durable: true,
       promptContextSequence,
       onPlatformSendDispatch,
@@ -568,6 +575,7 @@ export async function deliverFinalAnswerText(
       text: finalText,
       payload: finalPayload,
       infoKind: "final",
+      runId,
       buttons,
       allowStream:
         !turn.activeAnswerDraftIsToolProgressOnly &&
@@ -587,7 +595,7 @@ export async function deliverFinalAnswerText(
   } else {
     await observeFinalDelivery(turn, result.deliveryResult, finalPayload.isError === true);
   }
-  await handlePreviewFinalizedResult(turn, result, finalPayload);
+  await handlePreviewFinalizedResult(turn, result, finalPayload, runId);
   if (result.kind === "preview-finalized") {
     registerTelegramQuestionDeliveryForMessage(turn, finalPayload, {
       messageId: result.delivery.messageId,
@@ -612,7 +620,7 @@ export async function finalizePendingAnswerBlockDraft(turn: Turn): Promise<void>
   if (!content) {
     return;
   }
-  await deliverFinalAnswerText(turn, block.payload, content, block.buttons);
+  await deliverFinalAnswerText(turn, block.payload, content, block.runId, block.buttons);
   turn.activeAnswerBlockDelivery = undefined;
 }
 
@@ -744,12 +752,13 @@ export function createDeliveryState(
         text,
         payload: block.payload,
         infoKind: "block",
+        runId: block.runId,
         buttons: block.buttons,
         finalizePreview: true,
         durable: false,
       });
       turn.activeAnswerBlockDelivery = undefined;
-      await handlePreviewFinalizedResult(turn, result, block.payload);
+      await handlePreviewFinalizedResult(turn, result, block.payload, block.runId);
     },
     resolveCurrentTurnTranscriptFinal: context.ctxPayload.GroupThread
       ? async () => undefined

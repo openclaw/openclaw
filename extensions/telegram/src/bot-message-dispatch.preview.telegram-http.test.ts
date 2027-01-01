@@ -120,6 +120,35 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     },
   );
 
+  it.each(["partial", "progress"] as const)(
+    "keeps the producing run on %s finals",
+    async (mode) => {
+      const sent = vi.fn();
+      installHook({ hookName: "message_sent", handler: sent });
+      const text = "The first answer has enough text for a streamed preview.";
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          replyOptions?.onPreparedAgentRunStart?.({ runId: "first", transcriptStart: null });
+          await replyOptions?.onPartialReply?.({ text });
+          if (mode === "partial") {
+            await http.waitForMethod("sendMessage");
+          }
+          dispatcher.sendFinalReply({ text });
+          replyOptions?.onPreparedAgentRunStart?.({ runId: "later", transcriptStart: null });
+          dispatcher.sendFinalReply({ text: "Next answer" });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+        { mode },
+      );
+      expect(
+        sent.mock.calls.map(([event, ctx]) => [event.content, event.runId, ctx.runId]),
+      ).toEqual([
+        [text, "first", "first"],
+        ["Next answer", "later", "later"],
+      ]);
+    },
+  );
+
   it("preserves accumulated ACP answer chunks when a final status notice follows", async () => {
     const first = "First ACP answer chunk with enough text for a preview. ";
     const second = "Second ACP answer chunk completes the answer.";

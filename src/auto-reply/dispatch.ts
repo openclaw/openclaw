@@ -19,6 +19,7 @@ import { resolveCommandTurnContext } from "./command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "./commands-registry.js";
 import { withReplyDispatcher } from "./dispatch-dispatcher.js";
+import { getGroupThreadDispatchContext } from "./group-thread-context.js";
 import { dispatchGroupThread } from "./group-thread-dispatch.js";
 import { getReplyPayloadMetadata } from "./reply-payload.js";
 import type { CommandSessionMetadataChange } from "./reply/command-session-metadata.js";
@@ -314,6 +315,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   const { dispatcher, replyOptions, markDispatchIdle, markRunComplete } =
     createReplyDispatcherWithTyping({
       ...params.dispatcherOptions,
+      getRunId: () => (getGroupThreadDispatchContext()?.runState ?? replyPayloadRunState).runId,
       beforeDeliver,
       onSettled: settleDeliveries,
       onFreshSettledDelivery: undefined,

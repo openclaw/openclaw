@@ -166,11 +166,14 @@ export function attachReplyDispatchUndeliveredFallback(
 function buildReplyDispatchRuntimeInfo(
   payload: ReplyPayload,
   kind: ReplyDispatchKind,
+  runId?: string,
 ): ReplyDispatchRuntimeInfo {
-  const assistantMessageIndex = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+  const { assistantMessageIndex, commandReply, hostNotice, queueAdmissionNotice } =
+    getReplyPayloadMetadata(payload) ?? {};
   const participant = getGroupThreadParticipant();
   return {
     kind,
+    ...(runId && !commandReply && !hostNotice && !queueAdmissionNotice ? { runId } : {}),
     ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
     ...(participant ? { participant } : {}),
   };
@@ -518,6 +521,7 @@ export function createReplyDispatcher(
     const dispatchInfo = buildReplyDispatchRuntimeInfo(
       normalizedInput.kind === "prepared" ? normalizedInput.plan.payload : normalizedInput.payload,
       kind,
+      completeCalled ? undefined : options.getRunId?.(),
     );
     const delivery = scheduleDelivery(async () => {
       if (shouldDelay) {

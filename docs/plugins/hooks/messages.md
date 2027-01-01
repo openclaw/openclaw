@@ -65,7 +65,7 @@ Use message hooks for channel-level routing and delivery policy:
 - `reply_payload_sending`: rewrite normalized `ReplyPayload` objects
   (including `presentation`, `delivery`, media refs, and text) or return
   `{ cancel: true }`.
-- `message_sent`: observe final success or failure.
+- `message_sent`: observe final success or failure. When the producing run is known, `event.runId` and `ctx.runId` identify it; otherwise both are absent.
 
 For audio-only TTS replies, `content` may contain the spoken transcript. Rewriting it does
 not change the audio or add a caption.

@@ -687,10 +687,12 @@ export function createSlackCommandHandler(params: {
 
       const messageSentHookTarget = ctxPayload.OriginatingTo ?? ctxPayload.To ?? slashReplyTarget;
       const deliverSlashPayloads = async (
+        runIds: (string | undefined)[],
         replies: Parameters<typeof deliverSlackSlashReplies>[0]["replies"],
         onReplySettled?: Parameters<typeof deliverSlackSlashReplies>[0]["onReplySettled"],
       ) => {
         await deliverSlackSlashReplies({
+          runIds,
           replies,
           respond,
           ephemeral: p.threadTs ? false : slashCommand.ephemeral,
@@ -711,6 +713,7 @@ export function createSlackCommandHandler(params: {
         });
       };
       const pendingSlashReplies: Array<{
+        runId?: string;
         payload: Parameters<typeof deliverSlackSlashReplies>[0]["replies"][number];
         finalization: ReturnType<typeof createDeferred<{ visibleReplySent: boolean }>>;
       }> = [];
@@ -772,6 +775,7 @@ export function createSlackCommandHandler(params: {
             const pending = pendingSlashReplies.splice(0);
             try {
               await deliverSlashPayloads(
+                pending.map((entry) => entry.runId),
                 pending.map((entry) => entry.payload),
                 ({ replyIndex, visibleReplySent, error }) => {
                   const entry = pending[replyIndex];
@@ -800,7 +804,7 @@ export function createSlackCommandHandler(params: {
           deliver: async (payload, info) => {
             if (info.kind === "block" && shouldDeliverBlockImmediately) {
               let visibleReplySent = false;
-              await deliverSlashPayloads([payload], (settlement) => {
+              await deliverSlashPayloads([info.runId], [payload], (settlement) => {
                 visibleReplySent = settlement.visibleReplySent;
               });
               return visibleReplySent
@@ -811,7 +815,7 @@ export function createSlackCommandHandler(params: {
                   };
             }
             const finalization = createDeferred<{ visibleReplySent: boolean }>();
-            pendingSlashReplies.push({ payload, finalization });
+            pendingSlashReplies.push({ payload, runId: info.runId, finalization });
             return { visibleReplySent: false, finalization: finalization.promise };
           },
           onError: (err, info) => {

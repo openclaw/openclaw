@@ -140,6 +140,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       ...(slackIdentity ? { identity: slackIdentity } : {}),
       ...(slackMessageMetadata ? { metadata: slackMessageMetadata } : {}),
       ...messageSentHookContext,
+      runId: setup.replyRun.getStore(),
       messageSentHookTarget,
       ...(deferMessageSentHooks ? { deferMessageSentHooks: true } : {}),
       eventScope: prepared.eventScope,
@@ -150,6 +151,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   ) => {
     emitSlackMessageSentHooks({
       ...messageSentHookContext,
+      runId: setup.replyRun.getStore(),
       to: messageSentHookTarget,
       accountId: account.accountId,
       content,
