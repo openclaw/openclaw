@@ -594,7 +594,7 @@ function someQQBotGroup(
 function limitsCommandsToNamedPeople(
   commandsAllowFrom: string[] | undefined,
   allowFrom: unknown,
-  groupSenders?: unknown,
+  groupSenders: unknown,
 ) {
   const ids = (commandsAllowFrom ?? normalizeLegacyAllowFrom(allowFrom))
     .map((id) => id.trim())
@@ -613,34 +613,15 @@ function migrateGroupCommandLevels(
   params: QQBotConfigMigrationParams & { commandsAllowFrom?: string[] },
   allowFromBefore: unknown,
 ): void {
-  const inheritedAllowFrom = params.inheritedEntry?.allowFrom;
-  const namedOnly = limitsCommandsToNamedPeople(
-    params.commandsAllowFrom,
-    allowFromBefore ?? inheritedAllowFrom,
-    params.entry.groupSenderAllowFrom ??
-      params.inheritedEntry?.groupSenderAllowFrom ??
-      params.inheritedEntry?.groupAllowFrom,
-  );
   const groups = getRecord(params.entry.groups);
   if (!groups) {
-    const inheritsRestrictiveCommandLevel = someQQBotGroup(
-      params.inheritedEntry,
-      (group) => Object.hasOwn(group, "commandLevel") && group.commandLevel !== "all",
-    );
-    if (
-      inheritsRestrictiveCommandLevel &&
-      !namedOnly &&
-      (params.entry.groupPolicy !== undefined ||
-        limitsCommandsToNamedPeople(params.commandsAllowFrom, inheritedAllowFrom)) &&
-      params.entry.groupPolicy !== "disabled"
-    ) {
-      params.entry.groupPolicy = "disabled";
-      params.changes.push(
-        `Set ${params.path}.groupPolicy=disabled because this default account inherits a safety/strict group command policy that Tencent QQBot 2.0 cannot represent.`,
-      );
-    }
     return;
   }
+  const namedOnly = limitsCommandsToNamedPeople(
+    params.commandsAllowFrom,
+    allowFromBefore,
+    params.entry.groupSenderAllowFrom,
+  );
   let requiresLock = false;
   for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
@@ -807,7 +788,10 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         hasDefaultAccountFields(qqbot) ? [undefined, "default", selectedAccount] : [],
       );
       let listed = normalizeLegacyAllowFrom(qqbot.allowFrom);
-      migrateDefaultAccount(qqbot, changes);
+      const movedAccountId = migrateDefaultAccount(qqbot, changes);
+      if (movedAccountId) {
+        defaultAccountIds.add(movedAccountId);
+      }
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       const moved = isQQBotMovedToTencent(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {

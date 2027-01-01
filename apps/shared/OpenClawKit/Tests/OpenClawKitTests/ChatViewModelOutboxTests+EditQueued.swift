@@ -341,14 +341,18 @@ extension ChatViewModelOutboxTests {
             $0.supportsInputCustody = true
             $0.failsRequestedInput = true
         }
-        var failedChecks: Set<Int> = []
-        while model.outboxState(for: messageID)?.isFailed != true {
+        for check in 1...2 {
             await transport.goOnline()
+            while (model.outboxFailedReceiptChecks["cut-off"] ?? 0) < check,
+                  model.outboxState(for: messageID)?.isFailed != true
+            {
+                try await Task.sleep(for: .milliseconds(5))
+            }
             await settleOutboxFlushes(model)
-            if let count = model.outboxFailedReceiptChecks["cut-off"] { failedChecks.insert(count) }
-            try await Task.sleep(for: .milliseconds(20))
+            #expect(model.outboxFailedReceiptChecks["cut-off"] == check)
         }
-        #expect(failedChecks == [1, 2])
+        await transport.goOnline()
+        try await waitForOutboxState { model.outboxState(for: messageID)?.isFailed == true }
         await transport.goOnline()
         await transport.state.waitForState { !$0.sentIdempotencyKeys.isEmpty }
         await settleOutboxFlushes(model)
