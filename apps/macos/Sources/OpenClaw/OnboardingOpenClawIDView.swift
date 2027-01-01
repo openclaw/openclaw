@@ -192,7 +192,7 @@ struct OnboardingOpenClawIDContent: View {
             }
         case let .outstandingV2(claw):
             self.heading("Access request still open", subtitle: "An earlier request for \(claw) may still be active.")
-            self.note("Wait up to two minutes for it to expire before you request access again or use your kit.")
+            self.note("Request access again or use your kit. If that fails, retry once the earlier request ends.")
             Button("Back to claws") { self.action(.back) }.buttonStyle(.borderedProminent)
         case let .kitV2(claw):
             self.heading(
@@ -488,6 +488,16 @@ struct OnboardingOpenClawIDContent: View {
                 "Not approved",
                 detail: "The request to add this Mac to \(claw) was declined. Nothing was added.",
                 icon: "xmark.octagon")
+            Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
+        case let .deviceLimit(claw):
+            self.problemHeading(
+                String(localized: "Too many devices"),
+                detail: String(format: String(localized: """
+                Your account has as many devices as %@ allows. On a device that’s already connected, \
+                open Remote access and remove one you no longer use under Your devices. If you’re a member, \
+                you can also ask the claw’s owner.
+                """), claw),
+                icon: "laptopcomputer.trianglebadge.exclamationmark")
             Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
         case let .expired(claw):
             self.problemHeading(

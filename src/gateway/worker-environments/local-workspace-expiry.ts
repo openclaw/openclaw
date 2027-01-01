@@ -1,5 +1,6 @@
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
+  createRetiredBunCacheFilter,
   localWorkspaceManifestDocument,
   localWorkspaceManifestFromNodes,
   prepareLocalWorkspaceBuildInputs,
@@ -68,6 +69,7 @@ export async function checkLocalWorkspaceExpiry(
   };
   const capture = async (
     directories: readonly string[],
+    isSaved: (entryPath: string) => boolean,
     gitIgnore?: Awaited<ReturnType<typeof readLocalWorkspaceGitExclusions>>,
     inspectFile?: Parameters<typeof readActualWorkspaceManifestImpl>[1],
     retired?: RetiredChecks,
@@ -80,6 +82,10 @@ export async function checkLocalWorkspaceExpiry(
         preserveDirectories: new Set(directories),
         buildCacheInputs: new Set(retained),
         gitIgnore,
+        skipFile:
+          action.worktree.removedAt === undefined
+            ? undefined
+            : createRetiredBunCacheFilter(action.worktree.repoRoot, row.projection_path, isSaved),
         checkDiscoveredCount: retired?.checkDiscoveredCount,
         checkFileDigest:
           retired &&
@@ -115,6 +121,7 @@ export async function checkLocalWorkspaceExpiry(
     let includedPaths: Set<string> | undefined;
     const actual = await capture(
       entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
+      (entryPath) => records.has(entryPath),
       undefined,
       (path, stats) => {
         const node = records.get(path)?.node;
@@ -201,6 +208,7 @@ export async function checkLocalWorkspaceExpiry(
   }
   if (accepted && manifest) {
     const directories = manifest.directories ?? [];
+    const savedPaths = new Set([...directories, ...manifest.entries.map((entry) => entry.path)]);
     const gitIgnore =
       action.worktree.removedAt === undefined
         ? await readLocalWorkspaceGitExclusions(
@@ -209,15 +217,18 @@ export async function checkLocalWorkspaceExpiry(
             await selectLocalWorkspaceCanonicalPaths({
               root: action.worktree.path,
               preparedPaths: paths,
-              baselinePaths: new Set([
-                ...directories,
-                ...manifest.entries.map((entry) => entry.path),
-              ]),
+              baselinePaths: savedPaths,
               assertCurrent: () => {},
             }),
           )
         : undefined;
-    const actual = await capture(directories, gitIgnore, inspectReceiptFile, receiptChecks);
+    const actual = await capture(
+      directories,
+      (entryPath) => savedPaths.has(entryPath),
+      gitIgnore,
+      inspectReceiptFile,
+      receiptChecks,
+    );
     assertUnchanged(
       actual.rawManifest === accepted.rawManifest ||
         actual.rawManifest === serializeWorkerWorkspaceManifest(manifest),

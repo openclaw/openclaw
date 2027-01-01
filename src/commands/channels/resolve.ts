@@ -23,6 +23,7 @@ import { resolveMessageChannelSelection } from "../../infra/outbound/channel-sel
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveInstallableChannelPlugin } from "../channel-setup/channel-plugin-resolution.js";
+import { parseChannelSelector } from "./channel-selector.js";
 
 type ChannelsResolveOptions = {
   agent?: string;
@@ -84,6 +85,7 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
     );
   }
 
+  parseChannelSelector(opts.channel);
   const loadedRaw = await captureRuntimeConfigAsyncReader()();
   const requestedAgent = opts.agent?.trim();
   if (opts.agent !== undefined && !requestedAgent) {

@@ -32,19 +32,32 @@ With SSH and OpenShell, `workspaceAccess` alone does not make files read-only fo
 ## Managed project workspaces
 
 When a sandboxed session uses a managed worktree (`worktree: true`), the agent works in a
-private copy of the repository. After each command, OpenClaw saves the changes to the worktree
-on the host. This works with Docker and Podman; other backends show an error. The private copy
-is writable unless `workspaceAccess` is `ro`.
+private copy of the repository, and OpenClaw saves the changes to the worktree on the host. This
+works with Docker and Podman; other backends show an error. The private copy is writable unless
+`workspaceAccess` is `ro`.
+
+### When changes are saved
+
+- With the built-in agent, changes are saved while it works, by default half a second after its last command or file change. A long command can be saved halfway. **Changes** can show them a few seconds later.
+- Commands and tools that use the worktree on the host, and replies with an attached file, wait until all earlier changes are saved.
+- At the end of the turn, all changes are saved.
+- With other agent runtimes, such as Codex, and commands you start yourself, changes are saved after each command.
+- If a save fails, the changes stay in the private copy and OpenClaw tries again. The agent gets the error and can still work in the sandbox, send replies with its files and stop subagents. Tools that use the worktree on the host stay blocked until a save works. If it still fails at the end of the turn, you get a note in the chat.
 
 ### What enters the sandbox
 
-- Only the selected commit. Your Git configuration, credentials, other branches, and files listed in `.worktreeinclude` stay out, and the repository's setup script does not run.
-- Files that you add on the host later enter only after `git add`.
+- When the private copy is first made: the selected commit, plus uncommitted edits in the session's worktree and new files there that Git does not ignore.
+- Later: your edits to files that are already in the sandbox, and files that Git starts to track, for example after `git add`. Other files that you create on the host stay out.
+- Kept out: untracked files that Git ignores from the start, even if `.worktreeinclude` lists them. Your Git configuration, credential helpers, and other branches also stay out, and the repository's setup script does not run.
 - Changes in submodules cannot be staged on the host. Publish them from inside the sandbox or from another checkout.
 - File names must be valid UTF-8. Rename others, then retry.
 - If the source is incomplete, fetch the missing objects on the host, then retry.
 
-To publish, use the session's managed GitHub action. Host credentials never enter the sandbox.
+<Warning>
+Keep secrets outside the worktree. An ignore rule does not keep out a file that is in the selected commit, that Git tracks, or that is already in the sandbox.
+</Warning>
+
+To publish, use the session's managed GitHub action.
 
 ### What is saved back
 

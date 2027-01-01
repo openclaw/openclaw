@@ -21,6 +21,7 @@ import {
   setRuntimeConfigSnapshot,
   type OpenClawConfig,
 } from "../config/config.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
   getOwnedSessionTranscriptWriterFence,
   withOwnedSessionTranscriptWrites,
@@ -42,6 +43,7 @@ import { resetCommandQueueStateForTest } from "../process/command-queue.test-sup
 import { CommandLane } from "../process/lanes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createKernelFixture, closeKernelFixture } from "./server-kernel.fixture-test-support.js";
@@ -188,11 +190,13 @@ describe("plugin wake reply policy", () => {
   });
 });
 
-it(
-  "propagates a dashboard wake on the subagent lane through the in-process Gateway",
+it.each(["independent", "early", "late", "direct"])(
+  "settles a dashboard wake through the in-process Gateway (%s)",
   { timeout: 90_000 },
-  async () => {
+  async (timing) => {
     const fixture = await createKernelFixture("plugin-wake-lane");
+    const release = createDeferred();
+    const paused = createDeferred();
     let completions = 0;
     const provider = createServer((req, res) => {
       if (req.url !== "/v1/responses") {
@@ -200,11 +204,22 @@ it(
         return;
       }
       completions++;
-      writeOpenAiResponsesText(res, {
-        text: "NO_REPLY",
-        responseId: randomUUID(),
-        messageId: randomUUID(),
-      });
+      if (timing !== "independent" && completions === 1) {
+        writeToolCall(res, "sessions_yield", { waitFor: "message" });
+        return;
+      }
+      const reply = () =>
+        writeOpenAiResponsesText(res, {
+          text: "NO_REPLY",
+          responseId: randomUUID(),
+          messageId: randomUUID(),
+        });
+      if (timing === "late") {
+        release.resolve();
+        void paused.promise.then(reply);
+      } else {
+        reply();
+      }
     });
     let kernel: Awaited<ReturnType<typeof fixture.open>> | undefined;
     try {
@@ -234,21 +249,65 @@ it(
       kernel.kernel.setDispatchReady(true);
       await kernel.kernel.unlockStartupMethods();
       kernel.kernel.markSidecarsReady();
-      const runtime = createGatewaySubagentRuntime(kernel.resolvePluginGatewayContext);
-      const sessionKey = "agent:main:dashboard:background-check";
-      const { runId } = await runtime.run({
+      const resolveGatewayContext = kernel.resolvePluginGatewayContext;
+      const runtime = createGatewaySubagentRuntime(resolveGatewayContext);
+      const wait = (runId: string) => runtime.waitForRun({ runId, timeoutMs: 30_000 });
+      const sessionKey = `agent:main:dashboard:background-check-${timing}`;
+      if (timing !== "independent") {
+        const requester = `agent:main:dashboard:requester-${timing}`;
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: requester },
+          { sessionId: randomUUID(), updatedAt: Date.now() },
+        );
+        const observer =
+          await import("../agents/subagents/registry/subagent-registry-completion-runtime.js");
+        const observe = observer.prepareSubagentTerminalObservation;
+        vi.spyOn(observer, "prepareSubagentTerminalObservation").mockImplementation(
+          async (input) => {
+            if (!input.yielded) {
+              return observe(input);
+            }
+            await release.promise;
+            const result = await observe(input);
+            paused.resolve();
+            return result;
+          },
+        );
+        const initial = await withPluginSubagentRequesterContext(
+          { sessionKey: requester, origin: { channel: "webchat", to: "requester" } },
+          () =>
+            runtime.run({ sessionKey, message: "Wait", completionDelivery: "current-requester" }),
+        );
+        await expect(wait(initial.runId)).resolves.toMatchObject({ yielded: true });
+        if (timing !== "late") {
+          release.resolve();
+          await paused.promise;
+        }
+      }
+      const wake = {
         sessionKey,
         message: "Check for updates",
-        lane: "subagent",
         deliver: false,
         replyExpectation: "optional",
-      });
-      await expect(runtime.waitForRun({ runId, timeoutMs: 30_000 })).resolves.toMatchObject({
-        status: "ok",
-        terminalReply: { disposition: "silent" },
-      });
-      expect(completions).toBe(1);
+      } as const;
+      const { runId } =
+        timing === "direct"
+          ? await inProcessDispatch.dispatchGatewayMethodInProcess<{ runId: string }>(
+              "agent",
+              { ...wake, idempotencyKey: randomUUID() },
+              { operatorRoleActor: { kind: "system" }, resolveGatewayContext },
+            )
+          : await runtime.run({ ...wake, lane: "subagent" });
+      const result = await wait(runId);
+      if (timing === "independent") {
+        expect(result).toMatchObject({ status: "ok", terminalReply: { disposition: "silent" } });
+        expect(completions).toBe(1);
+      } else {
+        expect(result.status).toBe("error");
+        expect(result.error).toContain("No answer was returned");
+      }
     } finally {
+      release.resolve();
       await closeKernelFixture(kernel, fixture.state, () => closeHttpServer(provider));
     }
   },

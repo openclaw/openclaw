@@ -668,7 +668,7 @@ export async function runSessionColdStorageMaintenance(params: {
     if (config.detachArchivedAfterDays !== undefined) {
       const workerOptions = workerDatabaseOptions(databaseOptions);
       const source = { readIdentity, readCustody };
-      let detachedSessions = 0;
+      result.detachedSessions ??= 0;
       if (batch.detachCandidates?.length) {
         const readAdmissions = () => [
           ...(collectSessionControllerTargets(undefined, ownerStorePath).get(ownerStorePath) ?? []),
@@ -721,7 +721,11 @@ export async function runSessionColdStorageMaintenance(params: {
                   ),
                 ),
             });
-            detachedSessions += committed?.detachedSessions ?? 0;
+            const acknowledged = committed?.detachedSessions ?? 0;
+            if (acknowledged > 0) {
+              result.detachedSessions = (result.detachedSessions ?? 0) + acknowledged;
+              params.onProgress?.({ ...result });
+            }
           } catch (error) {
             assertCurrent();
             if (!conflicted) {
@@ -732,7 +736,6 @@ export async function runSessionColdStorageMaintenance(params: {
           }
         }
       }
-      result.detachedSessions = (result.detachedSessions ?? 0) + detachedSessions;
     }
     remainingTranscripts -= batch.attemptedTranscripts;
     remainingBytes -= batch.envelopeBytes;

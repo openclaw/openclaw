@@ -82,6 +82,13 @@ describe("Firecrawl payloads", () => {
     }
   });
 
+  it("extracts indented code exactly once after a leading Markdown BOM", async () => {
+    const payload = { data: { markdown: "\uFEFF    echo ok\n\nDone." } };
+    const result = await scrape(payload, "text");
+    expect(result.text).toContain("echo ok\n\nDone.");
+    expect(result.rawLength).toBe("echo ok\n\nDone.".length);
+  });
+
   it.each([undefined, url + "/final"])("projects safe URLs: %s", async (resolved) => {
     const metadata = { sourceURL: resolved ? url : "file:///etc/passwd", url: resolved };
     const result = await scrape({ data: { markdown: "safe", metadata } });

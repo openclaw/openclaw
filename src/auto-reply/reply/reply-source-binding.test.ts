@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isPendingChatRecovery,
+} from "../../infra/operator-authority-error.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   claimSessionControllerTask,
@@ -82,6 +87,63 @@ it("lets restart recovery claim its session before a fresh input reserves FIFO c
       }
     },
   );
+});
+
+it("keeps a channel message waiting while a turn waits for access after a restart", async () => {
+  const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+  const settled = createDeferred();
+  const resume = Object.assign(
+    vi.fn(() => Promise.reject(new GatewayOperatorAccessUnavailableError())),
+    { settled: settled.promise },
+  );
+  const deferred = new Map([[key, resume]]);
+  owner.registerInputRecovery("main", {
+    sessions: new Map([[key, Promise.resolve()]]),
+    completion: new Promise(() => {}),
+    deferred,
+  });
+  await withAgentDatabasePreparationContext(
+    () => owner,
+    async () => {
+      const passed = vi.fn();
+      const message = prepare({ SessionKey: key, Provider: "telegram", Body: "Hello" }).then(
+        ({ input }) => {
+          passed();
+          retireUnadoptedReplySource(input);
+        },
+      );
+      await vi.waitFor(() => expect(resume).toHaveBeenCalled());
+      expect(passed).not.toHaveBeenCalled();
+      deferred.delete(key);
+      settled.resolve();
+      await message;
+      expect(passed).toHaveBeenCalledOnce();
+    },
+  );
+});
+
+it("reports a saved follow-up that waits for access as a general access error once its turn has resumed", async () => {
+  const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+  const unavailable = new GatewayOperatorAccessUnavailableError();
+  const deferred = new Map<string, (() => Promise<void>) & { settled?: Promise<void> }>();
+  const replayFollowup = () => Promise.reject(unavailable);
+  const resumeTurn = Object.assign(
+    async () => {
+      deferred.set(key, replayFollowup);
+      await replayFollowup();
+    },
+    { settled: Promise.resolve() },
+  );
+  deferred.set(key, resumeTurn);
+  owner.registerInputRecovery("main", {
+    sessions: new Map([[key, Promise.resolve()]]),
+    completion: new Promise(() => {}),
+    deferred,
+  });
+  await expect(
+    owner.waitForAgentPreparation("main", { forInput: true, sessionKey: key }),
+  ).rejects.toBe(unavailable);
+  expect(isPendingChatRecovery(unavailable)).toBe(false);
 });
 
 it("marks who wrote an input, whether or not its place was reserved first", async () => {
@@ -181,6 +243,7 @@ it("moves the native continuation itself, preserving custody and target backlog"
   const { mailbox: previous, instance, custody, settlement } = input;
   const older = reserve();
   retargetReplySourceForExecution({
+    cfg: {},
     ctx: nativeContext(key, slash),
     options: source.options,
     sessionKey: key,
@@ -202,6 +265,31 @@ it("moves the native continuation itself, preserving custody and target backlog"
   releaseSessionControllerClaim(claim);
 });
 
+it("moves a native command into its own agent's global chat", async () => {
+  const cfg: OpenClawConfig = {
+    session: { scope: "global", store: target.storeScope },
+    agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+  };
+  const ctx = nativeContext("agent:work:main", "agent:work:slack:slash:u7");
+  const source = await prepareReplySourceInput(ctx, cfg, undefined);
+  const retarget = (agentId: string) =>
+    retargetReplySourceForExecution({
+      cfg,
+      ctx,
+      options: source.options,
+      sessionKey: "global",
+      storePath: "/test/work.sqlite",
+      agentId,
+    });
+  expect(() => retarget("main")).toThrow("Reply execution target differs from its captured source");
+  retarget("work");
+  expect(source.input?.mailbox.owner.target).toMatchObject({
+    sessionKey: "global",
+    storeScope: "/test/work.sqlite",
+  });
+  retireUnadoptedReplySource(source.input);
+});
+
 it.each([
   ["Agent:Main:Main:Thread:$MixedCaseEvent", "agent:main:main:thread:$MixedCaseEvent"],
   [
@@ -216,6 +304,7 @@ it.each([
   expect(source.input?.mailbox.owner.target?.sessionKey).toBe(expectedKey);
   expect(() =>
     retargetReplySourceForExecution({
+      cfg: {},
       ctx,
       options: source.options,
       sessionKey,
@@ -225,6 +314,7 @@ it.each([
   ).not.toThrow();
   expect(() =>
     retargetReplySourceForExecution({
+      cfg: {},
       ctx,
       options: source.options,
       sessionKey: "agent:main:unrelated",

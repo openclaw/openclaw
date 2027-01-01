@@ -32,7 +32,7 @@ vi.mock("../../infra/device-pairing-store-readonly.js", async (importOriginal) =
 
 vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
-  resolveSuggestedWorkerProfile: vi.fn(async () => undefined),
+  resolveSuggestedWorkerProfiles: vi.fn(async () => []),
 }));
 vi.mock("../../infra/device-pairing-node-facts.js", () => ({
   updatePairedNodeSessionHost: vi.fn(async () => true),
@@ -140,7 +140,7 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
     });
     expect(await select("openclaw")).toMatchObject({
       ok: false,
-      error: expect.stringContaining("run openclaw update, then reconnect"),
+      error: expect.stringContaining("run openclaw update, then start the node again"),
     });
     for (const runtimeId of [undefined, "codex"]) {
       expect(await node(runtimeId)).not.toHaveProperty("issues");

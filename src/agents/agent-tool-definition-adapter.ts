@@ -3,11 +3,12 @@ import {
   formatErrorMessage,
   readErrorName,
 } from "@openclaw/normalization-core/error-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
-  copyInternalToolRepeatArguments,
+  copyInternalToolSlots,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { readOperatorRefusalToolText } from "../gateway/operator-refusal.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
@@ -81,6 +82,9 @@ function buildToolExecutionErrorResult(params: {
     tool: params.toolName,
     error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
     ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
+    ...(execDenied && isRecord(params.cause) && params.cause.timedOut === true
+      ? { timedOut: true }
+      : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }
@@ -230,7 +234,7 @@ export function toToolDefinitions(
         });
       },
     } satisfies ToolDefinition;
-    copyInternalToolRepeatArguments(tool, definition);
+    copyInternalToolSlots(tool, definition);
     toolDefinitionSources.set(definition, tool);
     copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);

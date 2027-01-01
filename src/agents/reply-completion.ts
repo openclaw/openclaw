@@ -22,22 +22,30 @@ import { AGENT_LANE_SUBAGENT } from "./lanes.js";
 import type {
   ReplyCompletion,
   ReplyCompletionEvidence,
+  ReplyDeliveryState,
   ReplyExpectation,
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
 
-export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
+export type {
+  ReplyCompletion,
+  ReplyDeliveryState,
+  ReplyExpectation,
+} from "./reply-completion.types.js";
 
 export function isRequiredReplyExpectation(expectation: ReplyExpectation | undefined): boolean {
   return expectation === "required" || expectation === "result-required";
 }
 export type CommandReplyExpectation = ReplyExpectation | "allow-authored-silence";
-export type ReplyDeliveryState = "delivered" | "pending" | "missing";
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
+  refusedAssistantMessageIndex?: number,
 ) => Promise<ReplyDeliveryState>;
-export type ReplyDeliveryFactsObserver = (minimumAssistantMessageIndex?: number) => Promise<{
+export type ReplyDeliveryFactsObserver = (
+  minimumAssistantMessageIndex?: number,
+  refusedAssistantMessageIndex?: number,
+) => Promise<{
   source: ReplyDeliveryState;
   terminal: ReplyDeliveryState;
 }>;
@@ -86,11 +94,10 @@ export function resolveCommandReplyExpectation(params: {
     replyExpectation?: CommandReplyExpectation;
   };
 }): ReplyExpectation | undefined {
-  const inputExpectation = params.opts.replyExpectation;
   const provenance = params.opts.inputProvenance;
   const isSubagentWork =
     isSubagentSessionKey(params.sessionKey) && provenance?.kind !== "external_user";
-  if (inputExpectation === "allow-authored-silence") {
+  if (params.opts.replyExpectation === "allow-authored-silence") {
     return params.opts.privateCompletion ||
       isSubagentWork ||
       isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry, params.acpMeta)
@@ -101,8 +108,9 @@ export function resolveCommandReplyExpectation(params: {
     provenance?.kind === "inter_session" &&
     (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
   ) {
-    return inputExpectation ?? "optional";
+    return params.opts.replyExpectation ?? "optional";
   }
+  const inputExpectation = params.opts.replyExpectation;
   if (inputExpectation === "optional" || inputExpectation === "result-required") {
     return inputExpectation;
   }
@@ -119,7 +127,7 @@ export function resolveCommandReplyExpectation(params: {
     return "result-required";
   }
   if (isExecCompletionInputProvenance(provenance)) {
-    return "optional";
+    return provenance?.mcpTask ? "result-required" : "optional";
   }
   const peerSend =
     provenance?.kind === "inter_session" &&
@@ -261,9 +269,12 @@ export async function observeReplyDelivery(
   observer: ReplyDeliveryObserver | undefined,
   minimumAssistantMessageIndex: number,
   onError: (error: unknown) => void,
+  refusedAssistantMessageIndex?: number,
 ): Promise<ReplyDeliveryState> {
   try {
-    return (await observer?.(minimumAssistantMessageIndex)) ?? "missing";
+    return (
+      (await observer?.(minimumAssistantMessageIndex, refusedAssistantMessageIndex)) ?? "missing"
+    );
   } catch (error) {
     onError(error);
     return "pending";

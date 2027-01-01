@@ -16,14 +16,14 @@ Each agent has its own:
 
 - **Workspace**: files, `AGENTS.md`/`SOUL.md`/`USER.md`, and local notes.
 - **State directory** (`agentDir`): accounts (auth profiles) and models.
-- **Sessions**: chat history in `<agentDir>/openclaw-agent.sqlite`.
+- **Sessions**: chat history in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. A custom `agentDir` does not move it.
 
 <Warning>
 - Never share an `agentDir` between agents. Their accounts and sessions collide.
 - The workspace is the default working directory, not a hard sandbox. Absolute paths can reach other files on the host unless you turn on [sandboxing](/gateway/sandboxing).
 </Warning>
 
-**Accounts.** When an agent's own OAuth credential is missing or fails, it can use the shared one for the same profile. For a fully separate account, sign in from that agent. If you copy credentials by hand, copy only `api_key` or `token` profiles, not OAuth ones.
+**Accounts.** When an agent's own OAuth credential is missing or fails, it can use the shared one for the same profile. For a separate account, sign in from that agent, or [save an API key for it](/cli/models#replace-an-api-key). If saving the key says the agent can still use another account, run the command it prints to put the new key first; the other account stays as a backup and can still be billed when the new key isn't available. If you copy credentials by hand, copy only `api_key` or `token` profiles, not OAuth ones.
 
 **Skills.** Agents load skills from their workspace and from shared folders such as `~/.openclaw/skills`. `agents.defaults.skills` sets the shared list, and `agents.entries.*.skills` replaces it for one agent. See [Skills: per-agent vs shared](/tools/skills#per-agent-vs-shared-skills).
 
@@ -38,7 +38,7 @@ Each agent has its own:
 | Default agent's workspace        | `<stateDir>/workspace` (`~/.openclaw-<profile>/workspace` for a named profile)         | `agents.entries.*.workspace`, then `agents.defaults.workspace`, or `OPENCLAW_WORKSPACE_DIR` |
 | Other agents' workspace          | `<stateDir>/workspace-<agentId>` (or `<agents.defaults.workspace>/<agentId>` when set) | `agents.entries.*.workspace`                                                                |
 | Agent dir                        | `~/.openclaw/agents/<agentId>/agent`                                                   | `agents.entries.*.agentDir`                                                                 |
-| Sessions and transcripts         | `<agentDir>/openclaw-agent.sqlite`                                                     | `agents.entries.*.agentDir`                                                                 |
+| Sessions and transcripts         | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`                             | `session.store`                                                                             |
 | Legacy/archive session artifacts | `~/.openclaw/agents/<agentId>/sessions`                                                | —                                                                                           |
 
 ### Single-agent mode (default)
@@ -361,7 +361,7 @@ Bindings route channel messages. `systemAgent`, `talk.agentId`, and each automat
     - Create one bot per agent with BotFather and copy each token.
     - Tokens live in `channels.telegram.accounts.<id>.botToken` (default account can use `TELEGRAM_BOT_TOKEN`).
     - For several bots in one Telegram group, invite each bot and mention the one that should answer.
-    - Turn off BotFather Privacy Mode for each group bot (`/setprivacy` -> Disable), then remove and re-add the bot.
+    - Turn off BotFather Privacy Mode for each group bot (`/setprivacy` -> Disable). If messages still do not arrive, remove and re-add the bot.
     - Allow groups with `channels.telegram.groups`. Use `groupPolicy: "open"` only for groups you trust.
     - Put sender user IDs in `groupAllowFrom`. Group and supergroup IDs belong in `channels.telegram.groups`.
 

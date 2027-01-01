@@ -1,5 +1,8 @@
 import os from "node:os";
-import { parsePermissiveBooleanToken } from "./arg-utils.mts";
+import { isCiLikeEnv } from "./vitest-child-env.mts";
+
+export { isCiLikeEnv };
+
 export type VitestHostInfo = {
   cpuCount?: number;
   loadAverage1m?: number;
@@ -36,14 +39,6 @@ export function parseOptionalPositiveInt(value: string | undefined, label: strin
 function isSystemThrottleDisabled(env: Record<string, string | undefined>) {
   const normalized = env.OPENCLAW_VITEST_DISABLE_SYSTEM_THROTTLE?.trim().toLowerCase();
   return normalized === "1" || normalized === "true";
-}
-
-/** @internal Shared repository-script contract. */
-export function isCiLikeEnv(env: Record<string, string | undefined> = process.env) {
-  return (
-    parsePermissiveBooleanToken(env.CI) === true ||
-    parsePermissiveBooleanToken(env.GITHUB_ACTIONS) === true
-  );
 }
 
 /** @internal Shared repository-script contract. */

@@ -110,7 +110,6 @@ export function readSessionActorTranscriptAnchors(
     if (
       expected &&
       (!current ||
-        current.sessionId !== scope.sessionId ||
         current.permissionMode !== expected.permissionMode ||
         (current.lifecycleRevision ?? null) !== (expected.lifecycleRevision ?? null))
     ) {

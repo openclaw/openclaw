@@ -3,9 +3,7 @@ import {
   projectAgentToolActivity,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
-import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { isCodexAppServerApprovalRequest } from "./client.js";
 import { shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import { createCodexDynamicToolDiagnostics } from "./dynamic-tool-diagnostics.js";
@@ -19,10 +17,10 @@ import { recordCodexDynamicToolResult } from "./dynamic-tool-result-projection.j
 import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
-import type { JsonValue } from "./protocol.js";
+import { isJsonObject, type JsonValue } from "./protocol.js";
+import { readAudioReply } from "./read-audio.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
-import type { CodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { toTranscriptToolResult } from "./run-attempt-tools.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
@@ -43,7 +41,6 @@ export function createCodexAttemptServerRequestController(
   resources: StartedCodexAttemptResources,
   turnRuntime: CodexAttemptTurnState,
   lifecycle: CodexAttemptLifecycleController,
-  waitForNativeItems: CodexAttemptNotificationController["waitForNativeTerminalItems"],
 ) {
   const { prompt, state: resourceState, projectorRef, trajectoryRecorder } = resources;
   const { context } = prompt;
@@ -70,37 +67,8 @@ export function createCodexAttemptServerRequestController(
     emitExecutionPhaseOnce,
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
+    settlePluginRuntimeRefresh,
   } = lifecycle;
-  let refreshDrain: ReturnType<typeof createDeferred<void>> | undefined;
-  let refreshStopping = false;
-  const settlePluginRuntimeRefresh = async (turnId: string) => {
-    if (!params.pluginRuntimeRefreshPending?.()) {
-      return;
-    }
-    refreshDrain ??= createDeferred<void>();
-    state.pluginRuntimeRefreshStop = refreshDrain.promise;
-    if (!refreshStopping && pendingOpenClawDynamicToolCompletionIds.size === 0) {
-      refreshStopping = true;
-      state.pendingTerminalDynamicToolRelease = undefined;
-      turnRuntime.steeringQueueRef.current?.cancel();
-      void turnRuntime
-        .interruptTurn(turnId, { locallyCompleted: true })
-        .then(async (confirmed) => {
-          if (!confirmed) {
-            throw new Error("Plugin reload could not confirm the previous Codex turn stopped.");
-          }
-          await terminateCodexBackgroundTerminals(
-            resourceState.client,
-            resourceState.thread.threadId,
-            params.oneShotCliRun === true,
-            waitForNativeItems,
-          );
-        })
-        .then(refreshDrain.resolve, refreshDrain.reject)
-        .finally(turnRuntime.completeTurn);
-    }
-    await refreshDrain.promise;
-  };
   const handleServerRequest = async (
     request: CodexAppServerServerRequest,
     scope: CodexThreadRouteScope,
@@ -269,6 +237,9 @@ export function createCodexAttemptServerRequestController(
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
           await projector?.transcriptCheckpoint.flush();
+          if (call.tool === "sessions_yield") {
+            await lifecycle.observeTerminalToolInput(call, signal);
+          }
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({
             call,
@@ -294,6 +265,31 @@ export function createCodexAttemptServerRequestController(
               });
             },
           });
+          if (
+            call.tool === "ask_user" &&
+            response.success &&
+            isJsonObject(response.transcriptDetails) &&
+            (response.transcriptDetails.status === "answered" ||
+              response.transcriptDetails.status === "ready_to_verify") &&
+            !signal.aborted
+          ) {
+            state.unconsumedUserInput.set(
+              call.callId,
+              JSON.stringify({
+                tool: call.tool,
+                arguments: call.arguments,
+                result: toCodexDynamicToolProtocolResponse(response),
+              }),
+            );
+          }
+          if (
+            call.tool !== "sessions_yield" &&
+            call.tool !== "structured_output" &&
+            response.terminate === true &&
+            (response.success || response.finalSourceReplyDelivered)
+          ) {
+            await lifecycle.observeTerminalToolInput(call, signal);
+          }
           recordCodexDynamicToolResult(
             projector,
             call,
@@ -361,12 +357,14 @@ export function createCodexAttemptServerRequestController(
           diagnostics.terminal(response, toolDurationMs);
         }
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
-        if (params.pluginRuntimeRefreshPending?.()) {
-          await settlePluginRuntimeRefresh(turnId);
-        } else {
-          recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
-        }
-        return protocolResponse as JsonValue;
+        recordDynamicToolResult({ call, response, durationMs: toolDurationMs });
+        await settlePluginRuntimeRefresh(turnId);
+        const audio = await toolBridge.readAudio?.consume(response, {
+          signal,
+          id: request.id,
+          maxFrameBytes: resourceState.client.maxFrameBytes,
+        });
+        return audio ? readAudioReply(response, audio) : (protocolResponse as JsonValue);
       } catch (error) {
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
         recordDynamicToolResult({

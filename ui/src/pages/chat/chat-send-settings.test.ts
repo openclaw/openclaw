@@ -11,6 +11,7 @@ import {
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
+import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import {
   createResolvedModelPatch,
   createSessionsListResult,
@@ -22,6 +23,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import "./chat-outbox-readiness.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -175,7 +177,7 @@ it("sends without waiting for the background roster", async () => {
     expect(getPendingChatPickerPatch(host, host.sessionKey)).toBeUndefined();
     await handleSendChat(host);
     expect(host.request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
-    expectRpc(host.request, "chat.send", expect.objectContaining({ message }));
+    expectRpc(host.request, "chat.send", expect.objectContaining({ message }), false);
   } finally {
     roster.resolve(createSessionsListResult());
     await refresh;
@@ -215,6 +217,7 @@ it.each(["success", "failure"] as const)(
           host.request,
           "chat.send",
           expect.objectContaining({ message: "use my confirmed model" }),
+          false,
         ),
       );
       expect(getPendingChatPickerPatch(host, host.sessionKey)).toBeUndefined();
@@ -389,9 +392,18 @@ it.each(["before", "after"] as const)(
     onTestFinished(chatOutboxOwner(host).subscribe(host));
     onTestFinished(() => setChatQueuePaused(host, false));
     await host.sessions.refresh({ agentId: "main", force: true });
-    for (const text of ["Meeting notes", "Visible follow-up"]) {
-      host.chatMessage = text;
-      await handleSendChat(host, undefined, { followUpMode: "queue" });
+    const admission = captureChatOutboxAdmission(host, host.sessionKey);
+    for (const [index, text] of ["Meeting notes", "Visible follow-up"].entries()) {
+      chatOutboxOwner(host).admit(host, admission, {
+        id: `saved-${index}`,
+        text,
+        createdAt: index + 1,
+        sendRunId: `saved-run-${index}`,
+        sendAttempts: 0,
+        sendState: "waiting-idle",
+        ...admission.scope,
+        routingSessionKey: host.sessionKey,
+      });
     }
     expect(host.chatQueue).toHaveLength(2);
     const sourceId = host.chatQueue[0]!.id;

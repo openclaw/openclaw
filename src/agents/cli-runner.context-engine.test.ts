@@ -366,11 +366,17 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     const { systemPrompt } = context;
     const beforePrompt = vi.fn(async () => {});
     context.params.beforePrompt = beforePrompt;
+    const started = vi.fn();
+    context.params.onCommandStart = async () => {
+      await Promise.resolve();
+      started();
+    };
 
     await runPreparedCliAgent(context);
 
     expect(historyMock).toHaveBeenCalledBefore(beforePrompt);
     expect(beforePrompt).toHaveBeenCalledBefore(assemble);
+    expect(started).toHaveBeenCalledBefore(assemble);
     expect(assemble).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messages: history, prompt: "transcript visible ask" }),
     );
@@ -378,6 +384,17 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
       systemPrompt,
       contextEngineSystemPromptAddition: "live context",
     });
+  });
+
+  it("does not dispatch to the context engine when command start fails", async () => {
+    const assemble = vi.fn<ContextEngine["assemble"]>();
+    const context = buildPreparedContext(createContextEngine({ assemble }));
+    context.params.onCommandStart = async () => {
+      throw new Error("command start refused");
+    };
+    await expect(runPreparedCliAgent(context)).rejects.toThrow("command start refused");
+    expect(assemble).not.toHaveBeenCalled();
+    expect(executeMock).not.toHaveBeenCalled();
   });
 
   it("keeps the admitted source in its exact transcript fence until bootstrap settles", async () => {

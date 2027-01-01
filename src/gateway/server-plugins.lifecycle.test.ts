@@ -5,6 +5,9 @@ import WebSocket from "ws";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configFileSource from "../config/source-file.js";
+import { onTrustedInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import * as packageRoots from "../infra/openclaw-root.js";
 import { markGatewayRestartHandled } from "../infra/restart.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -276,12 +279,34 @@ describe("gateway plugin instance bindings", () => {
           },
         };
       });
+    const detach = registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      resolveTraceContext: (trace) => trace,
+    });
+    const phases: { name: string; spanId?: string; parentSpanId?: string }[] = [];
+    const unsubscribe = onTrustedInternalDiagnosticEvent(
+      markTrustedOtelDiagnosticListener((event) => {
+        if (
+          event.type === "diagnostic.phase.completed" &&
+          (event.name === "gateway.startup" || event.name === "gateway.active-work-import")
+        ) {
+          phases.push({ name: event.name, ...event.trace });
+        }
+      }),
+    );
     try {
       const { server } = await startServer({ sidecarStartup: "defer" });
       await prepared.promise;
+      expect(phases).toEqual([]);
       const closing = server.close({ reason: "close during startup preparation" });
       release.resolve();
       await Promise.all([closing, server.startupSettled]);
+      expect(phases.map(({ name }) => name)).toEqual([
+        "gateway.startup",
+        "gateway.active-work-import",
+      ]);
+      expect(phases[0]?.spanId).toBeTruthy();
+      expect(phases[1]?.parentSpanId).toBe(phases[0]?.spanId);
       expect(lifecycleEvents).toEqual([]);
       expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
       expect(coordinator.runtimes.length).toBeGreaterThan(0);
@@ -290,6 +315,8 @@ describe("gateway plugin instance bindings", () => {
       }
     } finally {
       release.resolve();
+      unsubscribe();
+      detach();
       kernelSpy.mockRestore();
     }
   });

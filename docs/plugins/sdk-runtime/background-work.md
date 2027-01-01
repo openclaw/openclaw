@@ -327,6 +327,8 @@ a bundled plugin loaded from a source checkout or override directory, reports
 
   </Accordion>
   <Accordion title="api.runtime.subagent">
+    Launch and manage background subagent runs.
+
     For a tool-free completion that needs no retained session or reply delivery,
     use `complete(...)`, which returns `{ text: string }`:
 
@@ -379,7 +381,7 @@ a bundled plugin loaded from a source checkout or override directory, reports
 
     | Run option                                | Behavior                                                                                                                                                                                          |
     | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-    | `replyExpectation: "optional"`            | Without delivery, `NO_REPLY` succeeds silently; empty output fails. Sessions with `subagent:` keys, spawned children and requester completions require results.                                   |
+    | `replyExpectation: "optional"`            | `deliver=false`: request `NO_REPLY` in `message`; only it succeeds silently. Background `subagent:` runs, spawned children and requester completions require results.                                   |
     | `toolsAlsoAllow`                          | Adds tools registered only by the calling plugin. Core tools and shared names are rejected; profiles and operator tool policies still apply.                                                      |
     | `promptMode: "minimal"`                   | Shorter subagent prompt; the default is the full conversation prompt.                                                                                                                             |
     | `disableTools: true`                      | The run has no tools.                                                                                                                                                                             |

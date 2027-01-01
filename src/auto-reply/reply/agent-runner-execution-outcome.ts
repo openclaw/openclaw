@@ -7,6 +7,8 @@ import {
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
+import { hasDiagnosticTracePropagationConsumer } from "../../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   captureCurrentExecRequestOwners,
@@ -299,6 +301,7 @@ export async function runAgentTurnWithOutcome(
       eventExecution.assertCurrent?.();
     }
     source.claim();
+    const automation = prepared.scheduledAutomation;
     sourceContinuation = prepareSourceReplyContinuation(params, runId);
     const adapter = params.followupRun.controllerInput?.sourceAdapter;
     const result = await withExecRequestTurn(
@@ -335,7 +338,16 @@ export async function runAgentTurnWithOutcome(
             requesterSessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
             report: params.opts?.onVisibleWorkSessions,
           },
-          run,
+          automation && hasDiagnosticTracePropagationConsumer()
+            ? () =>
+                runWithCronJobDiagnostics(
+                  { id: automation.job.id, name: automation.job.displayName },
+                  (harnessRunId) =>
+                    getAgentRunContext(harnessRunId)?.cronRunsByJobId?.has(automation.job.id) ===
+                    true,
+                  run,
+                )
+            : run,
         );
         const owners = captureCurrentExecRequestOwners();
         if (hasSettledInTurnVisibleDelivery(params, turnResult)) {
@@ -352,7 +364,6 @@ export async function runAgentTurnWithOutcome(
     if (completeLateExec && shouldCaptureCompletedLateExecResult(result.outcome)) {
       await completeLateExec();
     }
-    const automation = params.followupRun.run.scheduledAutomation;
     const invocation = automation
       ? getAgentRunContext(runId)?.cronRunsByJobId?.get(automation.job.id)
       : undefined;

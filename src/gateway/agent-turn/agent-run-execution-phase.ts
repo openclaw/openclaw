@@ -14,14 +14,22 @@ import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
+import { getSubagentRunsForChildSession } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
   resolveReplySourceTurnId,
   setChannelSourceTurnId,
 } from "../../auto-reply/reply/source-turn-id.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { runWithSubagentDiagnostics } from "../../infra/diagnostic-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
 import { runWithMainThreadTaskStep } from "../../infra/main-thread-stall.js";
 import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
@@ -46,6 +54,7 @@ import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { emitSessionsChanged } from "../server-methods/session-change-event.js";
 import { prepareSessionWorkspaceForRun } from "../server-methods/session-create-project.js";
@@ -186,6 +195,9 @@ async function executeAgentRun(
         throw new Error("agent dispatch no longer owns this Gateway run");
       }
     };
+    // The pending input temporarily supplies its own actor during dispatch. Settlement
+    // releases that actor before we announce it, while the turn still owns a live binding.
+    const turnStorage = diagnostics.incognito ? getSessionActorStorageBinding({}) : undefined;
     let mediaCleanup: Promise<void> | undefined;
     let executionFailure: unknown;
     const cleanupAdmittedRun = async (failure = executionFailure) => {
@@ -206,16 +218,23 @@ async function executeAgentRun(
       leaseActive = false;
       snapshotBorrow?.close();
       mediaCleanup ??= discardPreparedInboundMedia(refsToDiscard, params.context.logGateway);
-      if (prepared.userTurn.recorder && params.resolvedSessionKey) {
-        emitSessionsChanged(
-          params.context,
-          {
-            sessionKey: params.resolvedSessionKey,
-            agentId: params.activeSessionAgentId,
-            reason: "agent.input.settled",
-          },
-          { accessChanged: false, rowScope: "runtime" },
-        );
+      const settledKey = params.resolvedSessionKey;
+      if (prepared.userTurn.recorder && settledKey) {
+        const publish = () =>
+          emitSessionsChanged(
+            params.context,
+            {
+              sessionKey: settledKey,
+              agentId: params.activeSessionAgentId,
+              reason: "agent.input.settled",
+            },
+            { accessChanged: false, rowScope: "runtime" },
+          );
+        if (turnStorage) {
+          runWithSessionActorStorage(turnStorage, publish);
+        } else {
+          publish();
+        }
       }
     };
     const dispatchAdmittedAgentRun = (
@@ -232,13 +251,23 @@ async function executeAgentRun(
             storePath: params.resolvedSessionKey ? prepared.lifecycleStorePath : undefined,
             abortSignal: abortController.signal,
           },
-          async () =>
+          async (_operation, turnSignal) =>
             preparedModelRuntimeLease.run(() =>
               withPreparedModelRuntimePluginGenerationScope(
                 replyDispatchRuntime.pluginGeneration,
                 () => {
                   dispatched = true;
-                  return dispatchAgentRunWithMedia(dispatch, params);
+                  const owner = params.client?.internal?.agentRunTracking;
+                  dispatch.turnSignal = turnSignal;
+                  const run = () => dispatchAgentRunWithMedia(dispatch, params);
+                  return owner === "native_subagent" || owner === "plugin_subagent"
+                    ? runWithSubagentDiagnostics(
+                        (runId) =>
+                          getAgentRunContext(runId)?.delegatedAuthority?.operationalRunInstance ===
+                          operationalRunInstance,
+                        run,
+                      )
+                    : run();
                 },
                 borrow.read,
               ),
@@ -267,6 +296,25 @@ async function executeAgentRun(
         if (recordCompletion) {
           try {
             await completeUserTurnProcessing(prepared.userTurn.recorder, outcome);
+            if (
+              !dispatched &&
+              prepared.nativePreparationModel &&
+              err instanceof PreparedModelRuntimePublicationSupersededError &&
+              prepared.userTurn.recorder?.isPendingInputConsumed?.() === false &&
+              params.resolvedSessionKey &&
+              params.resolvedSessionId
+            ) {
+              const { recordUndispatchedChildFailure } =
+                await import("../../agents/subagents/registry/subagent-run-recovery-control.js");
+              await recordUndispatchedChildFailure({
+                runId: params.runId,
+                agentId: params.activeSessionAgentId,
+                sessionKey: params.resolvedSessionKey,
+                sessionId: params.resolvedSessionId,
+                model: prepared.nativePreparationModel,
+                assertCurrent: assertDispatchCurrent,
+              });
+            }
           } catch (completionError) {
             diagnostics.warning("input completion persistence failed")(completionError);
           }
@@ -414,7 +462,18 @@ async function executeAgentRun(
           : params.agentId;
         const { runtimePluginToolGrant, pluginSubagentToolsAllow } =
           resolveGatewayPluginSubagentToolPolicy(params.client);
+        if (prepared.activeRunAbort.entry) {
+          prepared.activeRunAbort.entry.adapter.toolsAllow = pluginSubagentToolsAllow;
+        }
+        const directUserRequest =
+          isDirectGatewayUserClient(params.client) &&
+          !params.client?.internal?.agentToolCaller &&
+          !params.inputProvenance &&
+          !params.suppressVisibleSessionEffects &&
+          !params.request.swarmCollector &&
+          !params.request.internalEvents?.length;
         const runContext = {
+          ...(directUserRequest ? { currentInboundEventKind: "user_request" as const } : {}),
           messageChannel: params.delivery.originMessageChannel,
           accountId: params.delivery.resolvedAccountId,
           groupId: params.groupId,
@@ -466,6 +525,17 @@ async function executeAgentRun(
         finalizePreparedAgentRunUserTurn(prepared.userTurn);
         const borrow = createPreparedModelRuntimeSnapshotBorrow(preparedModelRuntimeLease.snapshot);
         snapshotBorrow = borrow;
+        const key = params.resolvedSessionKey;
+        if (key && prepared.userTurn.replyExpectation === "allow-authored-silence") {
+          for (const run of getSubagentRunsForChildSession(key, params.activeSessionAgentId)) {
+            const open =
+              run.execution.status !== "terminal" || run.pauseReason === "sessions_yield";
+            if (open && (run.completion?.required || run.expectsCompletionMessage)) {
+              prepared.userTurn.replyExpectation = "result-required";
+              break;
+            }
+          }
+        }
         await dispatchAdmittedAgentRun(
           withAgentRunDispatchExecutionIdentity(
             {
@@ -475,11 +545,15 @@ async function executeAgentRun(
               commandRuntimeContext: {
                 config: replyDispatchRuntime.config,
                 pluginGeneration: replyDispatchRuntime.pluginGeneration,
+                nativeRecoveryModel: prepared.nativeRecoveryModel,
                 ...(params.client?.internal?.agentRunTracking === "native_subagent"
                   ? { nativeSubagentLaunch: true }
                   : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
+              validateCommittedInput: directUserRequest
+                ? prepared.userTurn.recorder?.validateCommittedReplay
+                : undefined,
               ingressOpts: {
                 assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,
@@ -581,6 +655,10 @@ async function executeAgentRun(
                 cleanupBundleMcpOnRunEnd: params.request.cleanupBundleMcpOnRunEnd,
                 abortSignal: prepared.activeRunAbort.controller.signal,
                 lifecycleGeneration: params.lifecycleGeneration,
+                getQueueDeadlineAtMs: () => {
+                  const timing = prepared.activeRunAbort.entry?.adapter.timing;
+                  return timing?.startedAtMs === undefined ? timing?.queueDeadlineAtMs : undefined;
+                },
                 onExecutionStarted: () => {
                   if (!prepared.activeRunAbort.markExecutionStarted()) {
                     return;
