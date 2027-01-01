@@ -35,25 +35,15 @@ export function markLocalLoopbackConnectionRefused(error: Error): Error {
 }
 
 export function hasLocalLoopbackConnectionRefusedMark(error: unknown): boolean {
-  const seen = new Set<unknown>();
-  const pending: unknown[] = [error];
-  while (pending.length > 0 && seen.size < MAX_ERROR_GRAPH_NODES) {
-    const current = pending.pop();
-    if (current == null || typeof current !== "object" || seen.has(current)) {
-      continue;
-    }
-    seen.add(current);
-    if (Reflect.get(current, LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK) === true) {
+  let current = error;
+  for (let depth = 0; depth < MAX_ERROR_GRAPH_NODES && current instanceof Error; depth++) {
+    if (
+      Object.getOwnPropertyDescriptor(current, LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK)?.value ===
+      true
+    ) {
       return true;
     }
-    const record = asOptionalRecord(current);
-    if (!record) {
-      continue;
-    }
-    pending.push(record.cause, record.reason, record.original, record.error);
-    if (Array.isArray(record.errors)) {
-      pending.push(...record.errors);
-    }
+    current = Object.getOwnPropertyDescriptor(current, "cause")?.value;
   }
   return false;
 }
@@ -459,7 +449,7 @@ export function projectProviderError(
         : null;
     }
     recordProviderMessageVerdict(projection, verdict);
-    return rememberProviderFailure(projection, failure);
+    return rememberProviderFailure(projection, failure, error);
   } catch {
     return {
       stopReason: signal?.aborted ? "aborted" : "error",

@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -41,7 +42,12 @@ const stream = (target: ReturnType<typeof model>) =>
 
 it.each([
   ["startup", /proofsrv server stopped during startup \(exit code 17\)/],
-  ["stream", /proofsrv server stopped \(SIGKILL\)/],
+  [
+    "stream",
+    process.platform === "win32"
+      ? /proofsrv server stopped \(exit code 1\)/
+      : /proofsrv server stopped \(SIGKILL\)/,
+  ],
 ] as const)("reports the %s failure without restarting the child", async (mode, headline) => {
   const port = await fixture.claimPort();
   const starts = path.join(dirs.make("managed-starts-"), "starts");
@@ -144,6 +150,25 @@ it.each(["127.0.0.1", "localhost"] as const)(
   },
 );
 
+it("reports a direct refusal when the configured environment proxy is bypassed", async () => {
+  const port = await fixture.claimPort();
+  const proxy = "http://127.0.0.1:1";
+  await withEnvAsync(
+    { HTTP_PROXY: proxy, http_proxy: proxy, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
+    async () => {
+      const target = attachModelProviderRequestTransport(
+        model("http://127.0.0.1:" + port + "/v1"),
+        {
+          proxy: { mode: "env-proxy" },
+        },
+      );
+      expect(formatUserFacingAssistantErrorText(await stream(target).result())).toBe(
+        LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
+      );
+    },
+  );
+});
+
 it("keeps generic network advice when a proxy refuses the connection", async () => {
   const proxyPort = await fixture.claimPort();
   const modelPort = await fixture.claimPort();
@@ -189,10 +214,14 @@ it("keeps upstream guidance when a provider forges the local refusal type", asyn
 
 it("keeps generic network advice when a same-port redirect refuses the follow-up connect", async () => {
   const port = await fixture.claimPort();
+  const failures: unknown[] = [];
+  const events = channel("undici:client:connectError");
+  const observe = (message: unknown) => failures.push(message);
+  events.subscribe(observe);
   const server = createServer((_req, res) => {
     res.writeHead(307, {
       connection: "close",
-      location: `http://127.0.0.2:${port}/v1/chat/completions`,
+      location: "/redirected",
     });
     res.end();
     server.close();
@@ -202,11 +231,12 @@ it("keeps generic network advice when a same-port redirect refuses the follow-up
       server.once("error", reject);
       server.listen(port, "127.0.0.1", resolve);
     });
-    const refused = await stream(
-      attachModelProviderRequestTransport(model(`http://localhost:${port}/v1`), {
-        allowPrivateNetwork: true,
+    const refused = await stream(model(`http://127.0.0.1:${port}/v1`)).result();
+    expect(failures).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ code: "ECONNREFUSED", address: "127.0.0.1", port }),
       }),
-    ).result();
+    );
     expect(formatUserFacingAssistantErrorText(refused)).toContain(
       "Couldn't connect to the AI service.",
     );
@@ -214,6 +244,7 @@ it("keeps generic network advice when a same-port redirect refuses the follow-up
       LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
     );
   } finally {
+    events.unsubscribe(observe);
     await closeHttpServer(server).catch(() => undefined);
   }
 });

@@ -68,3 +68,20 @@ it("settles a cyclic cause while checking for a loopback refusal mark", () => {
   Object.assign(cyclic, { cause: cyclic });
   expect(hasLocalLoopbackConnectionRefusedMark(cyclic)).toBe(false);
 });
+
+it("ignores provider payloads and rejects aggregate errors beyond the inspection budget", () => {
+  const socket = socketError("127.0.0.1", 18765);
+  const marked = withConfirmedLoopbackRefusal(refusedFetch(socket), loopbackParams);
+  expect(hasLocalLoopbackConnectionRefusedMark(refusedFetch(marked))).toBe(true);
+  expect(hasLocalLoopbackConnectionRefusedMark(Object.assign(new Error(), { error: marked }))).toBe(
+    false,
+  );
+  const oversized = new AggregateError(Array(32).fill(socket), "connect failed");
+  Object.defineProperty(oversized.errors, 0, {
+    get() {
+      throw new Error("oversized aggregate must be rejected before reading members");
+    },
+  });
+  const failed = withConfirmedLoopbackRefusal(refusedFetch(oversized), loopbackParams);
+  expect(hasLocalLoopbackConnectionRefusedMark(failed)).toBe(false);
+});

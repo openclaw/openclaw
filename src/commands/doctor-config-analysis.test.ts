@@ -378,6 +378,29 @@ describe("origin warnings", () => {
     expectContains(warnings[0], fragments);
   });
 
+  it.each([
+    [{ work: { appId: "2" } }, 1],
+    [{}, 0],
+    [{ work: { appId: "2", enabled: false } }, 0],
+  ])("names cron settings that send to QQ without a bot for %j", async (accounts, count) => {
+    const to = "qqbot:c2c:M9";
+    const warnings = await collectWarnings({
+      channels: { qqbot: { appId: "1", accounts } },
+      cron: {
+        delivery: { to },
+        failureAlert: { channel: "qqbot", to, accountId: "default" },
+        agents: { main: { failureAlert: { channel: "qqbot", to } } },
+      },
+    });
+    expect(warnings).toHaveLength(count);
+    if (count > 0) {
+      expectContains(warnings[0], [
+        "naming a bot: cron.delivery, cron.agents.main.failureAlert.",
+        "one of: default, work.",
+      ]);
+    }
+  });
+
   it("names QQBot groups whose restricted policy leaves their tools available", async () => {
     const restricted = { toolPolicy: "restricted" };
     const none = { toolPolicy: "none" };
@@ -470,37 +493,54 @@ describe("origin warnings", () => {
   });
 
   it.each([
-    [{ groupPolicy: "allowlist" }, true],
-    [{ groupPolicy: "allowlist", groupAllowFrom: ["qqbot:m1"] }, true],
-    [{ groupPolicy: "allowlist", groupAllowFrom: ["M1", "GROUP1"] }, false],
-    [{ groupPolicy: "allowlist", groupAllowFrom: ["*"] }, false],
-    [{ groupPolicy: "disabled" }, false],
-    [{}, false],
-  ])("notes QQBot accounts that answer in no group: %j", async (groups, noted) => {
+    [{ groupPolicy: "allowlist" }, "The bot answers in no group"],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["qqbot:m1"] }, "as groups, not people"],
+    [{ groupAllowFrom: ["M1"] }, "as groups, not people"],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["M1", "GROUP1"] }, undefined],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["*"] }, undefined],
+    [{ groupPolicy: "disabled" }, undefined],
+    [{ groupPolicy: "disabled", groups: {} }, undefined],
+    [
+      { groupPolicy: "disabled", groups: { "*": {} } },
+      'because channels.qqbot.groupPolicy is "disabled"',
+    ],
+    [
+      { groupPolicy: "disabled", groups: { "*": {} }, groupAllowFrom: ["M1"] },
+      "2. Remove people from channels.qqbot.groupAllowFrom, because QQBot 2 reads that list as group IDs. Then remove channels.qqbot.groupPolicy. Everyone in the group can then read the bot's answers",
+    ],
+    [{}, undefined],
+  ])("notes QQBot accounts that answer in no group: %j", async (groups, text) => {
     const qqbot = { appId: "app-1", allowFrom: ["M1"], ...groups };
     expect(await collectWarnings({ channels: { qqbot } })).toEqual(
-      noted ? [expect.stringContaining("The bot answers in no group")] : [],
+      text ? [expect.stringContaining(text)] : [],
     );
   });
 
   it.each([
     [undefined, true],
     ["allowlist", true],
-    ["open", false],
-    ["disabled", false],
-  ])("notes QQBot access groups in allowFrom with dmPolicy %s", async (dmPolicy, noted) => {
+    ["pairing", false],
+  ])("leads from QQBot access groups in allowFrom to the check, %s", async (dmPolicy, checks) => {
     const qqbot = { appId: "app-1", dmPolicy, allowFrom: ["M1", "accessGroup:oncall"] };
-    expect(await collectWarnings({ channels: { qqbot } })).toEqual(
-      noted
-        ? [expect.stringContaining("doesn't read access groups in channels.qqbot.allowFrom")]
-        : [],
-    );
+    const notes = await collectWarnings({ channels: { qqbot } });
+    expect(notes).toEqual([
+      expect.stringContaining("doesn't read access groups in channels.qqbot.allowFrom"),
+    ]);
+    expect(notes[0]?.includes("then run openclaw doctor again")).toBe(checks);
   });
+
+  it.each(["open", "disabled"])(
+    "accepts QQBot access groups with dmPolicy %s",
+    async (dmPolicy) => {
+      const qqbot = { appId: "app-1", dmPolicy, allowFrom: ["M1", "accessGroup:oncall"] };
+      expect(await collectWarnings({ channels: { qqbot } })).toEqual([]);
+    },
+  );
 
   it.each<[string | undefined, string, Record<string, unknown>, boolean]>([
     ["2026.7.35", "openclaw-qqbot", {}, true],
     ["2026.7.35", "openclaw-qqbot", { groupPolicy: "open" }, true],
-    ["2026.7.35", "openclaw-qqbot", { allowFrom: [], groupAllowFrom: ["M1"] }, true],
+    ["2026.7.35", "openclaw-qqbot", { groupAllowFrom: ["M1"] }, false],
     ["2026.7.35", "openclaw-qqbot", { allowFrom: ["accessGroup:oncall"] }, true],
     ["2026.8.1", "openclaw-qqbot", {}, false],
     [undefined, "openclaw-qqbot", {}, false],
@@ -528,22 +568,44 @@ describe("origin warnings", () => {
   );
 
   it.each([
-    ["2026.7.35", ["M1"], true],
-    ["2026.7.35", ["*"], false],
-    ["2026.12.23", ["M1"], false],
+    ["2026.7.35", { groupAllowFrom: ["M1"] }, true],
+    ["2026.7.35", { groupAllowFrom: ["M1"], groupPolicy: undefined }, true],
+    ["2026.7.35", { groupAllowFrom: ["M1", "M9"] }, true],
+    ["2026.7.35", { groupAllowFrom: ["*"] }, false],
+    ["2026.12.23", { groupAllowFrom: ["M1"] }, false],
   ])(
     "asks about people in groupAllowFrom in a config from %s with %j",
-    async (lastTouchedVersion, groupAllowFrom, asked) => {
+    async (lastTouchedVersion, groups, asked) => {
       installed.records = { "openclaw-qqbot": { version: "2.0.5" } };
-      const access = { groupPolicy: "allowlist", groupAllowFrom, allowFrom: ["M9"] };
+      const access = { groupPolicy: "allowlist", allowFrom: ["M9"], ...groups };
       const notes = await collectWarnings({
         meta: { lastTouchedVersion },
         channels: { qqbot: { appId: "app-1", ...access } },
       });
       const text = "move them to channels.qqbot.groupSenderAllowFrom";
       expect(notes.some((entry) => entry.includes(text))).toBe(asked);
+      expect(notes.join("\n")).not.toContain("group's OpenID");
     },
   );
+
+  it.each([
+    [undefined, ["M1", "accessGroup:oncall"], true],
+    ["allowlist", ["M1", "accessGroup:oncall"], true],
+    ["allowlist", [], false],
+    ["pairing", ["M1"], false],
+    ["disabled", ["M1"], false],
+  ])("notes QQBot people who wait for pairing: %s, %j", async (dmPolicy, people, noted) => {
+    const work = { appId: "app-2", dmPolicy, allowFrom: ["M9"], directSenderAllowFrom: people };
+    const notes = await collectWarnings({
+      channels: { qqbot: { appId: "app-1", allowFrom: ["M9"], accounts: { work } } },
+    });
+    expect(notes).toEqual(
+      noted ? [expect.stringContaining("directly: M1, accessGroup:oncall. They're in")] : [],
+    );
+    expect(notes.join("\n").includes('"/allowlist list dm channel=qqbot account=work"')).toBe(
+      noted,
+    );
+  });
 
   it("notes QQBot accounts whose allowFrom names no one", async () => {
     const locked = "openclaw:approval-disabled";

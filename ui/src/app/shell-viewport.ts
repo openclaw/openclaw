@@ -1,6 +1,7 @@
 import { listen } from "../lib/reactive/listener.ts";
 
 const KEYBOARD_MIN_SHRINK = 80;
+const KEYBOARD_DISMISS_MS = 500;
 const PRESS_AND_HOLD_MS = 300;
 
 type ShellViewportSnapshot = Readonly<{
@@ -14,9 +15,17 @@ type ShellViewportSnapshot = Readonly<{
 }>;
 
 let snapshot: ShellViewportSnapshot | undefined;
+let portraitKeyboard: (() => boolean) | undefined;
+let drawerChanged: ((open: boolean) => void) | undefined;
 const listeners = new Set<() => void>();
 
 export const shellViewport = {
+  setNavDrawerOpen(open: boolean): void {
+    drawerChanged?.(open);
+  },
+  get portraitKeyboard(): boolean {
+    return portraitKeyboard?.() ?? false;
+  },
   get snapshot(): ShellViewportSnapshot | undefined {
     return snapshot;
   },
@@ -153,7 +162,7 @@ function refreshStandaloneViewportFit(): (() => void) | undefined {
   };
 }
 
-export function connectShellViewport(): () => void {
+export function connectShellViewport(isChatRoute?: () => boolean): () => void {
   const viewport = window.visualViewport;
   if (!viewport) {
     return () => {};
@@ -168,6 +177,41 @@ export function connectShellViewport(): () => void {
   let focusHeight: number | null = null;
   let width = root.clientWidth || window.innerWidth;
   let unlockPan: (() => void) | null = null;
+  let portraitWidth = 0;
+  let portraitHeight = 0;
+  let dismissal: number | undefined;
+  let drawerHold = false;
+  const holdingPortrait = () => drawerHold || dismissal !== undefined;
+  portraitKeyboard = () =>
+    portraitWidth === window.innerWidth &&
+    (holdingPortrait() || portraitHeight - window.innerHeight >= KEYBOARD_MIN_SHRINK) &&
+    isChatRoute?.() === true;
+  const inChatComposer = (target: EventTarget | null) =>
+    target instanceof Element &&
+    target.closest("openclaw-chat-pane .agent-chat__composer-combobox");
+  const trackChatInput = (focused: boolean) => {
+    const { innerWidth, innerHeight } = window;
+    if (
+      (!focused || drawerHold) &&
+      holdingPortrait() &&
+      innerHeight < innerWidth &&
+      shellViewport.portraitKeyboard
+    ) {
+      return;
+    }
+    window.clearTimeout(dismissal);
+    dismissal = undefined;
+    drawerHold = false;
+    if (!focused || !inChatComposer(document.activeElement)) {
+      portraitWidth = 0;
+    } else if (
+      innerHeight >= innerWidth &&
+      (innerWidth !== portraitWidth || innerHeight > portraitHeight)
+    ) {
+      portraitWidth = innerWidth;
+      portraitHeight = innerHeight;
+    }
+  };
   const update = () => {
     frame = null;
     const layoutHeight = root.clientHeight || window.innerHeight;
@@ -179,6 +223,7 @@ export function connectShellViewport(): () => void {
     if (width !== nextWidth || !focused) {
       focusHeight = null;
     }
+    trackChatInput(focused);
     width = nextWidth;
     if (focused) {
       focusHeight ??= Math.max(layoutHeight, height);
@@ -228,6 +273,20 @@ export function connectShellViewport(): () => void {
   const schedule = () => {
     frame ??= requestAnimationFrame(update);
   };
+  const releasePortrait = () => {
+    if (!holdingPortrait()) {
+      portraitWidth = 0;
+      schedule();
+    }
+  };
+  drawerChanged = (open) => {
+    if (open) {
+      drawerHold = shellViewport.portraitKeyboard;
+    } else if (drawerHold) {
+      drawerHold = false;
+      releasePortrait();
+    }
+  };
   const stops = [
     listen(viewport, "resize", schedule),
     listen(viewport, "scroll", schedule),
@@ -239,10 +298,23 @@ export function connectShellViewport(): () => void {
     listen(document, "focusin", () => {
       if (hasKeyboardFocus()) {
         focusHeight ??= viewport.height;
+        trackChatInput(true);
       }
       schedule();
     }),
-    listen(document, "focusout", schedule),
+    listen(document, "focusout", (event) => {
+      if (
+        dismissal === undefined &&
+        shellViewport.portraitKeyboard &&
+        inChatComposer(event.target)
+      ) {
+        dismissal = window.setTimeout(() => {
+          dismissal = undefined;
+          releasePortrait();
+        }, KEYBOARD_DISMISS_MS);
+      }
+      schedule();
+    }),
   ];
   update();
   return () => {
@@ -257,6 +329,9 @@ export function connectShellViewport(): () => void {
     root.style.removeProperty("--shell-visible-height");
     root.style.removeProperty("--shell-safe-area-bottom");
     root.removeAttribute("data-shell-keyboard");
+    window.clearTimeout(dismissal);
+    drawerChanged = undefined;
+    portraitKeyboard = undefined;
     publish(undefined);
   };
 }

@@ -96,12 +96,6 @@ type Fixture = {
 };
 type Call = { binary: string; args: string[]; body?: string; ledgerToken: boolean };
 const noops = (...names: string[]) => names.map((name) => `${name}() { :; }`).join("\n");
-const ledgerStates = (...states: string[]) =>
-  states.map((state) =>
-    ["success", "failure"].includes(state)
-      ? { status: "completed", conclusion: state }
-      : { status: state },
-  );
 
 function fixture(config: Fixture = {}) {
   const root = tempDirs.make("release-publish-parent-");
@@ -759,58 +753,16 @@ it.each(["in_progress", "completed"])(
 );
 
 const visible = { versions: { "2026.9.6": {} }, "dist-tags": { latest: "2026.9.6" } };
-const ledgerRunUrl = "https://github.com/openclaw/releases/actions/runs/92";
-it.each<[string, Fixture, number]>([
-  ["failed dispatch", { dispatchFails: true }, 1],
-  ["failed sync", { ledger: ledgerStates("failure") }, 2],
-])("leaves verification authoritative after %s", (_, config, calls) => {
-  const result = fixture(config).run(`${source}sync_npm_beta_floor`, {
-    RELEASE_LEDGER_TOKEN: "fixture-ledger",
-  });
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stderr).toContain("::warning::");
-  expect(result.summary).toContain(
-    "gh workflow run openclaw-npm-dist-tags.yml --repo openclaw/releases --ref main -f mode=sync_beta_to_stable before verification",
-  );
-  expect(result.calls).toHaveLength(calls);
-});
-
-it("does not sync non-latest channels", () => {
-  const result = fixture().run(`${source}sync_npm_beta_floor`, {
-    RELEASE_NPM_DIST_TAG: "beta",
-    RELEASE_LEDGER_TOKEN: "fixture-ledger",
-  });
-  expect(result).toMatchObject({ status: 0, calls: [], summary: "" });
-});
-
 it.each([
-  { error: 404, reads: 4 },
-  { error: 403, reads: 1 },
-])("stops publication when an accepted sync stays unreadable (HTTP $error)", ({ error, reads }) => {
-  const result = fixture({ ledger: [error], dispatchResponse: { workflow_run_id: 92 } }).run(
-    `${source}sync_npm_beta_floor`,
-    { RELEASE_LEDGER_TOKEN: "fixture-ledger" },
-  );
-  expect(result.status).toBe(1);
-  expect(result.calls.filter(isDispatch)).toHaveLength(1);
-  expect(
-    result.calls.filter((call) => call.args.includes("repos/openclaw/releases/actions/runs/92")),
-  ).toHaveLength(reads);
-  expect(result.summary).toContain(ledgerRunUrl);
-});
-
-it.each([
-  { resume: false, visible: true, sync: "absent" },
-  { resume: true, visible: true, sync: "absent" },
-  { resume: false, visible: true, sync: "absent", tarballMissing: true },
-  { resume: false, visible: false, sync: "absent" },
-  { resume: false, visible: true, sync: "late" },
-  { resume: true, visible: true, sync: "timeout" },
-  { resume: false, visible: false, sync: "absent", childFailed: true },
+  { resume: false, visible: true },
+  { resume: true, visible: true },
+  { resume: false, visible: true, tarballMissing: true },
+  { resume: false, visible: false },
+  { resume: false, visible: false, childFailed: true },
 ])(
-  "gates verification on child completion, registry visibility and own sync ($resume, $visible, $sync, $childFailed, $tarballMissing)",
-  ({ resume, visible: isVisible, sync, childFailed, tarballMissing }) => {
-    const transientRegistry = isVisible && !resume && sync === "absent" && !tarballMissing;
+  "gates verification on child completion, registry visibility without beta sync ($resume, $visible, $childFailed, $tarballMissing)",
+  ({ resume, visible: isVisible, childFailed, tarballMissing }) => {
+    const transientRegistry = isVisible && !resume && !tarballMissing;
     const harness = `
 ${noops("resolve_clawhub_release_plan", "verify_release_tag_target", "record_postpublish_diagnostics", "upload_dependency_evidence_release_asset", "upload_release_evidence_assets", "append_release_proof_to_github_release")}
 verify_published_release() {
@@ -832,14 +784,6 @@ verify_published_release() {
         : [isVisible ? visible : { ...visible, "dist-tags": { latest: "2026.9.5" } }],
       harness,
       sleepSeconds: 300,
-      ledger:
-        sync === "timeout"
-          ? ledgerStates("in_progress")
-          : [
-              404,
-              502,
-              ...ledgerStates("queued", "in_progress", "in_progress", "in_progress", "success"),
-            ],
     }).run(step("Complete publish workflows").run!, {
       DEFER_CLAWHUB: String(resume),
       CHILD_PLUGIN_NPM_RUN_ID: "90",
@@ -855,12 +799,9 @@ verify_published_release() {
       CLAWHUB_AUTHORIZATION_OUTCOME: "skipped",
       CLAWHUB_RECEIPT_OUTCOME: "skipped",
       RELEASE_NPM_VISIBILITY_TIMEOUT_SECONDS: transientRegistry ? "1800" : "0",
-      ...(sync !== "absent" ? { RELEASE_LEDGER_TOKEN: "fixture-ledger" } : {}),
-      ...(sync === "timeout" ? { RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS: "900" } : {}),
+      RELEASE_LEDGER_TOKEN: "fixture-ledger",
     });
-    expect(result.status, result.stderr).toBe(
-      isVisible && !tarballMissing && sync !== "timeout" ? 0 : 1,
-    );
+    expect(result.status, result.stderr).toBe(isVisible && !tarballMissing ? 0 : 1);
     const registryReads = result.calls.filter((call) => call.binary === "curl");
     if (childFailed) {
       expect(result.outputs).not.toContain("accepted_core_npm_run_id=");
@@ -883,28 +824,11 @@ verify_published_release() {
       return;
     }
     expect(registryReads[0]?.args).toContain("Cache-Control: no-cache");
-    if (sync === "timeout") {
-      expect(result.stderr).toContain(
-        `parent's own sync run is still in progress (${ledgerRunUrl})`,
+    expect(result.calls.some(isDispatch)).toBe(false);
+    if (isVisible) {
+      expect(result.summary).toMatch(
+        /npm registry:[\s\S]*npm beta floor: manual follow-up[\s\S]*VERIFIED/,
       );
-      expect(result.summary).toContain("verification was not judged against it");
-      expect(result.summary).not.toContain("VERIFIED");
-    } else if (isVisible) {
-      expect(result.summary).toMatch(/npm registry:[\s\S]*npm beta floor:[\s\S]*VERIFIED/);
-      if (sync === "late") {
-        expect(result.stderr).toContain("status=in_progress elapsed=900s");
-        expect(result.stderr).toContain("status=completed elapsed=1200s");
-        expect(result.summary).toContain("npm beta floor: synced");
-        const ledgerCalls = result.calls.filter((call) =>
-          call.args.some((arg) => arg.startsWith("repos/openclaw/releases/")),
-        );
-        expect(ledgerCalls.every((call) => call.ledgerToken)).toBe(true);
-        expect(ledgerCalls.filter(isDispatch)).toHaveLength(1);
-        expect(JSON.parse(ledgerCalls[0]!.body!)).toEqual({
-          ref: "main",
-          inputs: { mode: "sync_beta_to_stable" },
-        });
-      }
     } else {
       expect(result.stderr).toContain("2026.9.5");
       expect(result.summary).not.toMatch(/VERIFIED|npm beta floor/);

@@ -110,6 +110,7 @@ export function bootstrapApplication(
     history,
     basePath,
     resourceBasePath,
+    documentGatewayScope,
     documentMode,
     startup,
     settings,
@@ -132,6 +133,9 @@ export function bootstrapApplication(
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
+      get chatTimeouts() {
+        return initial.chatTimeoutsFor(gateway.connection.gatewayUrl, config.current);
+      },
       getModelCatalogTarget: (gatewayUrl) => {
         const { hello } = gateway.snapshot;
         return resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl, {
@@ -150,9 +154,6 @@ export function bootstrapApplication(
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
-  const documentGatewayScope = gatewayCredentialScope(
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
-  );
   const isDocumentGateway = () =>
     gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
@@ -214,6 +215,7 @@ export function bootstrapApplication(
     : resolveInitialLocation();
   const config = createApplicationConfigCapability({
     resourceBasePath,
+    embedded: initial.embedded,
     getAuth: getGatewayAuth,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
@@ -649,7 +651,11 @@ export function bootstrapApplication(
     },
     start: () => {
       const { bootstrapToken, token, password } = gateway.connection;
-      const waitForHello = bootstrapToken && !token && !password && isDocumentGateway();
+      const waitForHello =
+        (bootstrapToken || gateway.hasStoredDeviceToken?.()) &&
+        !token &&
+        !password &&
+        isDocumentGateway();
       if (!startupLifecycle.signal.aborted && !waitForHello) {
         void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
       }
@@ -667,6 +673,11 @@ export function bootstrapApplication(
             }
             gateway.stop();
           };
+        },
+        () => {
+          const refresh = () => gateway.snapshot.client?.refreshChatTimeouts();
+          refresh();
+          return config.subscribe(refresh);
         },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),

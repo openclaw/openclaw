@@ -13,7 +13,7 @@ import {
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
-import { FailoverError, isTimeoutError, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
+import { FailoverError, isTimeoutFailover, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
 import { normalizeProviderFailoverReason } from "./failover/signal.js";
 import {
   isNativeModelProviderOwner,
@@ -478,7 +478,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
                   throw error;
                 }
               }
-              if (isAbortError(error) && !isTimeoutError(error)) {
+              if (isAbortError(error) && !isTimeoutFailover(error)) {
                 throw error;
               }
               return undefined;
@@ -640,7 +640,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
       },
     ).catch(async (error: unknown) => {
       const code = extractErrorCode(error);
-      if (!code || (isAbortError(error) && !isTimeoutError(error))) {
+      if (!code || (isAbortError(error) && !isTimeoutFailover(error))) {
         throw error;
       }
       const { readDynamicModelRefusalOwner } = await loadProviderRuntime();

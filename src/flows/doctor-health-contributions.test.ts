@@ -1062,6 +1062,21 @@ describe("doctor health contributions", () => {
     expect(invalidatePluginMetadataSnapshot).toHaveBeenCalledOnce();
   });
 
+  it("carries automations it could not repair into the update result", async () => {
+    const warning = "Name the QQBot account";
+    // mock-isolation: The warning must come from a repair that fails.
+    vi.doMock("../commands/doctor/shared/qqbot-cron-accounts.js", () => ({
+      repairQQBotCronAccounts: async () => ({ changes: [], warnings: [warning] }),
+    }));
+    const ctx = createDoctorContext({
+      shouldRepair: true,
+      configResult: { cfg: {}, previousQQBotDefaultAccountId: "work" },
+      updateWarnings: ["earlier warning"],
+    });
+    await requireDoctorContribution("doctor:legacy-cron").run(ctx);
+    expect(ctx.updateWarnings).toEqual(["earlier warning", warning]);
+  });
+
   it("commits config migrations before reporting a runtime schema diagnostic failure", async () => {
     const cfg = { channels: { discord: { streaming: { mode: "partial" } } } } as OpenClawConfig;
     const ctx = createPendingConfigWrite(cfg);
@@ -2075,7 +2090,8 @@ describe("doctor health contributions", () => {
       seed: (finding: HealthFinding) =>
         mocks.collectStalePluginRuntimeSymlinkHealthFindings.mockResolvedValueOnce([finding]),
       finding: { path: "/tmp/node_modules/left-pad" },
-      args: undefined,
+      env: { OPENCLAW_PROFILE: "work" },
+      args: (ctx) => [{ env: ctx.env }],
     },
     {
       id: "workspace-suggestions",
@@ -2125,11 +2141,15 @@ describe("doctor health contributions", () => {
     seed: (finding: HealthFinding) => void;
     finding?: Partial<HealthFinding>;
     cfg?: OpenClawConfig;
+    env?: NodeJS.ProcessEnv;
     args?: (ctx: ReturnType<typeof createDoctorLintFixture>) => unknown[];
   }>)(
     "keeps $id opt-in and delegates selected lint to its owner",
     async ({ id, collect, seed, finding, args, ...options }) => {
-      const ctx = createDoctorLintFixture("cfg" in options ? options.cfg : {});
+      const ctx = createDoctorLintFixture(
+        "cfg" in options ? options.cfg : {},
+        "env" in options ? { env: options.env } : {},
+      );
       const checkId = `core/doctor/${id}`;
       seed({ checkId, severity: "warning", message: "Synthetic owner finding", ...finding });
       await expectOptInLintFindings(

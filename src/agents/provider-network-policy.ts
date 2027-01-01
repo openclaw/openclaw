@@ -7,7 +7,6 @@ import {
   isRfc8215LocalUseNat64Ipv6Address,
   parseCanonicalIpAddress,
 } from "@openclaw/net-policy/ip";
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   mergeSsrFPolicies,
@@ -96,11 +95,40 @@ function isConfirmedConfiguredLoopbackRefusal(
   error: unknown,
   endpoint: { hostname: string; port: number },
 ): boolean {
-  const sockets = collectNestedErrorCandidates(error).filter(isDirectSocketFailure);
-  return (
-    sockets.length > 0 &&
-    sockets.every((socket) => refusedSocketMatchesConfiguredLoopback(socket, endpoint))
-  );
+  const budget = 16;
+  const pending = [error];
+  let matched = false;
+  for (const current of pending) {
+    if (!(current instanceof Error)) {
+      return false;
+    }
+    if (isDirectSocketFailure(current)) {
+      if (!refusedSocketMatchesConfiguredLoopback(current, endpoint)) {
+        return false;
+      }
+      matched = true;
+    }
+    const cause = Object.getOwnPropertyDescriptor(current, "cause")?.value;
+    if (cause !== undefined) {
+      if (pending.length >= budget) {
+        return false;
+      }
+      pending.push(cause);
+    }
+    if (current instanceof AggregateError) {
+      const errors = Object.getOwnPropertyDescriptor(current, "errors")?.value;
+      if (!Array.isArray(errors) || errors.length > budget - pending.length) {
+        return false;
+      }
+      for (const member of errors) {
+        if (pending.length >= budget) {
+          return false;
+        }
+        pending.push(member);
+      }
+    }
+  }
+  return matched;
 }
 
 export function withConfirmedLoopbackRefusal(
