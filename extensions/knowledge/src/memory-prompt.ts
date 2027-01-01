@@ -38,7 +38,6 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
   }
   if (record) {
     lines.push(
-      "For a saved answer from the user, read their original words with knowledge_record({ id, includeEvidence: true }). Give the exact value they supplied unless corrected. Their statement is the source, so it needs no matching file.",
       "For a saved file claim in the Knowledge Index, use knowledge_record({ id }) to check the cited lines before answering.",
     );
   } else if (tools.has("memory_search")) {

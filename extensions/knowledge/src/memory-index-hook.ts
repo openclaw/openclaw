@@ -237,7 +237,14 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
           ctx,
           memoryIndexCutoff(event.messages, Date.now()),
         );
-        return text ? { appendSystemContext: text } : undefined;
+        if (!text) {
+          return undefined;
+        }
+        const scope =
+          ctx.memoryAudience?.kind === "owner-private"
+            ? "This session has owner-private Knowledge access. Use relevant saved user statements to answer factual questions here. Preserve the exact values and keep speakers distinct.\n"
+            : "";
+        return { appendSystemContext: scope + text };
       } catch (error) {
         if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {
           throw error;

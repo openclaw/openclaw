@@ -28,6 +28,7 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   const messages = [{ role: "user", timestamp: Date.now(), content: "hi" }];
   const first = await hook({ prompt: "hi", messages }, hookContext(f));
   expect(first.appendSystemContext).toContain("- note: Brightpath analysis playbook");
+  expect(first.appendSystemContext).toContain("owner-private Knowledge access");
   await f.save("Saved during the session");
   const current = (await f.service.record_detail({ id: saved.id }, f.tool)).record!;
   await f.service.save_page(
@@ -306,6 +307,7 @@ it("injects the index into conversations an owner granted read access, threads i
     expect(changed.outcome).toBe("applied");
     const result = await hook(event, hookContext(f, { memoryAudience: thread }));
     expect(result?.appendSystemContext?.includes("Private page title") ?? false).toBe(injected);
+    expect(result?.appendSystemContext ?? "").not.toContain("owner-private Knowledge access");
   }
 });
 
