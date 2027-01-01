@@ -60,9 +60,9 @@ it("observes canonical request prefixes before managed cache consumption and ski
       signal?: AbortSignal,
       _fixedTokenPressure?: unknown,
       _extendsRequest?: unknown,
-      capacityWaitBudgetMs?: number,
+      capacityWaitDeadlineAtMs?: number,
     ): Promise<undefined> => {
-      await observer.onModelRequest(model, context, signal, capacityWaitBudgetMs);
+      await observer.onModelRequest(model, context, signal, capacityWaitDeadlineAtMs);
     },
   );
   const provider: StreamFn = (model) =>
@@ -107,8 +107,8 @@ it("observes canonical request prefixes before managed cache consumption and ski
   expect(observeRequest.mock.calls[0]?.[1]).toMatchObject({ systemPrompt, tools: [tool] });
 });
 
-it("caps optional history recovery by the operation timeout and enclosing job budget", async () => {
-  const budgets: Array<number | undefined> = [];
+it("passes absolute monotonic history recovery deadlines capped by policy and job budget", async () => {
+  const remainingFromDeadline: Array<number | undefined> = [];
   const runCase = (options: {
     limitMs?: number;
     jobRemainingMs?: number;
@@ -140,9 +140,13 @@ it("caps optional history recovery by the operation timeout and enclosing job bu
             _signal,
             _pressure,
             _extends,
-            capacityWaitBudgetMs,
+            capacityWaitDeadlineAtMs,
           ) => {
-            budgets.push(capacityWaitBudgetMs);
+            remainingFromDeadline.push(
+              capacityWaitDeadlineAtMs === undefined
+                ? undefined
+                : capacityWaitDeadlineAtMs - performance.now(),
+            );
             return undefined;
           },
           promptActiveSession: async (_prompt, promptOptions) => {
@@ -153,12 +157,14 @@ it("caps optional history recovery by the operation timeout and enclosing job bu
       },
     );
 
-  // Operation timeout policy overrides the 2s default when enclosing clocks allow it.
   await runCase({ limitMs: 600, jobRemainingMs: 23_000, attemptRemainingMs: 25_000 });
-  // The earlier scheduler job clock further reduces the spendable budget below the policy limit.
   await runCase({ limitMs: 600, jobRemainingMs: 20_600, attemptRemainingMs: 25_000 });
-  // An unlimited embedded attempt still derives the budget from the scheduler job clock.
   await runCase({ jobRemainingMs: 21_000, attemptRemainingMs: undefined });
 
-  expect(budgets).toEqual([600, 350, 750]);
+  for (const [index, expected] of [600, 350, 750].entries()) {
+    const remaining = remainingFromDeadline[index];
+    expect(remaining).toBeDefined();
+    expect(remaining ?? 0).toBeLessThanOrEqual(expected);
+    expect(remaining ?? 0).toBeGreaterThan(expected - 50);
+  }
 });

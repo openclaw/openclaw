@@ -283,7 +283,7 @@ describe("streamWithIdleTimeout", () => {
   it("resolves the prompt-worker capacity wait from configured operation timeouts", async () => {
     const cfg = {
       timeouts: { "agent.prompt-worker-capacity-wait": 3_500 },
-    } as unknown as NonNullable<Parameters<typeof resolveLlmCapacityWaitMs>[0]>["cfg"];
+    };
     const waitMs = resolveLlmCapacityWaitMs({ cfg });
     expect(waitMs).toBe(3_500);
     expect(resolveLlmCapacityWaitMs()).toBe(2_000);

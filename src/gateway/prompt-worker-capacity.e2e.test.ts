@@ -52,8 +52,6 @@ type WorkerComputePermit = NonNullable<
   ReturnType<ReturnType<typeof getWorkerComputeCapacity>["acquire"]>
 >;
 
-// Pass-through instrumentation only: every preparation executes its real
-// implementation on either a worker thread or the Gateway main thread.
 vi.mock(
   "../agents/embedded-agent-runner/provider-prompt-serialization.js",
   async (importOriginal) => {
@@ -73,7 +71,6 @@ vi.mock("../agents/embedded-agent-runner/prompt-cache-history.js", async (import
   return { ...actual, fingerprintMessage: vi.fn(actual.fingerprintMessage) };
 });
 
-// Pass-through instrumentation for summary-scoped history preparation calls.
 vi.mock(
   "../agents/embedded-agent-runner/prompt-cache-request-observer.js",
   async (importOriginal) => {
@@ -96,8 +93,6 @@ vi.mock("../agents/embedded-agent-runner/provider-prompt-state.js", async (impor
   return { ...actual, preparePromptCacheHistory: vi.fn(actual.preparePromptCacheHistory) };
 });
 
-// Pass-through instrumentation for capacity-wait budgets derived by the
-// provider preparation owner and history preparation callers.
 const capacityWaitProbes = vi.hoisted(() => ({
   calls: [] as Array<{
     atMs: number;
@@ -147,8 +142,6 @@ vi.mock("../infra/worker-task-capacity-wait.js", async (importOriginal) => {
   };
 });
 
-// Pass-through instrumentation for the actual compaction watchdog and attempt
-// deadline owners, so traces report observed deadlines instead of constants.
 const ownerProbes = vi.hoisted(() => ({
   activeCompactionWatchdogs: 0,
   summaryWatchdogStarts: [] as Array<{
@@ -372,8 +365,6 @@ type PromptSubmission = {
 
 const CHECKPOINT_WARM_MARKER = "WARM-COMMIT-4f1c";
 const CHECKPOINT_COLD_MARKER = "COLD-COMMIT-4f1c";
-// Cold checkpoint history shortens long replies, so the unshortened seeded
-// answer prefix identifies the warm request regardless of arrival order.
 const WARM_PRESERVED_HISTORY = "x".repeat(1_500);
 const K_PROVIDER_ID = "mock-openai-k";
 const K_MODEL_ID = "prompt-worker-capacity-k";
@@ -614,9 +605,6 @@ function promptPoolAdmission() {
 
 async function startBudgetBlocker() {
   const capacity = getWorkerComputeCapacity();
-  // A config reload or other background work can briefly occupy the shared
-  // budget with another pool's admitted task; wait for it to drain before
-  // claiming the whole budget for this scenario.
   await vi.waitFor(
     () => {
       expect(capacity.getSnapshot().pendingBytes).toBe(0);
@@ -1013,9 +1001,6 @@ describe("gateway prompt worker capacity behavior", () => {
       return realProvider(...args);
     });
     historySpy.mockImplementation((...args) => {
-      // Cache observation fingerprints messages on the request path even when
-      // history preparation succeeded on the worker; only count inline
-      // preparation fallbacks as inline history work.
       const stack = new Error().stack ?? "";
       if (stack.includes("preparePromptCacheHistory")) {
         const summary = checkpointSummaryRequest.getStore() === true;
@@ -1498,8 +1483,6 @@ describe("gateway prompt worker capacity behavior", () => {
       clientDisplayName: "prompt-worker-capacity-health",
       scopes: ["operator.read"],
     });
-    // Warm the Gateway's first-turn model/catalog runtime before measuring
-    // capacity behavior, so cold startup is not mistaken for saturation.
     await sendChatAndWait(
       fixture.client,
       `agent:main:capacity-warmup-${randomUUID()}`,
@@ -1540,9 +1523,6 @@ describe("gateway prompt worker capacity behavior", () => {
     resetCounters();
   });
 
-  // Shared loopback provider setup for the direct watchdog scenarios: fetches
-  // the fixture config, encodes via the real provider prompt worker wrapper,
-  // and bridges the HTTP completion into an early-opening assistant stream.
   async function createLoopbackEarlyStreamFixture(params: {
     requestInput: string;
     stateKeyPrefix: string;
@@ -1734,8 +1714,6 @@ describe("gateway prompt worker capacity behavior", () => {
             pendingBytes: capacity.getSnapshot().pendingBytes,
           });
           expect(capacity.getSnapshot().active).toBe(holders.limit);
-          // The retry must actually enter admission and remain queued while
-          // compute stays occupied rather than being rejected on submission.
           await vi.waitFor(() => {
             const admission = promptPoolAdmission();
             expect(admission.tasks).toBeGreaterThanOrEqual(1);
@@ -1844,9 +1822,6 @@ describe("gateway prompt worker capacity behavior", () => {
             );
             expect(historySubmissions).toHaveLength(1);
             const historySubmission = historySubmissions[0]!;
-            // Ordinary admission is kept, but a one-second turn must not spend
-            // its budget waiting for capacity before inline preparation and a
-            // provider whose response headers arrive after 400 ms.
             expect(historySubmission.timeoutMs).toBeUndefined();
             expect(counters.inlineProvider).toBe(1);
             expect(performance.now() - refusedAt).toBeLessThan(1_000);
@@ -1973,8 +1948,6 @@ describe("gateway prompt worker capacity behavior", () => {
             submissionsBeforeAbort,
             submissionsAfterTerminal: promptSubmissions.length,
           });
-          // Wait for the accepted run's terminal cancellation before checking
-          // that no preparation work or provider dispatch happens late.
           expect(terminal.status).toBe("error");
           expect(terminal.stopReason).toBe("rpc");
           expect(promptSubmissions).toHaveLength(submissionsBeforeAbort);
@@ -2068,9 +2041,6 @@ describe("gateway prompt worker capacity behavior", () => {
             active: capacity.getSnapshot().active,
             timeoutMs: promptSubmissions.find((entry) => entry.kind === "provider")?.timeoutMs,
           });
-          // Hold compute past the former 2000ms execution cap: ordinary
-          // admitted work must remain queued on the worker instead of moving
-          // onto the Gateway thread.
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 2_200);
           });
@@ -2105,8 +2075,6 @@ describe("gateway prompt worker capacity behavior", () => {
           expect(counters.providerRequests).toBe(1);
           try {
             await vi.waitFor(() => {
-              // Read the provider prompt pool's admission accounting through
-              // the internal registry so unrelated pools cannot skew it.
               expect(promptPoolAdmission()).toEqual({ tasks: 0, inputBytes: 0 });
               expect(promptHashPool().getSnapshot()).toMatchObject({
                 pendingTasks: 0,
@@ -2222,9 +2190,6 @@ describe("gateway prompt worker capacity behavior", () => {
       }, 60_000);
 
       it("I: warm request-boundary summary honors a one-second compaction watchdog under saturation", async () => {
-        // Reset keep-warm candidates from prior scenarios and re-establish the
-        // same fresh warmup state the fixture has at start, so the warm
-        // request-boundary path and its summary history observer are stable.
         promptCacheKeepWarmState.held.clear();
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.earlyPausedUntil.clear();
@@ -2451,9 +2416,6 @@ describe("gateway prompt worker capacity behavior", () => {
               checkpointCompletionDurationsMs,
               submissions: traceSubmissions(),
             });
-            // The request shape identifies the warm request independently of
-            // arrival order, and its preparation, reply, and persisted
-            // checkpoint all sit inside the warm attempt's outer watchdog.
             expect(counters.summaryRequests).toBe(1);
             expect(counters.warmSummaryRequests).toBe(1);
             expect(counters.coldSummaryRequests).toBe(0);
@@ -3248,8 +3210,6 @@ describe("gateway prompt worker capacity behavior", () => {
           name: `Capacity scheduler cap proof ${randomUUID()}`,
           agentId: S_AGENT_ID,
           schedule: { kind: "every", everyMs: 86_400_000 },
-          // Isolated transcript so earlier main-session jobs cannot spend the
-          // 24 s job budget on optional history recovery before provider preparation.
           sessionTarget: "isolated",
           wakeMode: "now",
           delivery: { mode: "none" },
@@ -3261,9 +3221,6 @@ describe("gateway prompt worker capacity behavior", () => {
           },
         });
         const attemptDeadlinesBefore = new Set(ownerProbes.attemptDeadlines.keys());
-        // Give this scenario an explicit 4 s operation-timeout allowance so the
-        // scheduler's live deadline budget (not the default 2 s constant) is
-        // provably the tighter cap regardless of warm-up speed.
         const schedulerCapWaitLimitMs = 4_000;
         const previousTimeoutsEnv = process.env.OPENCLAW_TIMEOUTS;
         process.env.OPENCLAW_TIMEOUTS = JSON.stringify({

@@ -94,7 +94,6 @@ function observe(
   });
 }
 
-// Emulates the turn-deadline owner's optional capacity wait grant in tests.
 function preparePromptCacheHistory(
   messages: readonly Message[],
   signal?: AbortSignal,
@@ -102,14 +101,15 @@ function preparePromptCacheHistory(
   turnDeadlineAtMs?: number,
   grantedCapacityWaitMs?: number,
 ) {
-  const capacityWaitBudgetMs =
+  const allowanceMs =
     checkpointSummaryRequest.getStore() === true
       ? 0
       : (grantedCapacityWaitMs ??
         (turnDeadlineAtMs === undefined || turnDeadlineAtMs - Date.now() >= 20_000
           ? SESSION_READ_CAPACITY_WAIT_MS
           : 0));
-  return preparePromptCacheHistoryCore(messages, signal, preparePressure, capacityWaitBudgetMs);
+  const capacityWaitDeadlineAtMs = allowanceMs > 0 ? performance.now() + allowanceMs : 0;
+  return preparePromptCacheHistoryCore(messages, signal, preparePressure, capacityWaitDeadlineAtMs);
 }
 
 function endResultStream(
@@ -1074,8 +1074,6 @@ describe("provider prompt worker capacity handling", () => {
       const settled = Promise.allSettled([pending]);
       await vi.advanceTimersByTimeAsync(0);
 
-      // Keeping ordinary admission must not spend a short watchdog window on
-      // an optional capacity wait before inline preparation and dispatch.
       expect(done).toBe(true);
       expect(performance.now() - startedAt).toBe(0);
       expect(controller.signal.aborted).toBe(false);
@@ -1141,8 +1139,6 @@ describe("provider prompt worker capacity handling", () => {
       const settled = Promise.allSettled([pending]);
       await vi.advanceTimersByTimeAsync(0);
 
-      // Keep ordinary admission, but do not spend the one-second turn on an
-      // optional capacity wait before inline preparation and provider dispatch.
       expect(done).toBe(true);
       expect(performance.now() - startedAt).toBe(0);
       expect(worker).toHaveBeenCalledTimes(1);
@@ -1500,10 +1496,6 @@ describe("provider prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(1_800);
       await pending;
 
-      // 21.5 s attempt - 20 s fresh provider window - 250 ms dispatch reserve
-      // leaves 1.25 s of capacity wait. Recovery takes 1.8 s, so the optional
-      // wait expires at 1.25 s and inline preparation starts before the
-      // attempt timer can steal time from the 19.9 s provider reply.
       expect(completedAt).toBe(1_250);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
@@ -1596,7 +1588,6 @@ describe("provider prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await pending;
 
-      // 20.5 s job - 20 s provider window - 250 ms dispatch reserve = 250 ms.
       expect(completedAt).toBe(250);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
@@ -1634,7 +1625,6 @@ describe("provider prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await pending;
 
-      // 20.5 s job - 20 s provider window - 250 ms dispatch reserve = 250 ms.
       expect(completedAt).toBe(250);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
@@ -1743,9 +1733,6 @@ describe("provider prompt worker capacity handling", () => {
       await vi.advanceTimersByTimeAsync(100);
       await pending;
 
-      // A 30 s configured model watchdog leaves no spare attempt time for a
-      // 2 s capacity wait; a 29 s reply can complete on main only with prompt
-      // dispatch starting immediately.
       expect(completedAt).toBe(0);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
@@ -1970,8 +1957,6 @@ describe("provider prompt worker capacity handling", () => {
 
       expect(performance.now() - startedAt).toBe(2_000);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
-      // The inline fallback runs before the 30s first-event deadline, so a fast
-      // provider still receives the request.
       expect(state.lastAttempt?.digest).toBe(
         vi.mocked(prepareProviderPrompt).mock.results[0]?.value.digest,
       );
@@ -2170,9 +2155,6 @@ describe("history prompt worker capacity handling", () => {
         refused.resolve();
         throw overloadedError(capacity.promise, () => undefined);
       }
-      // Simulate a task admitted into the queue whose worker result never
-      // returns; the real pool rejects it with WorkerTaskError("timeout")
-      // once timeoutMs elapses and releases its admission/compute permits.
       return await new Promise<never>((_resolve, reject) => {
         setTimeout(
           () => reject(new WorkerTaskError("worker task timed out", "timeout")),
@@ -2410,8 +2392,6 @@ describe("history prompt worker capacity handling", () => {
 
       expect(done).toBe(true);
       expect(performance.now() - startedAt).toBe(2_000);
-      // Later batches still attempt ordinary worker admission (no execution
-      // timeout) even though the shared capacity-wait window has expired.
       expect(worker).toHaveBeenCalledTimes(3);
       for (const call of worker.mock.calls) {
         expect(call[1]?.timeoutMs).toBeUndefined();
@@ -2422,8 +2402,6 @@ describe("history prompt worker capacity handling", () => {
       );
       expect(warn).toHaveBeenCalledTimes(3);
       expect(warn.mock.calls[0]?.[0]).toMatch(/still saturated after wait/);
-      // Later batches were refused on their first admission after the budget
-      // expired, so they never waited and go inline without a capacity warning.
       for (const call of warn.mock.calls.slice(1)) {
         expect(call[0]).toMatch(/worker is busy and the turn has too little time to wait/);
         expect(call[0]).not.toMatch(/capacity saturated/);
@@ -2461,8 +2439,6 @@ describe("history prompt worker capacity handling", () => {
       const settled = Promise.allSettled([pending]);
       await vi.advanceTimersByTimeAsync(0);
 
-      // Keep ordinary admission while leaving the one-second turn available
-      // for inline history preparation and provider dispatch.
       expect(done).toBe(true);
       expect(performance.now() - startedAt).toBe(0);
       expect(worker).toHaveBeenCalledTimes(1);
@@ -2519,6 +2495,72 @@ describe("history prompt worker capacity handling", () => {
     } finally {
       await vi.advanceTimersByTimeAsync(2_000);
       capacity.resolve();
+      worker.mockRestore();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("charges elapsed history discovery against the caller's capacity wait deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    let clockMs = 1_000_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => clockMs);
+    const baseMessages = historyMessages(3, "discovery budget history");
+    vi.mocked(fingerprintMessage).mockClear();
+    let discoveryAdvanced = false;
+    const messages = new Proxy(baseMessages, {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator) {
+          return function* () {
+            if (!discoveryAdvanced) {
+              discoveryAdvanced = true;
+              clockMs += 500;
+            }
+            yield* target;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+
+    try {
+      const capacityWaitDeadlineAtMs = clockMs + 1_250;
+      let done = false;
+      const pending = preparePromptCacheHistoryCore(
+        messages,
+        undefined,
+        false,
+        capacityWaitDeadlineAtMs,
+      ).then(() => {
+        done = true;
+      });
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(discoveryAdvanced).toBe(true);
+      expect(done).toBe(false);
+      expect(worker).toHaveBeenCalledTimes(1);
+
+      clockMs += 749;
+      await vi.advanceTimersByTimeAsync(749);
+      expect(done).toBe(false);
+
+      clockMs += 1;
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(true);
+      expect(clockMs - capacityWaitDeadlineAtMs).toBe(0);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
+      await settled;
+    } finally {
+      capacity.resolve();
+      nowSpy.mockRestore();
       worker.mockRestore();
       warn.mockRestore();
       vi.useRealTimers();
@@ -2747,8 +2789,6 @@ describe("shared worker pool saturation integration", () => {
     const freeBudget = () => {
       if (!released) {
         released = true;
-        // Cancelling the blocker task releases its shared admission exactly
-        // once, without waiting for the blocker's worker thread to start.
         blockerController.abort(new Error("release shared budget"));
         gate.resolve();
       }

@@ -6,9 +6,6 @@ describe("runSessionReadWithCapacityWait", () => {
   let ForeignWorkerTaskError: typeof WorkerTaskError;
 
   beforeAll(async () => {
-    // Module re-evaluation mirrors separate module graphs sharing one worker
-    // pool singleton (for example, a non-isolated test worker or duplicate
-    // bundle copies), where the thrown error class differs from the caller's.
     vi.resetModules();
     ({ WorkerTaskError: ForeignWorkerTaskError } = await import("./worker-task-pool.js"));
     expect(ForeignWorkerTaskError).not.toBe(WorkerTaskError);
@@ -130,8 +127,6 @@ describe("runSessionReadWithCapacityWait", () => {
       await expect(second).resolves.toBe("second-ok");
       expect(secondRuns).toBe(2);
       expect(attachments()).toBe(1);
-      // Notification settlement must not run the expired or cancelled
-      // waiters' cleanup a second time.
       expect(firstRemove).toHaveBeenCalledTimes(1);
       expect(cancelRemove).toHaveBeenCalledTimes(1);
     } finally {

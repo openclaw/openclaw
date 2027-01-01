@@ -98,8 +98,6 @@ export function optionalHistoryCapacityWaitMs(input: {
     return 0;
   }
   const externalRemainingMs = readJobRemainingBudgetMs();
-  // A cron job's watchdog starts outside the embedded attempt. If that
-  // enclosing budget is unavailable for a cron run, skip optional recovery.
   if (input.trigger === "cron" && externalRemainingMs === undefined) {
     return 0;
   }
@@ -110,9 +108,6 @@ export function optionalHistoryCapacityWaitMs(input: {
   if (budgetMs === undefined) {
     return 0;
   }
-  // History preparation runs before the stream watchdog starts. Its optional
-  // wait must leave the configured model's effective response window inside
-  // the earliest enclosing budget (job watchdog or attempt timer).
   const effectiveResponseWindowMs = Math.min(budgetMs, input.responseWindowMs);
   const spendableMs = budgetMs - effectiveResponseWindowMs - HISTORY_DISPATCH_RESERVE_MS;
   return Math.min(
@@ -166,7 +161,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
     extendsRequest?: MeasuredRequestContext,
-    capacityWaitBudgetMs?: number,
+    capacityWaitDeadlineAtMs?: number,
   ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
   getRunAbortRemainingMs?: () => number | undefined;
   effectiveResponseWindowMs?: number;
@@ -191,6 +186,15 @@ export async function submitEmbeddedAttemptPrompt(input: {
     SESSION_READ_CAPACITY_WAIT_MS,
     attempt.config,
   );
+  const historyCapacityWaitDeadlineAtMs = () => {
+    const allowanceMs = optionalHistoryCapacityWaitMs({
+      attemptRemainingMs: input.getRunAbortRemainingMs?.(),
+      responseWindowMs: input.effectiveResponseWindowMs,
+      trigger: input.attempt.trigger,
+      capacityWaitLimitMs,
+    });
+    return allowanceMs > 0 ? performance.now() + allowanceMs : 0;
+  };
   if (attempt.inputAlreadyDelivered) {
     attempt.abortSignal?.throwIfAborted();
     input.assertHostActive?.();
@@ -281,12 +285,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal,
             fixedTokenPressure,
             undefined,
-            optionalHistoryCapacityWaitMs({
-              attemptRemainingMs: input.getRunAbortRemainingMs?.(),
-              responseWindowMs: input.effectiveResponseWindowMs,
-              trigger: input.attempt.trigger,
-              capacityWaitLimitMs,
-            }),
+            historyCapacityWaitDeadlineAtMs(),
           )
         : undefined;
       assertBeforeScope();
@@ -333,12 +332,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   options?.signal,
                   input.prepareRequestTokenPressure?.(fitted, model),
                   undefined,
-                  optionalHistoryCapacityWaitMs({
-                    attemptRemainingMs: input.getRunAbortRemainingMs?.(),
-                    responseWindowMs: input.effectiveResponseWindowMs,
-                    trigger: input.attempt.trigger,
-                    capacityWaitLimitMs,
-                  }),
+                  historyCapacityWaitDeadlineAtMs(),
                 );
                 declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 assertRequestCurrent();

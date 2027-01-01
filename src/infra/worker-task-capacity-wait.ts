@@ -12,8 +12,6 @@ export async function runSessionReadWithCapacityWait<T>(
   if (signal?.aborted) {
     signal.throwIfAborted();
   }
-  // The first submission is ordinary admission and always runs. `waitMs` only
-  // bounds recovery waits after a recoverable capacity refusal.
   const deadline = performance.now() + Math.max(0, waitMs);
   let recoveryStarted = false;
   for (;;) {

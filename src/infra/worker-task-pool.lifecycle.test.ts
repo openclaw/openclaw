@@ -56,8 +56,6 @@ it("2. rejects a timed-out stuck input preparation and releases custody once pre
 
   await expect(result).rejects.toMatchObject({ code: "timeout" });
   await outcome;
-  // Documented custody contract: admission is retained until the host input
-  // preparation settles or the native worker exits.
   expect(pool.getSnapshot().pendingTasks).toBe(1);
   expect(computeCapacity.getSnapshot().pendingBytes).toBe(64);
 
@@ -72,7 +70,6 @@ it("2. rejects a timed-out stuck input preparation and releases custody once pre
 
 it("3. times out and releases resources when the real worker never sends a completion message", async () => {
   const { pool, computeCapacity } = createPool();
-  // Warm the worker so startup time is not charged against the active-task timeout.
   await expect(pool.run({ label: "warm" }, { inputBytes: 8 })).resolves.toMatchObject({
     label: "warm",
   });
@@ -159,7 +156,6 @@ it("6. completes a delayed host exchange response and releases resources", async
 
 it("7. times out an active task and ignores its late fixture completion", async () => {
   const { pool, computeCapacity } = createPool();
-  // Warm the worker so startup time is not charged against the active-task timeout.
   await expect(pool.run({ label: "warm" }, { inputBytes: 8 })).resolves.toMatchObject({
     label: "warm",
   });
@@ -171,7 +167,6 @@ it("7. times out an active task and ignores its late fixture completion", async 
   const outcome = Promise.allSettled([result]);
   await expect.poll(() => Atomics.load(counters, 0)).toBe(1);
   await expect(result).rejects.toMatchObject({ code: "timeout" });
-  // Release the fixture only after timeout rejection and retirement.
   Atomics.store(counters, 1, 1);
   Atomics.notify(counters, 1);
   await outcome;

@@ -310,7 +310,6 @@ export function streamWithIdleTimeout(
       }
       refundedCapacityWaitMs += refund;
       firstEventDeadlineMonotonicMs += refund;
-      // Wall-clock deadline is diagnostics-only; enforcement stays monotonic.
       if (watchdogDeadlineAtMs !== undefined) {
         watchdogDeadlineAtMs += refund;
       }
@@ -409,8 +408,6 @@ export function streamWithIdleTimeout(
           clearTimeout(idleTimer);
           clearTimeout(progressTimer);
           idleTimer = progressTimer = undefined;
-          // Iteration timer cleanup must not erase the deadline owned by a
-          // still-pending first-event timer (creation-only mode).
           if (!requestDeadline || requestDeadline.accepted) {
             watchdogDeadlineAtMs = undefined;
             firstEventDeadlineMonotonicMs = undefined;
@@ -425,9 +422,6 @@ export function streamWithIdleTimeout(
             clearTimers();
             return;
           }
-          // A longer first-response deadline owns the initial read. When an
-          // earlier idle silence limit exists (cloud cron 60 s vs 120 s), keep
-          // arming that shorter bound as before.
           if (requestDeadline && !requestDeadline.accepted && timeoutMs >= firstEventTimeoutMs) {
             return;
           }

@@ -84,7 +84,7 @@ export function createPromptCacheRequestObserver(
       model: Pick<Parameters<StreamFn>[0], "provider" | "id" | "api">,
       context: Pick<Parameters<StreamFn>[1], "systemPrompt" | "tools" | "messages">,
       signal?: AbortSignal,
-      capacityWaitBudgetMs?: number,
+      capacityWaitDeadlineAtMs?: number,
     ) => {
       const summary = checkpointSummaryRequest.getStore();
       const last = context.messages.at(-1);
@@ -96,7 +96,7 @@ export function createPromptCacheRequestObserver(
         history,
         signal,
         params.prepareHistoryPressure,
-        capacityWaitBudgetMs,
+        capacityWaitDeadlineAtMs,
       );
       if (request) {
         completePromptCacheObservation(params);

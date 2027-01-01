@@ -102,12 +102,9 @@ export type ProviderPromptState = {
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
 
 export const activeFirstEventWatchdog = new AsyncLocalStorage<{
-  /** Wall-clock deadline for diagnostics and session-watchdog reporting. */
   get deadlineAtMs(): number | undefined;
-  /** Monotonic remaining first-event window for elapsed-time enforcement. */
   get remainingMs(): number | undefined;
   capacityWaitMs: number;
-  /** Unspent capacity recovery allowance shared across transport encodings. */
   get remainingCapacityWaitMs(): number;
   deferDeadlineBy(ms: number): void;
 }>();
@@ -390,9 +387,6 @@ async function recordProviderPrompt(params: {
     }
     const attemptRemainingMs = params.getRunAbortRemainingMs?.();
     const enclosingRemainingMs = params.getEnclosingRemainingMs?.();
-    // The earliest enclosing deadline (attempt timer or scheduler job timer)
-    // must cover the recovery wait plus the provider's effective response
-    // window; only spend capacity time that deadline can spare.
     const budgetMs =
       attemptRemainingMs === undefined
         ? enclosingRemainingMs
@@ -414,7 +408,6 @@ async function recordProviderPrompt(params: {
   };
   let payload;
   if (inputBytes === undefined) {
-    // Non-transferable payloads were never eligible for worker admission.
     params.signal?.throwIfAborted();
     payload = prepareProviderPrompt(task);
   } else {
@@ -443,8 +436,6 @@ async function recordProviderPrompt(params: {
         return promptHashPool.run(() => task, {
           inputBytes,
           signal: params.signal,
-          // Bound recoverable-refusal retries admitted before compute is free
-          // so they reach the inline fallback before the dispatch window.
           timeoutMs,
         });
       },
@@ -811,7 +802,7 @@ export async function preparePromptCacheHistory(
   messages: readonly Message[],
   signal?: AbortSignal,
   preparePressure = false,
-  capacityWaitBudgetMs = 0,
+  capacityWaitDeadlineAtMs?: number,
 ): Promise<void> {
   signal?.throwIfAborted();
   const missing: Message[] = [];
@@ -827,16 +818,10 @@ export async function preparePromptCacheHistory(
     }
   }
   const batchCount = Math.max(missing.length, standaloneTexts.length);
-  // The request owner decides whether spare turn time is available for an
-  // optional wait; without an explicit allowance, ordinary admission still
-  // runs and a refusal falls back inline without delaying the response.
   const capacityWaitDeadline =
-    performance.now() +
-    (checkpointSummaryRequest.getStore() === true ? 0 : Math.max(0, capacityWaitBudgetMs));
-  // Preserve the sealed-history contract from #173913: ordinary admission
-  // still prepares off-thread, cancellation aborts without local fallback,
-  // and non-capacity worker failures warn and keep requests available. Only
-  // recoverable capacity refusals wait, bounded by the shared deadline below.
+    checkpointSummaryRequest.getStore() === true || capacityWaitDeadlineAtMs === undefined
+      ? 0
+      : Math.max(0, capacityWaitDeadlineAtMs);
   for (let start = 0; start < batchCount; start += 128) {
     signal?.throwIfAborted();
     const batch = missing.slice(start, start + 128);
@@ -857,16 +842,12 @@ export async function preparePromptCacheHistory(
       const inputBytes =
         promptHistoryInputBytes(batch) +
         (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0);
-      // Sample the remaining allowance after sizing the batch so input
-      // measurement time cannot extend the shared wait deadline.
       waitBudget = capacityWaitDeadline - performance.now();
       let submission = 0;
       const result = await runSessionReadWithCapacityWait(
         () => {
           const attempt = submission++;
           if (attempt === 0) {
-            // Ordinary admission keeps the caller's deadline; every batch gets
-            // one normal worker attempt even after the wait budget expires.
             return promptHashPool.run(input, {
               signal,
               inputBytes,
@@ -884,8 +865,6 @@ export async function preparePromptCacheHistory(
           return promptHashPool.run(input, {
             signal,
             inputBytes,
-            // Carry the remaining preparation budget into recovered retries
-            // that pass admission while compute permits are still occupied.
             timeoutMs,
           });
         },
