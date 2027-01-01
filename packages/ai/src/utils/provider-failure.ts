@@ -486,19 +486,29 @@ export function rememberProviderFailure(
   const status = failure.status;
   // Plain-text failures can have a retry delay without a structured field.
   // Tie replay to the whole failure so it preserves those headers too.
-  const selected: SelectedProviderFailure = Object.freeze({
+  const replayable: SelectedProviderFailure = Object.freeze({
     message: target.errorMessage,
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),
     ...(credentialSource ? { [selectedRequestCredential]: true as const } : {}),
-    ...(messagesRequest ? { [selectedMessagesRequest]: messagesRequest } : {}),
   });
+  const selected = messagesRequest
+    ? Object.freeze({ ...replayable, [selectedMessagesRequest]: messagesRequest })
+    : replayable;
   Object.assign(target, { [selectedFailure]: selected });
   const { projections, credentialSources } = resolveProviderFailureState();
-  projections.set(selected, Object.freeze({ ...target }));
+  const replayProjection = Object.freeze({ ...target, [selectedFailure]: replayable });
+  projections.set(selected, replayProjection);
+  if (replayable !== selected) {
+    projections.set(replayable, replayProjection);
+  }
   const receiptSource = credentialSource ?? (messagesRequest ? messagesSource : undefined);
   if (receiptSource) {
-    credentialSources.set(selected, new WeakRef(receiptSource));
+    const reference = new WeakRef(receiptSource);
+    credentialSources.set(selected, reference);
+    if (credentialSource && replayable !== selected) {
+      credentialSources.set(replayable, reference);
+    }
   }
   return target;
 }

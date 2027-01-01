@@ -11,6 +11,7 @@ import {
   recordSelectedProviderRequestCredential,
 } from "../utils/provider-failure.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { createAssistantOutput } from "./assistant-output.js";
 import {
   hasMutableModelPayloadHook,
   markModelPayloadObserver,
@@ -19,6 +20,7 @@ import {
   rejectedModelRequestError,
   withModelRequestBodyBytes,
 } from "./model-request-body.js";
+import { assignTransportErrorDetails } from "./transport-stream-shared.js";
 
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 const selectedMessagesRequest = Symbol.for("openclaw.ai.selectedMessagesRequest");
@@ -491,6 +493,46 @@ it("retains selected credential evidence for a linked generic replay without tra
   const replayedCapture = captureApiRejection(linked.message, linked, projection);
   expect(Reflect.get(replayedCapture, markedCredential)).toBe(true);
   expect(readMessagesRequestReceipt(replayedCapture)).toBeUndefined();
+});
+
+it("keeps Messages dispatch receipts off replayed assistant output", async () => {
+  const original = await createSelectedMessagesError("high", true);
+  const markedCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
+  const freshOutput = createAssistantOutput(anthropicModel, "anthropic-messages");
+  const freshProjection = assignTransportErrorDetails(
+    freshOutput,
+    original,
+    undefined,
+    undefined,
+    250,
+  );
+  const freshCopy = createAssistantOutput(anthropicModel, "anthropic-messages");
+  freshCopy.errorMessage = freshProjection.errorMessage;
+  copyProviderFailure(freshCopy, freshOutput);
+  expect(
+    readMessagesRequestReceipt(captureApiRejection(freshCopy.errorMessage, freshCopy)),
+  ).toEqual({ thinking: "adaptive", effort: "high", canonicalProjection: true });
+
+  const linked = rejectedModelRequestError(freshProjection.errorMessage, freshCopy);
+  const replayOutput = createAssistantOutput(anthropicModel, "anthropic-messages");
+  const replayProjection = assignTransportErrorDetails(replayOutput, linked);
+  expect(JSON.stringify(replayProjection)).toBe(JSON.stringify(freshProjection));
+  const replayCapture = captureApiRejection(replayOutput.errorMessage, replayOutput);
+  expect(replayCapture.status).toBe(422);
+  expect(Reflect.get(replayCapture, markedCredential)).toBe(true);
+  expect(readMessagesRequestReceipt(replayCapture)).toBeUndefined();
+  for (const source of [original, linked]) {
+    const explicit = captureApiRejection(source.message, source, replayProjection);
+    expect(Reflect.get(explicit, markedCredential)).toBe(true);
+    expect(readMessagesRequestReceipt(explicit)).toBeUndefined();
+  }
+
+  const linkedAgain = rejectedModelRequestError(replayProjection.errorMessage, replayOutput);
+  const repeated = projectProviderError(linkedAgain);
+  expect(JSON.stringify(repeated)).toBe(JSON.stringify(freshProjection));
+  const repeatedCapture = captureApiRejection(repeated.errorMessage, repeated);
+  expect(Reflect.get(repeatedCapture, markedCredential)).toBe(true);
+  expect(readMessagesRequestReceipt(repeatedCapture)).toBeUndefined();
 });
 
 it("leaves nonvalidation failures without a Messages receipt", async () => {
