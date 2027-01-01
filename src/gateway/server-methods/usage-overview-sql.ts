@@ -19,7 +19,7 @@ import {
 } from "../../infra/session-cost-usage.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
-import { hasExactCreatorModelSelection } from "../../shared/usage-creator-model.js";
+import { createCreatorModelUsage } from "../../shared/usage-creator-model.js";
 import { rankUsageOverviewPageRows, usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
@@ -241,7 +241,7 @@ export function summarizeUsageOverviewSql(params: {
   page: UsageOverviewSqlPageOrder & { offset: number; limit: number };
 }): UsageOverviewSqlSummary {
   const profiles = new Map<string, SessionActorProfileIdentity | undefined>();
-  const modelTokens = params.page.creatorModel ? new Map<string, number>() : undefined;
+  const comparison = params.page.creatorModel && createCreatorModelUsage(params.page.creatorModel);
   const counts = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
@@ -326,10 +326,9 @@ export function summarizeUsageOverviewSql(params: {
     const creatorKeys = new Map<string, SessionUsageCreator>();
     const creatorOf = (group: UsageOverviewSqlCreator) =>
       projectSqlCreator(group, agent.agentId, creatorKeys, profiles, params.config);
-    if (modelTokens) {
+    if (comparison) {
       for (const group of report.creatorModelTokens ?? []) {
-        const { key } = creatorOf(group);
-        modelTokens.set(key, (modelTokens.get(key) ?? 0) + group.tokens);
+        comparison.add(creatorOf(group).key, group.tokens, group.provider);
       }
     }
     type CreatorAggregate = NonNullable<SessionsUsageAggregates["byCreator"]>[number];
@@ -398,13 +397,8 @@ export function summarizeUsageOverviewSql(params: {
   if (longest > 0) {
     attribution.longestSessionDurationMs = longest;
   }
-  if (modelTokens && params.page.creatorModel) {
-    summary.creatorModelUsage = {
-      ...params.page.creatorModel,
-      ...(hasExactCreatorModelSelection(params.page.creatorModel)
-        ? { rows: Array.from(modelTokens, ([key, tokens]) => ({ key, tokens })) }
-        : { unavailable: true as const }),
-    };
+  if (comparison) {
+    summary.creatorModelUsage = comparison.finish();
   }
   summary.creatorOptions = [...creatorOptions.values()];
   summary.filterOptionCounts = {
