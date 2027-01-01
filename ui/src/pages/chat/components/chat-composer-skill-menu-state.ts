@@ -114,7 +114,7 @@ export function createSkillMenu() {
   let generation = 0;
   let loadingMenuGeneration: number | undefined;
   let refreshTargetStart: number | null = null;
-  let pendingEnter: { value: string; caret: number; choice: string } | undefined;
+  let pendingEnter: { value: string; start: number; end: number; choice: string } | undefined;
   const [presentation, setState] = createStore<SkillMenuState>({
     skillMenuOpen: false,
     skillMenuItems: [],
@@ -161,16 +161,14 @@ export function createSkillMenu() {
           const textarea = host.getTextarea();
           const caret = textarea?.selectionStart ?? value.length;
           updateSkillMenu(value, caret, draft, host, { skipRefresh: true });
-          const command = draft.skillMenuItems[draft.skillMenuIndex];
-          if (
-            pendingEnter?.value === value &&
-            pendingEnter.caret === caret &&
-            command?.name === pendingEnter.choice &&
-            composerInputHasFocus(textarea)
-          ) {
-            selectSkillMention(command, draft, host);
-          }
+          const choice = pendingEnter?.choice;
           pendingEnter = undefined;
+          if (choice && composerInputHasFocus(textarea)) {
+            const command = draft.skillMenuItems.find((item) => item.name === choice);
+            if (command) {
+              selectSkillMention(command, draft, host);
+            }
+          }
         });
       });
   }
@@ -182,7 +180,12 @@ export function createSkillMenu() {
     host: SkillMenuHost,
     opts: { skipRefresh?: boolean } = {},
   ): void {
-    if (pendingEnter && (pendingEnter.value !== value || pendingEnter.caret !== caret)) {
+    if (
+      pendingEnter &&
+      (pendingEnter.value !== value ||
+        pendingEnter.start !== caret ||
+        pendingEnter.end !== host.getTextarea()?.selectionEnd)
+    ) {
       pendingEnter = undefined;
     }
     let target = value.trimStart().startsWith("/") ? null : findSkillMentionTarget(value, caret);
@@ -299,7 +302,12 @@ export function createSkillMenu() {
               ? draft.skillMenuTarget?.query
               : (draft.skillMenuItems[draft.skillMenuIndex]?.name ?? draft.skillMenuTarget?.query);
           if (textarea && choice) {
-            pendingEnter = { value: textarea.value, caret: textarea.selectionStart, choice };
+            pendingEnter = {
+              value: textarea.value,
+              start: textarea.selectionStart,
+              end: textarea.selectionEnd,
+              choice,
+            };
           }
         }
       });

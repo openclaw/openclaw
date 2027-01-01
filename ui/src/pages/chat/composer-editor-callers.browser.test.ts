@@ -169,31 +169,64 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
-    function withPendingProject() {
+    function withPendingProject(reordered = false) {
       const { f, input } = withSkill("", "modifier-enter");
       const refresh = Promise.withResolvers<void>();
-      const project = {
-        name: "project",
+      const command = (name: string, skillDisplayName?: string) => ({
+        name,
+        key: name,
         description: "Project",
         source: "skill" as const,
         skillReferenceable: true,
-      };
+        skillDisplayName,
+        acceptsArgs: true,
+        scope: "both" as const,
+        textAliases: [`/${name}`],
+      });
+      const commands = reordered
+        ? [command("project", "Project"), command("project-audit", "Audit Project")]
+        : [command("project")];
       if (kind === "chat") {
         f.onSlashIntent.mockReturnValue(refresh.promise);
       } else {
-        f.setCommands(
-          [{ ...project, acceptsArgs: true, scope: "both", textAliases: ["/project"] }],
-          refresh.promise,
-        );
+        f.setCommands(commands, refresh.promise);
       }
       function publish() {
         if (kind === "chat") {
-          replaceSlashCommands([{ ...project, key: project.name }]);
+          replaceSlashCommands(commands);
         }
         refresh.resolve();
       }
       return { f, input, publish };
     }
+
+    it("resolves deferred Enter by name even when the exact skill sorts second", async () => {
+      const { f, input, publish } = withPendingProject(true);
+      focusComposerInput(input);
+      f.edit("Use $project");
+      await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      publish();
+      await expect.poll(() => f.value().draft).toBe("Use $project ");
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("cancels deferred Enter when only the selection end changes", async () => {
+      const { f, input, publish } = withPendingProject();
+      const value = "Use $project";
+      const caret = value.length - 1;
+      focusComposerInput(input);
+      f.edit(value, { caret });
+      await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([caret, value.length]);
+      publish();
+      await vi.dynamicImportSettled();
+      f.expectValue(value);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([caret, value.length]);
+      expect(f.send).not.toHaveBeenCalled();
+    });
 
     it.each([false, true])(
       "honors deferred Enter across skill publication (already mounted=%s)",
