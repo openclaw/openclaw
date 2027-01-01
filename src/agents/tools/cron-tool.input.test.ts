@@ -76,6 +76,117 @@ it.each([
   expect(input).toEqual(original);
 });
 
+it("shows the nested reminder fields and leaves the planned slot available for a corrected add", async () => {
+  const tool = createTestCronTool({ requireCreationPlan: true });
+  const name = "Parcel";
+  const text = "Pick up the parcel";
+  await tool.execute("plan", { action: "plan", names: [name, "Bins"] });
+  const add = { action: "add", position: 1 };
+  const malformed = { name, schedule: "tomorrow at 9 am", text };
+  const hint =
+    /"schedule":\{"kind":"at".*"tz":.*"payload":\{"kind":"systemEvent".*position.*planId.*slotId/;
+  for (const input of [{ name }, { job: {} }, { job: { name, schedule: malformed.schedule } }]) {
+    await expect(tool.execute("invalid", { ...add, ...input })).rejects.toThrow(hint);
+  }
+  await expect(tool.execute("invalid", { ...add, job: malformed })).rejects.toThrow(
+    /job\.schedule.*Keep the original payload.*"kind":"at".*position.*planId.*slotId/,
+  );
+  for (const job of [malformed, JSON.stringify(malformed)]) {
+    expect(tool.prepareArguments?.({ ...add, job })).toEqual({ ...add, job: malformed });
+  }
+  expect(callGatewayMock).not.toHaveBeenCalled();
+
+  const payload = { kind: "systemEvent", text };
+  const schedule = { kind: "at", at: "2026-12-05T09:00", tz: "UTC" };
+  await tool.execute("retry", { ...add, job: { name, schedule, payload } });
+  expect(callGatewayMock).toHaveBeenCalledOnce();
+  expect(readGatewayCall()).toMatchObject({
+    method: "cron.add",
+    params: { name, schedule: { kind: "at", at: "2026-12-05T09:00:00.000Z" }, payload },
+  });
+});
+
+it("retries a flat schedule in place without losing the reminder text or planned slot", async () => {
+  const tool = createTestCronTool({ requireCreationPlan: true });
+  const name = "Parcel";
+  const text = "Pick up the parcel";
+  const input = { action: "add", position: 1, name, schedule: "tomorrow at 9 am", text };
+  await tool.execute("plan", { action: "plan", names: [name, "Bins"] });
+  await expect(tool.execute("invalid", { ...input })).rejects.toThrow(
+    /top-level schedule and omit job.*reminder text.*"kind":"at"/,
+  );
+  for (const fields of [input, { ...input, job: "remind" }, { ...input, job: {} }]) {
+    expect(tool.prepareArguments?.(fields)).toMatchObject({
+      job: { name, schedule: input.schedule, payload: { kind: "systemEvent", text } },
+    });
+  }
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  const schedule = { kind: "at", at: "2026-12-05T09:00", tz: "UTC" };
+  await tool.execute("retry", { ...input, schedule });
+  expect(callGatewayMock).toHaveBeenCalledOnce();
+  expect(readGatewayCall()).toMatchObject({
+    method: "cron.add",
+    params: {
+      name,
+      schedule: { at: "2026-12-05T09:00:00.000Z" },
+      payload: { kind: "systemEvent", text },
+    },
+  });
+});
+
+it("asks for a missing payload while keeping an isolated session target", async () => {
+  const tool = createTestCronTool();
+  const job = { name: "Parcel", sessionTarget: "isolated", schedule: "tomorrow at 9 am" };
+  await expect(tool.execute("invalid", { action: "add", job })).rejects.toThrow(
+    /Keep the session target and supply a compatible payload.*"kind":"agentTurn"/,
+  );
+  expect(callGatewayMock).not.toHaveBeenCalled();
+});
+
+it("distinguishes a timezone alone from a usable flat time alias", async () => {
+  const tool = createTestCronTool();
+  const flat = {
+    action: "add",
+    name: "Parcel",
+    schedule: "tomorrow at 9 am",
+    tz: "UTC",
+    text: "Pick up the parcel",
+  };
+  expect(tool.prepareArguments?.(flat)).toMatchObject({ job: { schedule: flat.schedule } });
+  await expect(tool.execute("invalid", { ...flat })).rejects.toThrow(/top-level schedule/);
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  await tool.execute("alias", { ...flat, at: "2026-12-05T09:00" });
+  expect(readGatewayCall()).toMatchObject({
+    method: "cron.add",
+    params: {
+      name: flat.name,
+      schedule: { kind: "at", at: "2026-12-05T09:00:00.000Z" },
+      payload: { text: flat.text },
+    },
+  });
+});
+
+it.each(["data", "job"])("shows how to retry the schedule inside job.%s", async (key) => {
+  const tool = createTestCronTool();
+  const inner = {
+    name: "Parcel",
+    schedule: "tomorrow",
+    payload: { kind: "systemEvent", text: "Pick up the parcel" },
+  };
+  await expect(tool.execute("invalid", { action: "add", job: { [key]: inner } })).rejects.toThrow(
+    `Move the entire job.${key} object into job before replacing job.schedule`,
+  );
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  await tool.execute("retry", {
+    action: "add",
+    job: { ...inner, schedule: { kind: "every", everyMs: 60000 } },
+  });
+  expect(readGatewayCall()).toMatchObject({
+    method: "cron.add",
+    params: { name: inner.name, payload: inner.payload },
+  });
+});
+
 it("keeps valid nested wrappers authoritative and rejects unusable recovery", () => {
   const tool = createTestCronTool();
   const nested = { schedule: { everyMs: 60_000 }, payload: { text: "Nested" } };

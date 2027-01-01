@@ -1,4 +1,3 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
@@ -6,6 +5,7 @@ import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/pa
 import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
 import { isRecord } from "../../utils.js";
 import { isStringOption } from "../../utils/string-readers.js";
+import { cronAddHint, parseCronJobWrapper } from "./cron-tool-add-hint.js";
 
 const CRON_SCHEDULE_KINDS = ["at", "every", "cron", "on-exit", "stream", "event"] as const;
 const CRON_PAYLOAD_KINDS = ["systemEvent", "agentTurn", "script", "command"] as const;
@@ -372,12 +372,31 @@ function nestDottedCronKey(
   return "recovered";
 }
 
-function canonicalizeCronToolObject(value: Record<string, unknown>): Record<string, unknown> {
-  const unwrapped = isRecord(value.data) ? value.data : isRecord(value.job) ? value.job : value;
-  const next = { ...unwrapped };
+function cronJobWrapperKey(value: Record<string, unknown>) {
+  return isRecord(value.data) ? "data" : isRecord(value.job) ? "job" : undefined;
+}
+
+function canonicalizeCronToolObject(
+  value: Record<string, unknown>,
+  action: "add" | "update",
+): Record<string, unknown> {
+  const key = cronJobWrapperKey(value);
+  const inner = key ? value[key] : undefined;
+  const next = { ...(isRecord(inner) ? inner : value) };
   repairPaddedCronKeys(next);
+  const originalSchedule = next.schedule;
   repairConcatenatedCronToolKeys(next);
   canonicalizeCronToolSchedule(next);
+  const schedule = next.schedule;
+  if (
+    action === "add" &&
+    originalSchedule !== undefined &&
+    !isRecord(originalSchedule) &&
+    isRecord(schedule) &&
+    !["at", "everyMs", "expr", "command", "source"].some((field) => schedule[field] != null)
+  ) {
+    next.schedule = originalSchedule;
+  }
   canonicalizeCronToolPayload(next);
   return next;
 }
@@ -413,7 +432,10 @@ export function isEmptyRecoveredCronPatch(value: unknown): boolean {
   );
 }
 
-function recoverCronObjectFromFlatParams(params: Record<string, unknown>): {
+function recoverCronObjectFromFlatParams(
+  params: Record<string, unknown>,
+  action: "add" | "update",
+): {
   found: boolean;
   value: Record<string, unknown>;
 } {
@@ -433,7 +455,7 @@ function recoverCronObjectFromFlatParams(params: Record<string, unknown>): {
       value[key] = params[key];
     }
   }
-  return { found: Object.keys(value).length > 0, value: canonicalizeCronToolObject(value) };
+  return { found: Object.keys(value).length > 0, value: canonicalizeCronToolObject(value, action) };
 }
 
 function hasCronCreateSignal(value: Record<string, unknown>): boolean {
@@ -451,38 +473,50 @@ function hasCronCreateSignal(value: Record<string, unknown>): boolean {
 }
 
 export function prepareCronToolArguments(args: unknown): unknown {
-  if (
-    !isRecord(args) ||
-    (args.action !== "add" && args.action !== "update") ||
-    args.job === undefined ||
-    isRecord(args.job)
-  ) {
+  if (!isRecord(args) || (args.action !== "add" && args.action !== "update")) {
     return args;
   }
-  const parsedJob = typeof args.job === "string" ? safeParseJsonRecord(args.job) : undefined;
-  if (parsedJob) {
-    return { ...args, job: parsedJob };
+  const parsedJob = parseCronJobWrapper(args.job);
+  const input = parsedJob ? { ...args, job: parsedJob } : args;
+  if (isRecord(input.job) && Object.keys(input.job).length > 0) {
+    return input;
   }
-  const prepared = { ...args };
-  readCronToolJob(prepared, args.action);
-  prepared.job = undefined;
+  const malformedFlatSchedule = args.action === "add" && hasMalformedSchedule(args);
+  if (!malformedFlatSchedule && (input.job === undefined || isRecord(input.job))) {
+    return input;
+  }
+  const prepared = { ...input };
+  const { job } = resolveCronToolJob(prepared, args.action);
+  prepared.job = args.action === "add" && hasMalformedSchedule(job) ? job : undefined;
   return prepared;
 }
 
-export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
+function resolveCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
   let recovered = false;
   if (!isRecord(params.job) || Object.keys(params.job).length === 0) {
-    const synthetic = recoverCronObjectFromFlatParams(params);
+    const synthetic = recoverCronObjectFromFlatParams(params, action);
     if (synthetic.found && (action === "update" || hasCronCreateSignal(synthetic.value))) {
       params.job = synthetic.value;
       recovered = true;
     }
   }
-  if (!isRecord(params.job)) {
-    throw new Error("job required: provide an object or usable flat job fields");
+  if (!isRecord(params.job) || (action === "add" && Object.keys(params.job).length === 0)) {
+    const message = "job required: provide an object or usable flat job fields";
+    throw new Error(action === "add" ? `${message}. ${cronAddHint()}` : message);
   }
-  return {
-    job: canonicalizeCronToolObject(params.job),
-    recovered,
-  };
+  return { job: canonicalizeCronToolObject(params.job, action), recovered };
+}
+
+function hasMalformedSchedule(job: Record<string, unknown>) {
+  return job.schedule !== undefined && !isRecord(job.schedule);
+}
+
+export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
+  const result = resolveCronToolJob(params, action);
+  if (action === "add" && hasMalformedSchedule(result.job)) {
+    const key = isRecord(params.job) ? cronJobWrapperKey(params.job) : undefined;
+    const field = result.recovered ? "schedule" : key ? `job.${key}.schedule` : "job.schedule";
+    throw new Error(`${field} must be an object. ${cronAddHint(result.job, key)}`);
+  }
+  return result;
 }
