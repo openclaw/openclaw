@@ -69,7 +69,11 @@ function preparedDelivery(
 it("returns a withdrawn task to its follow-up without the abandoned event result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const key = "agent:main:withdrawn-task";
-    const run = createQueueTestRun({ prompt: "joined request", originatingChannel: "a2a" });
+    const run = createQueueTestRun({
+      prompt: "joined request",
+      messageId: "joined-message",
+      originatingChannel: "a2a",
+    });
     Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
     const deliver = Object.assign(
       vi.fn(async (_batch: QueuedFollowupReplyBatch) => {}),

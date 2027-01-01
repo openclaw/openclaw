@@ -747,7 +747,7 @@ export function enqueueSessionEventForHost(
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return;
+      return undefined;
     }
     return await delivery.deliver(payload, kind, replyPayloadHooked);
   };
@@ -1249,13 +1249,13 @@ export function enqueueSessionEventForHost(
               if (batch.completion.kind === "progress" && batch.completion.toolResult) {
                 await deliver(payload, "block");
               } else {
-                const result = await deliverReply(
+                const deliveryResult = await deliverReply(
                   payload,
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
-                if (isRecord(result) && result.finalization instanceof Promise) {
+                if (isRecord(deliveryResult) && deliveryResult.finalization instanceof Promise) {
                   queuedReplyFinalizations.push(
-                    result.finalization.catch((error: unknown) => {
+                    deliveryResult.finalization.catch((error: unknown) => {
                       failure ??= error instanceof Error ? error : String(error);
                     }),
                   );

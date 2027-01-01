@@ -138,7 +138,7 @@ export function createSessionEventReplyDelivery(params: {
           !target ||
           metadata?.precedingInputAnswer
         ) {
-          return;
+          return undefined;
         }
         route = resolveExecExitDelivery(
           params.options,
@@ -147,7 +147,7 @@ export function createSessionEventReplyDelivery(params: {
         ).destination;
         if (params.sourceReplyDelivered() && (!route || !ownsSteeredReplyRoute(operation, route))) {
           params.onDelivered?.();
-          return;
+          return undefined;
         }
         if (
           !route ||
@@ -155,7 +155,7 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           state.deliveryError =
             "Background command update withheld because the original conversation or its delivery policy changed.";
-          return;
+          return undefined;
         }
       } else {
         route = state.channelRoute;
@@ -180,20 +180,20 @@ export function createSessionEventReplyDelivery(params: {
           params.assertEffectCurrent();
           params.onDelivered?.();
         }
-        return;
+        return undefined;
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true)
       ) {
-        return;
+        return undefined;
       }
       const callbackOwned =
         kind === "final" &&
         !metadata?.precedingInputAnswer &&
         ownsSteeredReplyRoute(operation, route);
       if (kind === "final" && params.sourceReplyDelivered() && !callbackOwned) {
-        return;
+        return undefined;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted ||= !callbackOwned;
@@ -206,7 +206,7 @@ export function createSessionEventReplyDelivery(params: {
         });
         if (stale) {
           state.deliveryError = stale;
-          return;
+          return undefined;
         }
       }
       const assertDeliveryCurrent = () => {
@@ -284,7 +284,7 @@ export function createSessionEventReplyDelivery(params: {
         }
         state.deliveryError = result.error ?? "Session event delivery failed";
       }
-      return;
+      return undefined;
     },
   };
   return state;

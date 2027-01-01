@@ -95,7 +95,7 @@ export function adoptSteeredReplyCompletion(
     !source.deliver.ownsCompletion?.(run.originatingChannel) ||
     state.sources.some((entry) => entry.run === run)
   ) {
-    return;
+    return undefined;
   }
   const release = run[replyCallbackCustody]?.retain();
   const delivered = createDeferredCore<boolean>();
