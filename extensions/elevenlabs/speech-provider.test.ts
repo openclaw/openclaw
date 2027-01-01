@@ -62,8 +62,6 @@ describe("elevenlabs speech provider", () => {
 
   it("checks a missing chosen ElevenLabs key once during readiness", async () => {
     const { withOpenClawTestState } = await import("openclaw/plugin-sdk/test-state");
-    const { isTtsProviderConfiguredAsync, resolveTtsConfig } =
-      await import("openclaw/plugin-sdk/tts-runtime");
     await withOpenClawTestState(
       {
         env: {
@@ -82,13 +80,16 @@ describe("elevenlabs speech provider", () => {
         await state.writeAuthProfiles({ version: 1, profiles: {} });
         const auth = await import("openclaw/plugin-sdk/provider-auth");
         const probe = vi.spyOn(auth, "isProviderAuthProfileConfiguredAsync");
+        const context = {
+          cfg,
+          agentDir: state.agentDir("main"),
+          selectedExplicitly: true,
+          providerConfig: {},
+          timeoutMs: 1_000,
+        };
         try {
-          await expect(
-            isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), provider, cfg, undefined, {
-              prefs: {},
-              agentDir: state.agentDir("main"),
-            }),
-          ).resolves.toBe(false);
+          await expect(provider.isConfiguredAsync?.(context)).resolves.toBe(false);
+          expect(await provider.resolveSavedApiKey?.(context)).toBeUndefined();
           expect(probe).toHaveBeenCalledOnce();
         } finally {
           probe.mockRestore();
