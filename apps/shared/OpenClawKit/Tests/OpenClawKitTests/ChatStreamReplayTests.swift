@@ -677,6 +677,27 @@ struct ChatStreamReplayTests {
         ])
     }
 
+    @Test @MainActor func `a corrected final replaces the draft kept beside a cut saved reply`() async throws {
+        let harness = try await StreamReplayHarness.bootstrapped()
+        defer { harness.vm.detachTransport() }
+        let runId = try await harness.send("Review the layout")
+        let draft = "The layout is ready, with a draft ending."
+        harness.transport.emit(replayAssistantDeltaEvent(runId: runId, cumulativeText: draft, seq: 1))
+        await harness.converge("live words shown") { $0.liveAssistantTextShape == draft }
+        var saved = replayDurableMessage(
+            role: "assistant",
+            text: "The layout is ready\n...(truncated)...",
+            timestamp: Date().timeIntervalSince1970 * 1000,
+            runId: runId)
+        saved.isTruncated = true
+        harness.vm.replaceMessages(harness.vm.messages + [saved])
+        #expect(harness.vm.shownReply(for: saved)?.rawText == draft)
+
+        let corrected = "The layout is ready, with the corrected ending."
+        await harness.handleAndSettle(replayFinalEvent(runId: runId, text: corrected, timestamp: 2))
+        #expect(harness.vm.shownReply(for: saved)?.rawText == corrected)
+    }
+
     @Test @MainActor func `live text comparison preserves supported text types and block boundaries`() {
         let transport = ScriptedChatTransport(history: replayHistory())
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)

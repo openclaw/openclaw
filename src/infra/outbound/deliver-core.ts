@@ -4,7 +4,6 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
-import { isChannelPartialDeliveryEnvelope } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -357,20 +356,14 @@ export async function deliverOutboundPayloadsCore(
     let deliveryKind: DiagnosticMessageDeliveryKind = "other";
     let deliveryStartedAt = 0;
     let deliveryPending = false;
-    let messageSentEventRecorded:
-      | Parameters<NonNullable<typeof params.onMessageSentEvent>>[0]
-      | undefined;
+    let messageSentEventRecorded = false;
     const recordMessageSentEvent = (
       event: Parameters<NonNullable<typeof params.onMessageSentEvent>>[0],
     ): void => {
       if (messageSentEventRecorded) {
-        messageSentEventRecorded.outcome = messageSentEventRecorded.results?.length
-          ? "partial_failed"
-          : event.outcome;
-        messageSentEventRecorded.failureStage = event.failureStage;
         return;
       }
-      messageSentEventRecorded = event;
+      messageSentEventRecorded = true;
       params.onMessageSentEvent?.(event, payloadIndex);
     };
     const startDeliveryDiagnostics = (kind: DiagnosticMessageDeliveryKind) => {
@@ -461,20 +454,26 @@ export async function deliverOutboundPayloadsCore(
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       let mediaMessageIds: { first?: string; last?: string } | undefined;
-      const { sendPayload } = deliveryHandler;
-      const usePayload =
-        sendPayload &&
+      if (
+        deliveryHandler.sendPayload &&
         ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
           payloadRequiresDurablePayloadTransport(effectivePayload, {
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
-          }));
-      if (usePayload) {
-        const delivery = await sendPayload(
+          }))
+      ) {
+        const delivery = await deliveryHandler.sendPayload(
           effectivePayload,
           withPreparedTarget(applyReplyToConsumption(sendOverrides)),
         );
         await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
+        if (results.length <= beforeCount) {
+          finishDeliveryDiagnostics(0);
+          recordSuppressedPayload(
+            payloadEvidence.suppressionReason ?? "adapter_returned_no_identity",
+          );
+          continue;
+        }
       } else if (payloadSummary.mediaUrls.length === 0) {
         if (deliveryHandler.sendFormattedText) {
           await recordIdentifiedDeliveryResults(
@@ -561,19 +560,9 @@ export async function deliverOutboundPayloadsCore(
         : deliveredResults.at(-1)?.messageId;
       recordMessageSentEvent({
         success: deliveredResults.length > 0,
-        outcome: !deliveredResults.length
-          ? "unconfirmed"
-          : incompleteReason || deliveredSummary.mediaUrls.length < payloadSummary.mediaUrls.length
-            ? "partial_failed"
-            : "sent",
-        results: deliveredResults,
         content: payloadSummary.hookContent ?? payloadSummary.text,
         messageId: lastMessageId,
       });
-      if (usePayload && !deliveredResults.length) {
-        finishDeliveryDiagnostics(0);
-        continue;
-      }
       await maybePinDeliveredMessage({
         handler: deliveryHandler,
         payload: effectivePayload,
@@ -620,15 +609,8 @@ export async function deliverOutboundPayloadsCore(
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
-      const partial = isChannelPartialDeliveryEnvelope(err) ? err.deliveryResult : undefined;
       recordMessageSentEvent({
         success: false,
-        outcome:
-          failedPayloadResults.length || partial?.visibleReplySent ? "partial_failed" : undefined,
-        failureStage: stage,
-        results: failedPayloadResults,
-        receipt: partial?.receipt,
-        messageIds: partial?.messageIds,
         content: payloadSummary.hookContent ?? payloadSummary.text,
         error: formatErrorMessage(err),
         ...(failedPayloadResults.at(-1)?.messageId
@@ -678,6 +660,7 @@ async function recordConfirmedTranscript(input: {
       signal: params.abortSignal,
       expectedGeneration: threadChanged ? undefined : params.transcriptExpectedGeneration,
       provenance: params.transcriptProvenance,
+      displayOnly: params.transcriptDisplayOnly,
       assertCurrent: params.assertTranscriptCurrent,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       stateDir: params.transcriptStateDir,

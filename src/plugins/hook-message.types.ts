@@ -1,4 +1,3 @@
-import type { MessageReceiptPart } from "../channels/message/types.js";
 import type { MessageHookMediaFact } from "../hooks/message-hook-media.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { PluginConversationBinding } from "./conversation-binding.types.js";
@@ -157,17 +156,6 @@ export type PluginHookMessageSentEvent = {
   to: string;
   content: string;
   success: boolean;
-  deliveryId?: string;
-  attemptNumber?: number;
-  outcome?: "sent" | "suppressed" | "unconfirmed" | "partial_failed" | "failed";
-  failureStage?: "queue" | "platform_send" | "unknown";
-  receipt?: {
-    readonly scope?: "payload" | "batch";
-    readonly platformMessageIds: readonly string[];
-    readonly parts: readonly Readonly<
-      Pick<MessageReceiptPart, "index" | "kind" | "platformMessageId">
-    >[];
-  };
   messageId?: string;
   sessionKey?: string;
   runId?: string;

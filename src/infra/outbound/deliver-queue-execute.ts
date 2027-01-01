@@ -69,6 +69,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   const payloadCount = params.preparedBatch?.sourcePayloadCount ?? params.payloads.length;
   const ownsAuditTerminal = params.deliveryQueueId === undefined;
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
+  type FailedOutcome = Extract<OutboundPayloadDeliveryOutcome, { status: "failed" }>;
+  const failureReceipts: { recorded: FailedOutcome; reported: FailedOutcome }[] = [];
   const reusableProducerClaimId = params.reusePendingDeliveryIntent ? producerClaimId : undefined;
   const queuePolicy = params.queuePolicy ?? "best_effort";
   const platformQueueId = queueId ?? params.deliveryQueueId;
@@ -104,18 +106,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   };
   const messageSentEvents: MessageSentEvent[] = [];
   const { emitMessageSent, hasMessageSentHooks, sessionKeyForInternalHooks } =
-    createOutboundMessageSentEmitter(
-      params,
-      OUTBOUND_DELIVERY_LOG_SCOPE,
-      queueId
-        ? {
-            deliveryId: queueId,
-            get attemptNumber() {
-              return params.deliveryQueueOwner?.attemptNumber ?? 1;
-            },
-          }
-        : undefined,
-    );
+    createOutboundMessageSentEmitter(params, OUTBOUND_DELIVERY_LOG_SCOPE);
   if (hasMessageSentHooks && params.session?.agentId && !sessionKeyForInternalHooks) {
     log.warn(
       `${OUTBOUND_DELIVERY_LOG_SCOPE}: session.agentId present without session key; internal message:sent hook will be skipped`,
@@ -295,7 +286,14 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         }
       }
       assertPlatformSendAuthorized();
-      await params.onPlatformSendDispatch?.();
+      try {
+        await params.onPlatformSendDispatch?.();
+      } catch (error) {
+        if (queueOwner && platformDispatchedPayloads.size === 0 && deliveredResults.length === 0) {
+          assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
+        }
+        throw error;
+      }
       throwIfAborted(params.abortSignal);
       generation?.assertCurrent();
       if (platformSendSourceIndex !== undefined) {
@@ -309,16 +307,23 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       params.onError?.(err, payload);
     },
     onPayloadDeliveryOutcome: (outcome: OutboundPayloadDeliveryOutcome) => {
-      if (
-        outcome.status === "failed" &&
-        platformDispatchedPayloads.has(outcome.index) &&
-        !isProvenDeliveryNotSentError(outcome.error)
-      ) {
-        outcome.sentBeforeError = true;
+      if (outcome.status === "failed") {
+        if (
+          platformDispatchedPayloads.has(outcome.index) &&
+          !isProvenDeliveryNotSentError(outcome.error)
+        ) {
+          outcome.sentBeforeError = true;
+        }
+        const recorded = { ...outcome };
+        failureReceipts.push({ recorded, reported: outcome });
+        payloadOutcomes.push(recorded);
+      } else {
+        payloadOutcomes.push(
+          outcome.status === "sent"
+            ? { ...outcome, results: [...outcome.results] }
+            : { ...outcome },
+        );
       }
-      payloadOutcomes.push(
-        outcome.status === "sent" ? { ...outcome, results: [...outcome.results] } : { ...outcome },
-      );
       decideDeliveryBatch();
       params.onPayloadDeliveryOutcome?.(outcome);
     },
@@ -374,7 +379,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     } finally {
       decideDeliveryBatch(true);
     }
-    const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
+    const failedOutcomes = failureReceipts.map(({ recorded }) => recorded);
     allPayloadsSuppressed =
       results.length === 0 && areOutboundPayloadsIntentionallySuppressed(payloadOutcomes);
     if (deliveredResults.length === 0) {
@@ -665,9 +670,13 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   } finally {
     writer?.release();
     generation?.release();
-    for (const outcome of payloadOutcomes) {
-      if (outcome.status === "failed" && params.deliveryQueueOwner) {
-        outcome.error = params.deliveryQueueOwner.project(outcome.error);
+    if (params.deliveryQueueOwner) {
+      for (const { recorded, reported } of failureReceipts) {
+        recorded.error = params.deliveryQueueOwner.project(recorded.error);
+        // Live callers use this receipt to decide whether to retry. Recovery settles its own batch later.
+        if (queueOwner) {
+          reported.error = recorded.error;
+        }
       }
     }
   }

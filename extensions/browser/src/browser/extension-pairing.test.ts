@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { parsePairingString } from "../../chrome-extension/modules/relay-core.js";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import { buildBrowserExtensionPairing as buildPairing } from "./extension-pairing.js";
 import { relayKeyIdFromHex } from "./extension-relay/auth-v2-crypto.js";
@@ -78,6 +79,45 @@ it.each(["browser-node", "direct-remote"] as const)(
     });
   },
 );
+
+it.each([2, 3] as const)(
+  "pairs a local browser node without an unusable v%s Gateway hint",
+  async (authVersion) => {
+    const browser = { profiles: { chrome: extensionProfile(19199) } };
+    const url = "ws://gateway.example.test:8080";
+    const result = await buildPairing({
+      cfg: { browser, gateway: { mode: "remote", remote: { url } } },
+      authVersion,
+    });
+    expect(result.topology).toBe("browser-node");
+    expect(parsePairingString(result.pairingString)).toEqual({
+      relayUrl:
+        authVersion === 3
+          ? "ws://127.0.0.1:19199/extension?profile=chrome"
+          : "ws://127.0.0.1:19199/extension",
+      token: RELAY_KEY,
+      ...(authVersion === 3 ? { listener: "relay:19199" } : {}),
+    });
+  },
+);
+
+it.each([
+  ["wss://gateway.example.test:9444", true],
+  ["ws://127.0.0.1:18789", true],
+  ["wss://gateway.example.test/?debug=1", false],
+  ["wss://gateway.example.test/#fragment", false],
+] as const)("preserves a browser-node hint only if accepted: %s", async (url, accepted) => {
+  const cfg = { gateway: { mode: "remote" as const, remote: { url } } };
+  const pairing = parsePairingString((await buildPairing({ cfg })).pairingString);
+  expect(pairing).not.toBeNull();
+  expect(pairing?.gatewayUrl).toBe(accepted ? url : undefined);
+});
+
+it("still rejects a direct plaintext remote Gateway", async () => {
+  await expect(buildPairing({ cfg: {}, gatewayUrl: "ws://gateway.example.test" })).rejects.toThrow(
+    "must use wss://",
+  );
+});
 
 it("requires an explicit certificate hostname for local Gateway TLS", async () => {
   await expect(buildPairing({ cfg: { gateway: { tls: { enabled: true } } } })).rejects.toThrow(

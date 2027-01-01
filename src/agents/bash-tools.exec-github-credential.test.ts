@@ -395,6 +395,37 @@ printf 'stream input\\n' | gh args 'two words' 'two\nlines'`,
     expect(warnings).toEqual([]);
   });
 
+  it("reads the token after the command starts and leaves its input empty", async () => {
+    boundary.spawn.mockImplementationOnce((input: SpawnInput) =>
+      supervisor.spawn(
+        input.mode === "child"
+          ? { ...input, prepareInput: () => writeToken("synthetic-rotated-token") }
+          : input,
+      ),
+    );
+    const probe = path.join(root, "input.cjs");
+    await fs.writeFile(
+      probe,
+      `const fs = require("node:fs");
+      process.stdout.write(JSON.stringify({
+        rotated: process.env.GH_TOKEN === "synthetic-rotated-token",
+        stdin: fs.readFileSync(0, "utf8"),
+      }));`,
+    );
+    const outcome = await (
+      await launch({
+        command: [process.execPath, probe].map(quoteCliArg).join(" "),
+      })
+    ).promise;
+    expect(JSON.parse(outcome.aggregated)).toEqual({
+      rotated: true,
+      stdin: "",
+    });
+    const [input] = expectDefined(boundary.spawn.mock.calls[0], "spawn call");
+    expect(JSON.stringify(input.argv)).not.toContain("github-exec-launcher");
+    expect(JSON.stringify(input)).not.toContain("synthetic-rotated-token");
+  });
+
   it.each([
     "tokenless",
     "malformed",
@@ -431,16 +462,19 @@ printf 'stream input\\n' | gh args 'two words' 'two\nlines'`,
       await fs.rename(target, `${target}-real`);
       await fs.symlink(`${target}-real`, target);
     }
-    const beforeSpawn = vi.fn(async () => undefined);
-    const warnings: string[] = [];
-    const outcome = await (await launch({ usePty: true, beforeSpawn, warnings })).promise;
-    expect(outcome.exitCode).toBe(1);
-    expect(outcome.aggregated.replace(/\r\n/g, "\n")).toBe(
-      `${safeMessage}\nGitHub Identity stage: credential-read\n\n(Command exited with code 1)`,
-    );
-    expect(warnings).toEqual([]);
-    expect(beforeSpawn).toHaveBeenCalledOnce();
-    expect(boundary.spawn).toHaveBeenCalledOnce();
+    for (const usePty of [true, false]) {
+      boundary.spawn.mockClear();
+      const beforeSpawn = vi.fn(async () => undefined);
+      const warnings: string[] = [];
+      const outcome = await (await launch({ usePty, beforeSpawn, warnings })).promise;
+      expect(outcome.exitCode).toBe(1);
+      expect(outcome.aggregated.replace(/\r\n/g, "\n")).toBe(
+        `${safeMessage}\nGitHub Identity stage: credential-read\n\n(Command exited with code 1)`,
+      );
+      expect(warnings).toEqual([]);
+      expect(beforeSpawn).toHaveBeenCalledOnce();
+      expect(boundary.spawn).toHaveBeenCalledOnce();
+    }
   });
 
   it("does not infer a managed binding from arbitrary GH_CONFIG_DIR", async () => {

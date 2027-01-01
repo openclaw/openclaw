@@ -1,7 +1,6 @@
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createTestRegistry,
@@ -807,7 +806,14 @@ it.each([
       broadcast: { "slack:C123": agents },
     };
     const rootSessionKey = `agent:root:slack:channel:c123:thread:${THREAD_TS}`;
-    await useRealReplyDelivery();
+    const actualReplies = await vi.importActual<typeof import("../replies.js")>("../replies.js");
+    const { prepareSlackReply } = await import("../../reply-blocks.js");
+    deliverRepliesMock.mockImplementation(async (params) =>
+      actualReplies.deliverReplies({
+        ...params,
+        replies: params.replies.map((reply) => prepareSlackReply(reply)),
+      }),
+    );
     sendMessageSlackMock.mockResolvedValue({
       messageId: "sent-1",
       channelId: "C123",
@@ -1308,67 +1314,6 @@ it.each([false, true])(
   },
 );
 
-async function useRealReplyDelivery() {
-  const actualReplies = await vi.importActual<typeof import("../replies.js")>("../replies.js");
-  const { prepareSlackReply } = await import("../../reply-blocks.js");
-  deliverRepliesMock.mockImplementation(async (params) =>
-    actualReplies.deliverReplies({
-      ...params,
-      replies: params.replies.map((reply) => prepareSlackReply(reply)),
-    }),
-  );
-}
-
-it.each([false, true])(
-  "reports buffered fallback once at stream closeout (partial: %s)",
-  async (partial) => {
-    await useRealReplyDelivery();
-    mockedNativeStreaming = true;
-    const text = FINAL_REPLY_TEXT;
-    startSlackStreamMock.mockResolvedValueOnce({
-      ...createNativeStreamSession(),
-      delivered: false,
-      pendingText: text,
-    });
-    stopSlackStreamMock.mockRejectedValueOnce(new NotDeliveredError(text, "team_not_found"));
-    sendMessageSlackMock.mockImplementationOnce(async (_to, _text, options) => {
-      await options?.onDeliveryResult?.(normalDeliveryResult);
-      if (partial) {
-        throw new Error("second chunk failed");
-      }
-      return normalDeliveryResult;
-    });
-    await dispatch();
-    expect(sendMessageSlackMock).toHaveBeenCalledOnce();
-    expect(emitSlackMessageSentHooksMock).toHaveBeenCalledOnce();
-    expectSentHook(0, text, {
-      success: !partial,
-      receipt: expect.objectContaining({ platformMessageIds: ["normal-final"] }),
-    });
-  },
-);
-
-it("reports accepted Slack fallback parts once when a later chunk fails", async () => {
-  mockedNativeStreaming = true;
-  const text = "fallback reply";
-  mockedDispatchSequence = [textReply("already visible"), textReply(text)];
-  const session = createNativeStreamSession();
-  startSlackStreamMock.mockResolvedValueOnce(session);
-  appendSlackStreamMock.mockRejectedValueOnce(new TooLongError(text, "msg_too_long"));
-  const partial = createChannelPartialDeliveryError(new Error("second chunk failed"), {
-    visibleReplySent: true,
-    receipt: normalDeliveryResult.receipt,
-  });
-  deliverRepliesMock.mockRejectedValueOnce(partial);
-  await expect(dispatch()).rejects.toMatchObject({ code: partial.code, message: partial.message });
-  expect(emitSlackMessageSentHooksMock).toHaveBeenCalledTimes(2);
-  expectSentHook(1, text, {
-    success: false,
-    receipt: normalDeliveryResult.receipt,
-    visibleReplySent: true,
-  });
-});
-
 it.each(["stop-delivered", "oversized-fallback", "msg_too_long"] as const)(
   "settles definitely rejected native text through %s",
   async (outcome) => {
@@ -1415,7 +1360,6 @@ it.each(["stop-delivered", "oversized-fallback", "msg_too_long"] as const)(
       expectSentHook(1, text, {
         success: nativeStopSucceeds || tooLong,
         messageId: tooLong ? undefined : STREAM_MESSAGE_TS,
-        ...(tooLong ? { receipt: normalDeliveryResult.receipt } : {}),
       });
     }
   },

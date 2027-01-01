@@ -38,7 +38,7 @@ import {
 } from "./chat-thread.ts";
 import { coalesceStreamRuns, collapseCompletedTurnWork } from "./chat-turn-presentation.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
-import { createSnapshotRecord } from "./session-snapshot-record.ts";
+import { createSnapshotRecord } from "./session-snapshot-projection.ts";
 import {
   normalizeFinalAssistantMessage,
   readLiveTerminalRevision,
@@ -55,9 +55,7 @@ it("projects an older page without retiring the live progress clock", () => {
   const props = createProps({ messages: [{ role: "user", content: "Earlier prompt" }] });
   const before = resolveWorkingProgress(props.sessionKey, null, null, [], [], []);
   now.mockReturnValue(10000);
-  expect(buildChatItems(props, undefined, "history")).toMatchObject([
-    { kind: "group", role: "user" },
-  ]);
+  expect(buildChatItems(props, "history")).toMatchObject([{ kind: "group", role: "user" }]);
   const after = resolveWorkingProgress(props.sessionKey, null, null, [], [], []);
   expect(after.key).toBe(before.key);
   expect(after.startedAt).toBe(1000);

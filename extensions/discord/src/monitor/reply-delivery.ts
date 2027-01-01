@@ -135,7 +135,6 @@ export async function deliverDiscordReply(params: {
   tableMode?: MarkdownTableMode;
   chunkMode?: ChunkMode;
   sessionKey?: string;
-  runId?: string;
   threadBindings?: DiscordThreadBindingLookup;
   mediaLocalRoots?: readonly string[];
   allowedMentions?: DiscordAllowedMentions;
@@ -162,7 +161,6 @@ export async function deliverDiscordReply(params: {
   const send = await sendDurableMessageBatch({
     cfg: params.cfg,
     channel: "discord",
-    runId: params.runId,
     to,
     accountId: params.accountId,
     payloads,

@@ -66,7 +66,6 @@ export function resolveReceiptSourceId(result: MessageReceiptInputResult): strin
 export function createMessageReceiptFromOutboundResults(params: {
   results: readonly MessageReceiptInputResult[];
   kind?: MessageReceiptPartKind;
-  messageIdSource?: "local";
   threadId?: string;
   replyToId?: string;
   sentAt?: number;
@@ -107,7 +106,6 @@ export function createMessageReceiptFromOutboundResults(params: {
       Object.assign(
         {
           platformMessageId,
-          ...(params.messageIdSource ? { messageIdSource: params.messageIdSource } : {}),
           kind: params.kind ?? "unknown",
           index: receipt ? partIndex : resultIndex,
         },

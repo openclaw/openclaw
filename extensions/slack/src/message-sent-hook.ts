@@ -11,10 +11,8 @@ import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 
 type EmitSlackMessageSentHookParams = Pick<
   Parameters<typeof buildCanonicalSentMessageHookContext>[0],
-  "to" | "content" | "success" | "error" | "messageId" | "isGroup" | "groupId" | "runId"
+  "to" | "content" | "success" | "error" | "messageId" | "isGroup" | "groupId"
 > & {
-  receipt?: NonNullable<Parameters<typeof toPluginMessageSentEvent>[1]>["receipt"];
-  visibleReplySent?: boolean;
   sessionKeyForInternalHooks?: string;
   accountId?: string | null;
 };
@@ -34,7 +32,6 @@ export function emitSlackMessageSentHooks(params: EmitSlackMessageSentHookParams
     accountId: params.accountId ?? undefined,
     conversationId: params.to,
     sessionKey: params.sessionKeyForInternalHooks,
-    runId: params.runId,
     messageId: params.messageId,
     isGroup: params.isGroup,
     groupId: params.groupId,
@@ -43,10 +40,7 @@ export function emitSlackMessageSentHooks(params: EmitSlackMessageSentHookParams
     fireAndForgetHook(
       Promise.resolve(
         hookRunner!.runMessageSent(
-          toPluginMessageSentEvent(canonical, {
-            receipt: params.receipt,
-            ...(!params.success && params.visibleReplySent ? { outcome: "partial_failed" } : {}),
-          }),
+          toPluginMessageSentEvent(canonical),
           toPluginMessageContext(canonical),
         ),
       ),

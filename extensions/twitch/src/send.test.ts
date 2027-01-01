@@ -66,7 +66,7 @@ describe("sendMessageTwitchInternal", () => {
     expect(result.messageId).toBe("twitch-msg-123");
     expect(result.receipt.primaryPlatformMessageId).toBe("twitch-msg-123");
     expect(result.receipt.parts).toMatchObject([
-      { kind: "text", messageIdSource: "local", index: 0, raw: { conversationId: "testchannel" } },
+      { kind: "text", index: 0, raw: { conversationId: "testchannel" } },
     ]);
   });
 

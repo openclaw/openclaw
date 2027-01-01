@@ -69,7 +69,6 @@ export type MessageReceiptPartKind =
 
 export type MessageReceiptPart = {
   platformMessageId: string;
-  messageIdSource?: "local";
   kind: MessageReceiptPartKind;
   index: number;
   threadId?: string;

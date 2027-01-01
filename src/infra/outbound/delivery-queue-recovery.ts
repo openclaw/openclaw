@@ -151,12 +151,8 @@ type EntryRecoveryOptions = RecoveryOptions & {
 function emitRecoveredMessageSentEvents(
   entry: QueuedDelivery,
   events: readonly MessageSentEvent[],
-  attemptNumber = Math.max(1, entry.attemptCount ?? 0),
 ): void {
-  const { emitMessageSent } = createOutboundMessageSentEmitter(entry, OUTBOUND_DELIVERY_LOG_SCOPE, {
-    deliveryId: entry.id,
-    attemptNumber,
-  });
+  const { emitMessageSent } = createOutboundMessageSentEmitter(entry, OUTBOUND_DELIVERY_LOG_SCOPE);
   for (const event of events) {
     emitMessageSent(event);
   }
@@ -171,11 +167,7 @@ function emitRecoveredTerminalEvents(
   entry: QueuedDelivery,
   outcome:
     | { result: OutboundDeliveryResult }
-    | {
-        error: string;
-        settlement: DeliveryFailureSettlement["outcome"];
-        collected?: readonly IndexedMessageSentEvent[];
-      },
+    | { error: string; collected?: readonly IndexedMessageSentEvent[] },
 ): void {
   if (entry.legacyPreparedContentUnavailable) {
     return;
@@ -216,18 +208,11 @@ function emitRecoveredTerminalEvents(
             success: false,
             content,
             error: outcome.error,
-            outcome: outcome.settlement === "unknown" ? "unconfirmed" : "failed",
-            failureStage: "unknown",
           }
         );
       }
       const messageId = messageIds[index];
-      const event: MessageSentEvent = {
-        success: true,
-        content,
-        results: [outcome.result],
-        receiptScope: preparedEntries.length === 1 ? "payload" : "batch",
-      };
+      const event: MessageSentEvent = { success: true, content };
       if (messageId) {
         event.messageId = messageId;
       }
@@ -344,11 +329,7 @@ async function settleQueuedFailure(
         return "already-gone";
       }
       terminalized = true;
-      emitRecoveredTerminalEvents(entry, {
-        error: settlement.error,
-        settlement: settlement.outcome,
-        collected: params.events,
-      });
+      emitRecoveredTerminalEvents(entry, { error: settlement.error, collected: params.events });
       emitQueuedAuditTerminals(
         entry,
         settlement.terminals ??
@@ -525,7 +506,7 @@ async function resolveCompletedOwnerBeforeRecovery(
     emitQueuedDeliveryResults(opts.entry, [], [], () => "platform_send");
     const error =
       operation.rejectionError ?? "delivery permanently rejected before platform dispatch";
-    emitRecoveredTerminalEvents(opts.entry, { error, settlement: "failed" });
+    emitRecoveredTerminalEvents(opts.entry, { error });
     opts.onFailed?.(opts.entry, error);
     return "failed";
   } else if (operation.state === "suppressed") {
@@ -685,7 +666,17 @@ async function drainQueuedEntry(
     }
   };
   const recordAttemptError = (error: unknown): void => {
-    attemptError = owner.project(error, { results: deliveredResults, payloadOutcomes });
+    const failure = owner.project(error, { results: deliveredResults, payloadOutcomes });
+    attemptError =
+      replay === "blind" && !failure.sentBeforeError
+        ? new OutboundDeliveryError(failure.message, {
+            cause: failure.cause,
+            stage: failure.stage,
+            results: failure.results,
+            payloadOutcomes: failure.payloadOutcomes,
+            sentBeforeError: true,
+          })
+        : failure;
   };
   const runCommitHooksAfterAck = async (): Promise<void> => {
     if (postSendState !== "acked" || commitHooksRun) {
@@ -695,7 +686,6 @@ async function drainQueuedEntry(
     emitRecoveredMessageSentEvents(
       entry,
       messageSentEvents.map(({ event }) => event),
-      reservation.attemptCount,
     );
     if (deliveredResults.length > 0) {
       await runOutboundDeliveryCommitHooks(deliveredResults);
@@ -721,6 +711,11 @@ async function drainQueuedEntry(
     return "already-gone";
   }
   owner.claimId = recoveryPlatformAttemptId(entry, producerClaimId);
+  const settleUnconfirmedFinal = (error: string) =>
+    settleQueuedFailure(
+      { ...opts, error, claimedAttemptId: producerClaimId, events: messageSentEvents },
+      stateContext,
+    );
   const persistPostSendState = () =>
     persistQueuedPostSendState(
       {
@@ -820,7 +815,9 @@ async function drainQueuedEntry(
         { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
         entry,
       );
+    const emptyResend = replay === "blind" && results.length === 0 && failedOutcomes.length === 0;
     if (
+      emptyResend ||
       payloadOutcomes.some(hasMissingDeliveryIdentity) ||
       (entry.cronRunReceipt &&
         results.length > 0 &&
@@ -832,6 +829,11 @@ async function drainQueuedEntry(
         !areOutboundPayloadsIntentionallySuppressed(payloadOutcomes))
     ) {
       const error = "recovered platform send returned no delivery identity";
+      if (emptyResend) {
+        opts.onFailed?.(entry, error);
+        recordAttemptError(new Error(error));
+        return await settleUnconfirmedFinal(error);
+      }
       await owner.fail(failDeliveryAfterPlatformSend, error);
       if (entry.deliveryCompletion) {
         await settleDurableDelivery(
@@ -1020,7 +1022,10 @@ async function drainQueuedEntry(
       permanentPlatformRejection ||
       failureErrors.every((error) => isPermanentDeliveryError(formatErrorMessage(error)))
     ) {
-      return settleQueuedFailure(
+      if (replay === "blind") {
+        return await settleUnconfirmedFinal(errMsg);
+      }
+      return await settleQueuedFailure(
         {
           ...opts,
           error: errMsg,
@@ -1042,7 +1047,11 @@ async function drainQueuedEntry(
     return await recordRecoveryFailure(
       owner,
       errMsg,
-      isProvenDeliveryNotSentError(err) ? resolveNotSentFailureRecorder(err) : failDelivery,
+      replay === "blind" && entry.recoveryState === "unknown_after_send"
+        ? failDeliveryAfterPlatformSend
+        : isProvenDeliveryNotSentError(err)
+          ? resolveNotSentFailureRecorder(err)
+          : failDelivery,
     );
   } finally {
     releaseWriterAuthority?.();
@@ -1057,9 +1066,7 @@ async function drainQueuedEntry(
       opts.order?.defer(entry);
     }
     if (attemptError) {
-      if (!pending) {
-        attemptError.queueCustody = "released";
-      }
+      attemptError.queueCustody = pending ? owner.custody : "released";
       opts.onAttemptFailed?.(attemptError);
     }
   }

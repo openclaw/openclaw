@@ -47,12 +47,13 @@ export type ReplyFollowupAdmissionBarrierTimeoutPolicy = {
 };
 
 export type ReplyDispatchRuntimeInfo = {
-  runId?: string;
   kind: ReplyDispatchKind;
   assistantMessageIndex?: number;
   participant?: { agentId: string; name: string };
   /** @internal Claim direct-send custody immediately before recipient-visible platform I/O. */
   onPlatformSendDispatch?: () => Promise<void>;
+  /** @internal Return custody after the platform definitely refused the claimed send. */
+  onPlatformSendRejected?: () => Promise<void>;
   /** @internal Synchronously fence custody after claiming it and before provider I/O. */
   assertPlatformSendAuthorized?: () => void;
   /** @internal Bind this delivery's host-owned completion to a transformed payload. */

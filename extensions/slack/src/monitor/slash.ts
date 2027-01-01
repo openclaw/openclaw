@@ -685,7 +685,6 @@ export function createSlackCommandHandler(params: {
         },
       });
 
-      let runId: string | undefined;
       const messageSentHookTarget = ctxPayload.OriginatingTo ?? ctxPayload.To ?? slashReplyTarget;
       const deliverSlashPayloads = async (
         replies: Parameters<typeof deliverSlackSlashReplies>[0]["replies"],
@@ -699,7 +698,6 @@ export function createSlackCommandHandler(params: {
           messageSentHookTarget,
           accountId: route.accountId,
           sessionKeyForInternalHooks: ctxPayload.SessionKey ?? route.sessionKey,
-          runId,
           isGroup: isRoomish,
           groupId: isRoomish ? command.channel_id : undefined,
           chunkMode: resolveChunkMode(cfg, "slack", route.accountId),
@@ -823,12 +821,6 @@ export function createSlackCommandHandler(params: {
           },
         },
         replyOptions: {
-          onAgentRunStart: (id) => {
-            runId = id;
-          },
-          onPreparedAgentRunStart: (start) => {
-            runId = start.runId;
-          },
           isCommandTargetCurrent: sessionTarget.isCurrent,
           skillFilter: channelConfig?.skills,
           ...pluginCommandReplyOptions,

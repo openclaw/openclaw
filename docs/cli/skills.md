@@ -188,6 +188,9 @@ Lint checks relative Markdown links, `{baseDir}/`, `./`, and `../` paths, starti
 in the skill's folder. End a folder link with `/`, as in `[examples](assets/)`. It
 skips code blocks, external URLs, and anchor-only links. A bare path without `./`
 is usually not checked.
+For a raw `.md` path ending in a heading slug, such as `./guide.md#setup`, lint
+looks for the literal filename first, then checks `./guide.md`. Other raw paths
+with `#`, such as `./guide#v2.md`, are checked as written.
 
 The Control UI Skills page shows **Missing files** for the same problems, and
 **Fix in chat** opens an unsent repair request.

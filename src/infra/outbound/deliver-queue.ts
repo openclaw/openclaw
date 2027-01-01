@@ -290,14 +290,13 @@ async function runOutboundDeliveryWithQueue(
         accountId: params.accountId,
         sessionKeyForInternalHooks: params.session?.key,
         isGroup: params.session?.conversationType === "group",
-        runId: params.runId ?? params.replyPayloadSendingHook?.runId,
+        runId: params.replyPayloadSendingHook?.runId,
         logPrefix: OUTBOUND_DELIVERY_LOG_SCOPE,
       });
       for (const payload of params.payloads) {
         const summary = buildPayloadSummary(payload);
         emitMessageSent({
           success: false,
-          failureStage: "queue",
           content: summary.hookContent ?? summary.text,
           error: formatErrorMessage(error),
         });
@@ -574,9 +573,6 @@ async function runOutboundDeliveryWithQueue(
           throw new Error(`Delivery platform claim was lost: ${queueId}`);
         }
         claimedDeliveryParams = restoreQueuedDeliveryCustody(deliveryParams, queuedEntry);
-        if (queueOwner) {
-          queueOwner.attemptNumber = Math.max(1, queuedEntry.attemptCount ?? 0);
-        }
         maxAttempts = resolveMaxRetries(queuedEntry);
       }
       if (claimedDeliveryParams.retryAmbiguousFinalText !== true) {
@@ -618,9 +614,6 @@ async function runOutboundDeliveryWithQueue(
         );
         if (reservation.status === "exhausted") {
           throw new Error("delivery retry budget exhausted");
-        }
-        if (queueOwner) {
-          queueOwner.attemptNumber = reservation.attemptCount;
         }
       };
       const outcomes: OutboundPayloadDeliveryOutcome[] = [];

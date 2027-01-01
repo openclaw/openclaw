@@ -1,5 +1,8 @@
 import { Type } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
+import {
+  attachInternalToolResultAcknowledgement,
+  internalRunsAfterOtherCalls,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
@@ -18,7 +21,7 @@ const ACKNOWLEDGMENT_REQUIRED_NOTE =
   "A user message arrived during this turn and has no visible reply yet. This call did not end your turn. Send the user a short reply with the message tool, or call sessions_yield again with a brief acknowledgment.";
 
 const EXEC_EXITED_MESSAGE =
-  "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
+  "Your background command already exited. This call did not end your turn. Use the results and continue. If you still need to wait for a child or another command, call sessions_yield again.";
 
 export type SessionsYieldRuntimeClaim =
   | boolean
@@ -88,11 +91,12 @@ function formatPendingChildrenMessage(children: readonly UnsettledRequesterChild
   const active = children.filter((child) => child.state !== "paused");
   const parts: string[] = [];
   if (active.length > 0) {
-    const owner = active.some((child) => child.wakeArmed)
-      ? "An earlier turn of this session already yielded for"
-      : "An earlier turn of this session already spawned";
+    const childrenWithWake = active.map(
+      (child) =>
+        `${describePendingChild(child)} (${child.wakeArmed ? "wake registered" : "no wake registered"})`,
+    );
     parts.push(
-      `${owner} ${describeChildCount(active.length)} whose completion is still pending: ${active.map(describePendingChild).join("; ")}. Their completion will arrive in this session as a later turn; do not re-spawn, re-send, or poll to wake them.`,
+      `This session already spawned ${describeChildCount(active.length)}: ${childrenWithWake.join("; ")}. Do not re-spawn, re-send, or poll. A registered wake does not confirm a parent turn or user notification.`,
     );
   }
   if (paused.length > 0) {
@@ -117,7 +121,7 @@ const SessionsYieldToolSchema = Type.Object({
   acknowledgment: Type.Optional(
     Type.String({
       description:
-        "Optional brief waiting status shown to the user as your message; put answers in normal assistant text. With waitFor, also the task pause notice. Not an inter-session message.",
+        "Optional brief waiting status shown to the user (never a blocking question); put answers in normal assistant text. With waitFor, also the pause notice. Not an inter-session message.",
     }),
   ),
 });
@@ -130,6 +134,8 @@ const OrchestratorYieldSchema = Type.Object({
     }),
   ),
 });
+
+const afterOtherCalls = { [internalRunsAfterOtherCalls]: true };
 
 export function createSessionsYieldTool(opts?: {
   orchestrator?: boolean;
@@ -145,8 +151,9 @@ export function createSessionsYieldTool(opts?: {
     name: "sessions_yield",
     catalogMode: "direct-only",
     async: false,
+    ...afterOtherCalls,
     description:
-      "End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions." +
+      "End this turn only to await already-started child or wake-armed background-command exits (call in a subsequent tool batch, never alongside exec/sessions_spawn). If nothing can resume you, reply now; this tool keeps your turn open. Return completed work normally. Does not message other sessions." +
       (opts?.orchestrator
         ? ""
         : ' Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session.') +

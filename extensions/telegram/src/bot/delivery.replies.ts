@@ -108,13 +108,13 @@ function createReplyDeliverer(
   sender: TelegramPreparedSender,
   progress: DeliveryProgress,
 ) {
-  const reportAcceptedPart = (part: TelegramPreparedSender["parts"][number]) =>
+  const reportAcceptedPart = (part: TelegramPreparedSender["parts"][number], kind?: "media") =>
     reportTelegramProviderDelivery({
       message: part.result,
       messageId: part.messageId,
       fallbackChatId: config.chatId,
       successfulSendThread: config.thread ?? undefined,
-      kind: part.kind,
+      ...(kind ? { kind } : {}),
     });
   const recordMessageId = (messageId: number) =>
     recordSentMessage(config.chatId, messageId, config.cfg, {
@@ -215,7 +215,6 @@ function createReplyDeliverer(
   ): Promise<{
     firstDeliveredMessageId?: number;
     visibleFallbackText?: string;
-    mediaFailed: boolean;
     mediaUrls: string[];
   }> {
     let firstDeliveredMessageId: number | undefined;
@@ -229,7 +228,7 @@ function createReplyDeliverer(
     ) => {
       const { result: message, messageId, plainText } = part;
       if (config.thread?.id !== undefined) {
-        await reportAcceptedPart(part);
+        await reportAcceptedPart(part, "media");
       }
       firstDeliveredMessageId ??= messageId;
       firstDeliveredCaption ??= plainText || undefined;
@@ -474,12 +473,7 @@ function createReplyDeliverer(
       visibleFallbackText = textPending ? text : visibleFallbackText;
       config.onMediaFailed?.(failed.map((item) => item.mediaUrl));
     }
-    return {
-      firstDeliveredMessageId,
-      visibleFallbackText,
-      mediaUrls,
-      mediaFailed: failed.length > 0,
-    };
+    return { firstDeliveredMessageId, visibleFallbackText, mediaUrls };
   }
   return { deliverTextReply, deliverMediaReply };
 }
@@ -498,7 +492,6 @@ type DeliverRepliesParams = {
   chatId: string;
   accountId?: string;
   sessionKeyForInternalHooks?: string;
-  runId?: string;
   policySessionKey?: string;
   mirrorIsGroup?: boolean;
   mirrorGroupId?: string;
@@ -580,10 +573,9 @@ async function deliverReplyPlan(
   const { deliverTextReply, deliverMediaReply } = createReplyDeliverer(params, sender, progress);
   let deliveredReactions = 0;
   const deliveredCount = () => sender.parts.length + deliveredReactions;
-  const buildDeliveryReceipt = (start = 0) => {
-    const accepted = sender.parts.slice(start);
+  const buildDeliveryReceipt = () => {
     const receipt = createMessageReceiptFromOutboundResults({
-      results: accepted.map((part) =>
+      results: sender.parts.map((part) =>
         buildTelegramProviderDeliveryResult({
           message: part.result,
           messageId: part.messageId,
@@ -594,7 +586,6 @@ async function deliverReplyPlan(
     });
     for (const [index, part] of receipt.parts.entries()) {
       part.index = index;
-      part.kind = accepted[index]?.kind ?? part.kind;
     }
     return receipt;
   };
@@ -696,18 +687,16 @@ async function deliverReplyPlan(
 
     let contentForSentHook =
       reply.text || (reply.audioAsVoice === true ? resolveVoiceFallbackText(reply) : "") || "";
-    const firstPart = sender.parts.length;
     const sentHookContext = {
       sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
-      runId: params.runId,
       chatId: params.chatId,
       accountId: params.accountId,
       isGroup: params.mirrorIsGroup,
       groupId: params.mirrorGroupId,
     };
 
-    const deliveredCountBeforeReply = deliveredCount();
     try {
+      const deliveredCountBeforeReply = deliveredCount();
       const replyMarkup = buildInlineKeyboard(
         resolveTelegramInlineButtons(
           { buttons: telegramData?.buttons, presentation, interactive },
@@ -716,7 +705,6 @@ async function deliverReplyPlan(
       );
       let firstDeliveredMessageId: number | undefined;
       let deliveredMediaUrls: string[] = [];
-      let mediaFailed = false;
       if (reactionEmoji && typeof targetId === "number") {
         await params.onPlatformSendDispatch?.();
         params.assertPlatformSendAuthorized?.();
@@ -763,17 +751,11 @@ async function deliverReplyPlan(
               ),
             );
             const sentId = await deliverTextReply({ ...textReply, text });
-            return {
-              firstDeliveredMessageId: sentId,
-              visibleFallbackText: text,
-              mediaUrls: [],
-              mediaFailed: true,
-            };
+            return { firstDeliveredMessageId: sentId, visibleFallbackText: text, mediaUrls: [] };
           },
         );
         firstDeliveredMessageId = mediaDelivery.firstDeliveredMessageId;
         deliveredMediaUrls = mediaDelivery.mediaUrls;
-        mediaFailed = mediaDelivery.mediaFailed;
         if (mediaDelivery.visibleFallbackText !== undefined) {
           contentForSentHook = mediaDelivery.visibleFallbackText;
         }
@@ -791,19 +773,15 @@ async function deliverReplyPlan(
 
       emitTelegramMessageSentHooks({
         ...sentHookContext,
-        receipt: buildDeliveryReceipt(firstPart),
         content: contentForSentHook,
         success: deliveredCount() > deliveredCountBeforeReply,
-        mediaFailed,
         messageId: firstDeliveredMessageId,
       });
     } catch (error) {
       emitTelegramMessageSentHooks({
         ...sentHookContext,
-        receipt: buildDeliveryReceipt(firstPart),
         content: contentForSentHook,
         success: false,
-        visibleReplySent: deliveredCount() > deliveredCountBeforeReply,
         error: formatErrorMessage(error),
       });
       sender.fail(error, 0, sender.parts.length ? { receipt: buildDeliveryReceipt() } : undefined);

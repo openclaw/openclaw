@@ -236,9 +236,6 @@ describeTelegramDispatch("dispatchTelegramMessage transcript delivery", () => {
           ([event]) => event.content === "Final answer",
         );
         expect(finalHooks).toHaveLength(2);
-        expect(finalHooks.map(([event]) => event.runId)).toEqual(
-          kind === "ordinary" ? ["run-0", "run-1"] : [undefined, undefined],
-        );
         expect(finalHooks[0]?.[0]).toMatchObject({
           content: "Final answer",
           success: true,
@@ -322,55 +319,38 @@ describeTelegramDispatch("dispatchTelegramMessage transcript delivery", () => {
     }
   });
 
-  it.each(["prepared", "legacy"])(
-    "correlates a %s run without recovering hidden transcript text into the final",
-    async (start) => {
-      const { root, scope, entry, cleanup } = await transcriptFixture("hidden-recovery");
-      const prefix = "The visible answer starts with this sufficiently long shared introduction";
-      const publicText = `${prefix}...`;
-      try {
-        await patchSessionEntry({ ...scope, fallbackEntry: entry, update: () => entry });
-        const manager = SessionManager.open(scope, root);
-        const { context } = recoveryDraft();
-        const direct = vi.fn(telegramDepsForTest.deliverStructuredReplies);
-        dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
-          async ({ dispatcherOptions, replyOptions }) => {
-            if (start === "legacy") {
-              replyOptions?.onAgentRunStart?.("run-public");
-            } else {
-              replyOptions?.onPreparedAgentRunStart?.({
-                runId: "run-public",
-                transcriptStart: null,
-              });
-            }
-            manager.appendMessage(assistant(publicText));
-            const hiddenAssistant = {
-              ...assistant(`${prefix} followed by internal notes that must remain private.`),
-              display: false,
-            };
-            manager.appendMessage(hiddenAssistant);
-            await dispatcherOptions.deliver({ text: publicText }, { kind: "final" });
-            return { queuedFinal: true };
-          },
-        );
-        await dispatchWithContext({
-          context,
-          streamMode: "off",
-          moduleMocks: {
-            ...telegramDepsForTest,
-            deliverStructuredReplies: direct,
-            resolveStorePath: () => scope.storePath,
-            getSessionEntryAsync: async () => entry,
-          },
-        });
-        expectInboundPayload({ text: publicText }, { runId: "run-public" });
-        expect(direct).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-public" }));
-        expectDeliveredReply(0, { text: publicText });
-      } finally {
-        await cleanup();
-      }
-    },
-  );
+  it("does not recover hidden transcript text into a truncated public final", async () => {
+    const { root, scope, entry, cleanup } = await transcriptFixture("hidden-recovery");
+    const prefix = "The visible answer starts with this sufficiently long shared introduction";
+    const publicText = `${prefix}...`;
+    try {
+      await patchSessionEntry({ ...scope, fallbackEntry: entry, update: () => entry });
+      const manager = SessionManager.open(scope, root);
+      const { context } = recoveryDraft();
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
+        manager.appendMessage(assistant(publicText));
+        const hiddenAssistant = {
+          ...assistant(`${prefix} followed by internal notes that must remain private.`),
+          display: false,
+        };
+        manager.appendMessage(hiddenAssistant);
+        await dispatcherOptions.deliver({ text: publicText }, { kind: "final" });
+        return { queuedFinal: true };
+      });
+      await dispatchWithContext({
+        context,
+        streamMode: "off",
+        moduleMocks: {
+          ...telegramDepsForTest,
+          resolveStorePath: () => scope.storePath,
+          getSessionEntryAsync: async () => entry,
+        },
+      });
+      expectDeliveredReply(0, { text: publicText });
+    } finally {
+      await cleanup();
+    }
+  });
 
   it.each([
     "longer preview",

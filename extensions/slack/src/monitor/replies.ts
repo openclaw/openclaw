@@ -1,6 +1,7 @@
 import type { MessageMetadata } from "@slack/types";
 import type { Block, KnownBlock } from "@slack/web-api";
 import {
+  createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
   getGroupThreadDeliverySession,
 } from "openclaw/plugin-sdk/channel-inbound";
@@ -45,7 +46,7 @@ import {
   resolveSlackReplyBlocks,
   type PreparedSlackReply,
 } from "../reply-blocks.js";
-import { createSlackSendReceiptFromResults, type SlackSendResult } from "../send-results.js";
+import type { SlackSendResult } from "../send-results.js";
 import { sendMessageSlack, updateMessageSlack, type SlackSendIdentity } from "../send.js";
 import { resolveSlackReplyThreadTs } from "../thread-ts.js";
 import type { SlackEventScope } from "./event-scope.js";
@@ -131,7 +132,6 @@ export async function deliverReplies(params: {
   metadata?: MessageMetadata;
   messageSentHookTarget?: string;
   sessionKeyForInternalHooks?: string;
-  runId?: string;
   isGroup?: boolean;
   groupId?: string;
   deferMessageSentHooks?: true;
@@ -221,16 +221,11 @@ export async function deliverReplies(params: {
       content: string,
       result: { success: true; messageId?: string } | { success: false; error: string },
     ) => {
-      const receipt = acceptedResults.length
-        ? createSlackSendReceiptFromResults(acceptedResults)
-        : undefined;
       if (params.deferMessageSentHooks) {
-        return receipt;
+        return;
       }
       emitSlackMessageSentHooks({
         sessionKeyForInternalHooks,
-        runId: deliverySession ? deliverySession.runId : params.runId,
-        receipt,
         to: params.messageSentHookTarget ?? params.target,
         accountId: params.accountId,
         content,
@@ -238,7 +233,6 @@ export async function deliverReplies(params: {
         isGroup: params.isGroup,
         groupId: params.groupId,
       });
-      return receipt;
     };
 
     const spokenText = resolveSlackMediaHookSpokenText(payload);
@@ -291,18 +285,14 @@ export async function deliverReplies(params: {
       }
     } catch (error) {
       const hookContent = hookParts.join("\n\n") || textRaw || spokenText || "";
-      const receipt = emitDelivery(hookContent, {
-        success: false,
-        error: formatErrorMessage(error),
-      });
-      if (!receipt) {
+      emitDelivery(hookContent, { success: false, error: formatErrorMessage(error) });
+      if (acceptedResults.length === 0) {
         throw error;
       }
-      throw createChannelPartialDeliveryError(error, {
-        messageIds: receipt.platformMessageIds,
-        receipt,
-        visibleReplySent: true,
-      });
+      throw createChannelPartialDeliveryError(
+        error,
+        createAcceptedChannelDeliveryResult({ results: acceptedResults }),
+      );
     }
     if (delivered) {
       const hookContent = hookParts.join("\n\n") || textRaw || spokenText || "";
@@ -365,7 +355,6 @@ export async function deliverSlackSlashReplies(params: {
   messageSentHookTarget?: string;
   accountId?: string;
   sessionKeyForInternalHooks?: string;
-  runId?: string;
   isGroup?: boolean;
   groupId?: string;
   responseBudget?: SlackResponseUrlBudget;
@@ -397,14 +386,15 @@ export async function deliverSlackSlashReplies(params: {
     blocks: NonNullable<ReturnType<typeof resolveSlackReplyBlocks>>;
     baseText?: string;
   }): PlannedSlashReplyMessage => {
+    const webApi = responseBudget.remaining() === undefined;
     const plan = buildSlackNativeDataDeliveryPlan({
       blocks: input.blocks,
       baseText: input.baseText,
+      textLimit: webApi ? chunkLimit : undefined,
     });
-    const nativeFallback =
-      responseBudget.remaining() === undefined
-        ? plan.fallbackMessages
-        : compactSlackResponseUrlFallback(plan.fallbackMessages);
+    const nativeFallback = webApi
+      ? plan.fallbackMessages
+      : compactSlackResponseUrlFallback(plan.fallbackMessages);
     return {
       message: {
         text: plan.accessibilityText,
@@ -511,23 +501,16 @@ export async function deliverSlackSlashReplies(params: {
       ...(message.blocks ? { blocks: message.blocks } : {}),
       ...(message.mrkdwn === false ? { mrkdwn: false as const } : {}),
     });
-  const emitDelivery = (
-    delivery: SlashReplyDelivery,
-    success: boolean,
-    error?: unknown,
-    visibleReplySent = false,
-  ) => {
+  const emitDelivery = (delivery: SlashReplyDelivery, success: boolean, error?: unknown) => {
     if (!params.messageSentHookTarget) {
       return;
     }
     emitSlackMessageSentHooks({
       sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
-      runId: params.runId,
       to: params.messageSentHookTarget,
       accountId: params.accountId,
       content: delivery.hookContent,
       success,
-      visibleReplySent,
       ...(success ? {} : { error: formatErrorMessage(error) }),
       isGroup: params.isGroup,
       groupId: params.groupId,
@@ -632,7 +615,7 @@ export async function deliverSlackSlashReplies(params: {
             visibleReplySent: true,
           })
         : error;
-      emitDelivery(delivery, false, deliveryError, visibleReplySent);
+      emitDelivery(delivery, false, deliveryError);
       params.onReplySettled?.({
         replyIndex: delivery.replyIndex,
         visibleReplySent,

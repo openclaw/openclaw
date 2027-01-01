@@ -1,4 +1,4 @@
-import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -585,9 +585,6 @@ describe("restart sentinel notice recovery", () => {
     "settles restart notice %s delivery before publishing terminal hooks",
     async (outcome) => {
       const queueId = await enqueueNotice();
-      if (outcome === "sent") {
-        await queue.reserveDeliveryAttempt(queueId, 2);
-      }
       const statusesAtHook: Array<string | undefined> = [];
       hooks.runMessageSent.mockImplementationOnce(async () => {
         statusesAtHook.push(queueStatus(queueId));
@@ -622,15 +619,6 @@ describe("restart sentinel notice recovery", () => {
       if (outcome === "sent") {
         await vi.waitFor(() => expect(hooks.runMessageSent).toHaveBeenCalledOnce());
         expect(statusesAtHook).toEqual(["completed"]);
-        expect(hooks.runMessageSent).toHaveBeenCalledWith(
-          expect.objectContaining({ deliveryId: queueId, attemptNumber: 2, messageId: "notice-1" }),
-          expect.any(Object),
-        );
-        const call = hooks.runMessageSent.mock.calls[0];
-        assert.isDefined(call);
-        for (const value of call) {
-          expect(value).not.toHaveProperty("runId");
-        }
       }
     },
   );

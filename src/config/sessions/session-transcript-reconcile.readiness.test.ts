@@ -2,12 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import * as timers from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
+import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import { expectCollected } from "../../test-utils/retention.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
@@ -18,10 +22,8 @@ import {
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import * as transcriptMaintenance from "./session-transcript-index-maintenance.js";
-import {
-  readSessionTranscriptIndexStatus,
-  readTranscriptIndexBacklog,
-} from "./session-transcript-projection-writer.js";
+import type { TranscriptProjectionPublicationOperations } from "./session-transcript-projection-publication.worker.js";
+import { readTranscriptIndexBacklog } from "./session-transcript-projection-writer.js";
 import * as readiness from "./session-transcript-reconcile-readiness.js";
 import * as fixtures from "./session-transcript-reconcile.fixtures.test-support.js";
 import {
@@ -36,21 +38,47 @@ import { holdReconcileAck } from "./session-transcript-reconcile.test-support.js
 vi.mock("node:worker_threads", async () =>
   (await import("./session-transcript-reconcile.test-support.js")).createObservedWorkerThreads(),
 );
-vi.mock("node:timers/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:timers/promises")>()),
-}));
 
 const { observer, tempDirs } = fixtures.useReconcileTestRuntime();
 
-it("repairs a late session while every session reader is busy", async () => {
-  const stateDir = tempDirs.make("openclaw-projection-busy-readers-");
-  const { options, scope } = fixtures.reconcileScope(stateDir, "zz-late");
+function readinessScope(name: string, sessionId: string) {
+  const stateDir = tempDirs.make(`openclaw-projection-${name}-`);
+  const { options, scope } = fixtures.reconcileScope(stateDir, sessionId);
   setRuntimeConfigSnapshot({});
-  try {
-    await fixtures.seedTranscript(scope, "late", "Late projection", null);
+  async function close() {
     await waitForSessionTranscriptIndexReconcile(options);
-    const { db } = openOpenClawAgentDatabase(options);
-    fixtures.seedScanBacklog(db, scope.sessionKey);
+    await fixtures.closeReconcileDatabases();
+    clearRuntimeConfigSnapshot();
+  }
+  return { options, scope, close };
+}
+
+async function seedLateBacklog(
+  options: ReturnType<typeof fixtures.reconcileScope>["options"],
+  scope: ReturnType<typeof fixtures.reconcileScope>["scope"],
+) {
+  await fixtures.seedTranscript(scope, "late", "Late projection", null);
+  await waitForSessionTranscriptIndexReconcile(options);
+  const database = openOpenClawAgentDatabase(options);
+  fixtures.seedScanBacklog(database.db, scope.sessionKey);
+  return database;
+}
+
+function observeStatus(inspected: () => void) {
+  const readStatus = readiness.readSessionTranscriptProjectionStatus;
+  return vi
+    .spyOn(readiness, "readSessionTranscriptProjectionStatus")
+    .mockImplementation(async (...args) => {
+      const pending = await readStatus(...args);
+      inspected();
+      return pending;
+    });
+}
+
+it("repairs a late session while every session reader is busy", async () => {
+  const { options, scope, close } = readinessScope("busy-readers", "zz-late");
+  try {
+    const { db } = await seedLateBacklog(options, scope);
     db.exec(`INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
       SELECT 'b' || session_id, session_key, 1, 1 FROM session_windows WHERE session_id LIKE 'a-%'
       UNION ALL
@@ -68,21 +96,14 @@ it("repairs a late session while every session reader is busy", async () => {
       { needs_rebuild: 0 },
     ]);
   } finally {
-    await waitForSessionTranscriptIndexReconcile(options);
-    await fixtures.closeReconcileDatabases();
-    clearRuntimeConfigSnapshot();
+    await close();
   }
 });
 
 it("asks busy readers once per traversal and keeps a finished scan when a writer turn is lost", async () => {
-  const stateDir = tempDirs.make("openclaw-projection-scan-reuse-");
-  const { options, scope } = fixtures.reconcileScope(stateDir, "zz-late");
-  setRuntimeConfigSnapshot({});
+  const { options, scope, close } = readinessScope("scan-reuse", "zz-late");
   try {
-    await fixtures.seedTranscript(scope, "late", "Late projection", null);
-    await waitForSessionTranscriptIndexReconcile(options);
-    const { db, path } = openOpenClawAgentDatabase(options);
-    fixtures.seedScanBacklog(db, scope.sessionKey);
+    const { path } = await seedLateBacklog(options, scope);
     const at = (after: string) => ({
       sessionIds: [],
       hasMore: true,
@@ -127,22 +148,32 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
     ]);
     expect(scanReads()).toHaveLength(1);
   } finally {
-    await waitForSessionTranscriptIndexReconcile(options);
-    await fixtures.closeReconcileDatabases();
-    clearRuntimeConfigSnapshot();
+    await close();
   }
 });
 
 it("observes foreground traversal completion while foreign writes continue", async () => {
-  const stateDir = tempDirs.make("openclaw-projection-backlog-admission-");
-  const { options, scope } = fixtures.reconcileScope(stateDir, "zz-late");
-  setRuntimeConfigSnapshot({});
+  const { options, scope, close } = readinessScope("backlog-admission", "zz-late");
   let restoreDrain: (() => void) | undefined;
+  let closePeer: (() => Promise<void>) | undefined;
   try {
-    await fixtures.seedTranscript(scope, "late", "Late projection", null);
-    await waitForSessionTranscriptIndexReconcile(options);
-    const { db } = openOpenClawAgentDatabase(options);
-    fixtures.seedScanBacklog(db, scope.sessionKey);
+    const { db, path } = await seedLateBacklog(options, scope);
+    const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+    const peer =
+      await openOpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>(
+        { ...options, path },
+        { execution },
+        {
+          moduleUrl: resolveRuntimeWorkerUrl(
+            runtimeProcessEntrypoints.sessionTranscriptProjectionPublication,
+          ),
+          input: undefined,
+        },
+      );
+    closePeer = async () => {
+      await peer.close();
+      await execution.release();
+    };
     fixtures.markRebuild(db);
     const foreignCommit = db.prepare(
       "UPDATE session_windows SET updated_at = updated_at + 1 WHERE session_id = 'a-000'",
@@ -177,7 +208,14 @@ it("observes foreground traversal completion while foreign writes continue", asy
             foreignCommit.run();
             foreground = true;
             try {
-              await expect(readSessionTranscriptIndexStatus(options)).resolves.toBe(true);
+              await expect(
+                readTranscriptIndexBacklog(
+                  { ...options, path },
+                  peer,
+                  () => {},
+                  new AbortController().signal,
+                ),
+              ).resolves.toMatchObject({ sessionIds: [scope.sessionId] });
             } finally {
               foreground = false;
             }
@@ -219,9 +257,8 @@ it("observes foreground traversal completion while foreign writes continue", asy
   } finally {
     restoreDrain?.();
     observer.onTask = undefined;
-    await waitForSessionTranscriptIndexReconcile(options);
-    await fixtures.closeReconcileDatabases();
-    clearRuntimeConfigSnapshot();
+    await closePeer?.();
+    await close();
   }
 });
 
@@ -233,9 +270,7 @@ it.each([
 ] as const)(
   "preserves readiness lifetime and cancellation across %s",
   async (boundary) => {
-    const stateDir = tempDirs.make("openclaw-projection-read-retirement-");
-    const { options, scope } = fixtures.reconcileScope(stateDir, "retired-read");
-    setRuntimeConfigSnapshot({});
+    const { options, scope, close } = readinessScope("read-retirement", "retired-read");
     let resume: (() => void) | undefined;
     try {
       await fixtures.seedTranscript(scope, "seed", "Read owner", null);
@@ -349,14 +384,7 @@ it.each([
         }
       } else {
         const inspected = createDeferred();
-        const readStatus = readiness.readSessionTranscriptProjectionStatus;
-        using status = vi
-          .spyOn(readiness, "readSessionTranscriptProjectionStatus")
-          .mockImplementation(async (...args) => {
-            const pending = await readStatus(...args);
-            inspected.resolve();
-            return pending;
-          });
+        using status = observeStatus(inspected.resolve);
         if (boundary === "publication-cancel") {
           const requestContext = new AsyncLocalStorage<object>();
           const cancelReader = async () => {
@@ -395,19 +423,15 @@ it.each([
       }
     } finally {
       resume?.();
-      await waitForSessionTranscriptIndexReconcile(options);
-      await fixtures.closeReconcileDatabases();
-      clearRuntimeConfigSnapshot();
+      await close();
     }
   },
   30_000,
 );
 
 it("settles pending sessions after background failure without retracting published readiness", async () => {
-  const stateDir = tempDirs.make("openclaw-projection-publication-failure-");
-  const { options, scope } = fixtures.reconcileScope(stateDir, "ready-first");
+  const { options, scope, close } = readinessScope("publication-failure", "ready-first");
   const broken = { ...scope, sessionId: "broken-next", sessionKey: "agent:main:broken-next" };
-  setRuntimeConfigSnapshot({});
   let release: (() => void) | undefined;
   try {
     for (const target of [scope, broken]) {
@@ -437,14 +461,7 @@ it("settles pending sessions after background failure without retracting publish
     await held.paused;
     await expect(waitForSessionTranscriptProjection(scope)).resolves.toBeUndefined();
     const inspected = createDeferred();
-    const readStatus = readiness.readSessionTranscriptProjectionStatus;
-    using status = vi
-      .spyOn(readiness, "readSessionTranscriptProjectionStatus")
-      .mockImplementation(async (...args) => {
-        const pending = await readStatus(...args);
-        inspected.resolve();
-        return pending;
-      });
+    using status = observeStatus(inspected.resolve);
     const waiting = waitForSessionTranscriptProjection(broken);
     const failure = expect(waiting).resolves.toBeUndefined();
     await inspected.promise;
@@ -456,23 +473,19 @@ it("settles pending sessions after background failure without retracting publish
     await expect(waitForSessionTranscriptProjection(scope)).resolves.toBeUndefined();
   } finally {
     release?.();
-    await waitForSessionTranscriptIndexReconcile(options);
-    await fixtures.closeReconcileDatabases();
-    clearRuntimeConfigSnapshot();
+    await close();
   }
 }, 30_000);
 
 it.each(["rewrite", "replacement", "json-update"] as const)(
   "publishes synchronous %s readiness before unrelated reconciliation finishes",
   async (producer) => {
-    const stateDir = tempDirs.make("openclaw-projection-sync-ready-");
-    const { options, scope } = fixtures.reconcileScope(stateDir, "sync-target");
+    const { options, scope, close } = readinessScope("sync-ready", "sync-target");
     const unrelated = {
       ...scope,
       sessionId: "unrelated",
       sessionKey: "agent:main:unrelated",
     };
-    setRuntimeConfigSnapshot({});
     let release: (() => void) | undefined;
     try {
       for (const target of [scope, unrelated]) {
@@ -489,14 +502,7 @@ it.each(["rewrite", "replacement", "json-update"] as const)(
       startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: unrelated.sessionId });
       await held.paused;
       const inspected = createDeferred();
-      const readStatus = readiness.readSessionTranscriptProjectionStatus;
-      using status = vi
-        .spyOn(readiness, "readSessionTranscriptProjectionStatus")
-        .mockImplementation(async (...args) => {
-          const pending = await readStatus(...args);
-          inspected.resolve();
-          return pending;
-        });
+      using status = observeStatus(inspected.resolve);
       let settled = false;
       const waiting = waitForSessionTranscriptProjection(scope).then(() => {
         settled = true;
@@ -531,9 +537,7 @@ it.each(["rewrite", "replacement", "json-update"] as const)(
       expect(fixtures.rebuildState(database.db, unrelated.sessionId)).toEqual({ needs_rebuild: 1 });
     } finally {
       release?.();
-      await waitForSessionTranscriptIndexReconcile(options);
-      await fixtures.closeReconcileDatabases();
-      clearRuntimeConfigSnapshot();
+      await close();
     }
   },
   30_000,

@@ -149,6 +149,7 @@ export type CliBackendLiveSessionHandle = {
   generation: string;
   fingerprint: string;
   isIdle(): boolean;
+  holdIdleTimeout?(): () => void;
   close(reason: CliBackendLiveSessionCloseReason, error?: unknown): void;
   waitForExit(): Promise<void>;
 };
@@ -159,6 +160,7 @@ export type CliBackendLiveSessionCapability = {
   restart(): Promise<void>;
   register(handle: CliBackendLiveSessionHandle): void;
   activate(handle: CliBackendLiveSessionHandle): void;
+  markReady?(handle: CliBackendLiveSessionHandle): void;
   remove(handle: CliBackendLiveSessionHandle): void;
 };
 
@@ -178,6 +180,23 @@ export type CliBackendMessageInjection = {
 export type CliBackendInputImage = {
   data: string;
   mimeType: string;
+};
+
+export type CliBackendInputSessionStdin = {
+  write: (data: string) => void;
+  end: () => void;
+};
+
+export type CliBackendInputSession = {
+  output?: CliBackendConfig["output"];
+  args: (args: readonly string[]) => readonly string[];
+  start: (io: {
+    stdin: CliBackendInputSessionStdin;
+    cwd: string;
+    promptSubmitted: () => void;
+    finished: () => void;
+  }) => void;
+  readStdout: (chunk: string) => string;
 };
 
 export type CliBackendTurnInterrupt = {
@@ -419,6 +438,11 @@ type CliBackendPluginBase = {
         output?: CliBackendConfig["output"];
       }
     | undefined;
+  openInputSession?: (input: {
+    prompt: string;
+    images: readonly CliBackendInputImage[];
+    cwd: string;
+  }) => CliBackendInputSession | undefined;
   validateExecution?: (input: {
     command: string;
     leadingArgv: readonly string[];

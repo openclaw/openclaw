@@ -13,10 +13,14 @@ import { openControlUiDatabase, requestResult } from "./control-ui-database.runt
 import { readOutboxPayload } from "./outbox-payload-read.runtime.ts";
 import { writeOutboxPayload } from "./outbox-payload-store.runtime.ts";
 
-it.each(server.browser === "webkit" ? [true] : [false, true])(
+it.each(server.browser === "webkit" ? ["temporary", "ios"] : ["persistent", "temporary", "ios"])(
   "preserves draft and queued bytes with temporary WebKit storage: %s",
-  async (temporary) => {
-    if (temporary) {
+  async (host) => {
+    const temporary = host !== "persistent";
+    if (host === "ios") {
+      vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+      vi.stubGlobal("__OPENCLAW_NATIVE_WEB_CHROME__", true);
+    } else if (temporary) {
       vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", true);
     }
     onTestFinished(() => {

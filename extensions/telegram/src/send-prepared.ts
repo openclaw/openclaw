@@ -61,7 +61,6 @@ export function createTelegramReplyRequest(runtime: RuntimeEnv): PreparedRequest
 }
 
 export type TelegramPreparedSendPart = {
-  kind: "text" | "media";
   result: Message;
   acceptedParams: Record<string, unknown>;
   plainText: string;
@@ -286,11 +285,7 @@ export function createTelegramPreparedSender(config: {
             break;
           }
           if (next.value.result) {
-            const part: TelegramPreparedSendPart = {
-              ...next.value.result,
-              kind: "text",
-              plainText: next.value.page.plainText,
-            };
+            const part = { ...next.value.result, plainText: next.value.page.plainText };
             await accept(part, params.observe, {
               partialDeliveryResult: params.tracking.partialDeliveryResult,
               start,
@@ -359,7 +354,6 @@ export function createTelegramPreparedSender(config: {
     }
     return {
       ...delivery.result,
-      kind: "media" as const,
       plainText: delivery.deliveredCaption ?? "",
       captionRemoved: delivery.captionRemoved,
       sender,
@@ -385,7 +379,6 @@ export function createTelegramPreparedSender(config: {
     });
     const prepared = delivery.result.result.map((result, index): TelegramPreparedSendPart => ({
       result,
-      kind: "media",
       acceptedParams: delivery.result.acceptedParams,
       plainText: index === 0 ? (delivery.deliveredCaption ?? "") : "",
     }));

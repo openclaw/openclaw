@@ -1,8 +1,18 @@
+import {
+  createMessageReceiptFromOutboundResults,
+  type MessageReceipt,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { stripMarkdown } from "openclaw/plugin-sdk/text-chunking";
-import { createTwitchSendReceipt } from "./send-receipt.js";
 import type { TwitchClientManager } from "./twitch-client.js";
 import type { TwitchAccountConfig } from "./types.js";
+
+function createTwitchSendReceipt(messageId?: string, channel?: string): MessageReceipt {
+  return createMessageReceiptFromOutboundResults({
+    results: messageId ? [{ channel: "twitch", messageId, conversationId: channel }] : [],
+    kind: "text",
+  });
+}
 
 export async function sendMessageTwitchInternal(params: {
   channel: string;

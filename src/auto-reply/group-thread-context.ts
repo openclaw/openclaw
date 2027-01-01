@@ -62,6 +62,11 @@ export async function captureGroupThreadToolReply<T>(
   return { result, observed: capture.observed, text: capture.text };
 }
 
+export function bindGroupThreadToolReply<T>(run: () => T): () => T {
+  const capture = toolReplies.getStore();
+  return capture ? () => toolReplies.run(capture, run) : run;
+}
+
 export function finalizeGroupThreadToolReply(
   text: string | undefined,
   event: PluginHookMessageSendingEvent,
@@ -130,16 +135,11 @@ export function getGroupThreadDispatchContext(): GroupThreadScope["dispatch"] {
 }
 
 export function getGroupThreadDeliverySession():
-  | { agentId: string; sessionKey: string; runId?: string }
+  | { agentId: string; sessionKey: string }
   | undefined {
-  const dispatch = currentScope()?.dispatch;
-  const ctx = dispatch?.ctx;
+  const ctx = currentScope()?.dispatch?.ctx;
   return ctx?.AgentId && ctx.SessionKey
-    ? {
-        agentId: ctx.AgentId,
-        sessionKey: ctx.SessionKey,
-        ...(dispatch?.runState.runId ? { runId: dispatch.runState.runId } : {}),
-      }
+    ? { agentId: ctx.AgentId, sessionKey: ctx.SessionKey }
     : undefined;
 }
 

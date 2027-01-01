@@ -5,7 +5,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { FinalizedMsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
-import type { MessageReceiptPart } from "../channels/message/types.js";
 import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -490,68 +489,16 @@ export function toPluginMessageReceivedEvent(
 
 export function toPluginMessageSentEvent(
   canonical: CanonicalSentMessageHookContext,
-  delivery: Pick<PluginHookMessageSentEvent, "outcome" | "failureStage"> & {
-    receipt?: {
-      primaryPlatformMessageId?: string;
-      platformMessageIds: readonly string[];
-      parts: readonly MessageReceiptPart[];
-    };
-    messageIds?: readonly string[];
-    receiptScope?: "payload" | "batch";
-  } = {},
 ): PluginHookMessageSentEvent {
-  const receiptParts = delivery.receipt?.parts ?? [];
-  const ids = new Set(delivery.receipt?.platformMessageIds);
-  for (const part of receiptParts) {
-    ids.add(part.platformMessageId);
-  }
-  const primaryId = normalizeOptionalString(delivery.receipt?.primaryPlatformMessageId);
-  if (primaryId) {
-    ids.add(primaryId);
-  }
-  for (const id of delivery.messageIds ?? []) {
-    ids.add(id);
-  }
-  if (!ids.size && canonical.messageId) {
-    ids.add(canonical.messageId);
-  }
-  const accepted = ids.size > 0;
-  for (const part of receiptParts) {
-    if (part.messageIdSource === "local") {
-      ids.delete(part.platformMessageId);
-    }
-  }
   const event: PluginHookMessageSentEvent = {
     to: canonical.to,
     content: canonical.content,
     success: canonical.success,
-    outcome:
-      delivery.outcome ?? (canonical.success ? "sent" : accepted ? "partial_failed" : "failed"),
-    ...(delivery.failureStage ? { failureStage: delivery.failureStage } : {}),
     ...(canonical.messageId ? { messageId: canonical.messageId } : {}),
     ...(canonical.sessionKey ? { sessionKey: canonical.sessionKey } : {}),
     ...(canonical.runId ? { runId: canonical.runId } : {}),
     ...(canonical.error ? { error: canonical.error } : {}),
   };
-  if (ids.size) {
-    const missing = new Set(ids);
-    const parts = [];
-    for (const [index, { platformMessageId, kind }] of receiptParts.entries()) {
-      if (ids.has(platformMessageId)) {
-        parts.push({ platformMessageId, index, kind });
-        missing.delete(platformMessageId);
-      }
-    }
-    let nextIndex = receiptParts.length;
-    for (const platformMessageId of missing) {
-      parts.push({ platformMessageId, index: nextIndex++, kind: "unknown" as const });
-    }
-    event.receipt = {
-      scope: delivery.receiptScope ?? "payload",
-      platformMessageIds: [...ids],
-      parts,
-    };
-  }
   assignTraceFields(event, canonical.trace);
   return event;
 }

@@ -27,6 +27,21 @@ const IDENTIFIER_SUPPORT_FIELD_RE =
   /(?:account[-_]?id|chat[-_]?id|conversation[-_]?id|email|message[-_]?id|phone|thread[-_]?id|user[-_]?id|username)/iu;
 const PRIVATE_MAP_SUPPORT_FIELD_RE =
   /^(?:accounts|chats|conversations|dms|messages|threads|users)$/iu;
+const CHANNEL_PRIVATE_MAP_RE =
+  /^(?:aliases|channelRules|channels|clubRules|direct|dms|friends|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
+const CHANNEL_PRIVATE_FIELD_RE =
+  /^(?:account|accountSid|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botDisplayName|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|deviceId|deviceName|displayName|dmAllowRoles|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|messagingServiceSid|name|nick|ownerShip|profile|reactionAllowlist|realname|replySignature|repo|section|sessionFilter|ship|slug|to|workspace)$/u;
+const CHANNEL_PUBLIC_PARENT_RE = /^(?:failureRoute|slashCommand)$/u;
+const RAW_PATH_RE = /((?:config (?:change|hot|reload:)|changedPaths=).{0,9999}?)(channels[.[].*)/su;
+const CHANNEL_CONFIG_PATH_RE = new RegExp(
+  String.raw`\b(channels(?:\.[\w-]+|\["(?:[^"\\\n]|\\.)+"\]))` +
+    String.raw`(?!(?<!modelByChannel)(?:\.(?:\*|(?!(?:${PRIVATE_MAP_SUPPORT_FIELD_RE.source.slice(1, -1)}|${CHANNEL_PRIVATE_MAP_RE.source.slice(1, -1)})(?:\[|\.[^\n*]))[A-Za-z]+))+(?:[\s=,;)"'\x60!?>|]|[.:](?:\s|$)|$))` +
+    String.raw`(?:(\.[A-Za-z][A-Za-z-]*)(?=\.[^\n]|\[)|(?=\[|\.\S|(?<=modelByChannel)\.\s))` +
+    String.raw`(?:(?:\.[A-Za-z_$][\w$:-]*|\["(?:[^"\\\n]|\\.)*"\]|\[\d+\])+(?=:\s(?:[Ee]mpty|[Ee]xpected|[Ii]nvalid|Legacy|[Mm]issing|[Mm]ust|[Rr]equired|[Tt]oo|[Uu]nknown|[Uu]nrecognized)\b)|[^\n]*)`,
+  "gu",
+);
+const UNKNOWN_SETTING_NAMES_RE =
+  /(?<!(?:(?:^|[\s,;(])(?!channels\b)[\w-]+(?:\.[\w-]+|\[\d+\])+|(?:^|\n|\): |[;,] )(?:- )?(?!channels\b)[\w-]+): (?:must not have )?)\b((?:additional properties|unrecognized keys?): )(?:"[^"\n]*"(?:, "[^"\n]*")*(?=[;)\n]|, [\w.-]+: |$)|[^\n]*)/giu;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const SENSITIVE_COMMAND_ARG_RE =
@@ -116,6 +131,14 @@ function sanitizeSupportKey(
     identifiers.set(key, placeholder);
   }
   return placeholder;
+}
+
+function isPrivateChannelKey(parent: string, key: string): boolean {
+  return CHANNEL_PRIVATE_MAP_RE.test(parent)
+    ? key !== "*"
+    : PRIVATE_MAP_SUPPORT_FIELD_RE.test(parent) ||
+        (!/^(?:modelByChannel|personas|providers|stickerSets)$/u.test(parent) &&
+          /[^A-Za-z*]/u.test(key));
 }
 
 function createSupportRecord(): Record<string, unknown> {
@@ -354,6 +377,17 @@ export function redactTextForSupport(value: string): string {
     .replace(CHANNEL_ID_RE, "<redacted-id>")
     .replace(LONG_DECIMAL_ID_RE, "<redacted-id>");
 }
+
+export const hideConfigNames = (
+  value: string,
+  redaction: SupportRedactionContext,
+  rawPaths = RAW_PATH_RE,
+): string =>
+  redactKnownPathPrefixesForSupport(value, redaction)
+    .replace(UNKNOWN_SETTING_NAMES_RE, "$1<redacted>")
+    .replace(/(\bchannels\.\w+\.defaultAccount=)"[^\n]*"/gu, "$1<redacted>")
+    .replace(rawPaths, (_, before, tail) => before + tail.replace(/:\s+|(?<=\.\*)\s+|\n/gu, ":"))
+    .replace(CHANNEL_CONFIG_PATH_RE, "$1$2.<redacted>");
 
 export function redactSupportString(
   value: string,
@@ -685,20 +719,27 @@ function sanitizeSupportValue(
   redaction: SupportRedactionContext,
   key: string,
   depth: number,
-  config: boolean,
+  config: boolean | "channel",
 ): unknown {
   if (value == null || typeof value === "boolean") {
     return value;
   }
-  const privateField = isPrivateSupportField(key) || (config && CONFIG_PRIVATE_FIELD_RE.test(key));
+  const privateField =
+    isPrivateSupportField(key) ||
+    (config && CONFIG_PRIVATE_FIELD_RE.test(key)) ||
+    (config === "channel" &&
+      value !== "" &&
+      (CHANNEL_PRIVATE_FIELD_RE.test(key) ||
+        (/^(?:channels|users)$/u.test(key) && !asOptionalRecord(value))));
   if (typeof value === "number") {
     const isModelLimit = config && (key === "contextWindow" || isConfigTokenCountField(key));
     return privateField && !isModelLimit ? "<redacted>" : value;
   }
   if (typeof value === "string") {
+    const rawPaths = key === "path" ? /^()(channels[.[][\s\S]*)/u : undefined;
     return privateField || (config && value === REDACTED_SENTINEL)
       ? "<redacted>"
-      : redactSupportString(value, redaction);
+      : redactSupportString(hideConfigNames(value, redaction, rawPaths), redaction);
   }
   if (depth >= MAX_SUPPORT_SNAPSHOT_DEPTH) {
     return "<truncated>";
@@ -734,12 +775,24 @@ function sanitizeSupportValue(
   }
   const sanitized = createSupportRecord();
   const { count, entries } = limitedSupportObjectEntries(record);
+  const entryConfig = config && depth === 1 && key === "channels" ? "channel" : config;
+  const mapEntry = config === "channel" && (key === "accounts" || CHANNEL_PRIVATE_MAP_RE.test(key));
+  const modelOverrides = config === "channel" && depth === 2 && key === "modelByChannel";
   for (const { key: entryKey, value: entryValue } of entries) {
-    const outputKey = sanitizeSupportKey(entryKey, redaction, privateMap);
+    const named = mapEntry || (entryConfig !== config && entryKey !== "modelByChannel");
+    const chatSettings = mapEntry && key !== "accounts" && asOptionalRecord(entryValue);
+    const entryName = named && !Array.isArray(entryValue) ? `#${entryKey}` : entryKey;
+    const namedEntry = chatSettings ? "" : entryName;
+    const isTarget = key === "agentSession" && entryKey === "target";
+    const aliasTarget = isTarget || (mapEntry && /aliases$/iu.test(key)) ? "to" : namedEntry;
+    const publicValue = CHANNEL_PUBLIC_PARENT_RE.test(key) && /^(?:channel|name)$/u.test(entryKey);
+    const childKey = modelOverrides ? "channels" : publicValue ? `#${entryKey}` : aliasTarget;
+    const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;
+    const outputKey = sanitizeSupportKey(entryKey, redaction, privateKey);
     sanitized[outputKey] =
       !config && isPrivateSupportField(entryKey)
         ? "<redacted>"
-        : sanitizeSupportValue(entryValue, redaction, entryKey, depth + 1, config);
+        : sanitizeSupportValue(entryValue, redaction, childKey, depth + 1, entryConfig);
   }
   addTruncationMetadata(sanitized, count);
   return sanitized;

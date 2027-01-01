@@ -368,7 +368,6 @@ async function deliverGatewayLifecycleNoticeAttempt(
   const messageSentEvents: MessageSentEvent[] = [];
   const flushTerminalObservers = async (
     results: readonly OutboundDeliveryResult[],
-    attemptNumber: number,
     runId?: string,
   ): Promise<void> => {
     const { emitMessageSent } = createMessageSentEmitter({
@@ -378,7 +377,6 @@ async function deliverGatewayLifecycleNoticeAttempt(
       accountId: params.accountId,
       sessionKeyForInternalHooks: params.sessionKey,
       runId,
-      queue: { deliveryId: params.queueId, attemptNumber },
       logPrefix: OUTBOUND_DELIVERY_LOG_SCOPE,
     });
     for (const event of messageSentEvents) {
@@ -402,7 +400,6 @@ async function deliverGatewayLifecycleNoticeAttempt(
       if (reservation.status === "exhausted") {
         return false;
       }
-      owner.attemptNumber = reservation.attemptCount;
     } catch (err) {
       warn(
         `${params.summary}: outbound delivery attempt reservation failed; queued for recovery: ${formatErrorMessage(err)}`,
@@ -454,7 +451,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
       }
       try {
         await owner.ack();
-        await flushTerminalObservers(results, owner.attemptNumber, pending.preparedBatch.runId);
+        await flushTerminalObservers(results, pending.preparedBatch.runId);
         return true;
       } catch (err) {
         const error = formatErrorMessage(err);
@@ -480,7 +477,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
               context,
             );
             if (settled.status === "failed") {
-              await flushTerminalObservers([], owner.attemptNumber, pending.preparedBatch.runId);
+              await flushTerminalObservers([], pending.preparedBatch.runId);
             }
           }
         } catch (persistError) {

@@ -25,7 +25,6 @@ export async function deliverNextcloudTalkReply(params: ReplyParams) {
   const final = await deliverInboundReplyWithMessageSendContext({
     cfg,
     channel: "nextcloud-talk",
-    runId: info.runId,
     accountId,
     agentId,
     ctxPayload,
@@ -42,7 +41,6 @@ export async function deliverNextcloudTalkReply(params: ReplyParams) {
   const send = await sendDurableMessageBatch({
     cfg,
     channel: "nextcloud-talk",
-    runId: info.runId,
     accountId,
     to,
     payloads: [payload],

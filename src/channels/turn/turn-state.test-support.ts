@@ -24,14 +24,7 @@ export function expectMessagesSent(
         success: error === undefined,
         content,
         messageId,
-        ...(error === undefined
-          ? {}
-          : {
-              error,
-              failureStage: "platform_send",
-              outcome: messageId ? "partial_failed" : "failed",
-              messageIds: messageId ? [messageId] : undefined,
-            }),
+        ...(error === undefined ? {} : { error }),
       },
     ]),
   );

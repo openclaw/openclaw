@@ -29,6 +29,7 @@ struct ChatActivityChild: Equatable, Identifiable {
     let order: Int
     var model: String?
     var modelProvider: String?
+    var runsCommand = false
 
     var id: String {
         self.key
@@ -105,13 +106,14 @@ struct ChatActivityChild: Equatable, Identifiable {
                 runtimeMs: row.runtimeMs,
                 order: index,
                 model: activeModel ?? row.model,
-                modelProvider: activeModel == nil ? row.modelProvider : row.activeModelProvider)
+                modelProvider: activeModel == nil ? row.modelProvider : row.activeModelProvider,
+                runsCommand: (row.backgroundProcessCount ?? 0) > 0)
         }
     }
 }
 
 /// Membership belongs to the current chat, not to the last page of the session picker.
-struct ChatActivityChildren {
+struct ChatActivityChildren: Equatable {
     enum Load { case pending, complete, failed }
     enum Source: Equatable {
         case partial

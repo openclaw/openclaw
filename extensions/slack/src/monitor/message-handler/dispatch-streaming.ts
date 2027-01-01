@@ -1,5 +1,4 @@
 import type { AnyChunk } from "@slack/types";
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { LivePreviewDeliveryResult } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
@@ -147,13 +146,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     });
   const emitStreamedDelivery = (
     content: string,
-    result: {
-      success: boolean;
-      messageId?: string;
-      error?: string;
-      receipt?: LivePreviewDeliveryResult["receipt"];
-      visibleReplySent?: boolean;
-    },
+    result: { success: boolean; messageId?: string; error?: string },
   ) => {
     emitSlackMessageSentHooks({
       ...messageSentHookContext,
@@ -215,7 +208,6 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   const deliverRejectedText = async (
     session: SlackStreamSession,
     fallbackError: SlackStreamNotDeliveredError,
-    deferMessageSentHooks = false,
   ) => {
     if (session.stoppedBySlack) {
       return undefined;
@@ -227,7 +219,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     const sent = await deliverPreparedReply(
       prepareSlackReply({ text: fallbackText }, markdownOptions),
       session.threadTs,
-      deferMessageSentHooks,
+      true,
     );
     if (!sent?.receipt.platformMessageIds.length) {
       return undefined;
@@ -248,7 +240,6 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   const deliverPendingStreamFallback = async (
     session: SlackStreamSession,
     err: SlackStreamNotDeliveredError,
-    deferMessageSentHooks = false,
   ): Promise<LivePreviewDeliveryResult | undefined> => {
     if (session.stoppedBySlack) {
       return undefined;
@@ -275,7 +266,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
         }
       }
     }
-    const result = await deliverRejectedText(session, fallbackError, deferMessageSentHooks);
+    const result = await deliverRejectedText(session, fallbackError);
     if (!result) {
       return undefined;
     }
@@ -603,22 +594,16 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
         });
       }
       try {
-        const fallback = await deliverPendingStreamFallback(session, error, true);
+        const fallback = await deliverPendingStreamFallback(session, error);
         if (!fallback && !session.stoppedBySlack) {
           throw error;
         }
         fallbackDelivery = fallback;
         messageId = fallback?.receipt ? undefined : fallback?.messageIds?.[0];
       } catch (fallbackError) {
-        const partial = isChannelPartialDeliveryError(fallbackError)
-          ? fallbackError.deliveryResult
-          : undefined;
         emitStreamedDelivery(hookContent, {
           success: false,
           error: formatErrorMessage(fallbackError),
-          ...(partial
-            ? { receipt: partial.receipt, visibleReplySent: partial.visibleReplySent }
-            : {}),
         });
         throw fallbackError;
       }
@@ -637,11 +622,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     rememberDeliveredThreadTs(params.kind, threadTs);
     replyPlan.markSent();
     markDelivered(deliveryKey);
-    emitStreamedDelivery(hookContent, {
-      success: true,
-      ...(messageId ? { messageId } : {}),
-      ...(fallbackDelivery?.receipt ? { receipt: fallbackDelivery.receipt } : {}),
-    });
+    emitStreamedDelivery(hookContent, { success: true, ...(messageId ? { messageId } : {}) });
     return (
       fallbackDelivery ?? {
         visibleReplySent: true,

@@ -80,6 +80,52 @@ export const THINKING_LEVEL_RANKS: Record<ThinkLevel, number> = {
   persistent: 90,
 };
 
+export type RankedThinkingLevelEntry = {
+  id: ThinkLevel;
+  rank: number;
+};
+
+export function selectSupportedThinkingLevelFromRankedLevels(params: {
+  levels: readonly RankedThinkingLevelEntry[];
+  level: ThinkLevel;
+  defaultLevel?: ThinkLevel | null;
+}): ThinkLevel {
+  const { levels, level, defaultLevel } = params;
+  if (levels.some((entry) => entry.id === level)) {
+    return level;
+  }
+  if (level === "persistent") {
+    return (
+      defaultLevel ??
+      selectSupportedThinkingLevelFromRankedLevels({ levels, level: "off", defaultLevel })
+    );
+  }
+  if (level === "adaptive" && defaultLevel && defaultLevel !== "off") {
+    return defaultLevel;
+  }
+  const requestedRank = THINKING_LEVEL_RANKS[level];
+  const ranked = levels
+    .filter((entry) => isProviderThinkLevel(entry.id))
+    .toSorted((a, b) => b.rank - a.rank);
+  return (
+    ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??
+    ranked.findLast((entry) => entry.id !== "off")?.id ??
+    "off"
+  );
+}
+
+export function selectSupportedThinkingLevel(params: {
+  offeredLevels: readonly ThinkLevel[];
+  level: ThinkLevel;
+  defaultLevel?: ThinkLevel | null;
+}): ThinkLevel {
+  return selectSupportedThinkingLevelFromRankedLevels({
+    levels: params.offeredLevels.map((id) => ({ id, rank: THINKING_LEVEL_RANKS[id] })),
+    level: params.level,
+    defaultLevel: params.defaultLevel,
+  });
+}
+
 export function formatThinkingLevelClampNotice(params: {
   requested?: ThinkLevel;
   effective?: string;

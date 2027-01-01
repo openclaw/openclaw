@@ -11,14 +11,10 @@ import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 
 type EmitMessageSentHookParams = {
   sessionKeyForInternalHooks?: string;
-  runId?: string;
-  receipt?: NonNullable<Parameters<typeof toPluginMessageSentEvent>[1]>["receipt"];
   chatId: string;
   accountId?: string;
   content: string;
   success: boolean;
-  mediaFailed?: boolean;
-  visibleReplySent?: boolean;
   error?: string;
   messageId?: number;
   isGroup?: boolean;
@@ -40,20 +36,15 @@ export function emitTelegramMessageSentHooks(params: EmitMessageSentHookParams):
     accountId: params.accountId,
     conversationId: params.chatId,
     sessionKey: params.sessionKeyForInternalHooks,
-    runId: params.runId,
     messageId: typeof params.messageId === "number" ? String(params.messageId) : undefined,
     isGroup: params.isGroup,
     groupId: params.groupId,
   });
   if (enabled) {
-    const partial = params.success ? params.mediaFailed : params.visibleReplySent;
     fireAndForgetHook(
       Promise.resolve(
         hookRunner!.runMessageSent(
-          toPluginMessageSentEvent(canonical, {
-            receipt: params.receipt,
-            ...(partial ? { outcome: "partial_failed" } : {}),
-          }),
+          toPluginMessageSentEvent(canonical),
           toPluginMessageContext(canonical),
         ),
       ),

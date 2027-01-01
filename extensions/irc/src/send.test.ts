@@ -142,7 +142,7 @@ describe("IRC outbound and probing", () => {
       primaryPlatformMessageId: id,
       platformMessageIds: [id],
       sentAt: 123,
-      parts: [{ platformMessageId: id, messageIdSource: "local", kind: "text", index: 0, raw }],
+      parts: [{ platformMessageId: id, kind: "text", index: 0, raw }],
       sourceResults: [{ channel: "irc", messageId: id }],
       raw: [raw],
     });
@@ -279,6 +279,29 @@ describe("IRC outbound and probing", () => {
     client.sendPrivmsg.mockRejectedValueOnce(failure);
     await expect(send()).rejects.toBe(failure);
   });
+
+  it("keeps a parseable one-slash link as supplied", async () => {
+    const mediaUrl = "https:/example.org/bird";
+    await adapter.send!.media!({ ...context, text: "", mediaUrl });
+    expect(client.sendPrivmsg).toHaveBeenCalledExactlyOnceWith(
+      "#room",
+      `Attachment: ${mediaUrl}`,
+      undefined,
+    );
+  });
+
+  it.each(["file:///work/bird.png", "media://inbound/bird.png", "https://"])(
+    "describes %s instead of publishing it",
+    async (mediaUrl) => {
+      const result = await adapter.send!.media!({ ...context, text: "", mediaUrl });
+      expect(client.sendPrivmsg).toHaveBeenCalledExactlyOnceWith(
+        "#room",
+        "Attachment: (file not sent because this chat only supports links)",
+        undefined,
+      );
+      expect(result?.receipt.parts.map((part) => part.kind)).toEqual(["text"]);
+    },
+  );
 
   it("declares durable text, media, and reply with receipt proofs", async () => {
     const mediaUrl = "https://example.com/image.png";

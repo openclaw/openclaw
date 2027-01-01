@@ -77,22 +77,6 @@ describe("channel turn pipeline", () => {
 
   afterEach(fixture.resetTurnLogger);
 
-  it("keeps the primary preview ID and forwards additional direct message IDs", async () => {
-    const receipt = {
-      platformMessageIds: ["preview-1"],
-      parts: [{ platformMessageId: "preview-1", index: 0, kind: "preview" as const }],
-      sentAt: 1,
-    };
-    const messageIds = ["preview-1", "file-2"];
-    await runDelivery(
-      { deliver: async () => ({ visibleReplySent: true, receipt, messageIds }) },
-      createDirectDeliveryDispatch(),
-    );
-    expect(emitMessageSent).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ success: true, messageId: "preview-1", receipt, messageIds }),
-    );
-  });
-
   it("does not emit a second failure when a post-send observer throws", async () => {
     const observerError = new Error("observer failed");
     const onError = vi.fn();
@@ -149,57 +133,6 @@ describe("channel turn pipeline", () => {
     ]);
     expect(onError).toHaveBeenCalledExactlyOnceWith(finalizationError, fixture.finalInfo);
   });
-
-  it.each([
-    {
-      deliveryResult: { messageIds: [], visibleReplySent: false },
-      outcome: "failed",
-    },
-    {
-      deliveryResult: { content: "accepted fragment", messageIds: ["accepted"] },
-      outcome: "partial_failed",
-    },
-    {
-      deliveryResult: {
-        content: "preview fragment",
-        visibleReplySent: false,
-        receipt: {
-          platformMessageIds: [],
-          parts: [{ platformMessageId: "preview", kind: "preview", index: 0 }],
-          sentAt: 1,
-        },
-      },
-      outcome: "partial_failed",
-    },
-  ])(
-    "reports $outcome for partial delivery evidence $deliveryResult",
-    async ({ deliveryResult, outcome }) => {
-      const error = Object.assign(new Error("final edit failed"), {
-        code: "CHANNEL_PARTIAL_DELIVERY",
-        deliveryResult,
-      });
-      await expect(
-        runDelivery(
-          {
-            deliver: async () => {
-              throw error;
-            },
-          },
-          createDirectDeliveryDispatch(),
-        ),
-      ).rejects.toBe(error);
-      expect(emitMessageSent).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          success: false,
-          outcome,
-          content: "reply",
-          messageId: undefined,
-          messageIds: "messageIds" in deliveryResult ? deliveryResult.messageIds : undefined,
-          receipt: "receipt" in deliveryResult ? deliveryResult.receipt : undefined,
-        }),
-      );
-    },
-  );
 
   it("preserves the visible partial error over other finalization and dispatch failures", async () => {
     const { promise: firstFinalization, reject: rejectFirst } = createDeferred<never>();

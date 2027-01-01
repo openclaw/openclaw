@@ -38,6 +38,7 @@ export async function createHostFileExclusive(
   filePath: string,
   content: string,
   assertBeforeMutation: () => void,
+  executableBits = 0,
 ) {
   const authority = createWorkerMutationAuthority(AsyncLocalStorage.bind(assertBeforeMutation));
   try {
@@ -45,7 +46,7 @@ export async function createHostFileExclusive(
       type: "create-host-file-exclusive" as const,
       filePath,
       content,
-      mode: 0o666 & ~process.umask(),
+      mode: (0o666 & ~process.umask()) | executableBits,
       decision: authority.buffer,
       nativeMode: getFsSafeNativeConfig().mode,
     };

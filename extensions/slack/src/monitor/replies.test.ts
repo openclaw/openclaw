@@ -447,6 +447,16 @@ describe("deliverSlackSlashReplies chunking", () => {
     expectPlainChunks(messages, 40_000, tableText(caption));
     expect(messages.every((message) => message.mrkdwn === false)).toBe(true);
   });
+  it("honors a smaller text limit for rejected native tables on the Web API", async () => {
+    rejectNativeBlocks();
+    const caption = "c".repeat(1100);
+    const textLimit = 1000;
+    await deliverSlash([blockReply([nativeTable(caption)])], {
+      textLimit,
+      responseBudget: { respond, remaining: () => undefined },
+    });
+    expectPlainChunks(slashMessages(3, 1), textLimit, tableText(caption));
+  });
   it("keeps 4k native fallback chunks for uncapped Web API delivery", async () => {
     rejectNativeBlocks();
     const caption = "c".repeat(9_000);
@@ -531,7 +541,6 @@ describe("deliverSlackSlashReplies chunking", () => {
       messageSentHookTarget: "user:U1",
       accountId: "default",
       sessionKeyForInternalHooks: "agent:main:slack:slash:u1",
-      runId: "run-slash",
       ...(failed ? { textLimit: 8, chunkMode: "newline" as const } : {}),
     });
     if (failed) {
@@ -546,14 +555,11 @@ describe("deliverSlackSlashReplies chunking", () => {
       to: "user:U1",
       content: text,
       success: !failed,
-      outcome: failed ? "partial_failed" : "sent",
       sessionKey: "agent:main:slack:slash:u1",
-      runId: "run-slash",
     });
     expect(messageHookRunner.runMessageSent.mock.calls[0]?.[1]).toMatchObject({
       conversationId: "user:U1",
       sessionKey: "agent:main:slack:slash:u1",
-      runId: "run-slash",
     });
     expect(triggerInternalHook).toHaveBeenCalledOnce();
   });
@@ -604,19 +610,12 @@ describe("deliverReplies message_sent hook", () => {
       acceptSend(accepted);
     }
     const error = await deliverReplies(params).catch((caught: unknown) => caught);
-    const receipt = {
-      platformMessageIds: ["media-1", "card-1"],
-      parts: [
-        { index: 0, kind: "media", platformMessageId: "media-1" },
-        { index: 1, kind: "card", platformMessageId: "card-1" },
-      ],
-    };
     expect(error).toMatchObject({
       code: "CHANNEL_PARTIAL_DELIVERY",
       cause: failure,
       deliveryResult: {
         messageIds: ["media-1", "card-1"],
-        receipt,
+        receipt: { platformMessageIds: ["media-1", "card-1"] },
         visibleReplySent: true,
       },
     });
@@ -624,8 +623,6 @@ describe("deliverReplies message_sent hook", () => {
     expect(messageHookRunner.runMessageSent).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         content: "Caption\n\nShared a Block Kit message",
-        outcome: "partial_failed",
-        receipt: expect.objectContaining(receipt),
         success: false,
         error: failure.message,
       }),

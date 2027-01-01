@@ -21,6 +21,7 @@ import {
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -75,13 +76,16 @@ function handoff(handoffLane: SessionEventExecution["handoffLane"]) {
   };
 }
 
-function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
-  followupRun.run.provider = "claude-cli";
+function useCliFallback(
+  followupRun: ReturnType<typeof createFollowupRun>,
+  provider = "claude-cli",
+) {
+  followupRun.run.provider = provider;
   followupRun.run.model = "claude-opus-4-6";
   state.isCliProviderMock.mockReturnValue(true);
   state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => ({
-    result: await runInitialFallbackAttempt(params, "claude-cli", "claude-opus-4-6"),
-    provider: "claude-cli",
+    result: await runInitialFallbackAttempt(params, provider, "claude-opus-4-6"),
+    provider,
     model: "claude-opus-4-6",
     attempts: [],
   }));
@@ -191,6 +195,41 @@ describe("ordinary session event execution", () => {
   );
 
   it.for(["embedded", "cli"] as const)(
+    "requests a final update without lifting privacy for the next command on a marked %s exec wake",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          deliver: false,
+          privateParentCompletion: true,
+          replyOnExit: true,
+        },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const runner = runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock;
+      runner.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const registry = await import("../../infra/agent-run-registry.js");
+      expect(vi.mocked(registry.registerAgentRunContext)).toHaveBeenCalledWith(
+        result.runId,
+        expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
+      );
+      const turn = runner.mock.calls[0]?.[0];
+      expect(turn?.prompt).toContain("The user is waiting for this command");
+      expect(turn?.prompt).not.toContain("message(action=send");
+      expect(turn?.prompt).not.toContain("reply NO_REPLY only");
+      expect(turn?.prompt).not.toContain("Stay silent for routine output");
+      expect(turn?.prompt).toContain("must end with a visible result");
+      expect(turn?.terminalReplyExpectation).toBe("result-required");
+    },
+  );
+
+  it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {
       const registry = await import("../../infra/agent-run-registry.js");
@@ -263,6 +302,7 @@ describe("ordinary session event execution", () => {
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
       expect(prompt).toContain(completion.prompt);
+      expect(prompt).not.toContain("The user is waiting for this command");
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");
@@ -438,6 +478,7 @@ describe("ordinary session event execution", () => {
     { delivery: "suppressed" as const, expectsRequired: true },
     { delivery: "failed" as const, expectsRequired: true },
     { delivery: "progress" as const, expectsRequired: true },
+    { delivery: "waiting" as const, expectsRequired: true },
     { delivery: "delivered" as const, expectsRequired: false },
   ])(
     "clears unanswered user turn state only after settled final delivery ($delivery)",
@@ -498,7 +539,12 @@ describe("ordinary session event execution", () => {
         );
       } else {
         for (const payload of payloads) {
-          ledger.sendQueued("final", payload);
+          ledger.sendQueued(
+            "final",
+            delivery === "waiting"
+              ? setReplyPayloadMetadata(payload, { continuationStatus: true })
+              : payload,
+          );
         }
         dispatcher.markComplete();
         await ledger.settleQueued();
@@ -710,6 +756,61 @@ describe("ordinary session event execution", () => {
     expect(redeemed.slice(1)).toEqual([undefined, undefined]);
   });
 
+  it("limits an event automation to its owner's tools without granting scheduled messaging", async () => {
+    const runId = "limited-event";
+    const ownerSender = { messageProvider: "webchat", senderId: "bob" };
+    const automation = createScheduledAutomation();
+    automation.job.payload = { kind: "systemEvent", text: "Check the queue" };
+    automation.occurrence = { ...TEST_SCHEDULED_OCCURRENCE, ownerSender: () => ownerSender };
+    automation.deliveryAttemptFence = { beforeAttempt: async () => {}, assertCurrent: vi.fn() };
+    const { resolveReplyScheduledToolPolicy } = await import("./agent-runner-run-params.js");
+    expect(resolveReplyScheduledToolPolicy({ scheduledAutomation: automation })).toEqual({
+      version: 1,
+      mode: "trusted",
+      ownerSender,
+    });
+    expect(
+      resolveReplyScheduledToolPolicy({ scheduledAutomation: automation, config: {} }),
+    ).toBeUndefined();
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          agents: {
+            entries: { work: { tools: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+        agentId: "work",
+      }),
+    ).toMatchObject({ ownerSender });
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          channels: {
+            telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+      }),
+    ).toMatchObject({ ownerSender });
+    const followupRun = createFollowupRun();
+    followupRun.run.scheduledAutomation = automation;
+    let authorization: ReturnType<typeof resolveMessageActionTurnAuthorization>;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
+      authorization = resolveMessageActionTurnAuthorization({
+        token: run.messageActionTurnCapability,
+        agentId: "main",
+        runId,
+        sessionKey: "main",
+        sessionId: "session",
+      });
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }));
+    expect(authorization).toMatchObject({ deliveryAttempt: {} });
+    expect(authorization?.scheduled).toBeUndefined();
+  });
+
   const declared = ["openai/gpt-5.4"];
   it.for([
     { label: "declared fallback", fallbacks: declared, locked: false, expected: declared },
@@ -747,6 +848,53 @@ describe("ordinary session event execution", () => {
       expect(
         state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0].selection.fallbacksOverride,
       ).toEqual(expected);
+    },
+  );
+
+  it.each(
+    ["claude-cli", "fixture-sdk"].flatMap((provider) =>
+      [false, true].flatMap((scheduled) =>
+        [false, true].map((reader) => ({ provider, scheduled, reader })),
+      ),
+    ),
+  )(
+    "records session event prompt exposure before a slot refusal ($provider, scheduled: $scheduled, reader: $reader)",
+    async ({ provider, scheduled, reader }) => {
+      const followupRun = createFollowupRun();
+      const event = createEventExecution();
+      event.onCliLaunch = vi.fn();
+      followupRun.run.internalEventExecution = event;
+      if (scheduled) {
+        followupRun.run.scheduledAutomation = createScheduledAutomation();
+      }
+      useCliFallback(followupRun, provider);
+      const read = vi.fn();
+      const terminal = vi.fn<NonNullable<SessionEventExecution["onTerminalEvent"]>>();
+      event.onTerminalEvent = terminal;
+      const handoffAt = Date.now() + 2_000;
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (reader) {
+          using _ = vi.spyOn(Date, "now").mockReturnValue(handoffAt);
+          await params.beforePrompt?.();
+          read();
+        }
+        throw Object.assign(new Error("No CLI slot opened"), { code: "cli_live_session_limit" });
+      });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(state.runCliAgentMock).toHaveBeenCalledWith(expect.objectContaining({ provider }));
+      expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+      expect(event.onCliLaunch).not.toHaveBeenCalled();
+      expect(terminal).toHaveBeenCalledOnce();
+      const data = terminal.mock.calls[0]?.[0].data;
+      if (reader) {
+        expect(data?.startedAt).toBe(handoffAt);
+        expect(event.onStarted).toHaveBeenCalledExactlyOnceWith(result.runId);
+        expect(event.onStarted).toHaveBeenCalledBefore(read);
+      } else {
+        expect(data).not.toHaveProperty("startedAt");
+        expect(event.onStarted).not.toHaveBeenCalled();
+      }
     },
   );
 

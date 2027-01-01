@@ -373,115 +373,13 @@ it("maps sent context consistently for plugin/internal hooks", () => {
     ...group,
   });
   expect(toPluginMessageContext(canonical)).toEqual({ ...routing, ...turn });
-  const sent = toPluginMessageSentEvent(canonical);
-  expect(sent).toEqual({
-    ...delivery,
-    ...turn,
-    outcome: "partial_failed",
-    receipt: {
-      scope: "payload",
-      platformMessageIds: ["out-1"],
-      parts: [{ platformMessageId: "out-1", index: 0, kind: "unknown" }],
-    },
-  });
-  expect(toPluginMessageSentEvent(canonical, { messageIds: [] })).toEqual(sent);
-  expect(
-    toPluginMessageSentEvent(canonical, { receipt: { platformMessageIds: [], parts: [] } }),
-  ).toEqual(sent);
+  expect(toPluginMessageSentEvent(canonical)).toEqual({ ...delivery, ...turn });
   expect(toInternalMessageSentContext(canonical)).toEqual({
     ...delivery,
     ...routing,
     messageId: "out-1",
     ...group,
   });
-});
-
-it("combines accepted part IDs and explicit lists without replacing the legacy ID", () => {
-  const canonical = buildCanonicalSentMessageHookContext({
-    channelId: "demo-chat",
-    to: "room",
-    content: "reply",
-    success: true,
-    messageId: "preview-1",
-  });
-  const parts = [
-    { platformMessageId: "preview-1", index: 0, kind: "preview" },
-    { platformMessageId: "media-2", index: 1, kind: "media" },
-  ] as const;
-  const sent = toPluginMessageSentEvent(canonical, { receipt: { platformMessageIds: [], parts } });
-  expect(sent.messageId).toBe("preview-1");
-  expect(sent.receipt).toEqual({
-    scope: "payload",
-    platformMessageIds: ["preview-1", "media-2"],
-    parts,
-  });
-  expect(
-    toPluginMessageSentEvent(canonical, {
-      receipt: { platformMessageIds: ["preview-1", "media-2"], parts },
-      messageIds: ["media-2", "text-3"],
-    }).receipt,
-  ).toEqual({
-    scope: "payload",
-    platformMessageIds: ["preview-1", "media-2", "text-3"],
-    parts: [...parts, { platformMessageId: "text-3", index: 2, kind: "unknown" }],
-  });
-});
-
-it("omits local part IDs even when repeated in direct delivery lists and legacy fields", () => {
-  const canonical = buildCanonicalSentMessageHookContext({
-    channelId: "demo-chat",
-    to: "room",
-    content: "reply",
-    success: false,
-    messageId: "local-1",
-  });
-  const provider = { platformMessageId: "provider-2", index: 1, kind: "media" as const };
-  const local = {
-    platformMessageId: "local-1",
-    index: 0,
-    kind: "text",
-    messageIdSource: "local",
-  } as const;
-  const event = toPluginMessageSentEvent(canonical, {
-    receipt: { platformMessageIds: ["local-1", "provider-2"], parts: [local, provider] },
-    messageIds: ["local-1", "file-3"],
-  });
-  expect(event).toMatchObject({ messageId: "local-1", outcome: "partial_failed" });
-  expect(event.receipt).toEqual({
-    scope: "payload",
-    platformMessageIds: ["provider-2", "file-3"],
-    parts: [provider, { platformMessageId: "file-3", index: 2, kind: "unknown" }],
-  });
-});
-
-it("projects a receipt-only primary ID without setting the legacy message ID", () => {
-  const event = toPluginMessageSentEvent(
-    buildCanonicalSentMessageHookContext({
-      channelId: "demo-chat",
-      to: "room",
-      content: "reply",
-      success: false,
-    }),
-    { receipt: { primaryPlatformMessageId: "accepted", platformMessageIds: [], parts: [] } },
-  );
-  expect(event).not.toHaveProperty("messageId");
-  expect(event.outcome).toBe("partial_failed");
-  expect(event.receipt?.parts).toEqual([
-    { platformMessageId: "accepted", index: 0, kind: "unknown" },
-  ]);
-});
-
-it("reports a failed send without a receipt when nothing was accepted", () => {
-  const event = toPluginMessageSentEvent(
-    buildCanonicalSentMessageHookContext({
-      channelId: "demo-chat",
-      to: "demo-chat:chat:456",
-      content: "reply",
-      success: false,
-    }),
-  );
-  expect(event.outcome).toBe("failed");
-  expect(event.receipt).toBeUndefined();
 });
 
 it("projects normalized location and stable provider update identity", () => {

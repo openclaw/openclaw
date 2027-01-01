@@ -89,13 +89,11 @@ it.each([false, true])("bridges outbound Discord dependencies (voice=%s)", async
     replyToMode: "all",
     allowedMentions: { parse: [] },
     onPlatformSendDispatch,
-    runId: "run-reply",
   });
 
   const params = firstDeliverParams();
   expect(params).toMatchObject({
     channel: "discord",
-    runId: "run-reply",
     to: "channel:101",
     accountId: "default",
     replyToId: "reply-1",
