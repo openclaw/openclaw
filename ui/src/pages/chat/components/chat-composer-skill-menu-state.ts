@@ -126,7 +126,7 @@ export function createSkillMenu() {
   let generation = 0;
   let loadingMenuGeneration: number | undefined;
   let refreshTargetStart: number | null = null;
-  let pendingEnter: { value: string; caret: number } | undefined;
+  let pendingEnter: { value: string; caret: number; choice: string } | undefined;
   let classification:
     | { value: string; caret: number; resume?: () => void; retried?: boolean }
     | undefined;
@@ -182,7 +182,11 @@ export function createSkillMenu() {
           const caret = host.getTextarea()?.selectionStart ?? value.length;
           updateSkillMenu(value, caret, draft, host, { skipRefresh: true });
           const command = draft.skillMenuItems[draft.skillMenuIndex];
-          if (pendingEnter?.value === value && pendingEnter.caret === caret && command) {
+          if (
+            pendingEnter?.value === value &&
+            pendingEnter.caret === caret &&
+            command?.name === pendingEnter.choice
+          ) {
             selectSkillMention(command, draft, host);
           }
           pendingEnter = undefined;
@@ -348,8 +352,10 @@ export function createSkillMenu() {
         });
         if (handled && event.key === "Enter" && draft.skillCommandRefreshPending) {
           const textarea = host.getTextarea();
-          if (textarea) {
-            pendingEnter = { value: textarea.value, caret: textarea.selectionStart };
+          const choice =
+            draft.skillMenuItems[draft.skillMenuIndex]?.name ?? draft.skillMenuTarget?.query;
+          if (textarea && choice) {
+            pendingEnter = { value: textarea.value, caret: textarea.selectionStart, choice };
           }
         }
       });

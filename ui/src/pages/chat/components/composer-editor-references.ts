@@ -24,7 +24,7 @@ function pastedLinkHistory(
   value: string,
   links: ReturnType<typeof webLinkDecorations>,
 ) {
-  for (const [index, { before, after }] of paste.applied.entries()) {
+  for (const { before, after } of paste.applied) {
     const pastedLinks = after.value === value ? links : webLinkDecorations(after.value);
     const start = before.selection.start;
     const end = after.selection.start;
@@ -37,16 +37,9 @@ function pastedLinkHistory(
       return undefined;
     });
     if (eligible) {
-      let first = index;
-      while (
-        first > 0 &&
-        paste.applied[first - 1]!.after.value === paste.applied[first]!.before.value
-      ) {
-        first--;
-      }
-      const origin = paste.applied[first]!;
+      const origin = paste.applied[0]!;
       const steps = [origin.after];
-      for (const next of paste.applied.slice(first + 1)) {
+      for (const next of paste.applied.slice(1)) {
         if (steps.at(-1)?.value === next.before.value) {
           steps.pop();
         }

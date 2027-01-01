@@ -16,10 +16,10 @@ function hasSeparateSkill(value: string, candidates: readonly { start: number }[
   const bare = /(?<!<)https?:\/\/[^ \t\r\n]*/giu;
   function nextBare() {
     const address = bare.exec(value);
-    if (address && !mayStartMarkdownDestination(value, address.index)) {
+    if (address) {
       const scheme = address[0].indexOf(":") + 1;
       const github = githubLinkLengthBeforeCjk(address[0].slice(scheme));
-      if (github !== undefined) {
+      if (github !== undefined && !mayStartMarkdownDestination(value, address.index)) {
         bare.lastIndex = address.index + scheme + github;
       }
     }

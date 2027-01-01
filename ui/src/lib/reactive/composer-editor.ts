@@ -122,9 +122,8 @@ export function createReferenceComposerBinding(
               } else if (
                 pasteOrigin &&
                 !pasteOrigin.hasUrl &&
-                (hasUrl || event.inputType === "insertFromPaste") &&
-                (event.inputType !== "insertFromPaste" ||
-                  pasteOrigin.applied.at(-1)?.after.value !== previousInput?.value)
+                hasUrl &&
+                event.inputType !== "insertFromPaste"
               ) {
                 pasteOrigin = undefined;
               } else if (pasteOrigin) {
