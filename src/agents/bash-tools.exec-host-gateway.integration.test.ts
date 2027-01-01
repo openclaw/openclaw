@@ -306,18 +306,20 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc /usr/bin/pypy3",
     "/bin/sh -lc /usr/bin/luajit",
     "/bin/sh -lc /usr/local/bin/python3.13t",
+    "/bin/sh -lc /usr/bin/jshell",
+    "/bin/sh -lc '/usr/bin/jshell --execution local --no-startup'",
+    "/bin/sh -lc '/usr/bin/jshell -'",
+    "/bin/sh -lc '/usr/bin/jshell -v hello.jsh'",
+    "/bin/sh -lc '/usr/bin/jshell --show-version'",
     "/bin/sh -lc console",
+    "/bin/sh -lc '/usr/bin/env LANG=C console'",
     "/bin/sh -lc '/usr/bin/env python3 -u'",
   ])("offers a writable login shell for one run only: %s", async (command) => {
     fs.symlinkSync("/bin/sh", path.join(binDir, "tcsh"));
-    if (command.endsWith(" console")) {
-      const lua = path.join(binDir, "lua5.4");
-      fs.writeFileSync(lua, "#!/bin/sh\n", { mode: 0o755 });
-      fs.symlinkSync(lua, path.join(binDir, "console"));
-    }
+    fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
     await makeTool("ask").execute("login-terminal", {
-      command: command.replace(" console", ` ${binDir}/console`),
+      command,
       pty: true,
     });
     expect(callGatewayTool).toHaveBeenCalledWith(
@@ -325,7 +327,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect.anything(),
       expect.objectContaining({
         unavailableDecisions: expect.arrayContaining(["allow-always"]),
-        warningText: expect.stringContaining("writable terminal"),
+        warningText: expect.stringContaining("The agent can enter additional commands"),
       }),
       { expectFinal: false },
     );
@@ -334,6 +336,11 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   it.each([
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
+    { command: "/bin/sh -lc /usr/bin/jshell", pty: false },
+    { command: "/bin/sh -lc console", pty: false },
+    { command: "/bin/sh -lc '/usr/bin/env LANG=C console'", pty: false },
+    { command: "/bin/sh -lc '/usr/bin/jshell --version'", pty: true },
+    { command: "/bin/sh -lc '/usr/bin/env LANG=C console -c true'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/luajit -e a=1'", pty: true },
     { command: "/bin/sh -lc '/usr/local/bin/python3.13t -c pass'", pty: true },
     { command: "/bin/sh -lc /usr/bin/luajit", pty: false },
@@ -363,6 +370,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ? { status: "accepted", id: "fixed-login" }
         : { decision: "allow-always" },
     );
+    fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
     const tool = makeTool("ask");
     await tool.execute("fixed-save", { command, pty });
     vi.mocked(callGatewayTool).mockClear();
@@ -375,6 +383,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     (
       [
         ["node --no-warnings report.js input.txt", "report.js"],
+        ["runner --title example report.js input.txt", "report.js"],
+        ["./bin/runner --title example report.js input.txt", "report.js"],
+        ["/usr/bin/env LANG=C runner report.js input.txt", "report.js"],
         ["node report.js input.txt && /bin/echo ok", "report.js"],
         ["/bin/echo ok && python3 -u report.py input.txt", "report.py"],
         ["python3 -u report.py input.txt", "report.py"],
@@ -386,7 +397,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   )(
     "binds the script separately from data for $payload (script changed $changed)",
     async ({ payload, script, changed }) => {
-      fs.symlinkSync(process.execPath, path.join(binDir, "node"));
+      const node = path.join(binDir, "node");
+      fs.writeFileSync(node, "#!/bin/sh\n", { mode: 0o755 });
+      fs.symlinkSync(node, path.join(binDir, "runner"));
       fs.writeFileSync(path.join(root, script), "original");
       fs.writeFileSync(path.join(root, "input.txt"), "input");
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
@@ -594,6 +607,31 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       { expectFinal: false },
     );
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes login startup through a shell alias from ordinary execution", async () => {
+    const shell = path.join(binDir, "runner");
+    fs.symlinkSync("/bin/bash", shell);
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: fs.realpathSync(shell) }] } },
+    });
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    const tool = makeTool("ask");
+    const command = `${shell} -lc true`;
+    await tool.execute("login-alias", { command });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({ command, loginOperation: expect.any(String) }),
+      { expectFinal: false },
+    );
+    vi.mocked(callGatewayTool).mockClear();
+    await tool.execute("ordinary-alias", { command: `${shell} -c true` });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledOnce();
   });
 
   it("requires review beside an authorized login only when the neighbor needs rewriting", async () => {

@@ -180,9 +180,24 @@ export function hasPosixShellStartupBeforeInlineCommand(argv: string[]): boolean
 
 export function hasSegmentLoginStartup(segment: {
   argv: string[];
-  resolution: { effectiveArgv?: string[] } | null;
+  resolution: {
+    effectiveArgv?: string[];
+    execution: { resolvedRealPath?: string };
+    envCommand?: { argv: string[]; resolvedRealPath?: string };
+  } | null;
 }): boolean {
-  return hasPosixLoginStartup(segment.resolution?.effectiveArgv ?? segment.argv);
+  const { resolution } = segment;
+  const argv = resolution?.envCommand?.argv ?? resolution?.effectiveArgv ?? segment.argv;
+  const selected = (resolution?.envCommand ?? resolution?.execution)?.resolvedRealPath;
+  return hasPosixLoginStartup(selectedShellArgv(argv, selected));
+}
+
+function selectedShellArgv(argv: string[], selected?: string): string[] {
+  return selected &&
+    POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(selected)) &&
+    !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+    ? argv.with(0, selected)
+    : argv;
 }
 
 export function hasPosixLoginStartup(argv: string[]): boolean {

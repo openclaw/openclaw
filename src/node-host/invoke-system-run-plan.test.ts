@@ -686,29 +686,45 @@ describe("hardenApprovedExecutionPaths", () => {
       expect((await prepare(`/bin/sh ${alias} two`))?.active).toBe(false);
       expect((await prepare(`/bin/sh -e ${script} two`))?.active).toBe(false);
 
-      const lua = path.join(tmp, "lua5.4");
-      writeFakeRuntimeBin(tmp, "lua5.4");
-      const luaRule: ExecAllowlistEntry = { id: "lua", pattern: fs.realpathSync(lua) };
-      allowlist.push(luaRule);
-      fs.writeFileSync(path.join(tmp, "other.lua"), "print(2)");
-      const runner = path.join(tmp, "runner");
-      fs.symlinkSync(lua, runner);
-      for (const executable of [lua, runner]) {
-        fs.writeFileSync(path.join(tmp, "report.lua"), "print(1)");
-        const enrolled = await prepare(`${executable} report.lua one`);
-        if (!enrolled) {
-          throw new Error("missing Lua preview");
+      const shellAlias = path.join(tmp, "shell-alias");
+      fs.symlinkSync("/bin/sh", shellAlias);
+      expect(await prepare(`${shellAlias} -lc true`)).toBeUndefined();
+
+      for (const [name, ext] of [
+        ["lua5.4", "lua"],
+        ["node", "js"],
+        ["perl", "pl"],
+      ] as const) {
+        const runtime = path.join(tmp, name);
+        writeFakeRuntimeBin(tmp, name);
+        const runtimeRule: ExecAllowlistEntry = { id: name, pattern: fs.realpathSync(runtime) };
+        allowlist.push(runtimeRule);
+        const other = `other.${ext}`;
+        const report = `report.${ext}`;
+        fs.writeFileSync(path.join(tmp, other), "print(2)");
+        const runner = path.join(tmp, `runner-${ext}`);
+        fs.symlinkSync(runtime, runner);
+        const second = name === "lua5.4" ? runtime : path.join(tmp, `alternate-${ext}`);
+        if (second !== runtime) {
+          fs.symlinkSync(runtime, second);
         }
-        luaRule.loginStartup = { binding: enrolled.binding };
-        expect(await prepare(`${executable} report.lua other.lua`)).toMatchObject({
-          active: true,
-          scriptPath: fs.realpathSync(path.join(tmp, "report.lua")),
-        });
-        expect((await prepare(`${executable} other.lua one`))?.active).toBe(false);
-        const other = executable === lua ? runner : lua;
-        expect((await prepare(`${other} report.lua one`))?.active).toBe(false);
-        fs.writeFileSync(path.join(tmp, "report.lua"), "print(3)");
-        expect((await prepare(`${executable} report.lua one`))?.active).toBe(false);
+        for (const executable of [runner, second]) {
+          fs.writeFileSync(path.join(tmp, report), "print(1)");
+          const enrolled = await prepare(`${executable} ${report} one`);
+          if (!enrolled) {
+            throw new Error(`missing ${executable} preview`);
+          }
+          runtimeRule.loginStartup = { binding: enrolled.binding };
+          expect(await prepare(`${executable} ${report} ${other}`)).toMatchObject({
+            active: true,
+            scriptPath: fs.realpathSync(path.join(tmp, report)),
+          });
+          expect((await prepare(`${executable} ${other} one`))?.active).toBe(false);
+          const alternate = executable === runner ? second : runner;
+          expect((await prepare(`${alternate} ${report} one`))?.active).toBe(false);
+          fs.writeFileSync(path.join(tmp, report), "print(3)");
+          expect((await prepare(`${executable} ${report} one`))?.active).toBe(false);
+        }
       }
     },
   );

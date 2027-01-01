@@ -59,7 +59,10 @@ const RUNTIME_BOOLEAN_OPTIONS = new Set([
   "--bun",
 ]);
 
-export function resolveRuntimeScriptPosition(args: readonly string[]): {
+export function resolveRuntimeScriptPosition(
+  args: readonly string[],
+  executable = args[0] ?? "",
+): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
   operands: Array<{ value: string; module: boolean }>;
   sourceIndices: number[];
@@ -68,7 +71,6 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   runtimeDotEnvDisabled?: boolean;
 } {
   const operands: Array<{ value: string; module: boolean }> = [];
-  const executable = args[0] ?? "";
   const basename = executable.replaceAll("\\", "/").trim().toLowerCase().split("/").at(-1);
   const bun = isBunRuntime(executable);
   const tsx = basename === "tsx" || basename === "tsx.cmd";

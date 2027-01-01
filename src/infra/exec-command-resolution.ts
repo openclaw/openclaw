@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { inspectEnvInvocation } from "./command-carriers.js";
 import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
 import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
@@ -133,6 +134,7 @@ export function preparedLauncherBinding(
 export type CommandResolution = {
   kind: "command";
   execution: ExecutableResolution;
+  envCommand?: ShellLauncher;
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
@@ -432,9 +434,24 @@ export async function resolveCommandResolutionFromArgv(
       );
     }
   }
+  let envCommand: ShellLauncher | undefined;
+  if (plan.blockedWrapper === "env") {
+    const { prelude, uncertainCwd, changesLookup } = inspectEnvInvocation(effectiveArgv);
+    if (prelude && !uncertainCwd) {
+      const child = prelude.splitArgv ?? effectiveArgv.slice(prelude.commandIndex);
+      if (child[0] && (!changesLookup || path.isAbsolute(child[0]))) {
+        envCommand = await resolveExternalLauncher(child, {
+          cwd,
+          env,
+          shellCommand: !options?.literalArgv,
+        });
+      }
+    }
+  }
   return {
     kind: "command",
     execution,
+    ...(envCommand ? { envCommand } : {}),
     policy:
       policyRawExecutable && policyRawExecutable !== rawExecutable
         ? await buildExecutableResolution(policyRawExecutable, resolutionOptions)
