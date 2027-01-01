@@ -1501,6 +1501,60 @@ describe("gateway sessions patch", () => {
     }
   });
 
+  test.each(["configured", "stored"])(
+    "keeps a %s bare profile when a catalog ID collides",
+    async (source) => {
+      const cfg = modelConfig("demo/default");
+      if (source === "configured") {
+        cfg.auth = { profiles: { work: { provider: "demo", mode: "api_key" } } };
+      }
+      using _ = vi
+        .spyOn(authStore, "prepareAuthProfileProvider")
+        .mockResolvedValue({ provider: source === "stored" ? "demo" : undefined });
+      const entry = await applyMainModelPatch({
+        cfg,
+        model: "demo/x@work",
+        catalogRefs: ["demo/x", "demo/x@work"],
+      });
+      expectModelSelection(entry, "demo", "x");
+      expectAuthOverride(entry, { profile: "work" });
+    },
+  );
+
+  test("does not reinterpret a disallowed literal model as an allowed model plus profile", async () => {
+    const result = await runPatch({
+      cfg: modelConfig("demo/x", { modelPolicy: { allow: ["demo/x"] } }),
+      model: "demo/x@test",
+      loadGatewayModelCatalog: loadCatalog("demo/x", "demo/x@test"),
+    });
+    expectPatchError(result, "model not allowed: demo/x@test");
+  });
+
+  test.each([
+    ["openrouter/vendor/x@test", "vendor/x@test", "openrouter:work"],
+    ["openrouter/vendor/x@openrouter:user@example.com", "vendor/x", "openrouter:user@example.com"],
+    ["openrouter/vendor/x@work", "vendor/x", "work"],
+  ])("preserves the chosen provider, model and auth for %s", async (model, id, profile) => {
+    const entry = await applyMainModelPatch({
+      store: mainAuthOverrideStore({
+        providerOverride: "openrouter",
+        modelOverride: "vendor/old",
+        authProfileOverride: "openrouter:work",
+      }),
+      cfg: modelConfig("demo/x"),
+      model,
+      catalogRefs: [
+        "demo/x@work",
+        "openrouter/vendor/x",
+        "openrouter/vendor/x@test",
+        "openrouter/vendor/x@openrouter:user@example.com",
+      ],
+    });
+    expectModelSelection(entry, "openrouter", id);
+    expect(entry.authProfileOverride).toBe(profile);
+    expect(entry.authProfileOverrideSource).toBe("user");
+  });
+
   test.each([
     { profile: "newprofile", existing: true },
     { profile: "openai:user@example.com", existing: false },

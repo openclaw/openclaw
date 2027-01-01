@@ -24,6 +24,7 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
   type ModelRef,
   NO_MODEL_CONFIGURED_MESSAGE,
+  normalizeProviderId,
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,
 } from "../agents/model-selection.js";
@@ -132,12 +133,27 @@ type SessionPatchProjectionResult =
   | { ok: true; entry: SessionEntry; validateModelSelection?: () => ErrorShape | undefined }
   | { ok: false; error: ErrorShape };
 
+type PatchModelPreparation = {
+  recordedProvider?: { provider: string | undefined };
+  literalModel?: ModelRef;
+};
+
 type SessionPatchPreparation =
   | { kind: "complete"; result: SessionPatchProjectionResult }
   | {
       kind: "model-catalog";
-      finish: (catalog: ModelCatalogSnapshot | undefined) => SessionPatchProjectionResult;
+      finish: (catalog: ModelCatalogSnapshot | undefined) => Promise<SessionPatchProjectionResult>;
     };
+
+function isExplicitPatchProfile(cfg: OpenClawConfig, provider: string, profile: string) {
+  const separator = profile.indexOf(":");
+  return (
+    isUserModelAuthProfileId(profile) ||
+    Object.hasOwn(cfg.auth?.profiles ?? {}, profile) ||
+    (separator > 0 &&
+      normalizeProviderId(profile.slice(0, separator)) === normalizeProviderId(provider))
+  );
+}
 
 export async function prepareSessionsPatchEntry(
   params: SessionPatchProjectionParams,
@@ -165,21 +181,38 @@ export async function prepareSessionsPatchEntry(
     : undefined;
   const pinnedProfile =
     "model" in params.patch && params.existingEntry?.authProfileOverride?.trim();
-  const recordedProvider =
-    pinnedProfile && !splitTrailingAuthProfile(params.patch.model ?? "").profile
-      ? await prepareAuthProfileProvider({
-          agentDir: resolveAgentDir(params.cfg, sessionAgentId),
-          profileId: pinnedProfile,
-        })
-      : undefined;
-  const projection = projectSessionPatchSteps(params, acpMeta, recordedProvider);
+  const raw = params.patch.model?.trim() ?? "";
+  const { profile } = splitTrailingAuthProfile(raw);
+  const prepareProvider = (profileId: string) =>
+    prepareAuthProfileProvider({
+      agentDir: resolveAgentDir(params.cfg, sessionAgentId),
+      profileId,
+    });
+  const modelPreparation: PatchModelPreparation = {};
+  if (pinnedProfile && !profile) {
+    modelPreparation.recordedProvider = await prepareProvider(pinnedProfile);
+  }
+  const projection = projectSessionPatchSteps(params, acpMeta, modelPreparation);
   const first = projection.next();
   if (first.done) {
     return { kind: "complete", result: first.value };
   }
   return {
     kind: "model-catalog",
-    finish: (catalog) => {
+    finish: async (catalog) => {
+      const literal =
+        profile && catalog?.entries.find(({ provider, id }) => `${provider}/${id}` === raw);
+      if (
+        literal &&
+        profile &&
+        !isExplicitPatchProfile(params.cfg, literal.provider, profile) &&
+        !(await prepareProvider(profile)).provider
+      ) {
+        modelPreparation.literalModel = { provider: literal.provider, model: literal.id };
+        if (pinnedProfile) {
+          modelPreparation.recordedProvider = await prepareProvider(pinnedProfile);
+        }
+      }
       const completed = projection.next(catalog);
       if (!completed.done) {
         throw new Error("Session patch preparation requested the catalog more than once");
@@ -208,7 +241,7 @@ export async function projectSessionsPatchEntry(
 function* projectSessionPatchSteps(
   params: SessionPatchProjectionParams,
   acpMeta: SessionAcpMeta | undefined,
-  recordedProvider: { provider: string | undefined } | undefined,
+  modelPreparation: PatchModelPreparation,
 ): Generator<void, SessionPatchProjectionResult, ModelCatalogSnapshot | undefined> {
   const { cfg, storeKey, patch, creation } = params;
   const now = Date.now();
@@ -572,6 +605,7 @@ function* projectSessionPatchSteps(
         defaultModel: selectionDefault?.model,
         subagentModelHint,
         preparedModelSelection: params.preparedModelSelection,
+        literalModel: modelPreparation.literalModel,
       });
       if (!resolved.ok) {
         return invalid(resolved.error);
@@ -601,7 +635,8 @@ function* projectSessionPatchSteps(
       }
       if (
         typeof patch.agentRuntime === "string" &&
-        splitTrailingAuthProfile(raw ?? "").model !== `${selection.provider}/${selection.model}`
+        (selection.profile ? splitTrailingAuthProfile(raw ?? "").model : raw?.trim()) !==
+          `${selection.provider}/${selection.model}`
       ) {
         return invalid("agentRuntime requires an explicit provider/model selection using full IDs");
       }
@@ -674,7 +709,7 @@ function* projectSessionPatchSteps(
         selection,
         explicitDefaultSelection: selection.isDefault,
         profileOverride: selection.profile,
-        recordedProvider,
+        recordedProvider: modelPreparation.recordedProvider,
         markLiveSwitchPending: statusModelPatch || raw !== null,
       });
       if (raw === null && !statusModelPatch) {
