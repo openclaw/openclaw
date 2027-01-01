@@ -43,6 +43,20 @@ class ChatTimelineTest {
     assertEquals(
       null,
       group.tools
+        .last()
+        .activity.activity
+        ?.status,
+    )
+    assertEquals(
+      "Outcome unknown",
+      group.tools
+        .last()
+        .activity.activity
+        ?.title,
+    )
+    assertEquals(
+      null,
+      group.tools
         .first()
         .activity.activity,
     )

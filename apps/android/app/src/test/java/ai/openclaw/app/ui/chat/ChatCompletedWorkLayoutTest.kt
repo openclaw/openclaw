@@ -29,9 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -48,7 +46,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -90,8 +87,13 @@ import java.util.UUID
 )
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatCompletedWorkLayoutTest {
-  private val toolLine =
-    hasClickAction() and hasContentDescription("Activity: ", substring = true) and !hasContentDescription("Worked", substring = true)
+  private val activityLine = hasClickAction() and hasContentDescription("Activity: ", substring = true)
+
+  private fun step(text: String) = composeRule.onNode(hasClickAction() and hasText(text, substring = true) and hasContentDescription("Activity: ", substring = true).not())
+
+  private fun press(label: String) = composeRule.onNodeWithContentDescription(nativeString(label)).performClick()
+
+  private fun assertActivityClosed() = composeRule.onNodeWithText(nativeString("Activity")).assertDoesNotExist()
 
   private val composeRule = createComposeRule()
   private val assertions = ErrorCollector()
@@ -306,7 +308,7 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithContentDescription("Expires in ", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
     always.assertDoesNotExist()
-    composeRule.onNode(toolLine).assertDoesNotExist()
+    composeRule.onNode(activityLine).assertDoesNotExist()
     composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
     always.assertIsDisplayed()
     composeRule.onNodeWithText("Expires in ", substring = true).assertIsDisplayed()
@@ -319,11 +321,11 @@ class ChatCompletedWorkLayoutTest {
     composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
     once.assertDoesNotExist()
-    composeRule.onNode(toolLine).assert(hasText("Running uptime")).assertIsDisplayed()
+    composeRule.onNode(activityLine).assert(hasText("Running uptime")).assertIsDisplayed()
   }
 
   @Test
-  fun liveToolActivityStartsCollapsed() {
+  fun activityFollowsALiveStepUntilItsSavedResult() {
     showToolResults(emptyList())
     composeRule.runOnIdle {
       controller.handleGatewayEvent(
@@ -336,107 +338,50 @@ class ChatCompletedWorkLayoutTest {
       )
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.size == 2 } }
-    capture("live-tools-collapsed")
-    composeRule
-      .onNode(toolLine)
-      .assertIsDisplayed()
-      .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNode(toolLine).assert(hasText("Running pnpm test"))
-    val group = composeRule.onNode(toolLine)
-    group.performClick()
-    val command = composeRule.onNode(hasText("pnpm test") and hasClickAction())
-    command.performClick()
-    capture("live-tools-expanded")
+    assertActivityClosed()
+    composeRule.onNode(activityLine).assert(hasText("Running pnpm test")).performClick()
+    composeRule.onNodeWithText("2 steps").assertIsDisplayed()
+    step("Running pnpm test").performClick()
+    composeRule.onNodeWithText("Running").assertIsDisplayed()
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"live-exec"}}""")
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 } }
-    group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-    command.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-    capture("completed-before-history")
+    composeRule.onNodeWithText("Done").assertIsDisplayed()
     showToolResults(listOf(toolResult("live-read", "read", "Project ready", false), toolResult("live-exec", "exec", "All tests passed", false)))
-    group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-    command.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
+    composeRule.onNodeWithText("pnpm test").assertIsDisplayed()
     composeRule.onNodeWithText("All tests passed").assertIsDisplayed()
-    capture("durable-tool-output")
-    composeRule.runOnIdle {
-      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:live-read","kind":"tool","phase":"end","title":"Read project","toolCallId":"live-read","name":"read","status":"blocked"}}""")
-    }
-    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.activity?.status == "blocked" } } }
-    group.performClick()
-    group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    capture("blocked-tools-collapsed")
+    press("Back")
+    composeRule.onNodeWithText("2 steps").assertIsDisplayed()
+    composeRule.onNodeWithText("All tests passed").assertDoesNotExist()
+    press("Close")
+    assertActivityClosed()
   }
 
   @Test
-  fun completedDashboardWorkHidesMixedCommentaryUntilExpanded() {
-    composeRule.runOnIdle {
-      val messages = model.chatMessages.value
-      assertEquals(listOf("user", "assistant", "assistant", "toolresult", "assistant"), messages.map { it.role })
-      assertEquals(listOf("text", "toolCall"), messages[2].content.map { it.type })
-      assertEquals(
-        "check-dashboard",
-        messages[2]
-          .content
-          .last()
-          .toolActivity
-          ?.toolCallId,
-      )
-      assertEquals(
-        "check-dashboard",
-        messages[3]
-          .content
-          .single()
-          .toolActivity
-          ?.toolCallId,
-      )
-      assertEquals(
-        OUTPUT,
-        messages[3]
-          .content
-          .single()
-          .toolActivity
-          ?.result,
-      )
-    }
+  fun completedWorkOpensItsNotesAndStepsInOrder() {
     val worked = composeRule.onNode(hasText(nativeString("Worked for \$duration", "4s")) and hasClickAction())
-    val command = composeRule.onNode(hasText(COMMAND) and hasClickAction())
+    composeRule.onNodeWithText(FINAL).assertIsDisplayed()
+    listOf(MIXED, EARLIER, COMMAND).forEach { composeRule.onNodeWithText(it, substring = true, useUnmergedTree = true).assertDoesNotExist() }
 
-    // Collect assertion failures so the original defect still produces both disclosure captures.
-    capture("collapsed")
-    assertions.checkSucceeds {
-      composeRule.onNodeWithText(FINAL).assertIsDisplayed()
-      worked.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-      composeRule.onNodeWithText(MIXED, useUnmergedTree = true).assertDoesNotExist()
-      composeRule.onNodeWithText(EARLIER, useUnmergedTree = true).assertDoesNotExist()
-      composeRule.onNodeWithText(COMMAND, useUnmergedTree = true).assertDoesNotExist()
-    }
-
-    worked.performClick()
-    composeRule.onNode(toolLine).performClick()
-    capture("expanded")
-    assertions.checkSucceeds {
-      worked.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-      composeRule.onNodeWithText(EARLIER).assertIsDisplayed()
-      composeRule.onNodeWithText(MIXED).assertIsDisplayed()
-      command.assertIsDisplayed()
-      composeRule.onNodeWithText(FINAL).assertIsDisplayed()
-    }
-    command.performClick()
-    capture("command-output")
-    assertions.checkSucceeds { composeRule.onNodeWithText(OUTPUT).assertIsDisplayed() }
-    command.performClick()
-
-    worked.performClick()
-    capture("collapsed-again")
-    assertions.checkSucceeds {
-      composeRule.onNodeWithText(FINAL).assertIsDisplayed()
-      worked.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-      composeRule.onNodeWithText(MIXED, useUnmergedTree = true).assertDoesNotExist()
-      composeRule.onNodeWithText(EARLIER, useUnmergedTree = true).assertDoesNotExist()
-      composeRule.onNodeWithText(COMMAND, useUnmergedTree = true).assertDoesNotExist()
-      composeRule.onNodeWithText(OUTPUT, useUnmergedTree = true).assertDoesNotExist()
-    }
+    worked.assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("1 step").assertIsDisplayed()
+    val tops =
+      listOf(EARLIER, MIXED, "Ran $COMMAND").map {
+        composeRule
+          .onNodeWithText(it)
+          .assertIsDisplayed()
+          .getUnclippedBoundsInRoot()
+          .top
+      }
+    assertEquals(tops.sorted(), tops)
+    step(COMMAND).performClick()
+    composeRule.onNodeWithText(OUTPUT).assertIsDisplayed()
+    press("Back")
+    composeRule.onNodeWithText(MIXED).assertIsDisplayed()
+    press("Close")
+    assertActivityClosed()
+    composeRule.onNodeWithText(FINAL).assertIsDisplayed()
   }
 
   @Test
@@ -465,17 +410,11 @@ class ChatCompletedWorkLayoutTest {
     }
 
     val worked = composeRule.onNode(hasText(nativeString("Worked for \$duration", "4s")) and hasClickAction())
-    capture("completed-tool-failure-collapsed")
-    worked.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+    worked.assertIsDisplayed().assert(hasContentDescription(nativeString("1 tool failed"), substring = true))
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
-    composeRule.onNodeWithText(failure, useUnmergedTree = true).assertDoesNotExist()
-    worked.assert(hasContentDescription(nativeString("1 tool failed"), substring = true))
-
     worked.performClick()
-    composeRule.onNode(toolLine).performClick()
-    composeRule.onNode(hasText(COMMAND) and hasClickAction()).performClick()
+    step(COMMAND).assert(hasText(nativeString("Failed"))).performClick()
     composeRule.onNodeWithText(failure).assertIsDisplayed()
-    composeRule.onNodeWithText(FINAL).assertIsDisplayed()
   }
 
   @Test
@@ -496,7 +435,7 @@ class ChatCompletedWorkLayoutTest {
     assertions.checkSucceeds {
       composeRule.onNodeWithText(FIRST_FINAL).assertIsDisplayed()
       composeRule.onNodeWithText(SECOND_FINAL).assertIsDisplayed()
-      composeRule.onAllNodes(hasText("Read 1 file") and hasClickAction()).assertCountEquals(2)
+      composeRule.onAllNodes(hasText("Read files") and hasClickAction()).assertCountEquals(2)
     }
   }
 
@@ -504,12 +443,9 @@ class ChatCompletedWorkLayoutTest {
   fun earlierTextAndToolResultReplacementRefreshesAnUnchangedTail() {
     val original = composeRule.runOnIdle { model.chatMessages.value }
     val worked = composeRule.onNode(hasText(nativeString("Worked for \$duration", "4s")) and hasClickAction())
-    val command = composeRule.onNode(hasText(COMMAND) and hasClickAction())
     worked.performClick()
-    composeRule.onNode(toolLine).performClick()
-    command.performClick()
+    step(COMMAND).performClick()
     composeRule.onNodeWithText(OUTPUT).assertIsDisplayed()
-    capture("replacement-before")
 
     val response = Json.parseToJsonElement(HISTORY).jsonObject
     val revised =
@@ -546,12 +482,11 @@ class ChatCompletedWorkLayoutTest {
       assertEquals(original.last(), replacement.last())
     }
     capture("replacement-after")
-    worked.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-    composeRule.onNodeWithText(REVISED_EARLIER).assertIsDisplayed()
     composeRule.onNodeWithText(REVISED_OUTPUT).assertIsDisplayed()
-    composeRule.onNodeWithText(EARLIER, useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNodeWithText(OUTPUT, useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNodeWithText(FINAL).assertIsDisplayed()
+    press("Back")
+    composeRule.onNodeWithText(REVISED_EARLIER).assertIsDisplayed()
+    composeRule.onNodeWithText(EARLIER, useUnmergedTree = true).assertDoesNotExist()
   }
 
   @Test
@@ -580,24 +515,18 @@ class ChatCompletedWorkLayoutTest {
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatStreamingAssistant.value?.text == text && model.chatPendingToolCalls.value.size == 1 }
       }
-      composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(workedMatcher)
-      composeRule.onNode(workedMatcher).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
       composeRule.onNodeWithText(EARLIER).assertIsDisplayed()
     }
-    capture("earlier-expanded-during-stream")
-    composeRule.onNode(workedMatcher).performClick()
-    composeRule.onNode(workedMatcher).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText(EARLIER, useUnmergedTree = true).assertDoesNotExist()
+    press("Close")
+    assertActivityClosed()
   }
 
   @Test
-  fun sessionSwitchResetsDisclosureEvenWhenHistoryKeysMatch() {
+  fun sessionSwitchClosesActivityEvenWhenHistoryKeysMatch() {
     val worked = composeRule.onNode(hasText(nativeString("Worked for \$duration", "4s")) and hasClickAction())
-    worked.performClick()
-    val tools = composeRule.onNode(toolLine)
-    tools.performClick()
-    worked.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
     for (session in listOf(OTHER_SESSION, SESSION)) {
+      worked.performClick()
+      composeRule.onNodeWithText("1 step").assertIsDisplayed()
       composeRule.runOnIdle { model.switchChatSession(session, "main") }
       composeRule.waitUntil {
         composeRule.runOnIdle {
@@ -607,15 +536,9 @@ class ChatCompletedWorkLayoutTest {
               .entryId == "work-final"
         }
       }
-      worked.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+      assertActivityClosed()
       composeRule.onNodeWithText(FINAL).assertIsDisplayed()
-      composeRule.onNodeWithText(EARLIER, useUnmergedTree = true).assertDoesNotExist()
-      worked.performClick()
-      tools.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-      tools.performClick()
-      worked.performClick()
     }
-    capture("session-disclosure-reset")
   }
 
   @Test
@@ -646,55 +569,22 @@ class ChatCompletedWorkLayoutTest {
   }
 
   @Test
-  fun collapsedCommandFailureIsVisibleWithoutOpeningItsOutput() {
-    showToolResults(listOf(toolResult("command-error", "exec", "Command could not finish.", isError = true)))
-    composeRule.onNode(toolLine).performClick()
-    val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")))
-    capture("failed-command-collapsed")
-    row.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText("Command could not finish.", useUnmergedTree = true).assertDoesNotExist()
-    row.performClick()
-    composeRule.onNodeWithText("Command could not finish.").assertIsDisplayed()
-    row.performClick()
-    row.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText("Command could not finish.", useUnmergedTree = true).assertDoesNotExist()
-  }
-
-  @Test
-  fun collapsedBlankReadFailureRemainsInspectable() {
-    showToolResults(listOf(toolResult("read-error", "read", "", isError = true)))
-    composeRule.onNode(toolLine).performClick()
-    val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")) and hasText("Read"))
-    capture("failed-read-collapsed")
-    row.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText(nativeString("No output — tool failed."), useUnmergedTree = true).assertDoesNotExist()
-    row.performClick()
-    composeRule.onNodeWithText(nativeString("No output — tool failed.")).assertIsDisplayed()
-  }
-
-  @Test
-  fun collapsedMixedToolGroupExposesFailureAndKeepsSuccessfulRowsNeutral() {
+  fun unansweredFailuresShowOnTheLineAndInTheirStep() {
     showToolResults(
       listOf(
         toolResult("read-ok", "read", "Read succeeded.", isError = false),
         toolResult("command-error", "exec", "Command could not finish.", isError = true),
+        toolResult("read-error", "read", "", isError = true),
       ),
     )
-    val group = composeRule.onNode(toolLine and hasText("1 failed", substring = true))
-    capture("failed-group-collapsed")
-    group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
+    composeRule.onNode(activityLine).assert(hasText("Read files, commands · 2 failed")).performClick()
     composeRule.onNodeWithText("Command could not finish.", useUnmergedTree = true).assertDoesNotExist()
-    group.performClick()
-    val failed = composeRule.onNode(hasClickAction() and hasText(nativeString("Failed")))
-    failed.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNode(hasClickAction() and hasText("Read")).assert(hasText(nativeString("Failed")).not())
-    failed.performClick()
+    step("Exec").assert(hasText(nativeString("Failed"))).performClick()
     composeRule.onNodeWithText("Command could not finish.").assertIsDisplayed()
-    failed.performClick()
-    group.performClick()
-    group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
+    press("Back")
+    step("Done").assert(hasText("Read"))
+    composeRule.onNode(hasClickAction() and hasText("Read") and hasText(nativeString("Failed"))).performClick()
+    composeRule.onNodeWithText(nativeString("No output")).assertIsDisplayed()
   }
 
   @Test
@@ -705,16 +595,22 @@ class ChatCompletedWorkLayoutTest {
         toolResult("command-ok", "exec", "Command succeeded.", isError = false),
       ),
     )
-    val group = composeRule.onNode(toolLine)
-    group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
-    composeRule.onNodeWithText("failed", substring = true, useUnmergedTree = true).assertDoesNotExist()
-    group.performClick()
-    composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
+    composeRule.onNode(activityLine).assert(hasText("Read files, ran commands")).performClick()
+    composeRule.onNodeWithText("failed", substring = true, ignoreCase = true, useUnmergedTree = true).assertDoesNotExist()
+    step("Read").performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
+    press("Close")
+    showToolResults(
+      listOf(toolResult("unknown", "exec", "Retained output", isError = false)),
+      Json.parseToJsonElement("""[{"messageId":"unknown","items":[{"itemId":"tool:unknown","toolCallId":"unknown","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""") as JsonArray,
+    )
+    composeRule.onNode(activityLine).assert(hasText("Commands"))
   }
 
-  private fun showToolResults(results: List<JsonObject>) {
+  private fun showToolResults(
+    results: List<JsonObject>,
+    activity: JsonArray? = null,
+  ) {
     val history = Json.parseToJsonElement(HISTORY).jsonObject
     val expectedEntryIds =
       results.map {
@@ -726,7 +622,7 @@ class ChatCompletedWorkLayoutTest {
           .content
       }
     // No later answer: exercise the retained failure rows through the real timeline owner.
-    historyResponse = JsonObject(history + ("messages" to JsonArray(results))).toString()
+    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + (activity?.let { mapOf("activity" to it) } ?: emptyMap())).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.
     val historyRefresh =
