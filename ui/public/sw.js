@@ -944,7 +944,17 @@ self.addEventListener("push", (event) => {
     },
   };
 
-  event.waitUntil(self.registration.showNotification(data.title || "OpenClaw", options));
+  event.waitUntil(
+    self.registration.showNotification(data.title || "OpenClaw", options).then(async () => {
+      if (typeof options.tag !== "string" || !options.tag.startsWith("openclaw-question-")) {
+        return;
+      }
+      const clients = await self.clients.matchAll({ type: "window" });
+      for (const client of clients) {
+        client.postMessage({ type: "openclaw:question-notification" });
+      }
+    }),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {

@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   humanMentionNotificationIntent,
   resolveEventNotificationIntent,
@@ -10,7 +9,6 @@ import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 
 export type NotificationDestination = {
   deliver: (intent: NotificationIntent) => void | Promise<boolean>;
-  resolveQuestion?: (id: string) => Promise<void>;
 };
 
 export function createNotificationDelivery(
@@ -37,11 +35,6 @@ export function createNotificationDelivery(
       return results.some((result) => result.status === "fulfilled" && result.value === true);
     },
     handleEvent(event: string, payload: unknown, opts?: GatewayBroadcastOpts): void {
-      if (event === "question.resolved" && isRecord(payload) && typeof payload.id === "string") {
-        for (const destination of destinations) {
-          void destination.resolveQuestion?.(payload.id);
-        }
-      }
       const intent = resolveEventNotificationIntent(event, payload, opts);
       if (intent) {
         deliver(intent);

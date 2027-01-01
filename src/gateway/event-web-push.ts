@@ -43,7 +43,6 @@ import {
 import { currentWebPushAgentIcon, prepareWebPushAgentIcon } from "./web-push-avatar.js";
 
 const EVENT_PUSH_TTL_SECONDS = 5 * 60;
-const QUESTION_TERMINAL_TTL_SECONDS = 60 * 60;
 const EVENT_PUSH_PREPARATION_CONCURRENCY = 8;
 const NEEDS_SUMMARY = Symbol("Web Push needs summary");
 const log = createSubsystemLogger("gateway/web-push");
@@ -84,22 +83,10 @@ export function createWebPushNotificationDestination(
       aliasRevision: number;
     }
   >();
-  const questions = new Map<
-    string,
-    {
-      intent: NotificationIntent;
-      pending: Promise<boolean>;
-      subscriptions: Map<string, BoundWebPushSubscription>;
-    }
-  >();
-  const destination = {
-    deliver(
-      intent: NotificationIntent,
-      previous?: ReadonlyMap<string, BoundWebPushSubscription>,
-    ): Promise<boolean> {
-      const remember = intent.question ? new Map<string, BoundWebPushSubscription>() : undefined;
+  return {
+    deliver(intent: NotificationIntent) {
       let stage = "subscriptions";
-      const pending = (async () => {
+      return (async () => {
         const { agentId, sessionKeys, recipient } = intent;
         const viewedSessionKey =
           intent.category === "agent-finished" && sessionKeys.length === 1
@@ -108,17 +95,7 @@ export function createWebPushNotificationDestination(
         const isViewed = (subscription: BoundWebPushSubscription) =>
           viewedSessionKey !== undefined &&
           viewers?.isViewedOnDevice(subscription.deviceId, viewedSessionKey) === true;
-        const wasNotified = (subscription: BoundWebPushSubscription) => {
-          const notified = previous?.get(subscription.subscriptionId);
-          return (
-            notified?.deviceId === subscription.deviceId &&
-            notified.userProfileId === subscription.userProfileId
-          );
-        };
         const eventBindings = await getWebPushEventBindings((subscription) => {
-          if (previous) {
-            return wasNotified(subscription);
-          }
           if (isViewed(subscription)) {
             return false;
           }
@@ -187,9 +164,6 @@ export function createWebPushNotificationDestination(
                 viaOpenClawId: boolean;
               }> = [];
               for (const target of targets) {
-                if (previous && !wasNotified(target.subscription)) {
-                  continue;
-                }
                 if (recipient && target.userProfileId !== recipientProfileId) {
                   continue;
                 }
@@ -200,10 +174,9 @@ export function createWebPushNotificationDestination(
                   aliasRevision,
                 });
                 if (
-                  !previous &&
-                  (!webPushCategoryEnabled(preferences, intent.category) ||
-                    isWebPushQuietHours(preferences) ||
-                    !(intent.accountWide || webPushAgentAllowed(preferences, agentId)))
+                  !webPushCategoryEnabled(preferences, intent.category) ||
+                  isWebPushQuietHours(preferences) ||
+                  !(intent.accountWide || webPushAgentAllowed(preferences, agentId))
                 ) {
                   continue;
                 }
@@ -213,7 +186,6 @@ export function createWebPushNotificationDestination(
                   continue;
                 }
                 if (
-                  !previous &&
                   !isNotificationSessionInScope({
                     intent,
                     snapshot: authority,
@@ -261,11 +233,9 @@ export function createWebPushNotificationDestination(
                 .slice(0, 32);
               return {
                 start: () => {
-                  const ttlSeconds = previous
-                    ? QUESTION_TERMINAL_TTL_SECONDS
-                    : intent.question
-                      ? Math.ceil((intent.question.expiresAtMs - Date.now()) / 1_000)
-                      : EVENT_PUSH_TTL_SECONDS;
+                  const ttlSeconds = intent.question
+                    ? Math.ceil((intent.question.expiresAtMs - Date.now()) / 1_000)
+                    : EVENT_PUSH_TTL_SECONDS;
                   if (intent.questionPending?.() === false || ttlSeconds <= 0) {
                     return [];
                   }
@@ -309,11 +279,8 @@ export function createWebPushNotificationDestination(
                   }
                   stage = "delivery";
                   return Promise.all(
-                    [...groups.values()].map(async (group) => {
-                      for (const subscription of group.subscriptions) {
-                        remember?.set(subscription.subscriptionId, subscription);
-                      }
-                      const results = await sender({
+                    [...groups.values()].map((group) =>
+                      sender({
                         subscriptions: group.subscriptions,
                         payload: {
                           title: group.title,
@@ -328,14 +295,8 @@ export function createWebPushNotificationDestination(
                           urgency: intent.urgency,
                           topic,
                         },
-                      });
-                      for (const result of results) {
-                        if (!result.ok && result.statusCode !== undefined) {
-                          remember?.delete(result.subscriptionId);
-                        }
-                      }
-                      return results;
-                    }),
+                      }),
+                    ),
                   );
                 },
               };
@@ -371,44 +332,6 @@ export function createWebPushNotificationDestination(
         });
         return false;
       });
-      if (!intent.question || !remember) {
-        return pending;
-      }
-      const id = intent.question.id;
-      const question = { intent, pending, subscriptions: remember };
-      questions.set(id, question);
-      return pending.finally(() => {
-        if (remember.size === 0 && questions.get(id) === question) {
-          questions.delete(id);
-        }
-      });
-    },
-    async resolveQuestion(id: string) {
-      const question = questions.get(id);
-      questions.delete(id);
-      if (!question) {
-        return;
-      }
-      await question.pending;
-      if (question.subscriptions.size === 0) {
-        return;
-      }
-      await destination.deliver(
-        {
-          ...question.intent,
-          title: "Question updated",
-          body: "Question updated.",
-          identifiedBody: "Question updated.",
-          path: undefined,
-          question: undefined,
-          questionPending: undefined,
-          detail: undefined,
-          summarySource: undefined,
-          readSummary: undefined,
-        },
-        question.subscriptions,
-      );
     },
   };
-  return destination;
 }

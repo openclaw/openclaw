@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type {
   WebPushDevicePreferences,
@@ -10,6 +11,8 @@ import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { openClawIdDocumentConfig } from "./openclaw-id-document.ts";
+import { requestQuestionGateway } from "./question-prompt-client.ts";
+import { isQuestionNotFoundError } from "./question-prompt.ts";
 import { readWebPushAccess, type WebPushAccess } from "./web-push-access.ts";
 
 const SW_READY_TIMEOUT = 10_000;
@@ -213,6 +216,41 @@ export function createWebPushCapabilityRuntime(params: {
   let pendingRead: PromiseWithResolvers<void> | undefined;
   let scope = Promise.withResolvers<void>();
   let agentSelections: WebPushCapabilityPatch["agentSelections"];
+  const reconcileQuestionNotifications = (resolvedId?: string) => {
+    const client = params.gateway.snapshot.client;
+    if (!client || params.gateway.snapshot.phase !== "connected") {
+      return;
+    }
+    const admitted = scope;
+    void (async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      const notifications =
+        (await registration?.getNotifications(
+          resolvedId ? { tag: `openclaw-question-${resolvedId}` } : undefined,
+        )) ?? [];
+      await Promise.all(
+        notifications.map(async (notification) => {
+          if (!notification.tag.startsWith("openclaw-question-")) {
+            return;
+          }
+          const resolved =
+            resolvedId !== undefined ||
+            (await requestQuestionGateway(client, "question.get", {
+              id: notification.tag.slice("openclaw-question-".length),
+            }).then((result) => result.question.status !== "pending", isQuestionNotFoundError));
+          if (resolved && !disposed && admitted === scope) {
+            notification.close();
+          }
+        }),
+      );
+    })().catch(() => {});
+  };
+  const onQuestionNotification = (event: MessageEvent<unknown>) => {
+    if (isRecord(event.data) && event.data.type === "openclaw:question-notification") {
+      reconcileQuestionNotifications();
+    }
+  };
+  navigator.serviceWorker.addEventListener("message", onQuestionNotification);
   const retire = () => {
     pendingRead?.resolve();
     pendingRead = undefined;
@@ -271,6 +309,7 @@ export function createWebPushCapabilityRuntime(params: {
       read: undefined,
     });
     if (client) {
+      reconcileQuestionNotifications();
       reconcile(client, clientChanged);
     }
   };
@@ -278,6 +317,14 @@ export function createWebPushCapabilityRuntime(params: {
   const stopEvents = params.gateway.subscribeEvents((event) => {
     const payload = event.payload;
     const client = params.gateway.snapshot.client;
+    if (
+      event.event === "question.resolved" &&
+      isRecord(payload) &&
+      typeof payload.id === "string"
+    ) {
+      reconcileQuestionNotifications(payload.id);
+      return;
+    }
     if (
       event.event !== "users.prefs.changed" ||
       !client ||
@@ -386,6 +433,7 @@ export function createWebPushCapabilityRuntime(params: {
       retire();
       stopGateway();
       stopEvents();
+      navigator.serviceWorker.removeEventListener("message", onQuestionNotification);
     },
   };
 }

@@ -1,11 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../test-helpers/application-context-fixtures.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support.ts";
@@ -27,7 +29,7 @@ function installServiceWorker(
 ): void {
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
-    value: { ready, getRegistration },
+    value: Object.assign(new EventTarget(), { ready, getRegistration }),
   });
 }
 
@@ -63,6 +65,66 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   restorePropertyDescriptor(navigator, "serviceWorker", originalServiceWorkerDescriptor);
+});
+
+it("dismisses settled question alerts on reconnect, resolution and late delivery without clearing other alerts", async () => {
+  vi.stubGlobal("Notification", { permission: "granted" });
+  const notification = (id: string) => ({ tag: `openclaw-question-${id}`, close: vi.fn() });
+  const pending = notification("pending");
+  const answered = notification("answered");
+  const missing = notification("missing");
+  const inaccessible = notification("inaccessible");
+  const finished = { tag: "openclaw-agent-finished-run", close: vi.fn() };
+  const notifications = [pending, answered, missing, inaccessible, finished];
+  const registered = Object.assign(registration(existingSubscription()), {
+    getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
+      notifications.filter((item) => !options?.tag || options.tag === item.tag),
+    ),
+  });
+  registered.pushManager.getSubscription = vi.fn().mockResolvedValue(null);
+  installServiceWorker(Promise.resolve(registered));
+  const { client, request } = gatewayClient();
+  request.mockImplementation(async (_method, params?: unknown) => {
+    if (!params || typeof params !== "object" || !("id" in params)) {
+      throw new Error("Unexpected request");
+    }
+    if (params.id === "missing") {
+      throw new GatewayRequestError({
+        code: "INVALID_REQUEST",
+        message: "Question not found",
+        details: { reason: "QUESTION_NOT_FOUND" },
+      });
+    }
+    if (params.id === "inaccessible") {
+      throw new Error("Access denied");
+    }
+    return { question: { status: params.id === "pending" ? "pending" : "answered" } };
+  });
+  const { gateway, publishEvent } = createApplicationGateway(
+    createApplicationGatewaySnapshot({ phase: "connected", client }),
+  );
+  const runtime = createWebPushCapabilityRuntime({ gateway, publish: () => {} });
+  try {
+    await vi.waitFor(() => expect(answered.close).toHaveBeenCalledOnce());
+    expect(missing.close).toHaveBeenCalledOnce();
+    expect(pending.close).not.toHaveBeenCalled();
+    expect(inaccessible.close).not.toHaveBeenCalled();
+    expect(finished.close).not.toHaveBeenCalled();
+    request.mockClear();
+    publishEvent(gatewayEventFrame("question.resolved", { id: "pending", status: "cancelled" }));
+    await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
+    expect(request).not.toHaveBeenCalled();
+    const late = notification("late");
+    notifications.push(late);
+    navigator.serviceWorker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "openclaw:question-notification" } }),
+    );
+    await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+    expect(finished.close).not.toHaveBeenCalled();
+    expect(inaccessible.close).not.toHaveBeenCalled();
+  } finally {
+    runtime.dispose();
+  }
 });
 
 it("returns no subscription without waiting for an unregistered service worker", async () => {

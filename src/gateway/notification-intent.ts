@@ -58,7 +58,7 @@ export type NotificationIntent = {
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
   visibilityFromDevice?: true;
-  question?: { id: string; expiresAtMs: number };
+  question?: { expiresAtMs: number };
   recipient?: NotificationRecipient;
   questionPending?: () => boolean;
   sessionScoped?: true;
@@ -186,7 +186,7 @@ export function resolveEventNotificationIntent(
       questionId &&
       typeof value.expiresAtMs === "number" &&
       Number.isFinite(value.expiresAtMs)
-        ? { question: { id: questionId, expiresAtMs: value.expiresAtMs } }
+        ? { question: { expiresAtMs: value.expiresAtMs } }
         : {}),
       urgency: "normal",
       sessionScoped: true,

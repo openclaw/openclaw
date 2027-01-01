@@ -40,7 +40,10 @@ const originalStandaloneDescriptor = Object.getOwnPropertyDescriptor(navigator, 
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(navigator, "platform");
 
 function setNavigatorValue(key: string, value: unknown): void {
-  Object.defineProperty(navigator, key, { configurable: true, value });
+  Object.defineProperty(navigator, key, {
+    configurable: true,
+    value: key === "serviceWorker" && value ? Object.assign(new EventTarget(), value) : value,
+  });
 }
 
 function encodedVapidKey(bytes: number[]): string {
@@ -165,12 +168,9 @@ describe("web push Gateway reconciliation", () => {
     const registration = {
       pushManager: { getSubscription: vi.fn().mockResolvedValue(subscription) },
     };
-    Object.defineProperty(navigator, "serviceWorker", {
-      configurable: true,
-      value: {
-        ready: Promise.resolve(registration),
-        getRegistration: async () => registration,
-      },
+    setNavigatorValue("serviceWorker", {
+      ready: Promise.resolve(registration),
+      getRegistration: async () => registration,
     });
     vi.stubGlobal("PushManager", vi.fn());
     vi.stubGlobal("Notification", { permission: "granted" });
@@ -226,12 +226,9 @@ describe("web push Gateway reconciliation", () => {
       requestPermission: vi.fn().mockResolvedValue("granted"),
     });
     const registration = { pushManager: { getSubscription: async () => null } };
-    Object.defineProperty(navigator, "serviceWorker", {
-      configurable: true,
-      value: {
-        ready: Promise.resolve(registration),
-        getRegistration: async () => registration,
-      },
+    setNavigatorValue("serviceWorker", {
+      ready: Promise.resolve(registration),
+      getRegistration: async () => registration,
     });
     const request = vi.fn().mockRejectedValue(new Error("Synthetic Gateway failure"));
     const harness = gatewayHarness();
@@ -275,13 +272,10 @@ describe("web push Gateway reconciliation", () => {
     const subscription = existingSubscription([4, 1, 2, 3]);
     const unsubscribe = vi.fn().mockResolvedValue(true);
     subscription.unsubscribe = unsubscribe;
-    Object.defineProperty(navigator, "serviceWorker", {
-      configurable: true,
-      value: {
-        getRegistration: async () => ({
-          pushManager: { getSubscription: async () => subscription },
-        }),
-      },
+    setNavigatorValue("serviceWorker", {
+      getRegistration: async () => ({
+        pushManager: { getSubscription: async () => subscription },
+      }),
     });
     const harness = gatewayHarness();
     harness.connect({ request } as unknown as GatewayBrowserClient, "reader", ["operator.read"]);
@@ -397,14 +391,11 @@ describe("web push Gateway reconciliation", () => {
     const permission = createDeferred<NotificationPermission>();
     const requestPermission = vi.fn(() => permission.promise);
     vi.stubGlobal("Notification", { permission: "default", requestPermission });
-    Object.defineProperty(navigator, "serviceWorker", {
-      configurable: true,
-      value: {
-        getRegistration: async () => undefined,
-        ready: Promise.resolve({
-          pushManager: { getSubscription: async () => null, subscribe: vi.fn() },
-        }),
-      },
+    setNavigatorValue("serviceWorker", {
+      getRegistration: async () => undefined,
+      ready: Promise.resolve({
+        pushManager: { getSubscription: async () => null, subscribe: vi.fn() },
+      }),
     });
     const request = vi.fn();
     const client = { request } as unknown as GatewayBrowserClient;
@@ -551,12 +542,9 @@ describe("web push Gateway reconciliation", () => {
     const registration = {
       pushManager: { getSubscription: async () => subscription },
     };
-    Object.defineProperty(navigator, "serviceWorker", {
-      configurable: true,
-      value: {
-        ready: Promise.resolve(registration),
-        getRegistration: async () => registration,
-      },
+    setNavigatorValue("serviceWorker", {
+      ready: Promise.resolve(registration),
+      getRegistration: async () => registration,
     });
     const firstSave = createDeferred();
     const firstSaveStarted = createDeferred();
@@ -631,9 +619,8 @@ describe("web push Gateway reconciliation", () => {
       const getSubscription = vi
         .fn<() => Promise<PushSubscription | null>>()
         .mockResolvedValue(subscription);
-      Object.defineProperty(navigator, "serviceWorker", {
-        configurable: true,
-        value: { getRegistration: async () => ({ pushManager: { getSubscription } }) },
+      setNavigatorValue("serviceWorker", {
+        getRegistration: async () => ({ pushManager: { getSubscription } }),
       });
       const rawFailure = new Error("Synthetic private notification provider detail");
       let setting = false;
@@ -1078,12 +1065,9 @@ describe("web push Gateway reconciliation", () => {
           subscribe,
         },
       };
-      Object.defineProperty(navigator, "serviceWorker", {
-        configurable: true,
-        value: {
-          ready: Promise.resolve(registration),
-          getRegistration: async () => registration,
-        },
+      setNavigatorValue("serviceWorker", {
+        ready: Promise.resolve(registration),
+        getRegistration: async () => registration,
       });
       vi.stubGlobal("Notification", {
         permission: "granted",
