@@ -167,7 +167,10 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
             }
             bytes = Buffer.concat(downloaded);
           } catch (cause) {
-            const reason = cause instanceof Error && cause.cause ? ` (${String(cause.cause)})` : "";
+            const reason =
+              cause instanceof Error && cause.cause instanceof Error
+                ? ` (${String(cause.cause)})`
+                : "";
             throw new Error(`Could not download ${name}@${version}: ${String(cause)}${reason}`, {
               cause,
             });
