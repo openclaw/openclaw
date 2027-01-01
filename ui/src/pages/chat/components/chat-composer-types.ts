@@ -58,6 +58,7 @@ import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 type ChatQueuedEditProps = {
   editingId: string | null;
+  blocked?: boolean;
   editingText?: string;
   editingMentions?: readonly HumanMention[];
   source?: ChatQueueItem;

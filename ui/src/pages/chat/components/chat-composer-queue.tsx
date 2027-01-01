@@ -413,6 +413,7 @@ function bindQueueControls(
     onQueueClear: () => clearChatQueue(state),
     queuedEdit: {
       editingId: edit?.id ?? null,
+      blocked,
       editingText: edit?.draftText,
       editingMentions: edit?.mentions,
       source: edit?.source,
@@ -558,7 +559,9 @@ function ChatQueueItem(rowProps: {
     item().sendState === "sending";
   const editing = () => edit()?.editingId === item().id;
   const editBlockedReason = () =>
-    editing() && !edit()?.onEditChange
+    editing() &&
+    (edit()?.blocked ??
+      (rowProps.controls.availability?.canSend === false && !edit()?.onEditChange))
       ? queueBlockedReason(rowProps.controls.availability)
       : undefined;
   const sharedReasonId = () =>
