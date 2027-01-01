@@ -215,10 +215,12 @@ export function completeRestartResumeMarkerFromOriginalRun(
     runId,
     taskRunId = runId,
     requesterOperatorSource,
+    toolsAllow,
   }: {
     runId: string;
     taskRunId?: string;
     requesterOperatorSource?: RestartResumeMarker["operatorSource"];
+    toolsAllow?: string[];
   },
 ): RestartResumeMarker {
   if (
@@ -234,7 +236,11 @@ export function completeRestartResumeMarkerFromOriginalRun(
   ) {
     return marker;
   }
-  return { ...marker, operatorSource: requesterOperatorSource };
+  return {
+    ...marker,
+    operatorSource: requesterOperatorSource,
+    ...(toolsAllow && { sourcePolicy: { toolsAllow } }),
+  };
 }
 
 export function selectRestartResumeOperatorSource(

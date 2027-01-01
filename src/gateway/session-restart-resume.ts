@@ -880,7 +880,12 @@ async function resumeRestartStore(
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
               permissionCeiling: operatorSource.permissionCeiling,
-              restored: { policy: marker.sourcePolicy ?? pendingShell?.notice?.sourcePolicy },
+              restored: {
+                policy:
+                  marker.sourcePolicy === undefined
+                    ? pendingShell?.notice?.sourcePolicy
+                    : marker.sourcePolicy,
+              },
               requiredQueuedStartScope,
               assertCurrent: assertWanted,
             });

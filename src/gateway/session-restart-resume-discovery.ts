@@ -297,6 +297,9 @@ export function resolveStartupRestartMarker(
                 sourceRunId: orphanedRun,
                 ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
                 ...(crashed?.sourcePolicy !== undefined && { sourcePolicy: crashed.sourcePolicy }),
+                ...(retained?.toolsAllow && {
+                  sourcePolicy: { toolsAllow: retained.toolsAllow },
+                }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},
