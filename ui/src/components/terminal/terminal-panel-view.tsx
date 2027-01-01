@@ -10,7 +10,11 @@ import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { PanelIconButton } from "../solid/panel-icon-button.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
 import { terminalPanelTabIcon, terminalPanelHostedTabs } from "./terminal-panel-tabs.tsx";
-import { TerminalToolbar, TerminalToolbarEmpty } from "./terminal-panel-toolbar.tsx";
+import {
+  TerminalToolbar,
+  TerminalToolbarEmpty,
+  TerminalToolbarStatus,
+} from "./terminal-panel-toolbar.tsx";
 import { Actions, SessionMenu, TerminalRail } from "./terminal-panel-view-chrome.tsx";
 import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
 
@@ -228,6 +232,7 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
     gesture = undefined;
   }
 
+  let toolbarGatewayName = () => "";
   const idPrefix = `terminal-${generateUUID()}`;
   const viewportId = `${idPrefix}-panel`;
   const dialogId = `${idPrefix}-session-picker-dialog`;
@@ -266,6 +271,9 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             focusOwner={tabFocus}
             idPrefix={idPrefix}
             viewportId={viewportId}
+            gatewayNameRef={(read) => {
+              toolbarGatewayName = read;
+            }}
           />
         </Show>
         <Show when={!props.view().hosted && !props.view().toolbar}>
@@ -286,12 +294,12 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             <Actions state={props.view()} dialogId={dialogId} />
           </header>
         </Show>
-        <Show when={!props.view().connected}>
+        <Show when={!props.view().connected && !props.view().toolbar}>
           <div class="tp-error" role="status">
             {t("terminal.inputPaused")}
           </div>
         </Show>
-        <Show when={props.view().error}>
+        <Show when={!props.view().toolbar && props.view().error}>
           {(error) => (
             <div class="tp-error" role="alert">
               <span>{error().text}</span>
@@ -384,7 +392,17 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
               />
             </Show>
           </div>
-          <UploadLayer state={props.view()} />
+          <Show
+            when={!props.view().toolbar}
+            fallback={
+              <TerminalToolbarStatus
+                state={props.view()}
+                gatewayName={() => toolbarGatewayName()}
+              />
+            }
+          >
+            <UploadLayer state={props.view()} />
+          </Show>
           <Show when={props.view().embedded && !props.view().picker.open()}>
             <TerminalComposer state={props.view()} />
           </Show>

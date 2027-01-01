@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
@@ -20,6 +21,8 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
@@ -269,6 +272,20 @@ internal fun ControlUiWebView(
             terminalToolbar = terminalToolbar,
           )
         webView.webViewClient = client
+        if (terminalToolbar != null) {
+          webView.webChromeClient =
+            object : WebChromeClient() {
+              override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams,
+              ): Boolean {
+                if (!client.isGatewayPage(view.url)) return false
+                terminalToolbar.fileChooser.open(callback)
+                return true
+              }
+            }
+        }
         if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
           if (onUnhandledBack != null) activeView = webView
           webView.loadUrl(client.authenticatedUrl(currentUrl))

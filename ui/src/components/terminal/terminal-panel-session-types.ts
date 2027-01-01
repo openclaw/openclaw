@@ -27,6 +27,8 @@ export type TerminalPanelSessionTab = TerminalPanelTab &
     shell: string;
     host: HTMLDivElement;
     stagedInput?: TerminalStagedInput;
+    inputSent?: number;
+    inputConfirmed?: number;
     pendingOpen?: TerminalPanelOpenAction;
     cancelPendingIntent?: () => void;
     cancelled?: "close" | "lifecycle";
@@ -52,6 +54,7 @@ export type TerminalInputs = {
   page: boolean;
   routeTarget: TerminalRouteTarget;
   toolbar: NativeTerminalToolbar | undefined;
+  onReconnect: (() => void) | undefined;
 };
 
 export type TerminalOperation = {
@@ -116,6 +119,10 @@ export const TERMINAL_OUTPUT_ENCODER = new TextEncoder();
 
 export function shellBasename(shell: string): string {
   return shell.split(/[\\/]/).pop()?.trim() || "shell";
+}
+
+export function hasUnconfirmedTerminalInput(tab: TerminalPanelSessionTab): boolean {
+  return Boolean(tab.inputUncertain) || (tab.inputSent ?? 0) > (tab.inputConfirmed ?? 0);
 }
 
 export function terminalFolderName(

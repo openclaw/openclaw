@@ -69,6 +69,7 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       page: { default: false, type: Boolean },
       routeTarget: { default: null, attribute: false },
       toolbar: { default: undefined, attribute: false },
+      onReconnect: { default: undefined, attribute: false },
     },
     propertyChanged: (host, key) => owners.get(host)?.inputsChanged(key),
     updateComplete: (host) => owners.get(host)?.updateComplete,

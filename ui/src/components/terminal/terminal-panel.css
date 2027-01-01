@@ -812,6 +812,82 @@ openclaw-terminal-panel {
     font-weight: 400;
     line-height: 1.4;
   }
+  .tp-strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    min-height: 48px;
+    max-height: 44%;
+    margin: 8px;
+    padding: 0 4px 0 12px;
+    overflow: auto;
+    border-radius: 16px;
+    background: var(--bg-hover);
+    color: var(--text-strong);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 21px;
+  }
+  .tp-strip__icon {
+    display: grid;
+    flex: none;
+  }
+  .tp-strip__icon.is-danger {
+    color: var(--danger);
+  }
+  .tp-strip__spinner {
+    flex: none;
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    border: 2.5px solid var(--accent);
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: tp-strip-spin 1s linear infinite;
+  }
+  .tp-strip__text {
+    flex: 1;
+    min-width: 0;
+    padding-block: 3px;
+    overflow-wrap: anywhere;
+  }
+  .tp-strip__action {
+    flex: none;
+    max-width: 45%;
+    min-height: 48px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 24px;
+    background: transparent;
+    color: var(--text-strong);
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.4;
+  }
+  .tp-strip__action:disabled {
+    opacity: 0.5;
+  }
+  .tp-toolbar__transfer {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .tp-toolbar__transfer .tp-strip {
+    flex: 1 0 min(228px, 95%);
+    margin: 6px;
+  }
+  .tp-toolbar__uncertain {
+    flex: none;
+    margin: 0;
+    padding: 0 18px 10px;
+    color: var(--warn);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.45;
+  }
   .tp--toolbar .tp-host {
     padding: 12px 18px 18px;
   }
@@ -1019,6 +1095,11 @@ openclaw-terminal-panel {
   ::-webkit-scrollbar-thumb:hover,
   ::-webkit-scrollbar-thumb:active {
     background-color: var(--scrollbar-thumb-hover);
+  }
+}
+@keyframes tp-strip-spin {
+  to {
+    transform: rotate(1turn);
   }
 }
 @keyframes tp-upload-progress {
