@@ -10,6 +10,7 @@ import {
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import {
   normalizePathForComparison,
+  resolveGatewayPort,
   resolveStateDir,
   resolveSystemAccountHomeDir,
 } from "../config/paths.js";
@@ -81,7 +82,10 @@ async function loadDoctorPairingSnapshot(params: {
       const { bindAgentToolGatewayRequest } = await import("../agents/tools/in-process-gateway.js");
       const requestGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
       const source =
-        params.cfg.gateway?.mode !== "remote" && !resolveGatewayUrlOverride({}).url
+        params.cfg.gateway?.mode !== "remote" &&
+        !resolveGatewayUrlOverride({}).url &&
+        resolveGatewayPort(params.cfg) ===
+          resolveGatewayPort(params.cfg, { ...process.env, OPENCLAW_GATEWAY_PORT: undefined })
           ? "local-route"
           : "remote-route";
       const payload = await requestGateway<GatewayDevicePairingPayload>({

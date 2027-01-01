@@ -456,25 +456,33 @@ describe("collectDevicePairingHealthFindings", () => {
             ]);
           });
           accountHome.mockReturnValue(state.home);
-          await withEnvAsync({ OPENCLAW_GATEWAY_URL: "wss://other.example.test" }, async () => {
-            callGatewayMock.mockResolvedValueOnce({
-              pending: [],
-              paired: [
-                pairedDevice({
-                  deviceId,
-                  tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
-                }),
-              ],
-            });
-            expect(await collect("local", true)).toEqual([]);
-            callGatewayMock.mockRejectedValueOnce(new Error("Gateway unavailable"));
-            const fallbackFindings = await collect("local", true);
-            expect(fallbackFindings).toEqual([
-              expect.objectContaining({ requirement: "local-scopes-mismatch" }),
-            ]);
-            expect(fallbackFindings[0]?.fixHint).toContain(await fs.realpath(state.stateDir));
-            expect(fallbackFindings[0]?.fixHint).not.toContain("devices rotate");
-          });
+          for (const override of [
+            { OPENCLAW_GATEWAY_URL: "wss://other.example.test" },
+            { OPENCLAW_GATEWAY_PORT: "18790" },
+          ]) {
+            await withEnvAsync(
+              { OPENCLAW_GATEWAY_URL: undefined, OPENCLAW_GATEWAY_PORT: undefined, ...override },
+              async () => {
+                callGatewayMock.mockResolvedValueOnce({
+                  pending: [],
+                  paired: [
+                    pairedDevice({
+                      deviceId,
+                      tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
+                    }),
+                  ],
+                });
+                expect(await collect("local", true)).toEqual([]);
+                callGatewayMock.mockRejectedValueOnce(new Error("Gateway unavailable"));
+                const fallbackFindings = await collect("local", true);
+                expect(fallbackFindings).toEqual([
+                  expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+                ]);
+                expect(fallbackFindings[0]?.fixHint).toContain(await fs.realpath(state.stateDir));
+                expect(fallbackFindings[0]?.fixHint).not.toContain("devices rotate");
+              },
+            );
+          }
           expect(
             await collectDevicePairingHealthFindings({
               cfg: { gateway: { mode: "local" } },
