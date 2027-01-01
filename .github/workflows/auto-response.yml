@@ -55,6 +55,9 @@ jobs:
             /scripts/github/actions-attempt.mjs
             /scripts/github/maintainer-handoff.mjs
             /scripts/github/pr-capacity.mjs
+            /scripts/github/guard-review.mjs
+            /scripts/github/guard-shared.mjs
+            /scripts/lib/bounded-response.mjs
             /scripts/github/labeler-labels.mjs
             /scripts/lib/regexp.mjs
           sparse-checkout-cone-mode: false

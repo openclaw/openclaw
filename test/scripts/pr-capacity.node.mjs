@@ -5,6 +5,7 @@ import {
   runBarnacleAutoResponse,
   managedLabelSpecs,
 } from "../../scripts/github/barnacle-auto-response.mjs";
+import { securityReviewContracts } from "../../scripts/github/guard-review.mjs";
 import { quotaReadiness } from "../../scripts/github/maintainer-handoff.mjs";
 import {
   reportContributorCapacity,
@@ -104,6 +105,22 @@ function entry(number, ready = false) {
       creator: { id: 41898282 },
       created_at: reviewed,
     });
+    snapshot.statuses[0].target_url = "https://github.com/openclaw/openclaw/actions/runs/9000";
+    for (const [index, contract] of [
+      securityReviewContracts.dependency,
+      securityReviewContracts.sensitive,
+    ].entries()) {
+      snapshot.statuses.push({
+        id: number * 500 + index + 1,
+        context: contract.context,
+        state: "success",
+        description: `PR #${number}: ${contract.success.clear.description}`,
+        creator: { id: 41898282, login: "github-actions[bot]", type: "Bot" },
+        created_at: reviewed,
+        updated_at: reviewed,
+        target_url: snapshot.statuses[0].target_url,
+      });
+    }
     snapshot.runs.push({
       id: number,
       url: `https://api.github.com/repos/openclaw/openclaw/check-runs/${number}`,
@@ -566,7 +583,9 @@ describe("protected contributor capacity", () => {
     earlier.workflowRuns[0].created_at = earlier.workflowRuns[0].updated_at =
       "2026-12-19T00:00:00Z";
     earlier.runs[0].started_at = earlier.runs[0].completed_at = "2026-12-19T00:00:00Z";
-    earlier.statuses[0].created_at = "2026-12-19T00:00:00Z";
+    earlier.statuses.forEach((status) => {
+      status.created_at = status.updated_at = "2026-12-19T00:00:00Z";
+    });
     assert.deepEqual(
       (await harness(items, 16).read()).protectedNumbers,
       [15, 1, 2, 3, 4, 5, 6, 7, 8, 9],
@@ -750,6 +769,141 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [21]);
     });
   }
+  for (const fault of ["missing", "creator", "publisher", "future", "decision"]) {
+    it(`reconciles ${fault} security clearance evidence without trusting a green aggregate`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const original = structuredClone(s.statuses);
+      const status = s.statuses[1];
+      if (fault === "missing") {
+        s.statuses.splice(1, 1);
+      } else if (fault === "creator") {
+        status.creator = author;
+      } else if (fault === "publisher") {
+        status.target_url = "https://example.test/foreign-publisher";
+      } else if (fault === "future") {
+        status.created_at = new Date(NOW + 1000).toISOString();
+      } else {
+        status.description = "PR #1: Unknown success";
+      }
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(h.writes, []);
+      s.statuses = original;
+      await h.run();
+      assert.match(h.state.get(21).comments[0].body, / admitted -->/);
+    });
+  }
+  for (const mode of ["maintain", "admin", "secops"]) {
+    it(`revalidates required ${mode} security approval before protecting a handoff`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const contract =
+        mode === "maintain"
+          ? securityReviewContracts.sensitive
+          : securityReviewContracts.dependency;
+      const approver = { id: 9876, login: "security-reviewer", type: "User" };
+      const alternate = { id: 9877, login: "alternate-reviewer", type: "User" };
+      let authority = "valid";
+      let reads = 0;
+      const permission = h.github.rest.repos.getCollaboratorPermissionLevel;
+      h.github.rest.repos.getCollaboratorPermissionLevel = async (params) => {
+        if (![approver.login, alternate.login].includes(params.username)) {
+          return permission(params);
+        }
+        reads++;
+        if (authority === "unavailable") {
+          throw Object.assign(new Error("authority unavailable"), { status: 403 });
+        }
+        const role =
+          params.username === alternate.login
+            ? "admin"
+            : authority === "valid" && mode !== "secops"
+              ? mode
+              : "read";
+        return {
+          data: {
+            role_name: role,
+            permission: role,
+            user: params.username === alternate.login ? alternate : approver,
+          },
+        };
+      };
+      const membership = h.github.rest.teams.getMembershipForUserInOrg;
+      h.github.rest.teams.getMembershipForUserInOrg = async (params) => {
+        if (params.team_slug !== "openclaw-secops" || params.username !== approver.login) {
+          return membership(params);
+        }
+        reads++;
+        if (authority === "unavailable") {
+          throw Object.assign(new Error("membership unavailable"), { status: 403 });
+        }
+        if (authority === "valid" && mode === "secops") {
+          return { data: { state: "active" } };
+        }
+        throw Object.assign(new Error("Not Found"), { status: 404 });
+      };
+      s.comments.push(
+        {
+          id: 9001,
+          node_id: "security-notice",
+          user: { id: 41898282, login: "github-actions[bot]", type: "Bot" },
+          created_at: "2026-12-18T00:00:00Z",
+          updated_at: "2026-12-18T00:00:00Z",
+          body:
+            contract.commentMarker +
+            "\n<!-- openclaw:approval-request " +
+            JSON.stringify({
+              head: s.pr.head.sha,
+              base: "main",
+              requestedAt: "2026-12-18T00:00:00Z",
+            }) +
+            " -->",
+        },
+        {
+          id: 9002,
+          node_id: "security-approval",
+          user: approver,
+          created_at: "2026-12-19T00:00:00Z",
+          updated_at: "2026-12-19T00:00:00Z",
+          html_url: "https://example.test/security-approval",
+          body: contract.approvalCommand,
+        },
+      );
+      const status = s.statuses.find((value) => value.context === contract.context);
+      status.description = "PR #1: " + contract.success.approved.description;
+      const result = await h.read();
+      assert.equal(result.status, "admit");
+      assert.equal(result.protected, 1);
+      assert.ok(reads > 0);
+      for (authority of ["revoked", "unavailable"]) {
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(h.writes, []);
+      }
+      authority = "revoked";
+      s.comments.push({
+        ...s.comments.at(-1),
+        id: 9003,
+        node_id: "alternate-approval",
+        user: alternate,
+        created_at: "2026-12-19T01:00:00Z",
+        updated_at: "2026-12-19T01:00:00Z",
+      });
+      assert.equal((await h.read()).status, "admit");
+      await h.run();
+      assert.match(h.state.get(21).comments[0].body, / admitted -->/);
+      s.comments.pop();
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      assert.equal(h.state.get(21).comments.length, 1);
+      status.description = "PR #1: " + contract.success.clear.description;
+      reads = 0;
+      assert.equal((await h.read()).status, "admit");
+      assert.equal(reads, 0);
+    });
+  }
+
   for (const base of ["main", "release"]) {
     it(`never grants a protected slot from an active authenticated security hold on ${base}`, async () => {
       const h = harness(inventory(21, 1));
@@ -4652,7 +4806,9 @@ describe("protected contributor capacity", () => {
       s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20T00:00:00Z", original);
       s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
       s.runs[0].started_at = s.runs[0].completed_at = original;
-      s.statuses[0].created_at = original;
+      s.statuses.forEach((status) => {
+        status.created_at = status.updated_at = original;
+      });
       let check = s.runs[0];
       let statuses = s.statuses;
       if (kind === "required-head-status") {
@@ -4766,7 +4922,9 @@ describe("protected contributor capacity", () => {
         marker.body = marker.body.replaceAll("2026-12-20T00:00:00Z", original);
         s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
         s.runs[0].started_at = s.runs[0].completed_at = original;
-        s.statuses[0].created_at = original;
+        s.statuses.forEach((status) => {
+          status.created_at = status.updated_at = original;
+        });
         const originalBody = marker.body;
         const publishReview = () => {
           marker.updated_at = reviewed;
@@ -4840,7 +4998,9 @@ describe("protected contributor capacity", () => {
     s.comments[0].updated_at = reviewed;
     s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
     s.runs[0].started_at = s.runs[0].completed_at = original;
-    s.statuses[0].created_at = original;
+    s.statuses.forEach((status) => {
+      status.created_at = status.updated_at = original;
+    });
     s.comments[0].body = s.comments[0].body
       .replaceAll("2026-12-20T00:00:00Z", reviewed)
       .replace(
@@ -4934,7 +5094,9 @@ describe("protected contributor capacity", () => {
       s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20T00:00:00Z", original);
       s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
       s.runs[0].started_at = s.runs[0].completed_at = original;
-      s.statuses[0].created_at = original;
+      s.statuses.forEach((status) => {
+        status.created_at = status.updated_at = original;
+      });
       assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
       if (["approved", "dismissed"].includes(interruption)) {
         const review = {

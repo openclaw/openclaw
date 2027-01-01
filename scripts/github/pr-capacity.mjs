@@ -12,6 +12,11 @@ import {
   trustedBarnacle,
   trustedClawSweeper,
 } from "./barnacle-state.mjs";
+import {
+  findMaintainerApproval,
+  securityReviewContracts,
+  securityReviewDecision,
+} from "./guard-review.mjs";
 import { addLabelsWithinCap } from "./labeler-labels.mjs";
 import {
   isOwnedClawSweeperAcknowledgement,
@@ -937,6 +942,104 @@ async function completeCapacityGates(snapshot, io, checksGithub) {
   }
 }
 
+async function revalidateCapacityApprovals(snapshot, io, github, checksGithub, context, now) {
+  const pr = snapshot.pr;
+  if (pr.base.ref !== pr.base.repo.default_branch) {
+    return;
+  }
+  const prefix = `PR #${pr.number}: `;
+  const latest = (name) =>
+    snapshot.statuses
+      .filter((status) => status.context?.toLowerCase() === name)
+      .toSorted((a, b) => b.id - a.id)[0];
+  const combined = latest(securityReviewContracts.combined.context);
+  const repoPath = `/repos/${context.repo.owner}/${context.repo.repo}`;
+  const issuePath = `${repoPath}/issues/${pr.number}`;
+  const permissionPath = `${repoPath}/collaborators/`;
+  const membershipPath = `/orgs/${context.repo.owner}/teams/openclaw-secops/memberships/`;
+  const api = {
+    request: async (path) => {
+      if (path.startsWith(permissionPath) && path.endsWith("/permission")) {
+        const username = decodeURIComponent(
+          path.slice(permissionPath.length, -"/permission".length),
+        );
+        return (await io.call(github.rest.repos.getCollaboratorPermissionLevel, { username })).data;
+      }
+      if (!path.startsWith(repoPath + "/")) {
+        throw new Error("Approval read outside repository");
+      }
+      return (await io.call((params) => checksGithub.request("GET " + path, params), {}, "checks"))
+        .data;
+    },
+    paginate: async (path) => {
+      if (path === issuePath + "/comments") {
+        return snapshot.comments;
+      }
+      if (path === `${repoPath}/pulls/${pr.number}/files`) {
+        return io.pages(
+          checksGithub.rest.pulls.listFiles,
+          { pull_number: pr.number },
+          undefined,
+          "checks",
+        );
+      }
+      throw new Error("Unsupported approval inventory");
+    },
+  };
+  const membershipApi = {
+    request: async (path) => {
+      if (!path.startsWith(membershipPath)) {
+        throw new Error("Approval read outside SecOps membership");
+      }
+      const username = decodeURIComponent(path.slice(membershipPath.length));
+      return (
+        await io.call(github.rest.teams.getMembershipForUserInOrg, {
+          org: context.repo.owner,
+          team_slug: "openclaw-secops",
+          username,
+        })
+      ).data;
+    },
+  };
+  for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
+    const status = latest(contract.context);
+    const created = time(status?.created_at);
+    if (
+      !Number.isSafeInteger(status?.id) ||
+      status.id <= 0 ||
+      status.creator?.id !== 41898282 ||
+      status.state !== "success" ||
+      !status.description?.startsWith(prefix) ||
+      !created ||
+      created > now ||
+      created > time(combined.created_at) ||
+      typeof combined.target_url !== "string" ||
+      !combined.target_url ||
+      status.target_url !== combined.target_url
+    ) {
+      throw new Error("Unverified current security clearance decision");
+    }
+    const decision = securityReviewDecision(contract, status.description.slice(prefix.length));
+    if (!decision) {
+      throw new Error("Unknown security clearance decision");
+    }
+    if (
+      decision.requiresApproval &&
+      !(await findMaintainerApproval({
+        ...contract,
+        ...context.repo,
+        pullRequest: pr,
+        pullPath: `${repoPath}/pulls/${pr.number}`,
+        issuePath,
+        api,
+        membershipApi,
+      }))
+    ) {
+      throw new Error("Security approval authority is no longer current");
+    }
+  }
+}
+
 export async function readContributorCapacity({
   github,
   checksGithub = github,
@@ -1033,6 +1136,9 @@ export async function readContributorCapacity({
               }
               await completeCapacityGates(snapshot, io, checksGithub);
             }
+          }
+          if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state === "ready") {
+            await revalidateCapacityApprovals(snapshot, io, github, checksGithub, context, now);
           }
         } catch (error) {
           snapshot = await snapshotOf(

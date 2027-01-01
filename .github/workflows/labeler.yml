@@ -51,6 +51,9 @@ jobs:
             /.github/labeler.yml
             /scripts/github/labeler-labels.mjs
             /scripts/github/pr-capacity.mjs
+            /scripts/github/guard-review.mjs
+            /scripts/github/guard-shared.mjs
+            /scripts/lib/bounded-response.mjs
             /scripts/github/actions-attempt.mjs
             /scripts/github/maintainer-handoff.mjs
             /scripts/github/barnacle-state.mjs

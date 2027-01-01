@@ -1,10 +1,5 @@
 import { readFile } from "node:fs/promises";
 import {
-  collectDependencyManifestChanges,
-  dependencyDeclarationFields,
-  isMaintainerDependencyWorkspaceChange,
-} from "./dependency-manifests.mjs";
-import {
   GitHubDiffDataError,
   GitHubRateLimitError,
   GitHubReadTimeoutError,
@@ -15,7 +10,6 @@ import {
   parseApprovalCommands,
   publishGuardStatus,
 } from "./guard-shared.mjs";
-import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
 
 const requestMarker = "<!-- openclaw:approval-request ";
 
@@ -52,6 +46,10 @@ export const securityReviewContracts = {
     waiting: "Waiting for CI; review updates automatically",
   },
 };
+
+export function securityReviewDecision(contract, description) {
+  return Object.values(contract.success).find((value) => value.description === description);
+}
 
 // The caller authenticates the publisher's protected source and successful
 // enforcement step. These statuses are its decisions, not fresh approval authority.
@@ -120,9 +118,7 @@ export async function revalidatePublishedSecurityClearance(review, statuses, pub
   for (const contract of [securityReviewContracts.dependency, securityReviewContracts.sensitive]) {
     const status = latest(contract.context);
     const description = inspect(status, contract.context, "success");
-    const decision = Object.values(contract.success).find(
-      (value) => value.description === description,
-    );
+    const decision = securityReviewDecision(contract, description);
     requireClearance(
       decision && Date.parse(status.updated_at) <= Date.parse(combined.created_at),
       `unknown or out-of-order ${contract.context} clearance`,
@@ -456,6 +452,12 @@ async function approverRole(guard, user, { author = false } = {}) {
       return "admin";
     }
     if (author && permission?.role_name === "maintain") {
+      const {
+        collectDependencyManifestChanges,
+        dependencyDeclarationFields,
+        isMaintainerDependencyWorkspaceChange,
+      } = await import("./dependency-manifests.mjs");
+      const { loadSecurityReviewPolicy } = await import("./security-review-policy.mjs");
       const { isDependencyFile, isDependencyManifest, isPackageLockfile } =
         loadSecurityReviewPolicy();
       const files = guard.files ?? (await readGuardFileSnapshot(guard)).files;

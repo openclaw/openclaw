@@ -2128,7 +2128,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "auto-response",
       "scripts/github/barnacle-auto-response.mjs",
       "${{ github.sha }}",
-      6,
+      10,
     ],
     ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
     ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.mjs", undefined, 1],
