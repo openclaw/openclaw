@@ -61,7 +61,11 @@ import { withMemoryWikiVaultMutation } from "./mutation-coordinator.js";
 import { isPersonLikePage } from "./person-page.js";
 import { buildRelatedPageIndex, selectRelatedPages } from "./related-pages.js";
 import { readMemoryWikiSourceSyncState } from "./source-sync-state.js";
-import { readExistingWikiPageUtf8, writeManagedMarkdownFile } from "./vault-page-write.js";
+import {
+  readExistingWikiPageUtf8,
+  readWikiPageStat,
+  writeManagedMarkdownFile,
+} from "./vault-page-write.js";
 import { activateExistingMemoryWikiVault, initializeMemoryWikiVault } from "./vault.js";
 import { buildMemoryWikiOverview, projectMemoryWikiOverviewItem } from "./wiki-overview.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
@@ -429,6 +433,50 @@ function scanPageSummary(params: Parameters<typeof scanWikiPageSummary>[0]) {
 
 const pageSummaryCaches = new Map<string, Map<string, { digest: Buffer; summary: string }>>();
 
+async function resolveMarkdownPathCase(
+  rootDir: string,
+  pages: WikiPageSummary[],
+  signal?: AbortSignal,
+) {
+  const exact = new Set(pages.map((page) => page.relativePath));
+  const folded = new Map<string, string | null>();
+  for (const file of exact) {
+    const key = file.toLowerCase();
+    folded.set(key, folded.has(key) ? null : file);
+  }
+  const resolved = new Map<string, string>();
+  let vault: Awaited<ReturnType<typeof fsRoot>> | undefined;
+  for (const page of pages) {
+    for (
+      let i = page.markdownLinkStart ?? page.linkTargets.length;
+      i < page.linkTargets.length;
+      i++
+    ) {
+      const target = page.linkTargets[i];
+      if (!target || exact.has(target)) {
+        continue;
+      }
+      const candidate = folded.get(target.toLowerCase());
+      if (!candidate) {
+        continue;
+      }
+      let match = resolved.get(target);
+      if (!match) {
+        signal?.throwIfAborted();
+        vault ??= await fsRoot(rootDir);
+        const actual = (await readWikiPageStat(vault, target))?.exactIdentity;
+        const expected = actual && (await readWikiPageStat(vault, candidate))?.exactIdentity;
+        match =
+          actual && expected && actual.dev === expected.dev && actual.ino === expected.ino
+            ? candidate
+            : target;
+        resolved.set(target, match);
+      }
+      page.linkTargets[i] = match;
+    }
+  }
+}
+
 async function readPageSummaries(rootDir: string, signal?: AbortSignal) {
   const previous = pageSummaryCaches.get(rootDir);
   const next: NonNullable<typeof previous> = new Map();
@@ -483,11 +531,13 @@ async function readPageSummaries(rootDir: string, signal?: AbortSignal) {
     pageSummaryCaches.delete(pageSummaryCaches.keys().next().value!);
   }
 
+  const pages = readResult.results
+    .flatMap(({ scan }) => (scan.status === "valid" ? [scan.page] : []))
+    .toSorted((left, right) => left.title.localeCompare(right.title));
+  await resolveMarkdownPathCase(rootDir, pages, signal);
   return {
     sourceGeneration: hashMemoryWikiVaultSources(sourceDigests),
-    pages: readResult.results
-      .flatMap(({ scan }) => (scan.status === "valid" ? [scan.page] : []))
-      .toSorted((left, right) => left.title.localeCompare(right.title)),
+    pages,
     frontmatterErrors: readResult.results.flatMap(({ scan }) =>
       scan.status === "invalid-frontmatter" ? [scan.error] : [],
     ),

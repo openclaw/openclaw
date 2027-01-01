@@ -495,7 +495,7 @@ describe("lintMemoryWikiVault", () => {
     expect(await read("entities/csharp-language.md")).not.toContain("Indexer");
   });
 
-  it("checks the case of the Markdown extension", async () => {
+  it("uses vault case sensitivity for the Markdown extension", async () => {
     const { config, page, read } = await createLintVault();
     await page("entities/Plan.md", { pageType: "entity", id: "entity.plan", title: "Schedule" });
     await page(
@@ -503,9 +503,15 @@ describe("lintMemoryWikiVault", () => {
       { pageType: "source", id: "source.indexer", title: "Indexer" },
       "# Indexer\n\n[Plan](../entities/Plan.MD)\n",
     );
+    const opens = await read("entities/Plan.MD").then(
+      () => true,
+      () => false,
+    );
     const result = await lintMemoryWikiVault(config);
-    expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
-    expect(await read("entities/Plan.md")).not.toContain("Indexer");
+    expect(issueCodesForPath(result, "sources/indexer.md").includes("broken-wikilink")).toBe(
+      !opens,
+    );
+    expect((await read("entities/Plan.md")).includes("Indexer")).toBe(opens);
   });
 
   it.each([
@@ -724,6 +730,10 @@ describe("lintMemoryWikiVault", () => {
       );
     }
 
+    const opens = await read("entities/plan.md").then(
+      () => true,
+      () => false,
+    );
     const result = await lintMemoryWikiVault(config);
     expect(
       result.issues
@@ -732,7 +742,7 @@ describe("lintMemoryWikiVault", () => {
         .toSorted(),
     ).toEqual([
       "sources/WrongBase.md",
-      "sources/WrongFile.md",
+      ...(opens ? [] : ["sources/WrongFile.md"]),
       "sources/WrongFolder.md",
       "sources/WrongLiteral.md",
     ]);
@@ -743,7 +753,8 @@ describe("lintMemoryWikiVault", () => {
     expect(related).toContain("Title");
     expect(related).toContain("MixedSlug");
     expect(related).toContain("UpperSlug");
-    expect(related).not.toContain("Wrong");
+    expect(related?.includes("WrongFile")).toBe(opens);
+    expect(related).not.toMatch(/Wrong(?:Literal|Folder|Base)/);
   });
 
   it("resolves CommonMark and percent-encoded destinations for lint and backlinks", async () => {
