@@ -1,7 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { formatErrorMessage } from "../infra/errors.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
-import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { readSqliteUserVersion, readSqliteWriterAppVersion } from "../infra/sqlite-user-version.js";
 import { readRetainedAgentDeletionsFromDatabase } from "./agent-deletion-journal.read.js";
@@ -12,10 +11,8 @@ import type {
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
 import { describeDeferredStateSchemaPublication } from "./openclaw-database-preflight.messages.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
-import {
-  getStateRuntimeSchemaAdmission,
-  getStateSchemaVersionAdmission,
-} from "./openclaw-state-db-admission.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import { getStateSchemaVersionAdmission } from "./openclaw-state-db-admission.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
   assertOpenClawStateDatabaseForMaintenance,
@@ -48,8 +45,20 @@ export type StateSchemaInspection = {
   registeredDatabases?: { agentId: string; path: string }[];
   deletionJournal?: AgentDeletionJournalDisposition;
   inspectionErrors: unknown[];
-  startupMetrics?: { stateSealCount: number };
 };
+
+function readFloorForRefusal(
+  database: Parameters<typeof readStateSchemaMinReader>[0],
+): number | undefined {
+  try {
+    return readStateSchemaMinReader(database);
+  } catch (error) {
+    if (error instanceof SqliteSchemaMismatchError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
 
 export function inspectStateDatabaseSchema(
   database: DatabaseSync,
@@ -60,14 +69,6 @@ export function inspectStateDatabaseSchema(
   const schemas: OpenClawDatabaseSchemaPreflight = { incompatible: [], indeterminate: [] };
   const inspection: StateSchemaInspection = { schemas, inspectionErrors: [] };
   try {
-    let cleanClose = false;
-    if (input.purpose === "runtime" && readSqliteDatabaseCleanClose(pathname)) {
-      admitSqliteSchema(database);
-      cleanClose = getStateRuntimeSchemaAdmission(database)?.startupReady === true;
-    }
-    if (input.requireStartupMigrationReadiness) {
-      inspection.startupMetrics = { stateSealCount: Number(cleanClose) };
-    }
     const admittedVersion =
       input.purpose === "maintenance" && input.verifyCurrentSchemaShape
         ? undefined
@@ -89,15 +90,21 @@ export function inspectStateDatabaseSchema(
       }
       throw error;
     }
-    const readerVersion = runtime ? readStateSchemaMinReader(database) : contentVersion;
+    const readerVersion =
+      runtime || contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+        ? readStateSchemaMinReader(database)
+        : contentVersion;
     if (readerVersion > supportedVersion) {
       const writerAppVersion = readSqliteWriterAppVersion(database);
+      const readerFloor =
+        contentVersion > OPENCLAW_STATE_SCHEMA_VERSION ? undefined : readFloorForRefusal(database);
       schemas.incompatible.push({
         kind: "state",
         path: pathname,
         foundVersion: contentVersion,
         supportedVersion,
         ...(writerAppVersion ? { writerAppVersion } : {}),
+        ...(readerFloor !== undefined && readerFloor < contentVersion ? { readerFloor } : {}),
       });
       if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
         return inspection;
@@ -123,7 +130,6 @@ export function inspectStateDatabaseSchema(
       ];
     }
     if (
-      !cleanClose &&
       input.requireStartupMigrationReadiness &&
       (runtime || contentVersion <= OPENCLAW_STATE_SCHEMA_VERSION)
     ) {
@@ -144,7 +150,6 @@ export function inspectStateDatabaseSchema(
         openClawStateMigrationAssertions.get(migrationVersion)?.(database, { pathname });
       }
     } else if (
-      !cleanClose &&
       input.verifyCurrentSchemaShape &&
       migrationVersion >= OPENCLAW_STATE_SCHEMA_VERSION
     ) {

@@ -5,7 +5,10 @@ import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { runCommandWithTimeout } from "./exec.js";
 import { spawnTerminalPty } from "./terminal-pty.js";
-import { resolveSafeChildProcessInvocation, resolveWindowsCommandShim } from "./windows-command.js";
+import {
+  resolveSafeChildProcessInvocation,
+  resolveWindowsChildCommand,
+} from "./windows-command.js";
 
 const windowsIt = it.extend<{ cwd: string }>({
   cwd: async ({ task: _task }, use) =>
@@ -34,7 +37,9 @@ async function writeArgvFixture(cwd: string, file: string, script = stdoutScript
 it("leaves Linux commands unchanged", () => {
   using platform = vi.spyOn(process, "platform", "get");
   platform.mockReturnValue("linux");
-  expect(resolveWindowsCommandShim({ command: "pnpm", cmdCommands: ["pnpm"] })).toBe("pnpm");
+  expect(resolveWindowsChildCommand("pnpm", { command: "pnpm", resolution: "direct" })).toBe(
+    "pnpm",
+  );
 });
 
 type Dir = string | undefined;

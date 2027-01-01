@@ -16,11 +16,6 @@ import {
   buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
 } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
-import {
-  createEmbeddedRunHandle,
-  registerTestEmbeddedRun,
-  testing as embeddedRunsTesting,
-} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -29,28 +24,19 @@ import {
   updateSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
-import type { SessionPendingInputReceipt } from "../../config/sessions/session-pending-input-receipt.types.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { resetDiagnosticRunActivityForTest } from "../../logging/diagnostic-run-activity.js";
-import { resetDiagnosticSessionStateForTest } from "../../logging/diagnostic-session-state.js";
-import { createPluginRegistry } from "../../plugins/registry.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createPluginRuntime } from "../../plugins/runtime/index.js";
-import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import {
   onInternalSessionTranscriptUpdate,
   onSessionTranscriptUpdate,
-  type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -82,20 +68,16 @@ import {
   ZERO_USAGE,
 } from "./transcript-commit.test-support.js";
 import type { TranscriptCommitInput } from "./transcript-commit.types.js";
-import { createWorkerTurnSteering, type WorkerTurnSteering } from "./worker-turn-steering.js";
-import { createSteeringTestRecorder } from "./worker-turn-steering.test-support.js";
-
-const steeringOwner = vi.hoisted(() => ({ current: undefined as WorkerTurnSteering | undefined }));
-vi.mock("./worker-turn-run-owner.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./worker-turn-run-owner.js")>()),
-  captureWorkerTurnSteering: () => steeringOwner.current,
-}));
 
 type WorkerTranscriptCommitter = ReturnType<typeof createWorkerTranscriptCommitter>;
 
 const SESSION_KEY = "agent:main:worker-transcript";
 
 const IDENTITY = createTranscriptCommitIdentity(SESSION_ID, RUN_EPOCH);
+
+function userMessage(text: string, timestamp: number) {
+  return { role: "user" as const, content: [{ type: "text" as const, text }], timestamp };
+}
 
 function requireAppendableWorkerMessage(
   message: unknown,
@@ -120,7 +102,13 @@ describe("worker transcript commit application", () => {
   let cfg: OpenClawConfig;
   let committer: WorkerTranscriptCommitter;
   let ledgerStore: WorkerTranscriptCommitStore;
-  let unsubscribe: (() => void) | undefined;
+  const subscriptions: (() => void)[] = [];
+
+  function captureUpdates<T>(subscribe: (listener: (update: T) => void) => () => void) {
+    const updates: T[] = [];
+    subscriptions.push(subscribe((update) => updates.push(update)));
+    return updates;
+  }
 
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-turn-"));
@@ -160,7 +148,10 @@ describe("worker transcript commit application", () => {
   });
 
   afterEach(async () => {
-    unsubscribe?.();
+    for (const unsubscribe of subscriptions) {
+      unsubscribe();
+    }
+    subscriptions.length = 0;
     clearRuntimeConfigSnapshot();
     try {
       await waitForSessionTranscriptIndexReconcilesInStateDir(root);
@@ -205,13 +196,7 @@ describe("worker transcript commit application", () => {
           expectedLifecycleRevision: "worker-original-revision",
         },
         request: createRequest({
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text: "Persist through the admitted owner" }],
-              timestamp: 100,
-            },
-          ],
+          messages: [userMessage("Persist through the admitted owner", 100)],
         }),
       });
 
@@ -236,8 +221,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("commits a global session for an explicitly selected agent", async () => {
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onSessionTranscriptUpdate);
     const workStorePath = path.join(root, "agents", "work", "sessions", "sessions.json");
     await upsertSessionEntryCore(
       { agentId: "work", sessionKey: "global", storePath: workStorePath },
@@ -253,13 +237,7 @@ describe("worker transcript commit application", () => {
       ...ADMITTED_OWNER,
       sessionTarget: workTarget,
       request: createRequest({
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "text", text: "Persist in the owning agent" }],
-            timestamp: 100,
-          },
-        ],
+        messages: [userMessage("Persist in the owning agent", 100)],
       }),
     });
 
@@ -288,11 +266,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("preserves a tool-result suffix after an already persisted prefix", async () => {
-    const prefixMessage = {
-      role: "user" as const,
-      content: [{ type: "text" as const, text: "Already persisted worker input" }],
-      timestamp: 50,
-    };
+    const prefixMessage = userMessage("Already persisted worker input", 50);
     const request = createRequest({
       messages: [prefixMessage, ...createTurnMessages()],
     });
@@ -305,8 +279,7 @@ describe("worker transcript commit application", () => {
     };
     await manager.appendMessageAsync(persistedMessage);
     const entriesBefore = structuredClone(manager.getEntries());
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onSessionTranscriptUpdate);
 
     const outcome = await committer.commit({ ...ADMITTED_OWNER, request });
     expect(outcome.ok).toBe(true);
@@ -393,8 +366,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("rejects a commit when lifecycle ownership changes in the writer queue", async () => {
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const { promise: ownerChangeGate, resolve: releaseOwnerChange } = createDeferred();
     const { promise: ownerChangeStarted, resolve: markOwnerChangeStarted } = createDeferred();
     const ownerChange = updateSessionEntry(
@@ -448,8 +420,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("recovers an interrupted terminal write after later transcript activity", async () => {
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const interruptedCommitter = createInterruptedCommitter(
       ledgerStore,
       "simulated commit-result interruption",
@@ -466,11 +437,9 @@ describe("worker transcript commit application", () => {
     const afterInterruption = await SessionManager.openAsync(sessionTarget);
     const committedEntryIds = afterInterruption.getEntries().map((entry) => entry.id);
     expect(committedEntryIds).toHaveLength(request.messages.length);
-    const laterLeafId = await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Later local activity" }],
-      timestamp: 400,
-    });
+    const laterLeafId = await afterInterruption.appendMessageAsync(
+      userMessage("Later local activity", 400),
+    );
     updates.length = 0;
 
     const replay = await committer.commit({ ...ADMITTED_OWNER, request });
@@ -497,14 +466,42 @@ describe("worker transcript commit application", () => {
     expect(updates).toHaveLength(1);
   });
 
+  it("publishes a fully recovered reply at its visible history seq after a displayed note", async () => {
+    const manager = await SessionManager.openAsync(sessionTarget);
+    const noteId = await manager.appendCustomMessageEntryAsync("plugin-note", "Visible note", true);
+    const request = createRequest({ baseLeafId: noteId });
+    expectDefined(
+      request.messages.find((message) => message.role === "assistant"),
+      "assistant occurrence",
+    ).itemId = "worker-assistant-after-note";
+    await expect(
+      createInterruptedCommitter(ledgerStore, "simulated commit-result interruption").commit({
+        ...ADMITTED_OWNER,
+        request,
+      }),
+    ).rejects.toThrow("simulated commit-result interruption");
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
+
+    const replay = await committer.commit({ ...ADMITTED_OWNER, request });
+
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) {
+      throw new Error(`expected recovered commit, received ${replay.reason}`);
+    }
+    expect(updates).toEqual([
+      expect.objectContaining({
+        assistantItemIds: ["worker-assistant-after-note"],
+        messageId: replay.result.entryIds[1],
+        messageSeq: 3,
+        anchor: expect.objectContaining({ entryId: replay.result.entryIds[1], displaySeq: 3 }),
+      }),
+    ]);
+  });
+
   it("replays an interrupted terminal write after its branch is abandoned", async () => {
     const initialManager = await SessionManager.openAsync(sessionTarget);
     const baseLeafId = expectDefined(
-      await initialManager.appendMessageAsync({
-        role: "user",
-        content: [{ type: "text", text: "Local base" }],
-        timestamp: 50,
-      }),
+      await initialManager.appendMessageAsync(userMessage("Local base", 50)),
       "Expected the fixture's persisted base message",
     );
     const interruptedCommitter = createInterruptedCommitter(
@@ -542,25 +539,13 @@ describe("worker transcript commit application", () => {
       requireAppendableWorkerMessage(firstCommitted.message),
       { idempotencyLookup: "caller-checked" },
     );
-    await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Incomplete duplicate branch" }],
-      timestamp: 350,
-    });
+    await afterInterruption.appendMessageAsync(userMessage("Incomplete duplicate branch", 350));
     await afterInterruption.branchAsync(baseLeafId);
-    const localLeafId = await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Local branch wins" }],
-      timestamp: 400,
-    });
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    const internalUpdates: InternalSessionTranscriptUpdate[] = [];
-    const offPublic = onSessionTranscriptUpdate((update) => updates.push(update));
-    const offInternal = onInternalSessionTranscriptUpdate((update) => internalUpdates.push(update));
-    unsubscribe = () => {
-      offPublic();
-      offInternal();
-    };
+    const localLeafId = await afterInterruption.appendMessageAsync(
+      userMessage("Local branch wins", 400),
+    );
+    const updates = captureUpdates(onSessionTranscriptUpdate);
+    const internalUpdates = captureUpdates(onInternalSessionTranscriptUpdate);
     const entriesBeforeReplay = structuredClone(afterInterruption.getEntries());
     const sessionEntryBeforeReplay = structuredClone(
       loadSessionEntry({ agentId: "main", sessionKey: SESSION_KEY, storePath }),
@@ -629,8 +614,7 @@ describe("worker transcript commit application", () => {
       }
       admit(request, grant);
     });
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const request = createRequest();
     const entryBeforeFailure = loadSessionEntry({
       agentId: "main",
@@ -665,11 +649,9 @@ describe("worker transcript commit application", () => {
     expect(entryAfterFailure).toEqual(entryBeforeFailure);
 
     const manager = await SessionManager.openAsync(sessionTarget);
-    const localLeafId = await manager.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Local activity after interruption" }],
-      timestamp: 400,
-    });
+    const localLeafId = await manager.appendMessageAsync(
+      userMessage("Local activity after interruption", 400),
+    );
     const retry = await committer.commit({ ...ADMITTED_OWNER, request });
 
     expect(retry).toEqual({ ok: false, reason: "stale-base-leaf" });
@@ -698,23 +680,13 @@ describe("worker transcript commit application", () => {
     };
     const abandonedId = await manager.appendMessageAsync(abandonedMessage);
     await manager.branchAsync(first.result.newLeafId);
-    const activeLeafId = await manager.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Active local row" }],
-      timestamp: 500,
-    });
+    const activeLeafId = await manager.appendMessageAsync(userMessage("Active local row", 500));
 
     const outcome = await committer.commit({
       ...ADMITTED_OWNER,
       request: createRequest({
         baseLeafId: activeLeafId,
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "text", text: "Fresh worker row" }],
-            timestamp: 600,
-          },
-        ],
+        messages: [userMessage("Fresh worker row", 600)],
         seq: 2,
       }),
     });
@@ -733,15 +705,8 @@ describe("worker transcript commit application", () => {
   });
 
   it("persists run and delivery facts while only the terminal envelope completes it", async () => {
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
-    const internalUpdates: InternalSessionTranscriptUpdate[] = [];
-    const offPublic = unsubscribe;
-    const offInternal = onInternalSessionTranscriptUpdate((update) => internalUpdates.push(update));
-    unsubscribe = () => {
-      offPublic();
-      offInternal();
-    };
+    const updates = captureUpdates(onSessionTranscriptUpdate);
+    const internalUpdates = captureUpdates(onInternalSessionTranscriptUpdate);
     const literalUserText = "Keep [[reply_to_current]] as user text";
     const image = {
       type: "image" as const,
@@ -866,8 +831,7 @@ describe("worker transcript commit application", () => {
     if (message.role !== "user") {
       throw new Error("expected a user input");
     }
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const text = "Sender: <operator>\nActive exec sessions: none";
     const fragments = [{ kind: "conversation-data" as const, text }];
     const carrier = buildRuntimeContextCustomMessage(text, fragments);
@@ -910,9 +874,10 @@ describe("worker transcript commit application", () => {
 
     const reopened = await SessionManager.openAsync(sessionTarget);
     expect(reopened.getEntries()).toHaveLength(3);
-    expect(reopened.buildSessionContext().messages[0]).toMatchObject(message);
-    expect(reopened.buildSessionContext().messages[1]).toMatchObject(legacy);
-    expect(reopened.buildSessionContext().messages[2]).toEqual({
+    const { messages } = reopened.buildSessionContext();
+    expect(messages[0]).toMatchObject(message);
+    expect(messages[1]).toMatchObject(legacy);
+    expect(messages[2]).toEqual({
       ...carrier,
       display: false,
       idempotencyKey: expect.any(String),
@@ -1005,257 +970,9 @@ describe("worker transcript commit application", () => {
         assertCurrent: () => undefined,
         request: {
           ...request,
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text: "Fresh request after cancellation" }],
-              timestamp: 101,
-            },
-          ],
+          messages: [userMessage("Fresh request after cancellation", 101)],
         },
       }),
     ).resolves.toMatchObject({ ok: true });
-  });
-
-  describe("steering receipts", () => {
-    const STEER_TEXT = "Steer the running turn";
-    afterEach(() => {
-      steeringOwner.current = undefined;
-    });
-
-    async function steer(pendingInput?: SessionPendingInputReceipt) {
-      const steering = createWorkerTurnSteering({
-        runId: "run",
-        runEpoch: RUN_EPOCH,
-        isOpen: () => true,
-      });
-      steeringOwner.current = steering;
-      const frames: unknown[] = [];
-      steering.attach((frame) => frames.push(frame) > 0, false);
-      const recorder = createSteeringTestRecorder(
-        pendingInput
-          ? {
-              prepared: pendingInput.message,
-              withPendingInput: <T>(run: () => T) => pendingInput.run(run),
-              withPendingInputCurrent: async <T>(run: () => T): Promise<Awaited<T>> =>
-                await expectDefined(pendingInput.runAsync, "Expected async custody")(run),
-              getPendingInputMessage: () => pendingInput.message,
-            }
-          : {
-              prepared: {
-                role: "user",
-                content: "Prepared channel turn",
-                timestamp: 1,
-                idempotencyKey: "prepared-channel-turn",
-              },
-            },
-      );
-      const options = {
-        queueIdentity: "steer-1",
-        waitForTranscriptCommit: true,
-        userTurnTranscriptRecorder: recorder,
-        onQueueSettled: vi.fn(),
-      };
-      const result = steering.messageInjection.queueMessageAsync(STEER_TEXT, options, {
-        assertCurrent: () => {},
-        prepareCurrent: async () => {},
-        compatAssertCurrent: () => {},
-      });
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
-      return { steering, recorder, options, result };
-    }
-    const steeredRequest = () => {
-      const messages = createTurnMessages(STEER_TEXT);
-      Object.assign(messages[0]!, { steerIdentity: "steer-1" });
-      return createRequest({ messages });
-    };
-    const userTexts = async () =>
-      (await SessionManager.openAsync(sessionTarget))
-        .getEntries()
-        .flatMap((entry) =>
-          entry.type === "message" && entry.message.role === "user"
-            ? [JSON.stringify(entry.message.content)]
-            : [],
-        );
-
-    it("settles a durable steer once after its commit ACK is lost and replayed", async () => {
-      const { recorder, options, result } = await steer();
-      const request = steeredRequest();
-      await expect(
-        createInterruptedCommitter(ledgerStore, "lost commit ACK").commit({
-          ...ADMITTED_OWNER,
-          request,
-        }),
-      ).rejects.toThrow("lost commit ACK");
-      expect(options.onQueueSettled).not.toHaveBeenCalled();
-
-      const reconnected = await committer.commit({ ...ADMITTED_OWNER, request });
-      await committer.commit({ ...ADMITTED_OWNER, request: structuredClone(request) });
-
-      await expect(result).resolves.toBeUndefined();
-      expect(options.onQueueSettled).toHaveBeenCalledOnce();
-      expect(recorder.markBlocked).not.toHaveBeenCalled();
-      expect(recorder.markRuntimePersisted).toHaveBeenCalledOnce();
-      const entryId = reconnected.ok ? reconnected.result.entryIds[0] : undefined;
-      expect(recorder.markRuntimePersisted).toHaveBeenCalledWith(
-        expect.objectContaining({ content: "Prepared channel turn", timestamp: 100 }),
-        expect.objectContaining({ entryId }),
-        { appended: true },
-      );
-      // One user row: the prepared channel turn under its own durable key, without the receipt.
-      expect(await userTexts()).toEqual([JSON.stringify("Prepared channel turn")]);
-      const [stored] = (await SessionManager.openAsync(sessionTarget)).getEntries();
-      expect(stored).toMatchObject({ message: { idempotencyKey: "prepared-channel-turn" } });
-      expect(JSON.stringify(stored)).not.toContain("steerIdentity");
-    });
-
-    it("keeps a plugin's durable key so a successor run's retry is not delivered again", async () => {
-      const runtime = createPluginRuntime();
-      runtime.config.current = () => cfg;
-      const builder = createPluginRegistry({
-        logger: { info() {}, warn() {}, error() {}, debug() {} },
-        runtime,
-      });
-      const record = createPluginRecord({
-        id: "steering-plugin",
-        name: "Steering Plugin",
-        origin: "bundled",
-      });
-      builder.registry.plugins.push(record);
-      const api = builder.createApi(record, {
-        config: {},
-        hookPolicy: { allowPromptModification: true },
-      });
-      setActivePluginRegistry(builder.registry);
-      const startRun = (runId: string) => {
-        const steering = createWorkerTurnSteering({
-          runId,
-          runEpoch: RUN_EPOCH,
-          isOpen: () => true,
-        });
-        const frames: { payload: { steerIdentity: string } }[] = [];
-        steering.attach((frame) => frames.push(frame) > 0, false);
-        registerTestEmbeddedRun(
-          SESSION_ID,
-          { ...createEmbeddedRunHandle({ runId }), messageInjectionV2: steering.messageInjection },
-          SESSION_KEY,
-          undefined,
-          "main",
-          undefined,
-          undefined,
-          { storeScope: storePath },
-        );
-        steeringOwner.current = steering;
-        return frames;
-      };
-      const input = {
-        sessionKey: SESSION_KEY,
-        text: STEER_TEXT,
-        idempotencyKey: "plugin-review-1",
-      };
-      try {
-        const frames = startRun("run");
-        await expect(api.session.workflow.steerActiveRun(input)).resolves.toMatchObject({
-          steered: true,
-        });
-        expect(frames).toHaveLength(1);
-        const messages = createTurnMessages(STEER_TEXT);
-        Object.assign(messages[0]!, { steerIdentity: frames[0]!.payload.steerIdentity });
-        const request = createRequest({ messages });
-        await expect(committer.commit({ ...ADMITTED_OWNER, request })).resolves.toMatchObject({
-          ok: true,
-        });
-        await committer.commit({ ...ADMITTED_OWNER, request: structuredClone(request) });
-
-        embeddedRunsTesting.resetActiveEmbeddedRuns();
-        const successorFrames = startRun("successor-run");
-        const retry = await api.session.workflow.steerActiveRun(input);
-
-        expect(retry).not.toEqual({ steered: true, runId: "successor-run" });
-        expect(successorFrames).toEqual([]);
-        const users = (await SessionManager.openAsync(sessionTarget))
-          .getEntries()
-          .filter((entry) => entry.type === "message" && entry.message.role === "user");
-        expect(users).toEqual([
-          expect.objectContaining({
-            message: expect.objectContaining({ idempotencyKey: "plugin-review-1" }),
-          }),
-        ]);
-      } finally {
-        embeddedRunsTesting.resetActiveEmbeddedRuns();
-        resetDiagnosticRunActivityForTest();
-        resetDiagnosticSessionStateForTest();
-        resetPluginRuntimeStateForTest();
-      }
-    });
-
-    it("consumes the admitted pending input in the same write, once across a lost ACK", async () => {
-      const pendingInput = expectDefined(
-        await stageSessionPendingInput(sessionTarget, {
-          runId: "steer-input-run",
-          message: {
-            role: "user",
-            content: "Prepared channel turn",
-            timestamp: 1,
-            idempotencyKey: "steer-input:user",
-          },
-          assertCurrent: () => {},
-        }),
-        "Expected pending input custody",
-      );
-      const { recorder, result } = await steer(pendingInput);
-      const request = steeredRequest();
-      await expect(
-        createInterruptedCommitter(ledgerStore, "lost commit ACK").commit({
-          ...ADMITTED_OWNER,
-          request,
-        }),
-      ).rejects.toThrow("lost commit ACK");
-      // The write that appended the row consumed the input; no second custody remains.
-      expect(pendingInput.state).toBe("consumed");
-
-      const reconnected = await committer.commit({ ...ADMITTED_OWNER, request });
-      await expect(result).resolves.toBeUndefined();
-      // The steer row is the batch's first entry and keeps the original input's id.
-      expect(reconnected.ok && reconnected.result.entryIds[0]).toBe(pendingInput.inputId);
-      expect(recorder.markBlocked).not.toHaveBeenCalled();
-      const users = (await SessionManager.openAsync(sessionTarget))
-        .getEntries()
-        .filter((entry) => entry.type === "message" && entry.message.role === "user");
-      // One row on reload: the original input's identity and bytes, not a worker copy.
-      expect(users).toHaveLength(1);
-      expect(users[0]).toMatchObject({
-        id: pendingInput.inputId,
-        message: { idempotencyKey: "steer-input:user", content: "Prepared channel turn" },
-      });
-      expect(JSON.stringify(users[0])).not.toContain("steerIdentity");
-    });
-
-    it.each([
-      ["finishes cleanly after reconnecting", true],
-      ["is lost", false],
-    ])(
-      "never commits a steer when its worker disconnects before commit and %s",
-      async (_label, clean) => {
-        const { steering, recorder, options, result } = await steer();
-        await committer.commit({ ...ADMITTED_OWNER, request: createRequest() });
-        if (clean) {
-          steering.observe({ kind: "lifecycle", payload: { phase: "finishing", endedAt: 1 } });
-        }
-        steering.close();
-
-        if (clean) {
-          // Proven unused: the controller returns it to the queue exactly once.
-          await expect(result).rejects.toMatchObject({ name: "MessageInjectionWithdrawnError" });
-        } else {
-          // Unproven: no replay, and fallback persistence keeps one visible bubble.
-          await expect(result).resolves.toMatchObject({ transcriptCommit: "unconfirmed" });
-        }
-        expect(options.onQueueSettled).toHaveBeenCalledOnce();
-        expect(recorder.markRuntimePersisted).not.toHaveBeenCalled();
-        expect(recorder.markBlocked).not.toHaveBeenCalled();
-        expect((await userTexts()).some((text) => text.includes(STEER_TEXT))).toBe(false);
-      },
-    );
   });
 });

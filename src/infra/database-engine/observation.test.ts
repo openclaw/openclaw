@@ -1,7 +1,12 @@
 import { channel } from "node:diagnostics_channel";
+import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread, threadId } from "node:worker_threads";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createSuiteLogPathTracker } from "../../logging/log-test-helpers.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { loggingState } from "../../logging/state.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   observeConnection,
   observeDatabaseOperation,
@@ -12,10 +17,17 @@ const statementChannel = channel("openclaw.database.statement");
 const slowStatementChannel = channel("openclaw.database.slow_statement");
 const requestChannel = channel("openclaw.database.request");
 const cleanups: Array<() => void> = [];
-afterEach(() => {
+const logPaths = createSuiteLogPathTracker("openclaw-database-observation-");
+beforeAll(() => logPaths.setup());
+afterAll(() => logPaths.cleanup());
+afterEach(async () => {
+  await flushLogger();
   for (const cleanup of cleanups.splice(0)) {
     cleanup();
   }
+  setLoggerOverride(null);
+  loggingState.rawConsole = null;
+  resetLogger();
   vi.restoreAllMocks();
 });
 
@@ -138,12 +150,20 @@ describe("database engine observation", () => {
     expect(events).toEqual([completion("postgres"), completion("sqlite", "error")]);
   });
 
-  it("reports slow SQLite and PostgreSQL statements at or above 100ms with redacted SQL", () => {
+  it("keeps slow SQLite and PostgreSQL diagnostics in logs and events, not the console", async () => {
+    const file = logPaths.nextPath();
+    setLoggerOverride({ level: "info", consoleLevel: "info", file });
+    const consoleOutput = vi.fn();
+    loggingState.rawConsole = {
+      log: consoleOutput,
+      info: consoleOutput,
+      warn: consoleOutput,
+      error: consoleOutput,
+    };
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
     const db = database();
     db.exec("CREATE TABLE slow_entries (value TEXT)");
     const slowEvents = capture(slowStatementChannel);
-
-    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
 
     // A 99ms statement must not emit a slow statement event.
     nowSpy.mockReturnValueOnce(1_000).mockReturnValueOnce(1_099);
@@ -201,5 +221,77 @@ describe("database engine observation", () => {
       isMainThread,
     });
     expect(JSON.stringify(slowEvents[2])).not.toContain("secret");
+    nowSpy.mockRestore();
+
+    expect(consoleOutput).not.toHaveBeenCalled();
+    await flushLogger();
+    const contents = await readFile(file, "utf8");
+    const records = contents
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(records).toMatchObject([
+      { message: "slow database statement", "1": { engine: "sqlite", operation: "INSERT" } },
+      { message: "slow database statement", "1": { engine: "sqlite", operation: "SELECT" } },
+      { message: "slow database statement", "1": { engine: "postgres", operation: "SELECT" } },
+    ]);
+    expect(contents).not.toContain("secret");
+
+    createSubsystemLogger("database").warn("Connection is unavailable");
+    expect(consoleOutput).toHaveBeenCalledWith(
+      expect.stringContaining("Connection is unavailable"),
+    );
+  });
+
+  it("isolates cached SQL normalization by engine and handles large statements accurately", () => {
+    const events = capture(statementChannel);
+    const execSpy = vi.spyOn(RegExp.prototype, "exec");
+    const sharedSql = `SELECT E'escaped\\'secret', U&'uni', 0x2a, 1.5e+2, \`col1\`, [col2] FROM t`;
+
+    observeDatabaseOperation("postgres", "statement", sharedSql, () => 1);
+    const afterFirstPostgres = execSpy.mock.calls.length;
+    expect(afterFirstPostgres).toBeGreaterThan(0);
+
+    observeDatabaseOperation("sqlite", "statement", sharedSql, () => 1);
+    const afterFirstSqlite = execSpy.mock.calls.length;
+    expect(afterFirstSqlite).toBeGreaterThan(afterFirstPostgres);
+
+    observeDatabaseOperation("postgres", "statement", sharedSql, () => 1);
+    expect(execSpy.mock.calls.length).toBe(afterFirstSqlite);
+
+    observeDatabaseOperation("sqlite", "statement", sharedSql, () => 1);
+    expect(execSpy.mock.calls.length).toBe(afterFirstSqlite);
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        engine: "postgres",
+        sql: "SELECT ?, ?, ?, ?, `col1`, [col2] FROM t",
+      }),
+      expect.objectContaining({
+        engine: "sqlite",
+        sql: "SELECT E?secret?uni?",
+      }),
+      expect.objectContaining({
+        engine: "postgres",
+        sql: "SELECT ?, ?, ?, ?, `col1`, [col2] FROM t",
+      }),
+      expect.objectContaining({
+        engine: "sqlite",
+        sql: "SELECT E?secret?uni?",
+      }),
+    ]);
+
+    const largeSql = `SELECT ${Array.from({ length: 2_500 }, () => "col_name = 'secret'").join(" OR ")}`;
+    expect(largeSql.length).toBeGreaterThan(16_384);
+    observeDatabaseOperation("sqlite", "statement", largeSql, () => 1);
+    const afterFirstLarge = execSpy.mock.calls.length;
+    expect(afterFirstLarge).toBeGreaterThan(afterFirstSqlite);
+
+    observeDatabaseOperation("sqlite", "statement", largeSql, () => 1);
+    expect(execSpy.mock.calls.length).toBeGreaterThan(afterFirstLarge);
+
+    const largeEvent = events.at(-1) as { sql: string };
+    expect(largeEvent.sql).not.toContain("secret");
+    expect(largeEvent.sql.startsWith("SELECT col_name = ? OR col_name = ?")).toBe(true);
   });
 });

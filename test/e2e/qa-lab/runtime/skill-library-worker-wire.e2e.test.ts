@@ -12,9 +12,8 @@ import type {
   SkillsLibraryReceipt,
   SkillsLibraryReadResult,
 } from "../../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { resolvePreferredOpenClawTmpDir } from "../../../../src/infra/tmp-openclaw-dir.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
-import { MODEL_REF, PROOF_TIMEOUT_MS, waitFor } from "./cloud-worker-midturn-loss-fixture.js";
+import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 import {
   closeWireServer,
   createPublishedWireWorkspace,
@@ -80,19 +79,6 @@ function expectBundle(
   expect(decodedSkillLibraryFiles(read.files)).toEqual(decodedSkillLibraryFiles(bundle.files!));
 }
 
-const waitRun = (client: SkillLibraryWireClient, runId: string) => {
-  const deadline = Date.now() + PROOF_TIMEOUT_MS;
-  return waitFor(`skill library run ${runId}`, async () => {
-    const remainingMs = Math.max(0, deadline - Date.now());
-    const observation = await client.request<{ status: string }>(
-      "agent.wait",
-      { runId, timeoutMs: remainingMs },
-      remainingMs + 5_000,
-    );
-    return observation.status === "pending" ? undefined : observation;
-  });
-};
-
 const expectAssistantText = (client: SkillLibraryWireClient, key: string, ...parts: string[]) =>
   vi.waitFor(
     async () => {
@@ -145,7 +131,12 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       await instance.state.writeConfig({
         ...config,
         gateway: authConfig.gateway,
-        tools: { ...config.tools, codeMode: false, exec: { mode: "full" } },
+        tools: {
+          ...config.tools,
+          codeMode: false,
+          exec: { mode: "full" },
+          sandbox: { tools: { alsoAllow: ["skill_library"] } },
+        },
         nodeHost: { workerRuns: { enabled: true } },
       });
       await instance.startGateway();
@@ -229,7 +220,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         marker: string,
         runId: string,
       ) => {
-        const waitResult = await waitRun(client, runId);
+        const waitResult = await client.waitForRun(runId, PROOF_TIMEOUT_MS);
         expect(waitResult, waitMessage(waitResult, key, marker)).toMatchObject({
           status: "ok",
         });
@@ -352,14 +343,13 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       });
       const workerSkillDir = workerFirst.directory;
       expect(outside(workerSkillDir, await fs.realpath(instance.stateDir))).toBe(true);
-      expect(outside(workerSkillDir, remoteCwd)).toBe(true);
-      const materializationDir = path.dirname(workerSkillDir);
-      const workerTmpDir = node.tmpDir;
-      expect(path.dirname(materializationDir)).toBe(
-        await fs.realpath(resolvePreferredOpenClawTmpDir({ tmpdir: () => workerTmpDir })),
-      );
-      expect(path.basename(materializationDir)).toMatch(/^skill-resources-[a-f0-9]{16}$/u);
-      expect(outside(workerSkillDir, await fs.realpath(node.stateDir))).toBe(true);
+      const turnResourceDir = (directory: string) => {
+        const [first] = path.relative(remoteCwd, directory).split(path.sep);
+        expect(first).toMatch(/^openclaw-inbound-[0-9a-f-]{36}$/u);
+        return path.join(remoteCwd, first!);
+      };
+      const materializationDir = turnResourceDir(workerSkillDir);
+      await expect(fs.access(materializationDir)).rejects.toMatchObject({ code: "ENOENT" });
       expect(workerSkillDir).not.toBe(await fs.realpath(localFirst.directory));
 
       const draft = {
@@ -379,7 +369,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
           idempotencyKey: authorRunId,
         }),
       ).resolves.toMatchObject({ runId: authorRunId, status: "started" });
-      const authorWait = await waitRun(bob, authorRunId);
+      const authorWait = await bob.waitForRun(authorRunId, PROOF_TIMEOUT_MS);
       expect(authorWait, waitMessage(authorWait, remoteKey, "bob-worker-author")).toMatchObject({
         status: "ok",
       });
@@ -459,10 +449,8 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         "ALICE-RESOURCE-1\n",
       );
       const workerStillPinned = await turn(bob, remoteKey, "bob-still-pinned");
-      expect(workerStillPinned).toMatchObject({
-        reference: "ALICE-RESOURCE-1\n",
-        directory: workerSkillDir,
-      });
+      expect(workerStillPinned.reference).toBe("ALICE-RESOURCE-1\n");
+      expect(turnResourceDir(workerStillPinned.directory)).not.toBe(materializationDir);
       const newKey = await createSession("new-default");
       expect((await turn(alice, newKey, "new-default")).reference).toBe("ALICE-RESOURCE-2\n");
 
@@ -513,7 +501,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       );
       const removedDefaultKey = await createSession("after-remove");
       const removedRunId = await startTurn(alice, removedDefaultKey, "removed-default");
-      const removedWait = await waitRun(alice, removedRunId);
+      const removedWait = await alice.waitForRun(removedRunId, PROOF_TIMEOUT_MS);
       expect(
         removedWait,
         waitMessage(removedWait, removedDefaultKey, "removed-default"),
@@ -529,7 +517,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
           alice.request("chat.abort", { sessionKey: remoteKey, runId: cancelledId }),
         ).resolves.toMatchObject({ aborted: true });
         cancellationStage = "cancellation-result";
-        const cancelled = await waitRun(alice, cancelledId);
+        const cancelled = await alice.waitForRun(cancelledId, PROOF_TIMEOUT_MS);
         expect(cancelled.status).not.toBe("timeout");
         provider.release("cancelled-worker");
         cancellationStage = "cancelled-workspace-settlement";

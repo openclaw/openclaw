@@ -6,6 +6,7 @@ export const legacyTrialSchema = z.object({
   runId: z.undefined().optional(),
   phase: z.undefined().optional(),
   outcome: z.undefined().optional(),
+  config: z.string().optional(),
   target: z.string().min(1),
   previous: z.string().min(1),
   version: z.string().min(1),

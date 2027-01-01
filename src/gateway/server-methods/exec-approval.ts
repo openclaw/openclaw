@@ -296,7 +296,6 @@ export function createExecApprovalHandlers(
             : null;
         const request = {
           command: sanitizedCommandText,
-          ...(p.acceptsNote ? { acceptsNote: true } : {}),
           commandPreview:
             host === "node" || !approvalContext.commandPreview
               ? undefined

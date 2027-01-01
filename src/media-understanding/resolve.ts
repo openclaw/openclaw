@@ -14,6 +14,7 @@ import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
   resolveConfiguredBearerToken,
+  sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
@@ -28,7 +29,11 @@ import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
-import { resolveEffectiveMediaEntryCapabilities } from "./entry-capabilities.js";
+import {
+  mediaModelMatchRank,
+  preferredMediaModelRank,
+  resolveEffectiveMediaEntryCapabilities,
+} from "./entry-capabilities.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
@@ -109,6 +114,7 @@ export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
   resolveModelRequest?: ResolveImageModelRequest,
+  authEntry?: MediaUnderstandingModelConfig,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -157,7 +163,31 @@ export async function resolveImageRequestEndpoint(
       assertSecretInputResolved({ value, path: `request.headers.${name}` });
     }
   }
-  return { baseUrl, headers };
+  const endpoint = { baseUrl, headers };
+  const authOwner = authEntry?.request?.auth ? authEntry : entry?.request?.auth ? entry : image;
+  const namedAuth = authOwner?.request?.auth;
+  if (
+    authOwner &&
+    namedAuth?.mode === "header" &&
+    !(
+      authOwner === image &&
+      Object.keys(modelHeaders ?? {}).some(
+        (name) => name.toLowerCase() === namedAuth.headerName.trim().toLowerCase(),
+      )
+    )
+  ) {
+    Object.defineProperty(endpoint, Symbol.for("openclaw.ollamaImageRequestAuth"), {
+      enumerable: true,
+      value: async () => {
+        const namedRequest = resolveModelRequest
+          ? await resolveModelRequest(authOwner, [], false, true)
+          : authOwner.request;
+        const selectedAuth = sanitizeConfiguredProviderRequest({ auth: namedRequest?.auth })?.auth;
+        return selectedAuth?.mode === "header" ? selectedAuth : undefined;
+      },
+    });
+  }
+  return endpoint;
 }
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
@@ -292,12 +322,13 @@ export function resolveModelEntries(params: {
       });
     }
   });
-  const preferred = config?.preferredModel;
+  const preferred = config?.preferredModel?.trim();
   if (preferred) {
+    const pinned = Boolean(params.modelOverride);
     entries.sort(
       (left, right) =>
-        preferredMediaModelRank(right.entry, preferred) -
-        preferredMediaModelRank(left.entry, preferred),
+        preferredMediaModelRank(right.entry, preferred, pinned) -
+        preferredMediaModelRank(left.entry, preferred, pinned),
     );
   }
   if (params.modelOverride) {
@@ -312,29 +343,17 @@ export function resolveModelEntries(params: {
     if (exact) {
       return [exact];
     }
-    if (params.defaultModel === model) {
-      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
-      if (implicit) {
-        return [{ ...implicit, entry: { ...implicit.entry, model } }];
-      }
-    }
-    return [{ entry: { provider, model } }];
+    const matching = (rank: number) =>
+      candidates.find(({ entry }) => mediaModelMatchRank(provider, entry.model, model) === rank);
+    const inherited =
+      matching(2) ??
+      matching(1) ??
+      (mediaModelMatchRank(provider, params.defaultModel, model) > 0
+        ? candidates.find(({ entry }) => !entry.model?.trim())
+        : undefined);
+    return [{ ...inherited, entry: { provider, ...inherited?.entry, model } }];
   }
   return entries;
-}
-
-function preferredMediaModelRank(entry: MediaUnderstandingModelConfig, preferred: string): number {
-  if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 2 : 0;
-  }
-  const model = entry.model?.trim();
-  if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 2 : 0;
-  }
-  if (preferred === `${entry.provider?.trim() ?? ""}/${model}`) {
-    return 2;
-  }
-  return preferred === model ? 1 : 0;
 }
 
 export function resolveConcurrency(cfg: OpenClawConfig): number {

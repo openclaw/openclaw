@@ -22,7 +22,10 @@ import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-hel
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  renderAuthProfileFailoverCopy,
+} from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -257,6 +260,9 @@ export function resolveIncompleteTurnPayloadText(params: {
       }),
     });
   }
+  if (promptError && !assistant && !promptFailureText) {
+    return GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+  }
   return (
     promptFailureText ??
     suppressedReasoningText ??
@@ -315,9 +321,6 @@ export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): b
 
 export const TRUNCATED_REPLY_NOTICE_TEXT =
   "⚠️ This reply is incomplete because it reached the length limit. Ask the assistant to continue.";
-
-export const CUT_OFF_SUMMARY_NOTICE_TEXT =
-  "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 
 export function resolveReplayInvalidFlag(params: {
   attempt: RunLivenessAttempt;

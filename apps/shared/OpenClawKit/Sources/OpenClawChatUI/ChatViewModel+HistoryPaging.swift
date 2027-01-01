@@ -108,6 +108,10 @@ extension OpenClawChatViewModel {
             if next == nil, !self.provisionalOlderHistoryIDs.isEmpty {
                 self.olderHistoryWillFinishCachedPage?()
             }
+            if self.isReplacingPagedHistory, next == nil, payload.hasMore != true {
+                self.isReplacingPagedHistory = false
+                self.readerHistoryDeletionRevision &+= 1
+            }
             self.historyOlderCursor = next
             self.olderHistoryDepth += 1
             let prepended = if self.provisionalOlderHistoryIDs.isEmpty {
@@ -124,7 +128,7 @@ extension OpenClawChatViewModel {
             }
             await self.confirmOutboxCommandsNow(
                 in: older,
-                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+                cancelledInputs: payload.cancelledInputs.filter { self.outboxMessageIDsByCommandID[$0.key] != nil })
             await acceptedPageWrite?.value
             return prepended ? .prepended : (next == nil ? .stopped : .empty)
         } catch {
@@ -196,11 +200,27 @@ extension OpenClawChatViewModel {
         if updated != self.messages {
             if !finishing { self.olderHistoryWillPrepend?() }
             if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
+            self.invalidateChangedFullMessages(provisional: provisional, canonical: canonical)
             self.replaceMessages(updated)
         } else {
             self.seedInputHistory(from: updated)
         }
         return finishing || !canonical.isEmpty
+    }
+
+    func invalidateChangedFullMessages(provisional: [OpenClawChatMessage], canonical: [OpenClawChatMessage]) {
+        let confirmed = Dictionary(canonical.compactMap { message in
+            ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID).map { ($0, message) }
+        }, uniquingKeysWith: { first, _ in first })
+        for message in provisional where message.isTruncated {
+            guard let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) else { continue }
+            if let current = confirmed[id], current.role == message.role, current.isTruncated == message.isTruncated,
+               ChatMessageVisibleText.visibleText(in: current) == ChatMessageVisibleText.visibleText(in: message)
+            {
+                continue
+            }
+            self.fullMessageRevisions[id] = UUID()
+        }
     }
 
     private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {
@@ -276,8 +296,16 @@ extension OpenClawChatViewModel {
         to nextMessages: inout [OpenClawChatMessage])
     {
         guard !isDelta else { return }
-        if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
-        if replacingCanonicalHistory { self.resetOlderHistory() }
+        if replacingCanonicalHistory {
+            self.fullMessageHistoryRevision = UUID()
+            self.fullMessageRevisions.removeAll()
+        }
+        if self.isReplacingPagedHistory, !replacingCanonicalHistory, page.isEmpty { return }
+        if replacingCanonicalHistory || (self.isReplacingPagedHistory && payload.hasMore == false) {
+            self.resetOlderHistory()
+            self.isReplacingPagedHistory = payload.hasMore != false && payload.olderCursor != nil
+            if payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
+        }
         if !self.olderHistoryMessageIDs.isEmpty, self.retainOlderHistory(before: page, in: &nextMessages) {
             return
         }

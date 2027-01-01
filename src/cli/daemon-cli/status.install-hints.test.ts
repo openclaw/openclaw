@@ -265,6 +265,9 @@ describe("eligible status recovery", () => {
           };
           print(status, { json: false });
           expect(humanOutput()).toContain(host.message);
+          expect(humanOutput()).toContain(`Host recommendation: ${host.message}`);
+          expect(humanOutput().includes("Service config looks out of date")).toBe(repairable);
+          expect(humanOutput().includes("Service config issue:")).toBe(repairable);
           expect(humanOutput().includes("openclaw gateway install --force")).toBe(repairable);
         },
       );

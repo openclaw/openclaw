@@ -648,7 +648,7 @@ export function buildPluginMetadataSnapshot(
 ): Omit<PluginMetadataSnapshot, "normalizePluginId"> {
   const startedAt = performance.now();
   const cloneIndex = (index: InstalledPluginIndex) =>
-    isDeeplyFrozenPlainData(index) ? index : structuredClone(index);
+    isDeeplyFrozenPlainData(index) ? index : freezeTrustedJsonSnapshot(structuredClone(index));
   const index = cloneIndex(input.index);
   const registryIndex =
     input.registryIndex === input.index ? index : cloneIndex(input.registryIndex);

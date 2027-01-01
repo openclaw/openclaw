@@ -262,7 +262,17 @@ export async function createRepositoryPublicationFixture(
     async (args: string[], options: { input?: string | Buffer; env?: NodeJS.ProcessEnv } = {}) => {
       if (args[0] === "git") {
         const mapped = args.map((arg) => (arg === upstream ? pathToFileURL(remote).href : arg));
-        const result = await realRunCommand(mapped, options as never);
+        let gitOptions = options;
+        if (
+          // Writing a tree can lazily fetch missing objects from the fixture's partial clone.
+          args.includes("write-tree") ||
+          ((args.includes(upstream) || args.includes("origin")) &&
+            args.some((arg) => ["fetch", "push", "ls-remote"].includes(arg)))
+        ) {
+          expect(options.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+          gitOptions = { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: "file" } };
+        }
+        const result = await realRunCommand(mapped, gitOptions as never);
         if (mapped.includes("push") && result.code === 0) {
           runtime.effects.push("push");
           if (runtime.pr) {
@@ -306,16 +316,16 @@ export async function createRepositoryPublicationFixture(
           sha: remoteGit(["rev-parse", "refs/heads/" + branch]),
         });
       }
-      if (endpoint.startsWith("repos/owner/repository/pulls?head=")) {
-        const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
-        const open =
-          runtime.pr?.state === "open" && head === "owner:" + runtime.pr.headRef
-            ? runtime.pr
-            : null;
-        return jsonResult(open ? [{ html_url: open.url }] : []);
+      const lookup = endpoint.startsWith("repos/owner/repository/pulls?head=");
+      if (
+        lookup &&
+        (runtime.pr?.state !== "open" ||
+          decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!) !== "owner:" + runtime.pr.headRef)
+      ) {
+        return jsonResult([]);
       }
-      if (endpoint === "repos/owner/repository/pulls/1" && runtime.pr) {
-        return jsonResult({
+      if ((lookup || endpoint === "repos/owner/repository/pulls/1") && runtime.pr) {
+        const pull = {
           html_url: runtime.pr.url,
           number: 1,
           user: { id: runtime.pr.userId },
@@ -327,7 +337,8 @@ export async function createRepositoryPublicationFixture(
             repo: { full_name: "owner/repository" },
           },
           base: { ref: runtime.pr.baseRef, repo: { full_name: "owner/repository" } },
-        });
+        };
+        return jsonResult(lookup ? [pull] : pull);
       }
       if (endpoint === "repos/owner/repository/pulls" && args.includes("POST")) {
         runtime.effects.push("pull_request");

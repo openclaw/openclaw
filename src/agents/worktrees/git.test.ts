@@ -11,6 +11,7 @@ import * as gitExec from "../../infra/git-exec.js";
 import * as execRunner from "../../process/exec-runner.js";
 import * as processExec from "../../process/exec.js";
 import type { SpawnResult } from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -34,10 +35,7 @@ const git = (cwd: string, ...args: string[]) => requireGit(cwd, args);
 const commit = (cwd: string, message: string) =>
   git(cwd, ...gitIdentity, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", message);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("Git ref mutation ownership", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -295,7 +293,7 @@ describe("Git ref mutation ownership", () => {
     await expect(resolveWorktreeBase(root)).rejects.toThrow("Remote default branch is unavailable");
   });
 
-  it("bounds registration waiting without creating a checkout after the caller has failed", async () => {
+  it.each([false, true])("bounds registration waits (queue advanced: %s)", async (advanced) => {
     const root = await repository();
     const commonDir = await fs.realpath(path.join(root, ".git"));
     const entered = createDeferred();
@@ -307,6 +305,8 @@ describe("Git ref mutation ownership", () => {
     await entered.promise;
     vi.spyOn(fs, "realpath").mockResolvedValue(commonDir);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stalled = createDeferred();
+    const next = gitExec.enqueueGitRefMutation(root, commonDir, () => stalled.promise);
     const destination = path.join(root, "bounded-registration");
     let failure: unknown;
     const creation = requireGit(
@@ -317,7 +317,14 @@ describe("Git ref mutation ownership", () => {
       failure = error;
     });
     try {
-      await vi.advanceTimersByTimeAsync(30_000);
+      if (advanced) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        release.resolve();
+        await holder;
+      }
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(failure).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
       expect(failure).toMatchObject({
         message: expect.stringContaining("waiting for repository repair or another Git operation"),
       });
@@ -325,7 +332,8 @@ describe("Git ref mutation ownership", () => {
       vi.useRealTimers();
       vi.restoreAllMocks();
       release.resolve();
-      await Promise.allSettled([holder, creation]);
+      stalled.resolve();
+      await Promise.allSettled([holder, next, creation]);
     }
     await expect(fs.access(destination)).rejects.toMatchObject({ code: "ENOENT" });
     expect(

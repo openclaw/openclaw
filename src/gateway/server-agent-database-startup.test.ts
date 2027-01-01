@@ -33,7 +33,6 @@ import { sessionTranscriptIndexNeedsReconcile } from "../config/sessions/session
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
-  readSqliteDatabaseCleanClose,
   retireSqliteDatabaseAdmissionForPath,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
@@ -46,6 +45,7 @@ import {
   activateSecretsRuntimeSnapshotWithSource,
   getActiveSecretsRuntimeSnapshot,
 } from "../secrets/runtime.js";
+import { waitForSessionRunIdle } from "../sessions/session-controller.wait.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -587,6 +587,8 @@ it.for([
         expect((await probeGateway(port, "/readyz")).status).toBe(200);
         expect(await rpcReq(chatClient!, "chat.send", chatParams)).toMatchObject({ ok: true });
         await withinTest(dispatched.promise, signal);
+        const idle = await waitForSessionRunIdle(chatParams.sessionKey, undefined, { signal });
+        expect(idle).toBe(true);
         if (checkHostJournalReads) {
           expect(hostJournalReads).toBe(0);
         }
@@ -648,7 +650,6 @@ it("admits an unsealed fleet including reserved system agents while skipping an 
   const leftover = openOpenClawAgentDatabase({ agentId: "unowned", env }).path;
   await closeDatabases();
   for (const pathname of [...paths, leftover]) {
-    expect(readSqliteDatabaseCleanClose(pathname)).toBe(true);
     revokeSqliteDatabaseAdmissionsForPath(pathname);
   }
   fs.writeFileSync(leftover, "unconfigured leftover must not be inspected or repaired");

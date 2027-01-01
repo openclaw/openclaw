@@ -57,6 +57,7 @@ import {
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
 import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
 import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
@@ -99,6 +100,7 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
 export type HarnessToolLoopbackOptions = Readonly<{
   hostOwnedTools?: readonly string[];
   excludedTools?: readonly string[];
+  toolCallsAllowed?: () => boolean;
 }>;
 
 /** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
@@ -136,6 +138,7 @@ export async function openHarnessToolLoopback(params: {
   questionAnswerAuthority?: ReturnType<typeof resolveAgentQuestionAnswerAuthority>;
   skillsSnapshot?: AgentHarnessHostAttempt["skillsSnapshot"];
   userTurnEntryId?: string;
+  getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   nativeTools?: readonly string[];
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
@@ -289,6 +292,9 @@ export async function openHarnessToolLoopback(params: {
         cfg: config,
         ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
         ...(toolAuth && { authProfileStore: store, authProfileStoreAgentDir: toolAuth.agentDir }),
+        ...(params.getCurrentUserMessages
+          ? { getCurrentUserMessages: params.getCurrentUserMessages }
+          : {}),
       },
       forGrant,
       resolvePolicyTools: resolveMcpLoopbackPolicyTools,
@@ -453,8 +459,10 @@ export async function openHarnessToolLoopback(params: {
       runtimeOwnerToken: runtime.ownerToken,
       captureKey,
       userTurnEntryId: params.userTurnEntryId,
+      getCurrentUserMessages: params.getCurrentUserMessages,
       admissionClosed: finalSourceReply.signal,
       assertCurrent: assertActive,
+      toolCallsAllowed: params.options?.toolCallsAllowed,
     });
     if (!activated) {
       clearMcpLoopbackToolCallCapture(captureKey);

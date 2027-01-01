@@ -19,6 +19,7 @@ import type {
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
+  ChatRunError,
   HumanMention,
 } from "../../../lib/chat/chat-types.ts";
 import type { ComposerDraftSource } from "../../../lib/chat/composer-draft-changes.ts";
@@ -36,7 +37,7 @@ import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import type { ChatInputHistoryKeyInput } from "../input-history.ts";
-import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
+import type { ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -49,6 +50,7 @@ import type {
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
 import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenu } from "./chat-composer-slash-menu-state.ts";
+import type { ChatViewer } from "./chat-message-sender.ts";
 import type { ChatPermissionPickerProps } from "./chat-permission-picker.tsx";
 import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
@@ -65,7 +67,7 @@ type ChatQueuedEditProps = {
 
 type ChatMobileActivities = {
   onOpenSubagents?: NonNullable<ChatActivityPillsProps["subagents"]>["onOpen"];
-  goal?: Pick<NonNullable<ChatActivityPillsProps["goal"]>, "executionConfirmed" | "onOpen">;
+  onOpenGoal?: NonNullable<ChatActivityPillsProps["goal"]>["onOpen"];
   onOpenProgress?: NonNullable<ChatActivityPillsProps["progress"]>["onOpen"];
   onOpenPullRequest?: NonNullable<ChatActivityPillsProps["pullRequests"]>["onOpen"];
   publication?: {
@@ -75,7 +77,7 @@ type ChatMobileActivities = {
 };
 
 export type ChatComposerDisabledBanner = {
-  kind: "above-composer" | "composer-replacement";
+  kind: "above-composer" | "conversation" | "composer-replacement";
   presentation?: "compact" | "hidden";
   title?: string;
   text: string;
@@ -110,6 +112,7 @@ type ReplyAuthorProps = Parameters<typeof createReplyPreviewResolver>[1];
 
 export type ChatComposerProps = ChatAttachmentControlsProps & {
   paneId: string;
+  ownsRouteComposer?: () => boolean;
   getTranscriptElement?: () => HTMLElement | null;
   getScrollToLatestElement?: () => HTMLButtonElement | null;
   onComposerShellRef?: (element: HTMLElement) => void | (() => void);
@@ -141,6 +144,10 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   runStatus?: ChatRunUiStatus | null;
   startupStatus?: ChatRunStartupStatus | null;
   waitingApproval?: boolean;
+  hasOwnApproval?: boolean;
+  participantApproval?:
+    | import("../session-approval-projection.ts").ParticipantApprovalNotice
+    | null;
   fallbackStatus?: FallbackStatus | null;
   progressCardVisibility?: PresentationBinding;
   readingHistory?: boolean;
@@ -180,18 +187,23 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   sendShortcut?: ChatSendShortcut;
   canSteerNow?: boolean;
   followUpMode?: ControlUiFollowUpMode;
+  steersPastQuestion?: boolean;
   pendingAttachmentReads?: number;
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;
   replyTarget?: ChatReplyTarget | null;
+  channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
+  userAvatar?: ChatViewer["userAvatar"];
+  ownerChannelSenders?: ChatViewer["ownerChannelSenders"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
   assistantAvatarUrl?: ReplyAuthorProps["assistantAvatarUrl"];
   assistantAvatarSource?: ReplyAuthorProps["assistantAvatarSource"];
   senderAgentAvatars?: ReplyAuthorProps["senderAgentAvatars"];
   mediaReadAllowed?: boolean;
   gatewayClient?: GatewayBrowserClient | null;
+  prepareDictationSession?: () => Promise<string | undefined>;
   dictationRecovery?: import("../composer-dictation-recovery.ts").ComposerDictationRecoveryTarget;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
@@ -235,8 +247,10 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
   onQueueResume?: () => void;
+  providerPaused?: boolean;
   onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];
+  onSteerNow?: (runId: string) => void;
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
   goalPending?: ChatGoalPending;

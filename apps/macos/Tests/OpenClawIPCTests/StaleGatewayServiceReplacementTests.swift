@@ -32,6 +32,12 @@ struct StaleGatewayServiceReplacementTests {
         #expect(recorder.steps == ["publish", "restart", "settle ok"])
     }
 
+    @Test func `a kept newer serving release is neither restarted nor settled`() async throws {
+        let recorder = Recorder()
+        try await self.replacement(recorder, phase: "kept").run()
+        #expect(recorder.steps == ["publish"])
+    }
+
     @Test func `a prior commit cannot settle a refused restart`() async throws {
         let recorder = Recorder()
         let replacement = self.replacement(recorder, phase: "committed", restartError: "restart refused")

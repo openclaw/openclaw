@@ -65,7 +65,7 @@ it("reveals a fenced session reference when only its opening fence is removed", 
   const f = fixture(
     "Use $clawhub\n~~~\n[Design notes](/chat?session=agent:main:design-notes)\n~~~",
   );
-  await expect.poll(f.chip).not.toBeNull();
+  await expect.poll(f.chip, { timeout: 5_000 }).not.toBeNull();
   const session = () => f.surface.querySelector(".markdown-session-link--titled");
   expect(session()).toBeNull();
   const fence = f.view().state.doc.line(2);

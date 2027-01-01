@@ -7,6 +7,8 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import type { UsageSummary } from "../infra/provider-usage.types.js";
 import { createCompatibilityNotice } from "../plugins/status.test-fixtures.js";
 import { defaultRuntime } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { createUnreachableGatewayProbe } from "./gateway-status/test-support.js";
 import { statusJsonCommand } from "./status-json.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
@@ -230,10 +232,7 @@ describe("status commands", () => {
     mocks.nodeService.mockReturnValue(runningService("node"));
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each(["text", "commander-json", "fast-json"])(
     "shares the command deadline across remote usage and deep probes (%s)",
@@ -355,8 +354,7 @@ describe("status commands", () => {
     if (args.includes("--json")) {
       expect(JSON.parse(output).usage).toEqual(summary);
     } else {
-      expect(output).toContain("OpenClaw status");
-      expect(output).toContain("Diagnosis (read-only)");
+      expectText(output, ["OpenClaw status", "Diagnosis (read-only)"]);
       if (line) {
         expect(output).toContain(line);
         for (const provider of summary?.providers ?? []) {
@@ -438,8 +436,7 @@ describe("status commands", () => {
       summary: { ...currentScan.summary, sessions: { ...currentScan.summary.sessions, recent } },
     });
     const text = await runStatusOutput({ verbose: true });
-    expect(text).toContain("90% cached");
-    expect(text).toContain("90% hit");
+    expectText(text, ["90% cached", "90% hit"]);
   });
 
   it("prints verbose session cache details and compatibility warnings", async () => {
@@ -516,8 +513,7 @@ describe("status commands", () => {
       },
     });
     const text = await runStatusOutput();
-    expect(text).toContain("100% cached");
-    expect(text).not.toContain("120% cached");
+    expectText(text, ["100% cached"], ["120% cached"]);
   });
 
   it("shows node-only gateway info when no local gateway service is installed", async () => {
@@ -586,8 +582,7 @@ describe("status commands", () => {
     expect(text).toContain("current CLI process rather than the installed gateway service");
     vi.stubEnv("OPENCLAW_WRAPPER", wrapperPath);
     const wrapped = await runStatusOutput();
-    expect(wrapped).toContain("Secret diagnostics:");
-    expect(wrapped).not.toContain("not running with that same wrapper");
+    expectText(wrapped, ["Secret diagnostics:"], ["not running with that same wrapper"]);
   });
 
   it.each([

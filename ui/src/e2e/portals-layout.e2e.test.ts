@@ -120,6 +120,14 @@ suite.define(() => {
         await usage.waitFor();
         await page.goBack();
         await expect.poll(position).toEqual(later);
+
+        await page.setViewportSize({ width: 820, height: 900 });
+        await rail.getByRole("button", { name: /Release workspace 16/ }).tap();
+        const selected = page.getByRole("button", { name: "Expand Release workspace 16" });
+        await selected.waitFor();
+        expect(
+          await selected.evaluate((button) => button.getBoundingClientRect().top),
+        ).toBeGreaterThanOrEqual(0);
       },
     );
   });
