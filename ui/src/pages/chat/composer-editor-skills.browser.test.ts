@@ -16,6 +16,7 @@ import {
 } from "../../lib/composer-input.ts";
 import { createReferenceComposerBinding } from "../../lib/reactive/composer-editor.ts";
 import "../../test-helpers/load-styles.ts";
+import "./components/composer-editor-references.ts";
 import { composerSkillExtension } from "./components/composer-editor-skills.ts";
 
 function fixture(value: string, person = false) {
@@ -65,7 +66,7 @@ it("reveals a fenced session reference when only its opening fence is removed", 
   const f = fixture(
     "Use $clawhub\n~~~\n[Design notes](/chat?session=agent:main:design-notes)\n~~~",
   );
-  await expect.poll(f.chip, { timeout: 5_000 }).not.toBeNull();
+  await expect.poll(f.chip).not.toBeNull();
   const session = () => f.surface.querySelector(".markdown-session-link--titled");
   expect(session()).toBeNull();
   const fence = f.view().state.doc.line(2);

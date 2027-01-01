@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import type { AgentHarnessAttemptParamsV2 } from "../../agent-harness-runtime.js";
 import { SessionManager } from "../../agent-sessions.js";
@@ -48,10 +49,10 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
   afterEach(async () => {
     await state.cleanup();
   });
-  const recorder = (text: string, runId: string): Recorder =>
+  const recorder = (text: string, runId: string, provenance?: InputProvenance): Recorder =>
     createUserTurnTranscriptRecorder({
       target: { ...scope, sessionEntry: undefined },
-      input: { text, idempotencyKey: `${runId}:user` },
+      input: { text, idempotencyKey: `${runId}:user`, provenance },
     });
   const messages = async () =>
     (await readVisibleSessionTranscriptMessageEntries(scope)).map(({ message }) => message);
@@ -96,9 +97,9 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
             );
       });
     },
-    run: async (play: TurnHistoryPlay<T>, options?: Options) => {
+    run: async (play: TurnHistoryPlay<T>, options?: Options, provenance?: InputProvenance) => {
       const runId = "run-1";
-      const promptRecorder = recorder("PROMPT", runId);
+      const promptRecorder = recorder("PROMPT", runId, provenance);
       await promptRecorder.persistApproved();
       return await runTurn(
         {
@@ -107,7 +108,7 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
           runId,
           prompt: "PROMPT",
           promptRecorder,
-          steerRecorder: (text) => recorder(text, "run-steer"),
+          steerRecorder: (text) => recorder(text, `run-steer-${text}`),
         },
         play,
         options,
