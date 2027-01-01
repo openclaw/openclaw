@@ -144,6 +144,33 @@ describe("RestScheduler", () => {
     await expect(request).resolves.toBe("sent");
   });
 
+  it.each(["global", "route"])(
+    "releases the last %s wait while other requests are in flight",
+    async (scope) => {
+      vi.useFakeTimers({ now: 1_000 });
+      const first = createDeferred<void>();
+      const second = createDeferred<void>();
+      const executor = vi.fn(() => second.promise).mockReturnValueOnce(first.promise);
+      const scheduler = new RestScheduler(executor);
+      const active = scheduler.enqueue({ ...messageRequest, path: "/channels/c2/messages" });
+      const other = scheduler.enqueue({ ...messageRequest, path: "/channels/c3/messages" });
+      recordLimit(scheduler, 1, scope === "global" ? undefined : {});
+      const controller = new AbortController();
+      const waiting = scheduler.enqueue({ ...messageRequest, signal: controller.signal });
+      expect(vi.getTimerCount()).toBe(1);
+
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+      expect(vi.getTimerCount()).toBe(0);
+      first.resolve();
+      await active;
+      expect(vi.getTimerCount()).toBe(0);
+      second.resolve();
+      await other;
+      expect(executor).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("caps oversized route rate-limit drain waits before scheduling", async () => {
     vi.useFakeTimers({ now: 1_000 });
     const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
