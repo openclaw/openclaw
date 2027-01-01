@@ -8,17 +8,20 @@ import {
   expectComplete,
   resolveTerminal,
 } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { FailoverError } from "../../agents/failover-error.js";
 import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { createAgentsWaitTool } from "../../agents/tools/agents-wait-tool.js";
 import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
+import { resolveTransientCronRetryDecision } from "../service/timer-trigger.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -500,6 +503,127 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
         "rate_limit",
       );
+    },
+  );
+
+  function overloadedAssistant() {
+    return emptyAssistant({
+      stopReason: "error",
+      errorMessage: "Codex error: Our servers are currently overloaded. Please try again later.",
+      errorCode: "server_is_overloaded",
+      errorType: "service_unavailable_error",
+    });
+  }
+
+  it.each(["", 0, false, new FailoverError("provider overloaded", { reason: "auth_permanent" })])(
+    "does not replace a prompt failure (%j) with assistant overload",
+    async (error) => {
+      const resolved = await resolveTerminal({
+        assistant: overloadedAssistant(),
+        attemptOverrides: { terminal: { kind: "failed", source: "prompt", error } },
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta.error).toBeDefined();
+      expect(resolved.result.meta.error?.reason).toBe(
+        error instanceof FailoverError ? "auth_permanent" : undefined,
+      );
+    },
+  );
+
+  it.each(["auth_permanent", "format", null] as const)(
+    "does not replace provider metadata (%s) with assistant overload",
+    async (reason) => {
+      const resolved = await resolveTerminal({
+        assistant: overloadedAssistant(),
+        payloadsWithToolMedia: [
+          setReplyPayloadMetadata(
+            { isError: true, text: "provider failed" },
+            { providerFailure: { reason } },
+          ),
+        ],
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta.error).toBeDefined();
+      expect(resolved.result.meta.error?.reason).toBe(reason ?? undefined);
+    },
+  );
+
+  it("keeps a typed execution denial ahead of assistant overload", async () => {
+    await useRealOutcome();
+    const resolved = await resolveTerminal({
+      assistant: overloadedAssistant(),
+      failureSignal: {
+        kind: "execution_denied",
+        source: "tool",
+        toolName: "exec",
+        code: "SYSTEM_RUN_DENIED",
+        message: "allowlist miss",
+        fatalForCron: true,
+      },
+    });
+    expectComplete(resolved);
+    expect(resolved.result.meta.error?.reason).toBeUndefined();
+    mockAgentRun(resolved.result);
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn();
+    expect(result.status).toBe("error");
+    expect(result.error).toContain("allowlist miss");
+    expect(
+      resolveTransientCronRetryDecision({
+        error: result.error,
+        errorClassification: result.errorClassification,
+        executionStarted: true,
+        consecutiveErrors: 1,
+      }).retryable,
+    ).toBe(false);
+  });
+
+  it.each([false, true])(
+    "classifies a failed assistant without payload metadata and respects replay evidence (effects: %s)",
+    async (hadPotentialSideEffects) => {
+      await useRealOutcome();
+      const resolved = await resolveTerminal({
+        assistant: overloadedAssistant(),
+        attemptOverrides: { replayMetadata: { hadPotentialSideEffects, replaySafe: false } },
+      });
+      expectComplete(resolved);
+      mockAgentRun(resolved.result);
+      mockDelivery({ disposition: { kind: "pending" } });
+      const result = await runTurn();
+      expect(result.status).toBe("error");
+      const decision = resolveTransientCronRetryDecision({
+        error: result.error,
+        errorClassification: result.errorClassification,
+        executionStarted: true,
+        hadPotentialSideEffects: result.hadPotentialSideEffects,
+        consecutiveErrors: 1,
+      });
+      expect(decision).toMatchObject(
+        hadPotentialSideEffects
+          ? { retryable: false, reason: "possible side effects" }
+          : { retryable: true, retryCategory: "overloaded", backoffMs: 30_000 },
+      );
+      expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });
+    },
+  );
+
+  it.each(["overloaded", "auth_permanent", "format"] as const)(
+    "keeps a thrown %s classification authoritative over incidental overload text",
+    async (reason) => {
+      await useRealOutcome();
+      harness.runWithModelFallbackMock.mockRejectedValueOnce(
+        new FailoverError("provider overloaded", { reason }),
+      );
+      const result = await runTurn();
+      expect(result.errorClassification).toEqual({ kind: "reason", reason });
+      expect(
+        resolveTransientCronRetryDecision({
+          error: result.error,
+          errorClassification: result.errorClassification,
+          executionStarted: true,
+          consecutiveErrors: 1,
+        }).retryable,
+      ).toBe(reason === "overloaded");
     },
   );
 
