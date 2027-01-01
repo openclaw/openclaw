@@ -66,7 +66,7 @@ fun ChatCodeBlock(
     }
   val colors = codeTokenColors()
   // Still-open fences stay plain until the closing fence arrives.
-  val highlighted = remember(shown, language, isComplete, colors) { if (isComplete && !isPlainData(language)) buildHighlightedCode(shown, language, colors) else AnnotatedString(shown) }
+  val highlighted = remember(shown, language, isComplete, colors) { if (isComplete) buildHighlightedCode(shown, language, colors) else AnnotatedString(shown) }
   val wrap = LocalChatWrapCode.current
   val sideways = rememberScrollState()
   val anchor = rememberChatReaderAnchor()
@@ -134,9 +134,6 @@ private fun SelectableCode(content: @Composable () -> Unit) {
     content = content,
   )
 }
-
-/** JSON is read as data, so its text keeps one color. */
-internal fun isPlainData(language: String?): Boolean = language?.trim()?.substringBefore(' ').equals("json", ignoreCase = true)
 
 /** Names the language written on the fence the way people write it. */
 internal fun codeLanguageName(hint: String?): String {

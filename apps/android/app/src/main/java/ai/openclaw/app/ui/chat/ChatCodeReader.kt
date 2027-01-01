@@ -252,7 +252,7 @@ internal fun ChatCodeLines(
   val rows = remember(display) { codeRows(display) }
   val colors = codeTokenColors()
   val highlighted by produceState(AnnotatedString(display), display, language, colors) {
-    value = withContext(Dispatchers.Default) { if (isPlainData(language)) AnnotatedString(display) else buildHighlightedCode(display, language, colors) }
+    value = withContext(Dispatchers.Default) { buildHighlightedCode(display, language, colors) }
   }
   val style = ClawTheme.type.mono.copy(fontWeight = FontWeight.Normal, lineHeight = CODE_LINE_HEIGHT)
   val numberWidth = if (onPick == null) 48.dp else 52.dp
