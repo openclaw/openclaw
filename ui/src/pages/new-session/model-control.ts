@@ -75,6 +75,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private draftAccount:
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
+  private readonly lastChecks = new Map<
+    string,
+    { options: Parameters<typeof reconcilePreference>[1]; confirmed: boolean } | undefined
+  >();
   private pendingPreference: NewSessionPreference | null | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
@@ -300,6 +304,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     ) {
       invalidateModelCatalogCache(this.metadataClient, this.metadataScope);
     }
+    this.lastChecks.set(this.agentId, this.checkFor(this.agentId));
     this.clearDraftAccount();
     this.clearMetadataSubscription();
     this.catalogTargets.clear();
@@ -342,6 +347,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.metadataIdentityId !== snapshot?.selfUser?.id ||
       (this.metadataHello && this.metadataHello !== snapshot?.hello)
     ) {
+      this.lastChecks.set(this.agentId, this.checkFor(this.agentId));
       this.draftAccount = undefined;
       this.clearMetadataSubscription();
       if (this.agentId !== normalizedAgentId) {
@@ -543,7 +549,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         this.catalogConfirmed() &&
         this.modelDefaultsPolicy !== "configured" &&
         this.modelDefaultsPolicy !== null
-        ? () => (this.catalogConfirmed() ? this.currentOptions(agentId) : undefined)
+        ? () => {
+            const check = this.checkFor(agentId);
+            return check?.confirmed ? check.options : undefined;
+          }
         : undefined,
     );
     if (changed) {
@@ -565,37 +574,42 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return !refreshFailed && !pendingProviders?.length && !modelSelectionPolicy?.restricted;
   }
 
-  private currentOptions(agentId: string) {
-    return this.agentId === agentId && this.metadataState.hasSnapshot && !this.draftAccount
-      ? this.reconcileOptions()
-      : undefined;
-  }
-
-  private confirmedCatalog() {
+  private checkFor(agentId: string) {
     const { status, hasSnapshot } = this.metadataState;
-    return status === "ready" && hasSnapshot && !this.draftAccount && this.catalogConfirmed()
-      ? this.catalog
-      : undefined;
+    if (this.agentId !== agentId || (!hasSnapshot && !this.draftAccount)) {
+      return this.lastChecks.get(agentId);
+    }
+    return this.draftAccount
+      ? undefined
+      : {
+          options: this.reconcileOptions(),
+          confirmed: status === "ready" && this.catalogConfirmed(),
+        };
   }
 
   protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
     const { agentId, selected, agentRuntime } = this;
-    const editedCatalog = this.confirmedCatalog();
     return (saved) => {
-      const current = this.currentOptions(agentId);
-      const catalog = this.agentId === agentId ? this.confirmedCatalog() : editedCatalog;
+      const check = this.checkFor(agentId);
       const offered =
-        current && reconcilePreference({ model: selected, agentRuntime, thinkingLevel }, current);
-      if (offered?.model === selected && offered.thinkingLevel !== thinkingLevel) {
+        check &&
+        reconcilePreference({ model: selected, agentRuntime, thinkingLevel }, check.options);
+      if (offered?.repaired && (check?.confirmed || offered.model === selected)) {
         return undefined;
       }
-      const sameModel =
-        saved?.model && selected
-          ? (saved.agentRuntime ?? "") === (agentRuntime ?? "") &&
-            (saved.model === selected ||
-              (catalog && reconcilePreference(saved, { catalog }).model === selected))
-          : (saved?.model ?? "") === selected;
-      return sameModel ? { thinkingLevel } : undefined;
+      if (!saved?.model || !selected) {
+        return (saved?.model ?? "") === selected ? { thinkingLevel } : undefined;
+      }
+      const resolve = (model: string) =>
+        check?.confirmed
+          ? reconcilePreference({ model, agentRuntime }, check.options).model
+          : model;
+      const target = resolve(selected);
+      return target.includes("/") &&
+        resolve(saved.model) === target &&
+        (saved.agentRuntime ?? "") === (agentRuntime ?? "")
+        ? { thinkingLevel }
+        : undefined;
     };
   }
 

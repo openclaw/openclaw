@@ -1319,10 +1319,15 @@ describe("Effort edits and the remembered model", () => {
       },
       publish: async (result: object) => {
         const calls = state.request.mock.calls.length;
-        state.request.mockResolvedValue(result);
+        state.request.mockImplementation(async () => {
+          if (result instanceof Error) {
+            throw result;
+          }
+          return result;
+        });
         state.emitCatalogChanged();
         await waitForFast(() => expect(state.request.mock.calls.length).toBeGreaterThan(calls));
-        await control.metadataRead;
+        await control.metadataRead?.catch(() => undefined);
       },
     };
   }
@@ -1440,6 +1445,17 @@ describe("Effort edits and the remembered model", () => {
       { model: "a", thinkingLevel: "high" },
       async (draft) => {
         await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+      },
+      { model: "a", thinkingLevel: "high" },
+    ],
+    [
+      "keeps a bare model ID that a rejected refresh puts back",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        expect(draft.control.selected).toBe("a");
         draft.effort("low");
       },
       { model: "a", thinkingLevel: "high" },
