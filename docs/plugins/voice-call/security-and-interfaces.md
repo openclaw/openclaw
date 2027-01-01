@@ -73,7 +73,7 @@ instead of stored calls, pass `--file <path>` to `latency` or `tail`.
 See [`openclaw voicecall`](/cli/voicecall) for every flag.
 
 <Warning>
-OpenClaw no longer uses Voice Call JSONL logs from before July 2026. After an update, OpenClaw moves
+OpenClaw no longer uses Voice Call JSONL logs from before July 2026. `openclaw doctor --fix` moves
 `calls.jsonl` into `retired-before-july-2026/` in the Voice Call store and keeps it there. To import it
 instead, upgrade to OpenClaw 2026.9.7 first and run `openclaw doctor --fix` there. Only do this if the
 install has never run a newer version.
