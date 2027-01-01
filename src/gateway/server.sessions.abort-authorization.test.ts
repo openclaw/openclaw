@@ -293,16 +293,17 @@ test("rejects a foreign write-only device without cancellation effects", async (
   }
 });
 
-async function drainSetupReads(...spies: MockInstance<typeof sessionStoreLane.pool.run>[]) {
-  await flushPendingSessionsChangedEvents();
-  for (const reads of spies) {
-    for (const read of reads.mock.results) {
-      if (read.type === "return") {
-        await read.value;
-      }
+async function fillAfterSetup(
+  reads: MockInstance<typeof sessionStoreLane.pool.run>,
+  lane = sessionStoreLane,
+) {
+  for (const read of reads.mock.results) {
+    if (read.type === "return") {
+      await read.value;
     }
-    reads.mockRestore();
   }
+  reads.mockRestore();
+  return fillSessionStoreQueue(lane);
 }
 
 test("confirms Stop while ordinary session reads are still pending", async () => {
@@ -315,9 +316,9 @@ test("confirms Stop while ordinary session reads are still pending", async () =>
     const scope = { sessionKey: run.sessionKey, agentId: "main" };
     await patchSessionEntryCore(scope, () => ({ queueOrder: [run.runId] }));
     expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([run.runId]);
-    await drainSetupReads(storeReads, historyReads);
-    await using store = fillSessionStoreQueue();
-    await using history = fillSessionStoreQueue(historyLane);
+    await flushPendingSessionsChangedEvents();
+    await using store = await fillAfterSetup(storeReads);
+    await using history = await fillAfterSetup(historyReads, historyLane);
     const pools = [store.pool, history.pool];
     for (const pool of pools) {
       expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
@@ -421,8 +422,8 @@ test("keeps a tracked automatic timeout waiting for ordinary read capacity", asy
         { runIds: queueOrder },
       ),
     ).toEqual([{ runId: run.runId, state: "pending" }]);
-    await drainSetupReads(reads);
-    await using queue = fillSessionStoreQueue();
+    await flushPendingSessionsChangedEvents();
+    await using queue = await fillAfterSetup(reads);
     emitAgentEvent({
       ...scope,
       sessionId,
@@ -471,8 +472,8 @@ test("confirms embedded Stop after a blocked predecessor and start have committe
       startedAt: 1,
       lifecycleRunId: previous,
     });
-    await drainSetupReads(reads);
-    await using queue = fillSessionStoreQueue();
+    await flushPendingSessionsChangedEvents();
+    await using queue = await fillAfterSetup(reads);
     emitAgentEvent({
       ...scope,
       sessionId,
