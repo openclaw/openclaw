@@ -61,12 +61,12 @@ internal fun ChatHeader(
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
   onOpenChatInfo: (() -> Unit)?,
-  onJumpToLatest: (() -> Unit)?,
+  jumpMenuAction: (() -> Unit)?,
   menuItems: List<FoldAwareMenuItem>,
   moreItems: List<FoldAwareMenuItem>,
   audience: @Composable () -> Unit = {},
 ) {
-  var actionsOpen by remember(sessionOwner) { mutableStateOf(false) }
+  var actionsMenuShowsJump by remember(sessionOwner) { mutableStateOf<Boolean?>(null) }
   var moreOpen by remember(sessionOwner) { mutableStateOf(false) }
   val moreIcon = ImageVector.vectorResource(R.drawable.ic_symbol_more_horiz)
   Row(
@@ -79,14 +79,16 @@ internal fun ChatHeader(
       if (showIdentity) ChatIdentity(activeAgent, agentName, sessionTitle, sessionCreating, onOpenChatInfo)
     }
     audience()
-    onJumpToLatest?.let { FloatingIconButton(R.drawable.ic_symbol_arrow_downward, nativeString("Jump to latest"), it) }
     Box {
-      FloatingIconButton(R.drawable.ic_symbol_more_vert, nativeString("Chat actions"), { actionsOpen = true })
+      FloatingIconButton(R.drawable.ic_symbol_more_vert, nativeString("Chat actions"), { actionsMenuShowsJump = jumpMenuAction != null })
       FoldAwareDropdownMenu(
-        expanded = actionsOpen,
-        onDismissRequest = { actionsOpen = false },
+        expanded = actionsMenuShowsJump != null,
+        onDismissRequest = { actionsMenuShowsJump = null },
         items =
           buildList {
+            if (actionsMenuShowsJump == true) {
+              add(FoldAwareMenuItem("jump", nativeString("Jump to latest"), { jumpMenuAction?.invoke() }, enabled = jumpMenuAction != null))
+            }
             addAll(menuItems)
             if (moreItems.isNotEmpty()) add(FoldAwareMenuItem("more", nativeString("More"), { moreOpen = true }, moreIcon, startsGroup = menuItems.isNotEmpty()))
           },

@@ -330,6 +330,51 @@ it.each(
   },
 );
 
+it("keeps active work visible after a non-final source update", async ({ onTestFinished }) => {
+  let visible = "";
+  const progress = createChannelProgressDraftCompositor({
+    active: true,
+    mode: "progress",
+    seed: "source-update",
+    preparedItems: true,
+    showWorkStatus: true,
+    entry: { streaming: { progress: { toolProgress: true } } },
+    update: (text) => {
+      visible = text;
+      return true;
+    },
+    deleteCurrent: () => {
+      visible = "";
+    },
+  });
+  onTestFinished(() => progress.cancel());
+  const message = {
+    toolCallId: "source-update",
+    name: "message",
+    args: { action: "send", final: false },
+  };
+  await progress.pushItemEvent(projectAgentToolActivity({ ...message, phase: "start" }));
+  await progress.start();
+  expect(visible).toContain("Message");
+  await progress.pushItemEvent(
+    projectAgentToolActivity({
+      ...message,
+      phase: "result",
+      status: "completed",
+      result: {
+        details: {
+          sourceReplyRoute: "current-source",
+          messageDelivery: { status: "settled", partialDelivery: false },
+        },
+      },
+    }),
+  );
+  expect(visible).toBe("Working");
+  await progress.pushPlanProgress([step("Check", "in_progress")]);
+  await progress.pushPlanProgress([]);
+  expect(visible).toBe("");
+});
+
 it("keeps completed edit stats without storing named work rows when tool progress is disabled", async () => {
   const progress = createChannelProgressDraftCompositor({
     active: true,

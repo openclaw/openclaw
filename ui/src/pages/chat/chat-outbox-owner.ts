@@ -2,6 +2,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { adoptClosedTabOutboxes } from "../../lib/chat/outbox-adoption.ts";
 import {
   chatOutboxAttentionOwners,
   notifyChatOutboxAttentionChanges,
@@ -421,11 +422,17 @@ class ChatOutboxGatewayOwner {
   private attach(host: Host): void {
     this.panes.add(host);
     this.unsubscribe ??= subscribeStoredChatOutboxChanges(() => this.publish(undefined, true));
+    if (!host.connected) {
+      void adoptClosedTabOutboxes(host);
+    }
   }
   private detach(host: Host): void {
     this.admissions.cancelRequests(host);
     this.resetSending(host);
     this.panes.delete(host);
+    if (host.chatQueuedEdit) {
+      this.publishEditEligibility(host);
+    }
     if (!this.panes.size) {
       this.unsubscribe?.();
       this.unsubscribe = null;
@@ -840,6 +847,28 @@ class ChatOutboxGatewayOwner {
   }
   anyPane(matches: (host: Host) => boolean): boolean {
     return [...this.panes].some(matches);
+  }
+  publishEditEligibility(editor: Host, previousId?: string): void {
+    const currentId = editor.chatQueuedEdit?.id;
+    for (const pane of this.panes) {
+      if (
+        pane !== editor &&
+        pane.chatQueue.some(({ id }) => id === currentId || id === previousId)
+      ) {
+        publishChatOutboxQueue(pane);
+      }
+    }
+  }
+  publishEligibility(client: Host["client"], key: string): void {
+    for (const pane of this.panes) {
+      if (pane.client !== client || !pane.chatQueue.length) {
+        continue;
+      }
+      const scope = resolveStoredUiConversationIdentity(pane, pane.sessionKey);
+      if (storedChatOutboxScopeKey(scope) === key) {
+        publishChatOutboxQueue(pane);
+      }
+    }
   }
   syncSending(host: Host): void {
     if (typeof host.chatSending !== "boolean" || outboxOwnerKey(host) !== this.ownerGatewayKey) {

@@ -11,10 +11,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import {
+  ensureSessionUsageTables,
+  hasSessionUsageTables,
+} from "../state/openclaw-agent-session-usage-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import * as usageCache from "./session-cost-usage-cache.sqlite.js";
+import { carryTranscriptUsageAcrossRewriteInTransaction } from "./session-cost-usage-write-through.js";
 import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
+import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 const SOURCE = `SELECT s.applied_seq,
     (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS max_seq,
@@ -66,6 +72,14 @@ type UsageSession = {
   db: ReturnType<typeof openOpenClawAgentDatabase>["db"];
   scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
 };
+
+function generation(db: UsageSession["db"], sessionId: string) {
+  return (
+    db
+      .prepare("SELECT generation FROM transcript_rewrite_watermarks WHERE session_id = ?")
+      .get(sessionId) as { generation: string }
+  ).generation;
+}
 
 async function withUsageSession(run: (session: UsageSession) => Promise<void>) {
   await withOpenClawTestState({ label: "usage-write-through" }, async (state) => {
@@ -120,13 +134,15 @@ async function withUsageSession(run: (session: UsageSession) => Promise<void>) {
       return { ...row, totals: JSON.parse(row.totals) as Record<string, number> };
     };
     const refreshAgent = () => refreshCostUsageCacheForAgent({ config, agentId });
-    const rows = () =>
-      ["quarters", "models", "tools"].flatMap((table) =>
-        openOpenClawAgentDatabase({ agentId })
-          .db.prepare(`SELECT * FROM session_usage_${table} ORDER BY 1, 2, 3, 4`)
+    const rows = () => {
+      const { db: current } = openOpenClawAgentDatabase({ agentId });
+      return ["quarters", "models", "tools"].flatMap((table) =>
+        current
+          .prepare(`SELECT * FROM session_usage_${table} ORDER BY 1, 2, 3, 4`)
           .all()
           .map(({ latency_p95: _onlyScans, ...row }) => row),
       );
+    };
     const recount = async () => {
       openOpenClawAgentDatabase({ agentId }).db.exec(
         "UPDATE session_usage_sources SET applied_seq = NULL",
@@ -248,12 +264,6 @@ it.each<{ replies: string; turns: Array<Parameters<UsageSession["turn"]>>; rerea
           "UPDATE transcript_events SET event_json = ?, event_zstd = NULL WHERE session_id = ? AND seq = ?",
         )
         .run(eventJson, scope.sessionId, oldest!.seq);
-    const readGeneration = () =>
-      (
-        db
-          .prepare("SELECT generation FROM transcript_rewrite_watermarks WHERE session_id = ?")
-          .get(scope.sessionId) as { generation: string }
-      ).generation;
     const facts = () => {
       const { rollup_facts: stored } = db
         .prepare("SELECT rollup_facts FROM session_usage_sources")
@@ -277,7 +287,7 @@ it.each<{ replies: string; turns: Array<Parameters<UsageSession["turn"]>>; rerea
           : { __openclaw: { steerTargetRunId: "run" } },
       );
       await rewriteTranscriptEventRowsExact(scope, {
-        expectedGeneration: readGeneration(),
+        expectedGeneration: generation(db, scope.sessionId),
         rows: [{ event, expectedEventJson: prompt.eventJson, seq: prompt.seq }],
       });
     }
@@ -375,6 +385,30 @@ it("keeps the message when its usage write fails, and the next refresh recounts 
   });
 });
 
+it("keeps rewriting history after the transaction that created the usage tables is rolled back", async () => {
+  await withUsageSession(async ({ db, scope }) => {
+    const carry = () =>
+      runSqliteImmediateTransactionSync(db, () =>
+        carryTranscriptUsageAcrossRewriteInTransaction(
+          db,
+          scope,
+          { previous: "before", next: "after" },
+          [],
+        ),
+      );
+    expect(hasSessionUsageTables(db)).toBe(false);
+    expect(() =>
+      runSqliteImmediateTransactionSync(db, () => {
+        ensureSessionUsageTables(db);
+        carry();
+        throw new Error("database or disk is full");
+      }),
+    ).toThrow("database or disk is full");
+    expect(hasSessionUsageTables(db)).toBe(false);
+    expect(carry).not.toThrow();
+  });
+});
+
 it("stops applying after a removed tail, and the next refresh recounts the source once", async () => {
   await withUsageSession(async ({ turn, refresh, source, db, scope }) => {
     await turn(100, 0.01);
@@ -402,12 +436,6 @@ it("keeps a source current across an in-place rewrite that leaves counted usage 
     await turn(100, 0.01);
     await turn(200, 0.02);
     await refresh();
-    const generation = () =>
-      (
-        db
-          .prepare("SELECT generation FROM transcript_rewrite_watermarks WHERE session_id = ?")
-          .get(scope.sessionId) as { generation: string }
-      ).generation;
     const sourceGeneration = () =>
       (
         db
@@ -417,24 +445,23 @@ it("keeps a source current across an in-place rewrite that leaves counted usage 
     type Event = {
       message: { role?: string; content?: unknown; usage: { totalTokens: number; output: number } };
     };
-    const rewrite = async (seq: number, edit: (event: Event) => void) => {
-      const row = readTranscriptEventRows({ db }, scope.sessionId).find((r) => r.seq === seq)!;
-      const event = JSON.parse(row.eventJson) as Event;
-      edit(event);
-      const before = generation();
-      await rewriteTranscriptEventRowsExact(scope, {
-        expectedGeneration: before,
-        rows: [{ event, expectedEventJson: row.eventJson, seq }],
-      });
-      expect(generation()).not.toBe(before);
-    };
     const rows = readTranscriptEventRows({ db }, scope.sessionId);
     const question = rows.find((row) => JSON.parse(row.eventJson).message?.role === "user")!;
 
-    await rewrite(question.seq, (event) => {
+    const rewrite = async (row: typeof question, edit: (event: Event) => void) => {
+      const event = JSON.parse(row.eventJson) as Event;
+      edit(event);
+      const before = generation(db, scope.sessionId);
+      await rewriteTranscriptEventRowsExact(scope, {
+        expectedGeneration: before,
+        rows: [{ event, expectedEventJson: row.eventJson, seq: row.seq }],
+      });
+      expect(generation(db, scope.sessionId)).not.toBe(before);
+    };
+    await rewrite(question, (event) => {
       event.message.content = "corrected question";
     });
-    expect(sourceGeneration()).toBe(generation());
+    expect(sourceGeneration()).toBe(generation(db, scope.sessionId));
     await turn(300, 0.03);
     const carried = source();
     expect(carried.applied_seq).toBe(carried.max_seq);
@@ -450,7 +477,7 @@ it("keeps a source current across an in-place rewrite that leaves counted usage 
       (row) => JSON.parse(row.eventJson).message?.role === "assistant",
     )!;
     const previous = sourceGeneration();
-    await rewrite(reply.seq, (event) => {
+    await rewrite(reply, (event) => {
       event.message.usage.totalTokens += 1;
       event.message.usage.output += 1;
     });

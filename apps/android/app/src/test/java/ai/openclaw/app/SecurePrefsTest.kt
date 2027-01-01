@@ -183,6 +183,14 @@ class SecurePrefsTest {
     assertEquals(listOf("threads", "agents"), upgraded(null, """["agents","threads"]"""))
     assertEquals(emptyList<String>(), upgraded(null, """["home"]"""))
 
+    upgraded("""["home","usage","desktop","threads","agents","skills"]""", """["home","usage","threads"]""")
+    testPrefs(context).setSidebarPages(listOf("threads", "usage"))
+    assertEquals(listOf("threads", "usage"), testPrefs(context).sidebarPages.value)
+    assertEquals(
+      listOf("home", "threads", "desktop", "usage", "agents", "skills"),
+      kotlinx.serialization.json.Json
+        .decodeFromString<List<String>>(requireNotNull(plainPrefs.getString("sidebar.pageOrder", null))),
+    )
     for (pages in listOf(listOf("usage", "files", "threads"), emptyList())) {
       testPrefs(context).setSidebarPages(pages)
       assertEquals(pages, testPrefs(context).sidebarPages.value)
@@ -487,7 +495,11 @@ class SecurePrefsTest {
 
     val restored = SecurePrefs(context, securePrefs)
     assertEquals(mapOf("ui.theme" to "rose"), restored.pendingAppearancePreferenceEntries(profileScope))
+    val waiting = appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = false)
+    assertTrue(waiting.pending)
+    assertEquals("Other devices keep the theme from before the first offline edit", mapOf("ui.theme" to "claw"), waiting.shared)
     assertTrue(restored.completePendingAppearancePreferenceWrite("ui.theme", "rose", profileScope))
+    assertFalse(appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = true).pending)
     assertEquals(AppearanceThemeFamily.Rose, SecurePrefs(context, securePrefs).appearanceThemeFamily.value)
   }
 

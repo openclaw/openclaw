@@ -6,7 +6,7 @@ import {
   resolveDiscordAccount,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
-import { RequestClient } from "./internal/rest.js";
+import { RequestClient, resolveDiscordWaitSignal } from "./internal/rest.js";
 import { getGateway } from "./monitor/gateway-registry.js";
 import { resolveDiscordProxyFetchForAccount } from "./proxy-fetch.js";
 import { createDiscordRetryRunner } from "./retry.js";
@@ -95,10 +95,7 @@ export function createDiscordClient(opts: DiscordClientOpts) {
   const request = createDiscordRetryRunner({
     retry: opts.retry,
     verbose: opts.verbose,
-    signal:
-      opts.signal && opts.callerSignal
-        ? AbortSignal.any([opts.signal, opts.callerSignal])
-        : (opts.callerSignal ?? opts.signal),
+    signal: resolveDiscordWaitSignal(opts),
     isGatewayDisconnected: () => {
       const gateway = getGateway(restAccount.accountId);
       return gateway !== undefined && !gateway.isConnected;
