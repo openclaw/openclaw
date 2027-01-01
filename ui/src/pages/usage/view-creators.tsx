@@ -20,6 +20,7 @@ type UsageCreatorGroup = NonNullable<SessionsUsageAggregates["byCreator"]>[numbe
 type UsageCreatorsProps = {
   groups: readonly UsageCreatorGroup[];
   analyticsVisible?: boolean;
+  retainingRanking?: boolean;
   models: SessionsUsageAggregates["byModel"];
   modelScope: UsageProps["data"]["creatorModelScope"];
   breakdown?: UsageProps["data"]["creatorBreakdown"];
@@ -251,8 +252,9 @@ export function UsageCreators(props: UsageCreatorsProps) {
     const rows = ranking();
     const active = expandedKey();
     const retained = active && previous?.some((row) => row.key === active);
-    const count = retained ? Math.max(8, rows.findIndex((row) => row.key === active) + 1) : 8;
-    return rows.slice(0, count);
+    const boundary = props.retainingRanking && !props.modelScope ? previous?.length : undefined;
+    const count = retained ? rows.findIndex((row) => row.key === active) + 1 : 0;
+    return rows.slice(0, Math.max(8, boundary ?? 0, count));
   });
   const moreCount = () => ranking().length - leadingRows().length;
   const total = createMemo(() => {

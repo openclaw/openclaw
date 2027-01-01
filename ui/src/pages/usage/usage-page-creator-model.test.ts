@@ -881,12 +881,20 @@ it("uses the verified creator-filtered overview without a redundant breakdown re
   expect(reads).toHaveLength(4);
 });
 
-it.each([true, false])(
-  "keeps the last visible ranking until a sparse overview is complete (models: %s)",
-  async (models) => {
+it.each([
+  { models: true, dismiss: false },
+  { models: false, dismiss: false },
+  { models: true, dismiss: true },
+  { models: false, dismiss: true },
+])(
+  "keeps the last visible ranking until a sparse overview is complete (models: $models, dismiss: $dismiss)",
+  async ({ models, dismiss }) => {
     const { page, actions, reads } = await fixture(entries.slice(0, 2));
     const ranking = page.querySelector(".usage-creators")!;
-    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    const firstName = page.querySelector<HTMLButtonElement>(".usage-creator-select")!;
+    const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+    trigger.focus();
+    trigger.click();
     actions.accepted();
     await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
     const refreshSolo = async (incomplete: boolean) => {
@@ -910,6 +918,16 @@ it.each([true, false])(
     expect(texts(ranking, ".usage-creator-name > span:last-child")).toEqual(["0", "1"]);
     expect(ranking.textContent).not.toContain("%");
     expect(reads).toHaveLength(3);
+    if (dismiss) {
+      expect(document.activeElement === trigger).toBe(true);
+      trigger.click();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+      expect(ranking.isConnected && visible(ranking)).toBe(true);
+      expect(texts(ranking, ".usage-creator-name > span:last-child")).toEqual(["0", "1"]);
+      expect(document.activeElement === firstName).toBe(true);
+      expect(ranking.querySelector(".usage-creator-tokens")).toBeNull();
+      expect(reads).toHaveLength(3);
+    }
     await refreshSolo(false);
     expect(page.read().data.creatorBreakdown).toBeNull();
     expect(visible(page.querySelector(".usage-creators"))).toBe(false);
@@ -1212,6 +1230,34 @@ it.each(["closed", "summary", "button"] as const)(
     expect(page.querySelector<HTMLDetailsElement>(moreSelector)?.open).toBe(open);
   },
 );
+
+it("keeps a retained ninth creator visible after dismissing its suspended breakdown", async () => {
+  const { page, actions, reads } = await fixture();
+  const name = page.querySelectorAll<HTMLButtonElement>(".usage-creator-select")[7]!;
+  const trigger = page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[7]!;
+  trigger.focus();
+  trigger.click();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  const rows = [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+  reads[2]!.settled = true;
+  reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(5));
+  reads[4]!.settled = true;
+  reads[4]!.reply.resolve({ ...report(reads[4]!.params, [one]), partial });
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("suspended"));
+  trigger.click();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+  expect(document.activeElement === name).toBe(true);
+  expect(name.closest("details:not([open])")).toBeNull();
+  expect(reads).toHaveLength(5);
+});
 
 it.each(["moved", "omitted", "closed", "closed and omitted", "closed and promoted"] as const)(
   "preserves the ninth creator’s visibility after a partial ranking (%s)",

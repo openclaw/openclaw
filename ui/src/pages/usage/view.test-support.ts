@@ -71,6 +71,7 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
       creatorOptions: [],
       creatorModelScope: null,
       creatorBreakdown: null,
+      retainedCreators: undefined,
       filterOptions: undefined,
       totals: null,
       aggregates: null,

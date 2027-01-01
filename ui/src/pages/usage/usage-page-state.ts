@@ -48,6 +48,7 @@ export function createUsagePage(context: ApplicationContext) {
     connectionEpoch: object;
     query: SessionUsageQuery;
     result: SessionsUsageResult | null;
+    completeCreators: SessionsUsageResult["aggregates"]["byCreator"];
   } | null = null;
   let usageError: string | null = null;
   let latestUsageRead: { query: SessionUsageQuery; querySubmission: boolean } | null = null;
@@ -157,6 +158,26 @@ export function createUsagePage(context: ApplicationContext) {
     primaryLoading: usageLoading,
   });
 
+  function incompleteReport(result: SessionsUsageResult) {
+    return Boolean(result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"));
+  }
+
+  function acceptReport(query: SessionUsageQuery, result: SessionsUsageResult | null) {
+    const previous = usageSnapshot;
+    usageSnapshot = {
+      connectionEpoch,
+      query,
+      result,
+      completeCreators:
+        result && incompleteReport(result)
+          ? previous?.connectionEpoch === connectionEpoch &&
+            isCurrentQuery(previous.query, "ranking", query)
+            ? previous.completeCreators
+            : undefined
+          : result?.aggregates.byCreator,
+    };
+  }
+
   function breakdownAvailability() {
     if (
       filters.selectedDays.length ||
@@ -168,8 +189,7 @@ export function createUsagePage(context: ApplicationContext) {
     ) {
       return "unavailable";
     }
-    const { partial, cacheStatus } = usageSnapshot.result;
-    return partial || (cacheStatus && cacheStatus.status !== "fresh") ? "incomplete" : "ready";
+    return incompleteReport(usageSnapshot.result) ? "incomplete" : "ready";
   }
 
   const creatorBreakdown = createCreatorBreakdown(notify, {
@@ -232,11 +252,7 @@ export function createUsagePage(context: ApplicationContext) {
       if (current && snapshot.ok) {
         const result = snapshot.value;
         const refreshSummary = usageSnapshot?.result?.updatedAt !== result.updatedAt;
-        usageSnapshot = {
-          connectionEpoch,
-          query: value.query,
-          result,
-        };
+        acceptReport(value.query, result);
         usageError = null;
         if (pendingRefresh) {
           rankingFreshness++;
@@ -321,11 +337,7 @@ export function createUsagePage(context: ApplicationContext) {
     const { startDate, endDate, scope, timeZone, creatorKey } = data.query;
     setFilters({ startDate, endDate, scope, timeZone, creatorKey: creatorKey ?? null });
     usageAgentId = data.query.agentId;
-    usageSnapshot = {
-      connectionEpoch,
-      query: currentQuery(),
-      result: data.result,
-    };
+    acceptReport(currentQuery(), data.result);
     refreshPolicy.markSessionsLoaded(usageCacheIncomplete() ? null : data.loadedAtMs);
     void providerUsage.load();
     usageError = data.error;
@@ -666,6 +678,7 @@ export function createUsagePage(context: ApplicationContext) {
 
   function read() {
     const breakdown = creatorBreakdown.read();
+    const availability = breakdownAvailability();
     const timeSeries = details.timeSeries.data;
     const conversation = resolveUsageConversationTarget(context, selectedSession);
     return {
@@ -685,6 +698,8 @@ export function createUsagePage(context: ApplicationContext) {
         creatorOptions: usageCreatorOptions(),
         creatorModelScope: creatorModels.read(),
         creatorBreakdown: breakdown,
+        retainedCreators:
+          availability === "incomplete" ? usageSnapshot?.completeCreators : undefined,
         filterOptions:
           usageSnapshot && isCurrentQuery(usageSnapshot.query, "filterOptions")
             ? usageSnapshot.result?.overview?.filterOptions
@@ -780,7 +795,7 @@ export function createUsagePage(context: ApplicationContext) {
           onToggleCreatorBreakdown:
             breakdown?.status === "suspended"
               ? creatorBreakdown.dismiss
-              : breakdownAvailability() === "ready"
+              : availability === "ready"
                 ? creatorBreakdown.toggle
                 : undefined,
           onExportJson: () => void usageExportRequest.run("json"),
