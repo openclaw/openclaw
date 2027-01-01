@@ -15,6 +15,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { retainGatewaySessionEntryReadOnly as retainRead } from "./session-utils-read-lifetime.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 it.each(["alias replacement", "cold-store close", "same-file reopen"] as const)(
   "rejects a retained metadata read after %s",
@@ -71,6 +72,22 @@ it.each(["alias replacement", "cold-store close", "same-file reopen"] as const)(
   },
 );
 
+it("keeps retired-owner discovery on ordinary reads even for a requested point read", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {}, research: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    using reads = vi.spyOn(sessionStoreLane.pool, "run");
+    const target = await loadGatewaySessionEntryReadOnlyInWorker({
+      cfg,
+      key: "agent:retired:previous",
+      pointRead: true,
+      reuseAdmittedStore: true,
+    });
+    expect(target.entry).toBeUndefined();
+    expect(reads).toHaveBeenCalled();
+    expect(reads.mock.calls.some(([, options]) => options.pointRead)).toBe(false);
+  }));
+
 it.for([
   {
     reader: "stopped partial reply",
@@ -78,7 +95,6 @@ it.for([
       const snapshot = await prepareChatAbortSessionSnapshot({
         cfg: getRuntimeConfig(),
         key,
-        agentId: "main",
       });
       if (!snapshot.ok) {
         throw snapshot.error;

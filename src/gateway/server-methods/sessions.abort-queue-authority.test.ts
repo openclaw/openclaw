@@ -839,14 +839,20 @@ it.each([
     "queued",
   ],
   ["inferred exact run", "sessions.abort", { runId: "queued" }, "queued"],
+  [
+    "native withdrawal",
+    "chat.abort",
+    { sessionKey: key, runId: "queued", discardPendingInput: true },
+    "queued",
+  ],
   ["whole chat clear", "chat.abort", { sessionKey: key }, "queued"],
 ] as const)(
-  "admits an owner's %s with a parked roster snapshot and bounded browser store reads",
+  "admits an owner's %s with a parked roster snapshot and bounded store reads",
   async (kind, method, stopParams, target) => {
     const fixture = await setup({});
     const client = Object.assign(createOperatorWsClient(), fixture.client);
     client.connect.scopes = ["operator.read", "operator.sessions.write"];
-    if (kind !== "native Stop") {
+    if (kind !== "native Stop" && kind !== "native withdrawal") {
       client.internal = {
         ...client.internal,
         authenticatedOperator: true,
@@ -873,7 +879,7 @@ it.each([
       return harness.awaitResponseFrame(id);
     };
     const receipt =
-      kind === "withdrawal"
+      "discardPendingInput" in stopParams
         ? expectDefined(
             await stageSessionPendingInput(
               { agentId: "main", sessionKey: key, sessionId },
@@ -907,22 +913,30 @@ it.each([
         once: true,
       });
       const parked = dispatch("parked", "sessions.subscribe", { limit: 1 });
-      const stop = dispatch("stop", method, stopParams);
+      let stop = dispatch("stop", method, stopParams);
       expect(await dispatch("marker", "health")).toMatchObject({ ok: true });
       const deadline = performance.now() + 30_001;
       using clock = vi.spyOn(performance, "now").mockReturnValue(deadline);
       void clock;
       await dispatch("wake", "health");
       expect(await parked).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+      if (kind === "native withdrawal") {
+        expect(await stop).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+        expect(aborted(fixture.queued)).toBe(false);
+        held.release();
+        await Promise.all(calls);
+        clock.mockRestore();
+        stop = dispatch("retry", method, stopParams);
+      }
       if (store) {
         expect(
           await Promise.race([
             store.blocked.then(() => "ordinary store"),
             cancelled.promise.then(() => "cancelled"),
-            stop.then(() => "response"),
+            stop.then((response) => (response.ok ? "response" : response.error)),
           ]),
         ).toBe("cancelled");
-        if (kind === "withdrawal") {
+        if (receipt) {
           expect(
             await Promise.race([stop, store.blocked.then(() => "ordinary store")]),
           ).toMatchObject({ ok: true });
