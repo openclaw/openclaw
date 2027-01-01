@@ -244,6 +244,18 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     }
   });
 
+  function lifecycleError(error: unknown) {
+    using emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
+    const lifecycle = createAgentCommandLifecycle({
+      runId: "cli-fallback",
+      lifecycleGeneration: () => "test-generation",
+      startedAt: 100,
+      state: { lifecycleFinishing: false, lifecycleEnded: false },
+    });
+    lifecycle.emitBasicError(error);
+    return String(emit.mock.calls[0]?.[0].data.error);
+  }
+
   it.each([
     { primaryBusy: true, fallbackBusy: true },
     { primaryBusy: true, fallbackBusy: false },
@@ -275,31 +287,23 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
       }).catch((error: unknown) => error);
       expect(tried).toEqual(["claude-sonnet-4-6", "claude-opus-4-6"]);
       const expected = primaryBusy ? busyText : LIVE_SESSION_LIMIT_COPY;
+      expect.soft(lifecycleError(failure)).toBe(expected);
+      using emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
       for (const controlUi of [true, false]) {
         expect(await presentFailure(failure, controlUi)).toEqual({
           message: expected,
           notice: expected,
         });
+        expect.soft(emit.mock.calls.at(-1)?.[0].data.error).toBe(expected);
       }
     },
   );
 
-  it("limits a final CLI slot refusal to that attempt after an earlier provider failure", ({
-    onTestFinished,
-  }) => {
+  it("limits a final CLI slot refusal to that attempt after an earlier provider failure", () => {
     const primary = { provider: "primary", model: "first" };
     const fallback = { provider: "claude-cli", model: "second" };
     const code = "cli_live_session_limit";
-    const emit = vi.spyOn(agentEvents, "emitAgentEvent").mockImplementation(() => {});
-    onTestFinished(() => {
-      emit.mockRestore();
-    });
-    const lifecycle = createAgentCommandLifecycle({
-      runId: "cli-fallback",
-      lifecycleGeneration: () => "test-generation",
-      startedAt: 100,
-      state: { lifecycleFinishing: false, lifecycleEnded: false },
-    });
+    let failure: unknown;
     try {
       throwFallbackFailureSummary({
         label: "models",
@@ -319,9 +323,9 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
         formatAttempt: (attempt) => attempt.error,
       });
     } catch (error) {
-      lifecycle.emitBasicError(error);
+      failure = error;
     }
-    const message = String(emit.mock.calls[0]?.[0].data.error);
+    const message = lifecycleError(failure);
     expect(message).toContain("No session slot opened in time for this CLI attempt");
     expect(message).toContain("Check for earlier results");
     expect(message).not.toContain("did not receive your message");

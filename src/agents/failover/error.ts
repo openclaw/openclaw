@@ -196,6 +196,15 @@ export function readDirectErrorCode(err: unknown): string | undefined {
   return normalizeOptionalString(status);
 }
 
+export function getRequestedFailoverAttempt(error: FailoverError | undefined) {
+  const requested = error?.requested;
+  return requested
+    ? error.attempts?.findLast(
+        (attempt) => attempt.provider === requested.provider && attempt.model === requested.model,
+      )
+    : undefined;
+}
+
 export function getFailoverErrorCode(err: unknown): string | undefined {
   return isFailoverError(err) ? err.code : findErrorProperty(err, readDirectErrorCode);
 }

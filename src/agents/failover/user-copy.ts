@@ -36,6 +36,8 @@ import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
   CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   CLI_LIVE_SESSION_REFUSAL_TEXT,
+  getFailoverErrorCode,
+  getRequestedFailoverAttempt,
   isFailoverError,
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
@@ -72,6 +74,24 @@ export function isCliSessionBusy(error: unknown): boolean {
   }
   const last = error.attempts?.at(-1);
   return last ? last.cliSessionBusy === true : error.userMessage === CLI_LIVE_SESSION_BUSY_TEXT;
+}
+
+export function renderFailoverErrorUserCopy(
+  error: unknown,
+  described?: { code?: string; reason?: FailoverReason; cliSessionBusy?: true },
+) {
+  const failover = isFailoverError(error) ? error : undefined;
+  const requested = getRequestedFailoverAttempt(failover);
+  if (requested?.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) {
+    return renderFailoverCodeUserCopy(requested.code, requested.reason, requested.cliSessionBusy);
+  }
+  return described
+    ? renderFailoverCodeUserCopy(described.code, described.reason, described.cliSessionBusy)
+    : renderFailoverCodeUserCopy(
+        getFailoverErrorCode(error),
+        failover?.reason,
+        isCliSessionBusy(error),
+      );
 }
 
 export function renderFailoverCodeUserCopy(
