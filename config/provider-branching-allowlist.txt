@@ -76,7 +76,7 @@ src/agents/anthropic-payload-log.ts	1
 src/agents/cli-auth-epoch.ts	2
 src/agents/codex-native-web-search-core.ts	6
 src/agents/codex-native-web-search.ts	2
-src/agents/command/attempt-execution.helpers.ts	3
+src/agents/command/attempt-execution.helpers.ts	2
 src/agents/command/attempt-execution.ts	3
 src/agents/command/cli-compaction.ts	3
 src/agents/context-resolution.ts	8
@@ -178,7 +178,6 @@ src/agents/sessions/model-registry.core.ts	1
 src/agents/sessions/session-stream.ts	4
 src/agents/simple-completion-credential-model.ts	1
 src/agents/simple-completion-runtime.ts	2
-src/agents/subagents/registry/subagent-registry-lifecycle-delivery.ts	1
 src/agents/tool-surface-plan.ts	2
 src/agents/tools/image-tool.ts	2
 src/agents/tools/manifest-capability-availability.ts	1
