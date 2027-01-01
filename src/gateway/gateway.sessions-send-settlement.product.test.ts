@@ -11,6 +11,7 @@ import {
 } from "../../ui/src/lib/chat/tool-cards.js";
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import * as sendTool from "../agents/tools/sessions-send-tool.js";
+import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -35,7 +36,8 @@ type Scenario =
   | "call-id-reused"
   | "steer-turn-fails"
   | "steer-turn-yields"
-  | "steer-without-sign-in";
+  | "steer-without-sign-in"
+  | "steer-as-owner";
 
 it.for<Scenario>([
   "slow-12s",
@@ -47,6 +49,7 @@ it.for<Scenario>([
   "steer-turn-fails",
   "steer-turn-yields",
   "steer-without-sign-in",
+  "steer-as-owner",
 ])(
   "shows what happened to a message between two chats: %s",
   { timeout: 180_000 },
@@ -54,7 +57,9 @@ it.for<Scenario>([
     withOpenClawTestState(kernelGatewayTestStateOptions(`send-${scenario}`), async () => {
       const withoutSignIn = scenario === "steer-without-sign-in";
       const yields = scenario === "steer-turn-yields";
-      const steer = scenario === "steer-turn-fails" || yields || withoutSignIn;
+      const asOwner = scenario === "steer-as-owner";
+      const undelivered = withoutSignIn || asOwner;
+      const steer = scenario === "steer-turn-fails" || yields || undelivered;
       const stored = createDeferred();
       const release = createDeferred();
       const busy = createDeferred();
@@ -71,10 +76,14 @@ it.for<Scenario>([
       const fixture = createChatFixture(`send-${scenario}`, {
         configure: (cfg) => ({
           ...cfg,
-          agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
+          agents: {
+            defaults: { ...cfg.agents?.defaults, utilityModel: "" },
+            ...(asOwner ? { entries: { main: {} } } : {}),
+          },
           plugins: { slots: { memory: "none" } },
           tools: { profile: "coding", toolSearch: false, sessions: { visibility: "all" } },
         }),
+        workerMessagesAsUser: asOwner ? "main" : undefined,
         async respond(body, _sessionId, response) {
           const { input } = JSON.parse(body) as { input: Array<Record<string, unknown>> };
           const users = JSON.stringify(input.filter((item) => item.role === "user"));
@@ -101,7 +110,7 @@ it.for<Scenario>([
                 sessionKey: receiver,
                 message,
                 mode: steer ? "steer" : "followup",
-                timeoutSeconds: scenario === "run-fails" ? 30 : 0,
+                ...(asOwner ? {} : { timeoutSeconds: scenario === "run-fails" ? 30 : 0 }),
               },
             });
             return undefined;
@@ -196,6 +205,17 @@ it.for<Scenario>([
             (message as { role?: string }).role !== "toolResult" &&
             JSON.stringify(message).includes(wanted),
         ).length;
+      const notices = async () => {
+        const sessionId = loadSessionEntry({ agentId: "main", sessionKey: sender })!.sessionId;
+        const events = await loadTranscriptEvents({
+          agentId: "main",
+          sessionKey: sender,
+          sessionId,
+        });
+        return events.filter((event) =>
+          JSON.stringify(event).includes("the running turn did not read it"),
+        ).length;
+      };
       const card = async () => {
         const result = (await history(sender))
           .flatMap((message) => extractToolCardsCached(message))
@@ -242,9 +262,12 @@ it.for<Scenario>([
             const stoppedBeforeAcceptance = scenario === "restart" && shown.state === "send";
             expect(outcome, `card output: ${shown.output}`).toEqual({
               when,
-              state: withoutSignIn ? "failed" : stoppedBeforeAcceptance ? "send" : "sent",
-              copies: withoutSignIn || stoppedBeforeAcceptance ? 0 : 1,
+              state: undelivered ? "failed" : stoppedBeforeAcceptance ? "send" : "sent",
+              copies: undelivered || stoppedBeforeAcceptance ? 0 : 1,
             });
+            if (undelivered) {
+              expect(await notices(), `${when}: the sending chat is told once`).toBe(1);
+            }
           },
           { timeout: shown.state === "sent" ? 20_000 : 1_000, interval: 250 },
         );
