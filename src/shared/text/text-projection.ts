@@ -12,6 +12,7 @@ import { stripLeadingEmptyLines } from "./strip-leading-empty-lines.js";
 import type {
   TextProjection,
   TextProjectionAppendOptions,
+  TextProjectionEvictionState,
   TextProjectionEvictionPrefix,
   TextProjectionUpdate,
   TextProjector,
@@ -22,6 +23,7 @@ export { trimTextPreservingCode };
 export type {
   TextProjection,
   TextProjectionAppendOptions,
+  TextProjectionEvictionState,
   TextProjectionEvictionPrefix,
   TextProjector,
 } from "./text-projection-types.js";
@@ -299,6 +301,7 @@ export function createTextProjector(filters: readonly TextFilter[]) {
       boundaryWhitespaceOnly: true,
       canReplaceFrom: () => true,
       getEvictionPrefix: () => {
+        let state: TextProjectionEvictionState | undefined;
         const anchors = stages
           .map((stage, index) => {
             const value = stage.projector?.getEvictionPrefix?.();
@@ -306,6 +309,9 @@ export function createTextProjector(filters: readonly TextFilter[]) {
               return undefined;
             }
             const anchor = typeof value === "string" ? { prefix: value } : value;
+            if (anchor.state) {
+              state = { ...state, ...anchor.state };
+            }
             if (!anchor.prefix) {
               return undefined;
             }
@@ -317,7 +323,7 @@ export function createTextProjector(filters: readonly TextFilter[]) {
           })
           .filter((anchor) => anchor !== undefined);
         if (anchors.length === 0) {
-          return undefined;
+          return state ? { prefix: "", state } : undefined;
         }
         const fenceLine = /(?:^|\r?\n)[ \t]{0,3}(?:`{3,}|~{3,})/u;
         const fenceOnly = /^(?: {0,3}(?:`{3,}|~{3,})\r?\n?[`~]*| {4})$/u;
@@ -328,7 +334,7 @@ export function createTextProjector(filters: readonly TextFilter[]) {
           (anchor) => !(hasFenceAnchor && fenceOnly.test(anchor.prefix)),
         );
         if (remaining.length === 0) {
-          return undefined;
+          return state ? { prefix: "", state } : undefined;
         }
         remaining.sort((left, right) => left.order - right.order || left.index - right.index);
         const coalesced: typeof remaining = [];
@@ -349,12 +355,13 @@ export function createTextProjector(filters: readonly TextFilter[]) {
           }
         }
         if (!prefix) {
-          return undefined;
+          return state ? { prefix: "", state } : undefined;
         }
         const order = coalesced[0]?.order;
         return {
           prefix,
           ...(order !== undefined && order !== Number.MAX_SAFE_INTEGER ? { order } : {}),
+          ...(state ? { state } : {}),
         };
       },
     },

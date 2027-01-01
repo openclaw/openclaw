@@ -6,7 +6,7 @@ import {
 } from "../../../packages/tool-call-repair/src/grammar.js";
 import { findCodeRegions, isInsideCode } from "./code-ranges.js";
 import type { findCodeOwnership } from "./code-regions.js";
-import { boundedEvictionText } from "./eviction-prefix.js";
+import { boundedEvictionText, MAX_EVICTION_PREFIX_CHARS } from "./eviction-prefix.js";
 import { isGlmArgPayload } from "./glm-arg-key-payload.js";
 import type { TextProjectionEvictionPrefix } from "./text-projection-types.js";
 import {
@@ -88,11 +88,15 @@ function detectToolCallPayloadKind(
   return null;
 }
 
-function startsWithNestedJsonToolCallPayload(text: string, start: number): boolean {
+function nestedJsonToolCallPayload(
+  text: string,
+  start: number,
+): { tagStart: number; tag: ParsedToolCallTag; jsonStart: number } | null {
   if (!NESTED_JSON_TOOL_CALL_PAYLOAD_START_RE.test(text.slice(start))) {
-    return false;
+    return null;
   }
-  const nestedTag = parseToolCallTagAt(text, skipWhitespace(text, start));
+  const tagStart = skipWhitespace(text, start);
+  const nestedTag = parseToolCallTagAt(text, tagStart);
   if (
     !nestedTag ||
     nestedTag.isClose ||
@@ -100,9 +104,19 @@ function startsWithNestedJsonToolCallPayload(text: string, start: number): boole
     nestedTag.isTruncated ||
     (nestedTag.tagName !== "function_call" && nestedTag.tagName !== "tool_call")
   ) {
-    return false;
+    return null;
   }
-  return TOOL_CALL_JSON_PAYLOAD_START_RE.test(text.slice(nestedTag.end));
+  const jsonStart = jsonPayloadOpenerIndex(text, nestedTag.end);
+  return jsonStart === null ? null : { tagStart, tag: nestedTag, jsonStart };
+}
+
+function startsWithNestedJsonToolCallPayload(text: string, start: number): boolean {
+  return nestedJsonToolCallPayload(text, start) !== null;
+}
+
+function jsonPayloadOpenerIndex(text: string, start: number): number | null {
+  const match = TOOL_CALL_JSON_PAYLOAD_START_RE.exec(text.slice(start));
+  return match ? start + match[0].length - 1 : null;
 }
 
 function isLikelyStandaloneFunctionToolCall(
@@ -205,9 +219,17 @@ export function toolCallXmlEvictionPrefix(
   _streaming = false,
 ): TextProjectionEvictionPrefix | undefined {
   const codeRegions = findCodeRegions(text);
-  const openTags: Array<{ name: string; start: number }> = [];
+  const openTags: Array<{ name: string; start: number; end: number }> = [];
   let activeQuoteBlock:
-    | { name: string; quoteStart: number; quote: (end: number) => boolean }
+    | {
+        name: string;
+        quoteStart: number;
+        jsonStart: number;
+        nestedTagStart?: number;
+        nestedTagEnd?: number;
+        nestedTagName?: string;
+        quote: (end: number) => boolean;
+      }
     | undefined;
   let trailingPrefix = -1;
   for (let start = text.indexOf("<"); start !== -1; start = text.indexOf("<", start + 1)) {
@@ -239,7 +261,7 @@ export function toolCallXmlEvictionPrefix(
         openTags.splice(index);
       }
     } else if (!tag.isSelfClosing) {
-      openTags.push({ name: tag.tagName, start });
+      openTags.push({ name: tag.tagName, start, end: tag.end });
       if (
         tag.tagName === "tool_call" ||
         tag.tagName === "mm:tool_call" ||
@@ -247,32 +269,76 @@ export function toolCallXmlEvictionPrefix(
         tag.tagName.endsWith("invoke")
       ) {
         const payloadKind = detectToolCallPayloadKind(text, tag.end, true);
-        if (
-          payloadKind === "json" ||
-          (payloadKind === "xml" && startsWithNestedJsonToolCallPayload(text, tag.end))
-        ) {
-          activeQuoteBlock = {
-            name: tag.tagName,
-            quoteStart: tag.end,
-            quote: createQuotedStringScanner(text, tag.end),
-          };
+        if (payloadKind === "json") {
+          const jsonStart = jsonPayloadOpenerIndex(text, tag.end);
+          if (jsonStart !== null) {
+            activeQuoteBlock = {
+              name: tag.tagName,
+              quoteStart: tag.end,
+              jsonStart,
+              quote: createQuotedStringScanner(text, tag.end),
+            };
+          }
+        } else if (payloadKind === "xml") {
+          const nested = nestedJsonToolCallPayload(text, tag.end);
+          if (nested) {
+            activeQuoteBlock = {
+              name: tag.tagName,
+              quoteStart: tag.end,
+              jsonStart: nested.jsonStart,
+              nestedTagStart: nested.tagStart,
+              nestedTagEnd: nested.tag.end,
+              nestedTagName: nested.tag.tagName,
+              quote: createQuotedStringScanner(text, tag.end),
+            };
+          }
         }
       }
     }
     start = tag.end - 1;
   }
   const start = openTags[0]?.start ?? trailingPrefix;
+  if (activeQuoteBlock) {
+    const opener = text[activeQuoteBlock.jsonStart];
+    if (opener === "{" || opener === "[") {
+      const rawHeader =
+        text.slice(start, activeQuoteBlock.quoteStart) +
+        (activeQuoteBlock.nestedTagStart !== undefined
+          ? text.slice(activeQuoteBlock.nestedTagStart, activeQuoteBlock.nestedTagEnd)
+          : "");
+      const header =
+        rawHeader.length <= MAX_EVICTION_PREFIX_CHARS - 3
+          ? rawHeader
+          : openTags
+              .map((entry) => minimalToolCallTag(text.slice(entry.start, entry.end), entry.name))
+              .concat(
+                activeQuoteBlock.nestedTagStart !== undefined
+                  ? [
+                      minimalToolCallTag(
+                        text.slice(activeQuoteBlock.nestedTagStart, activeQuoteBlock.nestedTagEnd),
+                        activeQuoteBlock.nestedTagName ?? "function_call",
+                      ),
+                    ]
+                  : [],
+              )
+              .join("");
+      const cutState = quotedStringStateAt(text, activeQuoteBlock.quoteStart, text.length);
+      const transition = quoteStateTransition({ quoteChar: null, escaped: false }, cutState);
+      return { prefix: `${header}${opener}${transition}`, order: start };
+    }
+  }
   const prefix = boundedEvictionText(text, start);
   if (!prefix) {
     return undefined;
   }
-  const anchorEnd = start + prefix.length;
-  if (activeQuoteBlock && anchorEnd < text.length) {
-    const anchorState = quotedStringStateAt(text, activeQuoteBlock.quoteStart, anchorEnd);
-    const cutState = quotedStringStateAt(text, activeQuoteBlock.quoteStart, text.length);
-    return { prefix: `${prefix}${quoteStateTransition(anchorState, cutState)}`, order: start };
-  }
   return { prefix, order: start };
+}
+
+function minimalToolCallTag(rawTag: string, tagName: string): string {
+  if (tagName !== "function") {
+    return `<${tagName}>`;
+  }
+  return /\bname\s*=/i.test(rawTag) ? '<function name="">' : "<function>";
 }
 
 function scanXmlTags(

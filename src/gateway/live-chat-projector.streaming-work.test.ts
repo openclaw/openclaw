@@ -59,6 +59,7 @@ import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags-batc
 import { stripAssistantMediaDirectivesForDisplay } from "./chat-display-projection.helpers.js";
 import {
   createLiveAssistantTextProjection,
+  MAX_LIVE_CHAT_BUFFER_CHARS,
   normalizeLiveAssistantBufferedText,
 } from "./live-chat-projector.js";
 import { bufferVisibleText } from "./server-chat-buffer.js";
@@ -664,6 +665,113 @@ it("preserves a hard break when the spaces and newline arrive before the next wo
 
   expect(result.text).toBe("First  \nSecond");
   expect(result.text).toBe(
+    normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
+  );
+});
+
+it.each(["\u00a0", "\u2003", " \u00a0 "])(
+  "matches batch blank-line normalization for %j after managed media",
+  (blank) => {
+    const source = `MEDIA:chart.png\nFirst\n${blank}\nSecond`;
+    const managedMediaUrls = ["chart.png"];
+    const projection = createLiveAssistantTextProjection({ managedMediaUrls });
+    let text = "";
+    for (const char of source) {
+      text = projection.append(char).text;
+    }
+
+    expect(text).toBe("First\n\nSecond");
+    expect(text).toBe(
+      normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
+    );
+    expect(text).toBe(stripAssistantMediaDirectivesForDisplay(source, managedMediaUrls));
+  },
+);
+
+it("bounds runtime-context work through nested protected rollover and resume", () => {
+  const depth = 64;
+  const openers = Array<string>(depth).fill(INTERNAL_RUNTIME_CONTEXT_BEGIN).join("\n");
+  const head = `Before.\n${openers}\n`;
+  const source = head + "S".repeat(MAX_LIVE_CHAT_BUFFER_CHARS + 3_000 - head.length);
+  const state = createChatRunState();
+  const runId = "nested-protected-work";
+  state.updateBuffer(runId, { delta: source });
+  state.resolveBuffer(runId);
+  resetParserWork();
+
+  for (let step = 0; step < 24; step += 1) {
+    state.updateBuffer(runId, { delta: "x" });
+    expect(state.resolveBuffer(runId).text).toBe("");
+  }
+
+  const record = state.runs.get(runId)!;
+  expect(record.evictionState?.runtimeContextDepth).toBe(depth);
+  expect(record.evictionCarry?.length ?? 0).toBeLessThanOrEqual(160);
+  expect(parserWork.runtime.calls).toBeLessThanOrEqual(48);
+  expect(parserWork.runtime.characters).toBeLessThan(20_000);
+
+  for (let index = 0; index < depth; index += 1) {
+    state.updateBuffer(runId, { delta: `\n${INTERNAL_RUNTIME_CONTEXT_END}` });
+    expect(state.resolveBuffer(runId).text).toBe("");
+  }
+  state.updateBuffer(runId, { delta: "\nAfter." });
+
+  expect(state.resolveBuffer(runId).text).toBe("After.");
+  expect(state.resolveBuffer(runId, { final: true }).text).toBe("After.");
+});
+
+it("keeps protected depth stable when trailing whitespace extends a delimiter line", () => {
+  const source = `A\n${INTERNAL_RUNTIME_CONTEXT_BEGIN} \nsecret\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.`;
+  for (const chunks of [
+    [
+      `A\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}`,
+      " ",
+      `\nsecret\n${INTERNAL_RUNTIME_CONTEXT_END}`,
+      "\nAfter.",
+    ],
+    Array.from(source),
+  ]) {
+    const projection = createLiveAssistantTextProjection();
+    let text = "";
+    for (const chunk of chunks) {
+      text = projection.append(chunk).text;
+    }
+    expect(text).toBe(stripInternalRuntimeContext(source));
+  }
+});
+
+it("shows visible text between closed and reopened protected blocks in one delta", () => {
+  const source = `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret one\n${INTERNAL_RUNTIME_CONTEXT_END}\nVisible between.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret two`;
+  const projection = createLiveAssistantTextProjection();
+  let text = "";
+  for (const chunk of [
+    `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret one\n`,
+    `${INTERNAL_RUNTIME_CONTEXT_END}\nVisible between.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret two`,
+  ]) {
+    text = projection.append(chunk).text;
+  }
+
+  expect(text).toBe(stripInternalRuntimeContext(source));
+  expect(text).toBe("Before.\n\nVisible between.");
+});
+
+it.each(["\u00a0", " "])("keeps a %j blank line inside an open inline code span", (blank) => {
+  const source = `Intro \`x\nMEDIA:chart.png\n${blank}\nx\` close`;
+  const managedMediaUrls = ["chart.png"];
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls });
+  let live = "";
+  for (const char of source) {
+    live = projection.append(char).text;
+  }
+  const final = createLiveAssistantTextProjection({
+    managedMediaUrls,
+    final: true,
+  }).replace(source).text;
+  const expected = stripAssistantMediaDirectivesForDisplay(source, managedMediaUrls);
+
+  expect(live).toBe(expected);
+  expect(final).toBe(expected);
+  expect(live).toBe(
     normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
   );
 });

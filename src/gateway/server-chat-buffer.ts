@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.js";
+import type { TextProjectionEvictionState } from "../shared/text/text-projection.js";
 import { mergeAssistantText, type AssistantTextSnapshot } from "./agent-event-assistant-text.js";
 import {
   capLiveAssistantText,
@@ -14,6 +15,7 @@ export type ChatRunBufferState = {
   rawBuffer?: string;
   rawOffset?: number;
   evictionCarry?: string;
+  evictionState?: TextProjectionEvictionState;
   assistantItems?: Map<
     string | symbol | undefined,
     {
@@ -103,7 +105,11 @@ export const updateBuffer = (
   input: BufferInput,
   source?: AgentAssistantSourceReceipt,
   appendBase?: string,
-  onEvicted?: (fullSource: string, retainedSource: string, reset: boolean) => void,
+  onEvicted?: (
+    fullSource: string,
+    retainedSource: string,
+    reset: { source: boolean; display: boolean },
+  ) => void,
 ) => {
   const sourceId = source ? (source.itemId ??= randomUUID()) : undefined;
   const scopeId = sourceId ?? input.itemId;
@@ -158,8 +164,9 @@ export const updateBuffer = (
       : previous + delta;
   const mergedScope = snapshot ? snapshot.scope : scopeId ? oldScope : undefined;
   const appendedText = snapshot ? snapshot.appendedText : delta;
-  const resetSource =
-    (!itemId && appendedText === undefined) || (input.replace && input.replaceable && !sameItem);
+  const resetSource = Boolean(
+    (!itemId && appendedText === undefined) || (input.replace && input.replaceable && !sameItem),
+  );
   const sourceOffset =
     resetSource || (!scopeId && merged === input.text)
       ? 0
@@ -244,12 +251,13 @@ export const updateBuffer = (
   const resetDisplay = input.replace === true || replacing || item.committed === true;
   if (record.rawOffset === 0 || resetSource) {
     delete record.evictionCarry;
+    delete record.evictionState;
   }
   if (display) {
     display.reset ||= resetDisplay;
   }
   if (capped) {
-    onEvicted?.(merged, text, resetSource || resetDisplay);
+    onEvicted?.(merged, text, { source: resetSource, display: resetDisplay });
   }
   return text.length;
 };

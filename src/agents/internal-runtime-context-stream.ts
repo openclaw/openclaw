@@ -1,9 +1,12 @@
 import { RUNTIME_CONTEXT_FOOTER, RUNTIME_CONTEXT_HEADER } from "../llm/types.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { boundedEvictionText } from "../shared/text/eviction-prefix.js";
-import type { TextFilter, TextProjector } from "../shared/text/text-projection.js";
 import {
-  BEGIN_DELIMITER,
+  createConditionalTextProjector,
+  type TextFilter,
+  type TextProjector,
+} from "../shared/text/text-projection.js";
+import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
   INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX,
@@ -11,7 +14,9 @@ import {
   RUNTIME_CONTEXT_PROMPT_HEADERS,
   hasRuntimeContextPromptPreface,
   openProtectedBlockDepth,
+  protectedBlockEvictionPrefix,
   stripCompletedProtectedRuntimeContext,
+  stripInitialProtectedRuntimeContext,
   stripInternalRuntimeContext,
 } from "./internal-runtime-context.js";
 
@@ -280,13 +285,17 @@ function stripCompletedLegacyRuntimeEvents(text: string): string {
   }
 }
 
-function openBoundary(text: string): WaitingBoundary | null {
+function openBoundary(text: string, initialProtectedDepth = 0): WaitingBoundary | null {
   const boundaryText = text.endsWith("\r") ? text.slice(0, -1) : text;
-  if (openProtectedBlockDepth(boundaryText) > 0) {
+  if (openProtectedBlockDepth(boundaryText, initialProtectedDepth) > 0) {
     return "protected";
   }
+  const remaining =
+    initialProtectedDepth > 0
+      ? stripInitialProtectedRuntimeContext(boundaryText, initialProtectedDepth)
+      : boundaryText;
   const openable = stripCompletedLegacyRuntimeEvents(
-    stripCompletedProtectedRuntimeContext(boundaryText),
+    stripCompletedProtectedRuntimeContext(remaining),
   );
   const event = openable.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX);
   if (
@@ -398,13 +407,18 @@ function withholdIncompleteHeader(text: string, boundary: WaitingBoundary | null
 /** Linear streaming adapter for the canonical runtime-context scrubber. */
 export function createRuntimeContextStreamProjector(options?: {
   initialLineStart?: boolean;
+  initialProtectedDepth?: number;
 }): TextProjector {
+  const initialProtectedDepth = options?.initialProtectedDepth ?? 0;
   let sourceLength = 0;
   let published = "";
   let identity = true;
   let prefixOnly = true;
   let waiting: WaitingBoundary | null = null;
   let waitingTail = "";
+  let protectedDepthBase = initialProtectedDepth;
+  let protectedDepthTail = "";
+  let protectedDepthMidLine = false;
   let scanTail = "";
   let eventPrefixMatch = 0;
   let withheld = "";
@@ -448,10 +462,26 @@ export function createRuntimeContextStreamProjector(options?: {
     const previous = published;
     let text =
       lineStart || /[\r\n]/u.test(input.text)
-        ? stripInternalRuntimeContext(input.text, { streaming: true })
-        : stripInternalRuntimeContext(input.text);
+        ? stripInternalRuntimeContext(input.text, {
+            streaming: true,
+            initialProtectedDepth,
+          })
+        : stripInternalRuntimeContext(input.text, { initialProtectedDepth });
     sourceLength = input.text.length;
-    waiting = openBoundary(input.text);
+    waiting = openBoundary(input.text, initialProtectedDepth);
+    const protectedReplay =
+      waiting === "protected"
+        ? protectedBlockEvictionPrefix(input.text, initialProtectedDepth, STREAM_SCAN_LENGTH)
+        : undefined;
+    if (protectedReplay) {
+      protectedDepthTail = input.text.slice(protectedReplay.order);
+      protectedDepthBase = protectedReplay.depth;
+      protectedDepthMidLine = protectedReplay.prefix.length > protectedDepthTail.length;
+    } else {
+      protectedDepthTail = "";
+      protectedDepthBase = initialProtectedDepth;
+      protectedDepthMidLine = false;
+    }
     text = withholdIncompleteHeader(text, waiting);
     prefixOnly = input.text.startsWith(text);
     identity = text === input.text;
@@ -505,6 +535,31 @@ export function createRuntimeContextStreamProjector(options?: {
           provisionalProtectedOpening = false;
           provisionalCurrentOpening = false;
         }
+      }
+      if (waiting === "protected") {
+        const window = protectedDepthTail + appended;
+        const scanText = protectedDepthMidLine ? `x${window}` : window;
+        const replay = protectedBlockEvictionPrefix(
+          scanText,
+          protectedDepthBase,
+          STREAM_SCAN_LENGTH,
+        );
+        sourceLength = input.text.length;
+        if (!replay || replay.reachedZero || replay.endDepth === 0) {
+          return projectFull(input);
+        }
+        const rawTailStart = Math.max(0, replay.order - (protectedDepthMidLine ? 1 : 0));
+        const nextTail = window.slice(rawTailStart);
+        const tailLineStart =
+          rawTailStart === 0 ? 0 : window.lastIndexOf("\n", rawTailStart - 1) + 1;
+        protectedDepthMidLine =
+          rawTailStart === 0
+            ? protectedDepthMidLine
+            : (tailLineStart === 0 && protectedDepthMidLine) ||
+              !/^[ \t]*$/u.test(window.slice(tailLineStart, rawTailStart));
+        protectedDepthTail = nextTail;
+        protectedDepthBase = replay.depth;
+        return result(input, published, "");
       }
       const boundaryScan = waitingTail + appended;
       if (!boundaryAppeared(waiting, boundaryScan)) {
@@ -589,10 +644,20 @@ export function createRuntimeContextStreamProjector(options?: {
   projector.getEvictionPrefix = () => {
     let statePrefix: string | undefined;
     let stateOrder = 0;
+    let evictionState: { runtimeContextDepth: number } | undefined;
     if (waiting === "protected") {
-      const depth = openProtectedBlockDepth(lastSource);
-      statePrefix = `\n${Array<string>(depth).fill(INTERNAL_RUNTIME_CONTEXT_BEGIN).join("\n")}\n`;
-      stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, BEGIN_DELIMITER.pattern));
+      const replay = protectedBlockEvictionPrefix(
+        lastSource,
+        initialProtectedDepth,
+        STREAM_SCAN_LENGTH,
+      );
+      if (replay) {
+        statePrefix = replay.prefix;
+        stateOrder = replay.order;
+        if (replay.depth > 0) {
+          evictionState = { runtimeContextDepth: replay.depth };
+        }
+      }
     } else if (waiting === "current") {
       statePrefix = `\n${RUNTIME_CONTEXT_HEADER}\n`;
       stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, CURRENT_HEADER_LINE));
@@ -620,23 +685,45 @@ export function createRuntimeContextStreamProjector(options?: {
     const carrierAnchor = carrierPrefix ?? partialCarrierPrefix;
     const carrierStart = carrierPrefix ? carrierProbe.targetStart : carrierProbe.lineStart;
     if (!carrierAnchor) {
-      return statePrefix ? { prefix: statePrefix, order: stateOrder } : undefined;
+      if (statePrefix) {
+        return {
+          prefix: statePrefix,
+          order: stateOrder,
+          ...(evictionState ? { state: evictionState } : {}),
+        };
+      }
+      return evictionState ? { prefix: "", state: evictionState } : undefined;
     }
     if (!statePrefix) {
-      return { prefix: carrierAnchor, order: carrierStart };
+      return {
+        prefix: carrierAnchor,
+        order: carrierStart,
+        ...(evictionState ? { state: evictionState } : {}),
+      };
     }
     const combined = `${carrierAnchor}${statePrefix.startsWith("\n") ? statePrefix : `\n${statePrefix}`}`;
     const prefix = waiting === "protected" ? combined : boundedEvictionText(combined, 0);
-    return prefix ? { prefix, order: Math.min(carrierStart, stateOrder) } : undefined;
+    return prefix
+      ? {
+          prefix,
+          order: Math.min(carrierStart, stateOrder),
+          ...(evictionState ? { state: evictionState } : {}),
+        }
+      : evictionState
+        ? { prefix: "", state: evictionState }
+        : undefined;
   };
   return projector;
 }
 
 export function createRuntimeContextStreamingTextFilter(options?: {
   initialLineStart?: boolean;
+  initialProtectedDepth?: number;
 }): TextFilter {
+  const initialProtectedDepth = options?.initialProtectedDepth ?? 0;
   return {
-    transform: (text) => stripInternalRuntimeContext(text, { streaming: true }),
+    transform: (text) =>
+      stripInternalRuntimeContext(text, { streaming: true, initialProtectedDepth }),
     create: () => createRuntimeContextStreamProjector(options),
   };
 }
@@ -652,3 +739,17 @@ export const runtimeContextFinalTextFilter: TextFilter = {
   ],
   transform: stripInternalRuntimeContext,
 };
+
+export function createRuntimeContextFinalTextFilter(options?: {
+  initialProtectedDepth?: number;
+}): TextFilter {
+  const initialProtectedDepth = options?.initialProtectedDepth ?? 0;
+  if (initialProtectedDepth <= 0) {
+    return runtimeContextFinalTextFilter;
+  }
+  const transform = (text: string) => stripInternalRuntimeContext(text, { initialProtectedDepth });
+  return {
+    transform,
+    create: () => createConditionalTextProjector(transform, () => true),
+  };
+}

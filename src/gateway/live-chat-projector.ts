@@ -1,8 +1,8 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { buildCodeSpanIndex } from "../../packages/markdown-core/src/code-spans.js";
 import {
+  createRuntimeContextFinalTextFilter,
   createRuntimeContextStreamingTextFilter,
-  runtimeContextFinalTextFilter,
 } from "../agents/internal-runtime-context-stream.js";
 import { splitTrailingDirective } from "../auto-reply/reply/streaming-directives.js";
 import { inboundMetadataTextFilter } from "../auto-reply/reply/strip-inbound-meta.js";
@@ -68,7 +68,11 @@ function trailingWhitespaceStart(text: string): number {
   return index;
 }
 
-function normalizeSettledMediaWhitespaceLines(text: string, firstLineAtLineStart: boolean): string {
+function normalizeSettledMediaWhitespaceLines(
+  text: string,
+  firstLineAtLineStart: boolean,
+  unicodeBlankLines = true,
+): string {
   let result = "";
   let lineStart = 0;
   let lineHasNonWhitespace = !firstLineAtLineStart;
@@ -81,7 +85,7 @@ function normalizeSettledMediaWhitespaceLines(text: string, firstLineAtLineStart
       lineHasNonWhitespace = false;
       continue;
     }
-    if (char !== " " && char !== "\t") {
+    if (unicodeBlankLines ? /\S/u.test(char) : char !== " " && char !== "\t") {
       lineHasNonWhitespace = true;
     }
   }
@@ -791,6 +795,7 @@ function createMediaDirectiveDisplayFilter(
           const stableAppend = normalizeSettledMediaWhitespaceLines(
             pendingTrailingWhitespace + appended.slice(0, appendedTrailingStart),
             !firstLineStartsAfterContent,
+            atRiskRemovedMediaLineStarts.length === 0,
           );
           pendingTrailingWhitespace = appended.slice(appendedTrailingStart);
           pendingTrailingWhitespaceStartsAfterContent = appendedTrailingStart > 0;
@@ -861,6 +866,7 @@ function createLiveAssistantTextFilters(options?: {
   final?: boolean;
   streaming?: boolean;
   runtimeContextInitialLineStart?: boolean;
+  runtimeContextInitialDepth?: number;
   pendingMediaTail?: boolean;
 }): readonly TextFilter[] {
   const streaming = options?.streaming ?? options?.final !== true;
@@ -871,8 +877,11 @@ function createLiveAssistantTextFilters(options?: {
     streaming
       ? createRuntimeContextStreamingTextFilter({
           initialLineStart: options?.runtimeContextInitialLineStart,
+          initialProtectedDepth: options?.runtimeContextInitialDepth,
         })
-      : runtimeContextFinalTextFilter,
+      : createRuntimeContextFinalTextFilter({
+          initialProtectedDepth: options?.runtimeContextInitialDepth,
+        }),
     { activationTokens: ["tts"], transform: stripLiveSpeech },
     ...assistantVisibleTextFilters("live-chat", streaming),
     inboundMetadataTextFilter(streaming, {
@@ -891,6 +900,7 @@ export function createLiveAssistantTextProjection(options?: {
   final?: boolean;
   streaming?: boolean;
   runtimeContextInitialLineStart?: boolean;
+  runtimeContextInitialDepth?: number;
   pendingMediaTail?: boolean;
 }) {
   const projection = createTextProjection(createLiveAssistantTextFilters(options));
@@ -906,6 +916,7 @@ export function createLiveAssistantTextProjection(options?: {
       return projection.source;
     },
     getEvictionPrefix: () => projection.getEvictionPrefix?.()?.prefix,
+    getEvictionCarry: () => projection.getEvictionPrefix?.(),
     append: (
       delta: string,
       preparedSource?: string,

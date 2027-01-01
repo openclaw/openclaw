@@ -212,9 +212,9 @@ function findDelimitedTokenLinePrefixStart(text: string, tokenIndex: number): nu
  * Reads begin and end delimiter lines in source order in one pass; extra
  * closing delimiters clamp at zero, matching the canonical block parser.
  */
-export function openProtectedBlockDepth(text: string): number {
+export function openProtectedBlockDepth(text: string, initialDepth = 0): number {
   PROTECTED_DELIMITER_PATTERN.lastIndex = 0;
-  let depth = 0;
+  let depth = Math.max(0, initialDepth);
   for (
     let match = PROTECTED_DELIMITER_PATTERN.exec(text);
     match;
@@ -229,15 +229,132 @@ export function openProtectedBlockDepth(text: string): number {
   return depth;
 }
 
+/**
+ * Build a bounded replay prefix for an open protected context. The returned depth is
+ * the nesting state immediately before `prefix`; replaying `prefix` from that depth
+ * reaches the same parser state as the full dropped source without serializing every
+ * open delimiter.
+ */
+export function protectedBlockEvictionPrefix(
+  text: string,
+  initialDepth: number,
+  maxChars: number,
+):
+  | {
+      prefix: string;
+      depth: number;
+      order: number;
+      endDepth: number;
+      reachedZero: boolean;
+    }
+  | undefined {
+  if (!text) {
+    return undefined;
+  }
+  const spans: Array<{ tokenStart: number; tokenEnd: number; opens: boolean }> = [];
+  PROTECTED_DELIMITER_PATTERN.lastIndex = 0;
+  for (
+    let match = PROTECTED_DELIMITER_PATTERN.exec(text);
+    match;
+    match = PROTECTED_DELIMITER_PATTERN.exec(text)
+  ) {
+    const token = match[1] ?? "";
+    const tokenStart = match.index + match[0].indexOf(token);
+    spans.push({
+      tokenStart,
+      tokenEnd: tokenStart + token.length,
+      opens: token === BEGIN_DELIMITER.token,
+    });
+  }
+  let tailStart = Math.max(0, text.length - Math.max(1, maxChars));
+  for (const span of spans) {
+    if (span.tokenStart < tailStart && tailStart < span.tokenEnd) {
+      tailStart = span.tokenStart;
+      break;
+    }
+  }
+  let depthAtTail = Math.max(0, initialDepth);
+  let depth = depthAtTail;
+  let outermostOpenStart: number | null = null;
+  let reachedZero = false;
+  for (const span of spans) {
+    if (span.tokenEnd <= tailStart) {
+      depthAtTail = span.opens ? depthAtTail + 1 : Math.max(0, depthAtTail - 1);
+    }
+    const previousDepth = depth;
+    const next = span.opens ? depth + 1 : Math.max(0, depth - 1);
+    if (previousDepth > 0 && next === 0) {
+      reachedZero = true;
+    }
+    if (depth === 0 && next > 0) {
+      outermostOpenStart = span.tokenStart;
+    }
+    if (next === 0) {
+      outermostOpenStart = null;
+    }
+    depth = next;
+  }
+  if (depthAtTail === 0 && depth > 0 && outermostOpenStart !== null) {
+    tailStart = outermostOpenStart;
+  }
+  let prefix = text.slice(tailStart);
+  if (!prefix) {
+    return undefined;
+  }
+  const lineStart = tailStart === 0 ? 0 : text.lastIndexOf("\n", tailStart - 1) + 1;
+  if (
+    depthAtTail > 0 &&
+    tailStart > lineStart &&
+    !/^[ \t]*$/u.test(text.slice(lineStart, tailStart))
+  ) {
+    // The replay prefix starts mid-line inside protected content. A synthetic
+    // non-whitespace character prevents a delimiter at the cut from being treated
+    // as if it began at the start of a line.
+    prefix = `x${prefix}`;
+  }
+  return { prefix, depth: depthAtTail, order: tailStart, endDepth: depth, reachedZero };
+}
+
 function stripDelimitedBlocks(
   text: string,
   format: "protected" | "current",
   options: { preserveSurroundingWhitespace?: boolean; separator?: string } = {},
+  initialDepth = 0,
 ): string {
   const nested = format === "protected";
   const begin = nested ? BEGIN_DELIMITER : CURRENT_RUNTIME_CONTEXT_HEADER;
   const end = nested ? END_DELIMITER : CURRENT_RUNTIME_CONTEXT_FOOTER;
   let next = text;
+  if (nested && initialDepth > 0) {
+    let cursor = 0;
+    let depth = initialDepth;
+    let finish = -1;
+    while (depth > 0) {
+      const nextBegin = findDelimitedTokenIndex(next, begin, cursor);
+      const nextEnd = findDelimitedTokenIndex(next, end, cursor);
+      if (nextEnd === -1) {
+        break;
+      }
+      if (nextBegin !== -1 && nextBegin < nextEnd) {
+        depth += 1;
+        cursor = nextBegin + begin.token.length;
+        continue;
+      }
+      depth -= 1;
+      finish = nextEnd;
+      cursor = nextEnd + end.token.length;
+    }
+    if (finish === -1 || depth !== 0) {
+      return "";
+    }
+    let blockEnd = finish + end.token.length;
+    while (next[blockEnd] === " " || next[blockEnd] === "\t") {
+      blockEnd += 1;
+    }
+    next = options.preserveSurroundingWhitespace
+      ? next.slice(blockEnd)
+      : next.slice(blockEnd).trimStart();
+  }
   for (;;) {
     const start = findDelimitedTokenIndex(next, begin, 0);
     if (start === -1) {
@@ -366,6 +483,11 @@ export function stripCompletedProtectedRuntimeContext(text: string): string {
   return stripDelimitedBlocks(text, "protected").replace(END_DELIMITER.pattern, "");
 }
 
+/** Remove protected blocks that were already open before the start of `text`. */
+export function stripInitialProtectedRuntimeContext(text: string, initialDepth: number): string {
+  return initialDepth > 0 ? stripDelimitedBlocks(text, "protected", undefined, initialDepth) : text;
+}
+
 function stripRuntimeContextPromptPreface(text: string): string {
   if (!RUNTIME_CONTEXT_CARRIER_PREFIX_PATTERN.test(text)) {
     return text;
@@ -380,9 +502,11 @@ export function stripInternalRuntimeContext(
     preserveSurroundingWhitespace?: boolean;
     separator?: string;
     streaming?: boolean;
+    initialProtectedDepth?: number;
   } = {},
 ): string {
   let text = input;
+  const initialProtectedDepth = options.initialProtectedDepth ?? 0;
   if (options.streaming) {
     const lineStart = text.lastIndexOf("\n") + 1;
     const line = text.slice(lineStart);
@@ -399,6 +523,12 @@ export function stripInternalRuntimeContext(
       );
     if (partialMarker || carriageTerminatedMarker) {
       text = text.slice(0, lineStart).trimEnd();
+    }
+  }
+  if (initialProtectedDepth > 0) {
+    text = stripDelimitedBlocks(text, "protected", options, initialProtectedDepth);
+    if (!text) {
+      return "";
     }
   }
   if (

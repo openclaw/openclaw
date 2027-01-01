@@ -288,6 +288,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     delete record.rawBuffer;
     delete record.rawOffset;
     delete record.evictionCarry;
+    delete record.evictionState;
     delete record.assistantItems;
     delete record.buffer;
     delete record.bufferIsCurrent;
@@ -335,26 +336,33 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       ...options,
       managedMediaUrls: record.managedMediaUrls ? [...record.managedMediaUrls] : undefined,
     };
+    const rawText = source;
+    const rawOffset = record.rawOffset ?? 0;
+    const rawEnd = rawOffset + rawText.length;
+    const tail = assistantText.bufferVisibleText(record);
+    const contextEvicted = rawOffset > 0;
     const createProjector = (finalMode: boolean) =>
       createLiveAssistantTextProjection({
         managedMediaUrls: projectionOptions.managedMediaUrls,
         final: finalMode,
+        runtimeContextInitialDepth: contextEvicted
+          ? record.evictionState?.runtimeContextDepth
+          : undefined,
       });
     const createTailProjector = (initialLineStart: boolean) =>
       createLiveAssistantTextProjection({
         managedMediaUrls: projectionOptions.managedMediaUrls,
         streaming: true,
         runtimeContextInitialLineStart: initialLineStart,
+        runtimeContextInitialDepth: contextEvicted
+          ? record.evictionState?.runtimeContextDepth
+          : undefined,
         pendingMediaTail: true,
       });
-    const rawText = source;
-    const rawOffset = record.rawOffset ?? 0;
-    const rawEnd = rawOffset + rawText.length;
-    const tail = assistantText.bufferVisibleText(record);
-    const contextEvicted = rawOffset > 0;
     const evictionCarry = contextEvicted ? (record.evictionCarry ?? "") : "";
     let tailStartsAtLineStart = true;
-    if (!contextEvicted && tail !== source) {
+    let tailStartsAtRawOffset = true;
+    if (tail !== source) {
       let firstVisibleStart: number | undefined;
       for (const item of record.assistantItems?.values() ?? []) {
         if (typeof item.end !== "number" || item.end <= rawOffset) {
@@ -369,6 +377,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         );
       }
       if (firstVisibleStart !== undefined && firstVisibleStart > rawOffset) {
+        tailStartsAtRawOffset = false;
         const relativeStart = firstVisibleStart - rawOffset;
         const previousChar = rawText[relativeStart - 1];
         const firstChar = rawText[relativeStart];
@@ -379,6 +388,15 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
           firstChar === "\r";
       }
     }
+    const tailCarry =
+      contextEvicted &&
+      (record.evictionState?.runtimeContextDepth ?? 0) > 0 &&
+      tailStartsAtLineStart &&
+      !tailStartsAtRawOffset &&
+      evictionCarry &&
+      !evictionCarry.endsWith("\n")
+        ? `${evictionCarry}\n`
+        : evictionCarry;
     const projectorSource = evictionCarry + rawText;
     const projectTail = (
       full: LiveDisplayState["current"],
@@ -390,7 +408,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       if (full.suppress) {
         return { ...full, text: "", suppress: true };
       }
-      const text = createProjector(finalMode).replace(evictionCarry + tail).text;
+      const text = createProjector(finalMode).replace(tailCarry + tail).text;
       return capPublishedProjection({
         ...full,
         text,
@@ -400,7 +418,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     const projectLiveTail = (
       displayState: LiveDisplayState,
     ): LiveDisplayState["current"] | undefined => {
-      const tailSource = contextEvicted ? evictionCarry + tail : tail;
+      const tailSource = contextEvicted ? tailCarry + tail : tail;
       const previousSource = displayState.tailProjectedSource;
       let projected: LiveDisplayState["current"];
       if (
@@ -524,7 +542,9 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     const projected = resolveBuffer(runId);
     const record = store.getOrCreate(runId);
     const display = (record.display ??= {
-      projector: createLiveAssistantTextProjection(),
+      projector: createLiveAssistantTextProjection({
+        runtimeContextInitialDepth: record.evictionState?.runtimeContextDepth,
+      }),
       current: {
         ...projectLiveAssistantBufferedText(capPublishedLiveText(record.buffer ?? "")),
         delta: null,
@@ -581,19 +601,33 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
             : undefined;
           const droppedLength = Math.max(0, fullSource.length - retainedSource.length);
           const droppedSource = fullSource.slice(0, droppedLength);
-          const carryTracker = createLiveAssistantTextProjection({ managedMediaUrls });
-          carryTracker.replace((reset ? "" : (record.evictionCarry ?? "")) + droppedSource);
-          const carry = carryTracker.getEvictionPrefix();
-          if (carry) {
-            record.evictionCarry = carry;
+          const previousState = reset.source ? undefined : record.evictionState;
+          const carryTracker = createLiveAssistantTextProjection({
+            managedMediaUrls,
+            runtimeContextInitialDepth: previousState?.runtimeContextDepth,
+          });
+          carryTracker.replace((reset.source ? "" : (record.evictionCarry ?? "")) + droppedSource);
+          const carryState = carryTracker.getEvictionCarry();
+          if (carryState?.prefix || carryState?.state) {
+            if (carryState.prefix) {
+              record.evictionCarry = carryState.prefix;
+            } else {
+              delete record.evictionCarry;
+            }
+            if (carryState.state) {
+              record.evictionState = carryState.state;
+            } else {
+              delete record.evictionState;
+            }
           } else {
             delete record.evictionCarry;
+            delete record.evictionState;
           }
           const display = record.display;
           if (!display) {
             return;
           }
-          if (reset || display.reset) {
+          if (reset.source || reset.display || display.reset) {
             display.reset = true;
             clearProjectionCursor(display);
             return;

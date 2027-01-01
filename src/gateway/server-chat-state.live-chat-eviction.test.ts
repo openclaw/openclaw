@@ -111,6 +111,122 @@ describe("live assistant eviction carry", () => {
     }
   });
 
+  it("keeps tool-call XML arguments hidden after a long pre-payload prefix crosses the cap", () => {
+    const head = `Before.\n<invoke name="exec">${" ".repeat(700)}{"command":"`;
+    const tail = `"}\n</invoke>\n[[audio_as_voice]]After.`;
+    const source = sourceAcrossBoundary(head, tail, head.length + 100);
+
+    const { live, final } = projectState(source);
+
+    expect(live).toBe(final);
+    expect(live).toContain("After.");
+    expect(live).not.toContain("PRIVATE_PAYLOAD");
+    expect(live).not.toContain("invoke");
+    expect(live).not.toContain("audio_as_voice");
+  });
+
+  it("advances nested protected runtime-context depth across small rollover evictions", () => {
+    const depth = 64;
+    const openers = Array<string>(depth).fill(INTERNAL_RUNTIME_CONTEXT_BEGIN).join("\n");
+    const head = `Before.\n${openers}\n`;
+    const source = head + "S".repeat(CAP + 3_000 - head.length);
+    const state = createChatRunState();
+    const runId = "deep-protected-rollover";
+
+    state.updateBuffer(runId, { delta: source });
+    expect(state.resolveBuffer(runId).text).toBe("");
+    const record = state.runs.get(runId)!;
+    expect(record.evictionState?.runtimeContextDepth).toBe(depth);
+    expect(record.evictionCarry?.length ?? 0).toBeLessThanOrEqual(160);
+
+    for (let step = 0; step < 24; step += 1) {
+      state.updateBuffer(runId, { delta: "x" });
+      expect(state.resolveBuffer(runId).text).toBe("");
+    }
+    expect(record.evictionState?.runtimeContextDepth).toBe(depth);
+    expect(record.evictionCarry?.length ?? 0).toBeLessThanOrEqual(160);
+
+    for (let index = 0; index < depth; index += 1) {
+      state.updateBuffer(runId, { delta: `\n${INTERNAL_RUNTIME_CONTEXT_END}` });
+      expect(state.resolveBuffer(runId).text).toBe("");
+    }
+    state.updateBuffer(runId, { delta: "\nAfter." });
+
+    const live = state.resolveBuffer(runId).text;
+    const final = state.resolveBuffer(runId, { final: true }).text;
+    expect(live).toBe("After.");
+    expect(final).toBe("After.");
+  });
+
+  it("keeps the END delimiter at a line start when tail projection skips published items", () => {
+    const state = createChatRunState();
+    const runId = "protected-tail-line-start";
+    state.updateBuffer(runId, {
+      itemId: "saved",
+      text: `Visible.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${"S".repeat(CAP + 500)}`,
+    });
+    state.retireBuffer(runId, ["saved"]);
+    state.updateBuffer(runId, {
+      itemId: "tail",
+      text: `\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.`,
+    });
+
+    const live = state.resolveBuffer(runId).text;
+    const final = state.resolveBuffer(runId, { final: true });
+
+    expect(live).toBe("After.");
+    expect(final.text).toBe("After.");
+    expect(final.displayText).toBe("After.");
+  });
+
+  it("preserves protected depth when a committed item continues across eviction", () => {
+    const state = createChatRunState();
+    const runId = "protected-commit-reset";
+    state.updateBuffer(runId, {
+      itemId: "reply",
+      text: `Visible.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${"S".repeat(CAP + 1_000)}`,
+    });
+    const record = state.runs.get(runId)!;
+    expect(record.evictionState?.runtimeContextDepth).toBe(1);
+
+    state.retireBuffer(runId, ["reply"]);
+    state.updateBuffer(runId, { itemId: "reply", delta: "\nmore" });
+    expect(record.evictionState?.runtimeContextDepth).toBe(1);
+    expect(state.resolveBuffer(runId).text).toBe("");
+    expect(state.resolveBuffer(runId, { final: true }).text).toBe("");
+
+    state.updateBuffer(runId, { delta: `\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.` });
+    expect(state.resolveBuffer(runId).text).toBe("After.");
+    expect(state.resolveBuffer(runId, { final: true }).text).toBe("After.");
+  });
+
+  it("preserves protected depth across a replacement while the block remains open", () => {
+    const state = createChatRunState();
+    const runId = "protected-replacement";
+    state.updateBuffer(runId, {
+      itemId: "a",
+      text: `Visible.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${"A".repeat(1_000)}`,
+    });
+    state.updateBuffer(runId, {
+      itemId: "b",
+      text: `${"B".repeat(CAP + 1_000)}\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.`,
+    });
+    expect(state.resolveBuffer(runId).text).toBe("After.");
+
+    state.updateBuffer(runId, {
+      itemId: "b",
+      text: `${"C".repeat(CAP + 1_000)}\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter new.`,
+      replace: true,
+      replaceable: true,
+    });
+
+    const live = state.resolveBuffer(runId).text;
+    const final = state.resolveBuffer(runId, { final: true });
+    expect(live).toBe("After new.");
+    expect(final.text).toBe("After new.");
+    expect(final.displayText).toBe("After new.");
+  });
+
   it("keeps a carrier notice hidden when the eviction edge splits its header", () => {
     const head = `Before.\n${RUNTIME_CONTEXT_PROMPT_HEADERS[0]}\n`;
     const cut = head.length - 2;

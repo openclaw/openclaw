@@ -148,11 +148,72 @@ describe.each(configurations)("%s", (name) => {
 
     const prefix = projection.getEvictionPrefix();
 
-    expect(prefix?.prefix).toBe(`${head}"`);
+    expect(prefix?.prefix).toBe(`${opener}{"`);
     const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
     const closed = resumed.replace(prefix?.prefix + '</invoke> PRIVATE_TAIL"}</invoke>\nDone.');
     expect(closed.text).not.toContain("PRIVATE_TAIL");
     expect(closed.text).not.toContain("</invoke>");
+    expect(closed.text).toContain("Done.");
+  });
+  it("preserves JSON payload classification after a long pre-payload prefix", () => {
+    const opener = '<invoke name="exec">';
+    const projection = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    projection.append(`${opener}${" ".repeat(700)}{"command":"PRIVATE_TAIL`);
+
+    const prefix = projection.getEvictionPrefix();
+
+    expect(prefix?.prefix).toBe(`${opener}{"`);
+    const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    const closed = resumed.replace(prefix?.prefix + '"} </invoke>\nDone.');
+    expect(closed.text).not.toContain("PRIVATE_TAIL");
+    expect(closed.text).not.toContain("</invoke>");
+    expect(closed.text).toContain("Done.");
+  });
+  it("preserves nested XML payload classification after a long pre-payload prefix", () => {
+    const opener = '<function_calls><invoke name="exec">';
+    const projection = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    projection.append(`${opener}${" ".repeat(700)}{"command":"PRIVATE_TAIL`);
+
+    const prefix = projection.getEvictionPrefix();
+
+    expect(prefix?.prefix).toBe(`${opener}{"`);
+    const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    const closed = resumed.replace(prefix?.prefix + '"} </invoke></function_calls>\nDone.');
+    expect(closed.text).not.toContain("PRIVATE_TAIL");
+    expect(closed.text).not.toContain("</function_calls>");
+    expect(closed.text).toContain("Done.");
+  });
+  it("carries escaped and single-quoted JSON state after a long pre-payload prefix", () => {
+    const opener = '<invoke name="exec">';
+    for (const [body, suffix, expectedPrefix] of [
+      ['{"note":"PRIVATE_TAIL\\', '\\"} </invoke>\nDone.', `${opener}{"\\`],
+      ["{'note':'PRIVATE_TAIL", "'} </invoke>\nDone.", `${opener}{'`],
+    ] as const) {
+      const projection = createTextProjection([toolCallXmlTextFilter({}, true)]);
+      projection.append(`${opener}${" ".repeat(700)}${body}`);
+
+      const prefix = projection.getEvictionPrefix();
+
+      expect(prefix?.prefix).toBe(expectedPrefix);
+      const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
+      const closed = resumed.replace(prefix?.prefix + suffix);
+      expect(closed.text).not.toContain("PRIVATE_TAIL");
+      expect(closed.text).toContain("Done.");
+    }
+  });
+  it("bounds the XML carry when the opening tag has a long attribute", () => {
+    const opener = `<invoke name="${"a".repeat(1_000)}">`;
+    const projection = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    projection.append(`${opener}{"command":"PRIVATE_TAIL`);
+
+    const prefix = projection.getEvictionPrefix();
+
+    expect(prefix?.prefix.length).toBeLessThanOrEqual(512);
+    expect(prefix?.prefix).toContain("<invoke>");
+    expect(prefix?.prefix).toContain('{"');
+    const resumed = createTextProjection([toolCallXmlTextFilter({}, true)]);
+    const closed = resumed.replace(prefix?.prefix + '"} </invoke>\nDone.');
+    expect(closed.text).not.toContain("PRIVATE_TAIL");
     expect(closed.text).toContain("Done.");
   });
 });

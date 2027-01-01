@@ -7,6 +7,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_END,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   openProtectedBlockDepth,
+  protectedBlockEvictionPrefix,
   resolvePendingRuntimeContextReplay,
   stripInternalRuntimeContext,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -202,6 +203,57 @@ describe("openProtectedBlockDepth", () => {
     }
     expect(execCalls).toBeLessThanOrEqual(openers + 1);
     expect(scannedCharacters).toBeLessThanOrEqual(text.length * 2);
+  });
+
+  it("starts from carried depth and clamps extra closers", () => {
+    expect(
+      openProtectedBlockDepth(
+        `${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret`,
+        3,
+      ),
+    ).toBe(5);
+    expect(
+      openProtectedBlockDepth(
+        `${INTERNAL_RUNTIME_CONTEXT_END}\n${INTERNAL_RUNTIME_CONTEXT_END}\nvisible`,
+        1,
+      ),
+    ).toBe(0);
+  });
+
+  it("strips carried protected depth until enough closers arrive", () => {
+    expect(
+      stripInternalRuntimeContext(
+        `${INTERNAL_RUNTIME_CONTEXT_END}\nsecret\n${INTERNAL_RUNTIME_CONTEXT_END}\nVisible.`,
+        { initialProtectedDepth: 2 },
+      ),
+    ).toBe("Visible.");
+    expect(
+      stripInternalRuntimeContext(`secret\n${INTERNAL_RUNTIME_CONTEXT_END}`, {
+        initialProtectedDepth: 2,
+      }),
+    ).toBe("");
+  });
+
+  it("bounds the protected replay prefix while preserving nested depth", () => {
+    const depth = 64;
+    const openers = Array<string>(depth).fill(INTERNAL_RUNTIME_CONTEXT_BEGIN).join("\n");
+    const replay = protectedBlockEvictionPrefix(`${"S".repeat(5_000)}\n${openers}\nsecret`, 0, 96);
+
+    expect(replay).toBeDefined();
+    if (replay) {
+      expect(replay.prefix.length).toBeLessThanOrEqual(160);
+      expect(openProtectedBlockDepth(replay.prefix, replay.depth)).toBe(depth);
+    }
+  });
+
+  it("does not treat a delimiter after a lone carriage return as a line start", () => {
+    const text = `Intro\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${"S".repeat(200)}\r${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.`;
+    const replay = protectedBlockEvictionPrefix(text, 0, 96);
+
+    expect(replay).toBeDefined();
+    if (replay) {
+      expect(openProtectedBlockDepth(replay.prefix, replay.depth)).toBe(1);
+    }
   });
 });
 
