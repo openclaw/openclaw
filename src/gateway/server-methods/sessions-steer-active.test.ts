@@ -17,7 +17,14 @@ import { captureSessionQueuedInputsForRestart } from "../../config/sessions/sess
 import * as pendingInputStore from "../../config/sessions/session-pending-input-store.js";
 import * as identity from "../../infra/device-identity-async.js";
 import type { ReplyBackendMessageInjectionV2 } from "../../sessions/session-controller.backend-contracts.js";
+import { beginSessionControllerSourceInjection } from "../../sessions/session-controller.mailbox-source.js";
+import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
 import * as continuation from "../../sessions/session-controller.message-join.js";
+import {
+  getAttachedBackend,
+  getSessionControllerEntryForOperation,
+} from "../../sessions/session-controller.state.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { continueSessionQueuedInputs } from "../queued-chat-inputs.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -26,6 +33,7 @@ import { createSessionRowProjection } from "../session-row-projection.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { bindChatProfile } from "./chat-send-admission-fixtures.test-support.js";
 import { bindSteeringTools } from "./chat-send-authority.test-support.js";
+import * as messageInjection from "./chat-send-message-injection.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { RespondFn } from "./types.js";
@@ -113,6 +121,68 @@ function attach(
   });
   return op;
 }
+it("keeps active-only input on the same run after an earlier source releases FIFO", async ({
+  signal,
+}) => {
+  await using f = await createFixture({ preserveContent: true });
+  human(f);
+  const receive = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
+    async (_text, options, assertCurrent) => {
+      assertCurrent();
+      await options?.userTurnTranscriptRecorder?.persistApproved();
+      options?.onQueueAccepted?.(true);
+    },
+  );
+  const operation = attach(f, receive);
+  const backend = getAttachedBackend(operation)!;
+  const releaseReadiness = operation.holdBackendReadiness();
+  const earlier = reserveSessionControllerSource(f.scope.sessionKey, {
+    policy: { mode: "steer" },
+    target: getSessionControllerEntryForOperation(operation).target,
+  });
+  const predecessor = beginSessionControllerSourceInjection(earlier);
+  expect(await predecessor.admit()).toBe(true);
+  const entered = createDeferredCore();
+  const original = messageInjection.createChatSendMessageInjectionStarter;
+  const started = vi
+    .spyOn(messageInjection, "createChatSendMessageInjectionStarter")
+    .mockImplementation((params) => {
+      const start = original(params);
+      return new Proxy(start, {
+        apply(target, receiver, args) {
+          const pending = Reflect.apply(target, receiver, args);
+          entered.resolve();
+          return pending;
+        },
+      });
+    });
+  const sending = send(f);
+  try {
+    await withinTest(entered.promise, signal);
+    expect(receive).not.toHaveBeenCalled();
+    operation.detachBackend(backend);
+    attach(f, receive, true);
+    predecessor.submitted();
+    predecessor.finish(true);
+    expect((await withinTest(sending, signal)).mock.calls[0]).toMatchObject({
+      0: true,
+      1: { status: "accepted", receiptPersisted: true },
+    });
+    expect(receive).toHaveBeenCalledOnce();
+    expect(receive.mock.calls[0]?.[0]).toBe("/stop literal");
+    const receipt = await readSessionSubmittedInput(f.scope, "active-steer-input:user", {
+      includeSource: true,
+      includeCompletion: true,
+    });
+    expect(receipt?.completion?.activeSteer?.status).toBe("accepted");
+  } finally {
+    predecessor.finish(true);
+    releaseReadiness();
+    await Promise.allSettled([sending]);
+    started.mockRestore();
+  }
+});
+
 it("delivers literal human input once and reconciles the durable receipt", async () => {
   await using f = await createFixture({ preserveContent: true });
   const profile = human(f);

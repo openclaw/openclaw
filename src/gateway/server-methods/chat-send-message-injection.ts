@@ -36,6 +36,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
@@ -48,6 +49,7 @@ import type {
   ReplyToolAuthorityOverlay,
   SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
+import { replyMessageInjectionTargetOwner } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -55,6 +57,14 @@ import {
   type ReplyMessageInjectionAttempt,
   type ReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
+import {
+  getSessionControllerInjectionPredecessors,
+  resolveSessionControllerInjectionSignal,
+} from "../../sessions/session-controller.mailbox-source.js";
+import {
+  canInjectReplyMessageTarget,
+  captureReplyMessageInjectionTarget,
+} from "../../sessions/session-controller.message-injection.js";
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import {
   getRpcSourceIdentity,
@@ -208,9 +218,10 @@ export function createChatSendMessageInjectionStarter(params: {
   ): Promise<ReplyMessageInjectionAttempt | undefined>;
   async function start(
     assertRetryCurrent?: () => void,
-    target = params.target,
+    initialTarget = params.target,
     followup?: InternalFollowupRun,
   ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]> {
+    let target = initialTarget;
     const waitForAutomation = waitsForAutomation(target);
     if (waitForAutomation && input.steer) {
       input.steer.requestedAtSequence = undefined;
@@ -224,6 +235,27 @@ export function createChatSendMessageInjectionStarter(params: {
     };
     if (!target || isInternalTextSlashCommandTurn) {
       return rejected(target ? "incompatible" : "target_ended");
+    }
+    if (activeSteer) {
+      const predecessors = getSessionControllerInjectionPredecessors(input);
+      if (predecessors.length > 0 && canInjectReplyMessageTarget(target)) {
+        const operation = input.mailbox.owner.active;
+        await racePromiseWithAbortSignal(
+          Promise.all(predecessors),
+          resolveSessionControllerInjectionSignal(input, params.abortSignal),
+        );
+        assertCurrent();
+        const current = captureReplyMessageInjectionTarget(operation);
+        if (
+          !current ||
+          current.runId !== activeSteer.runId ||
+          current[replyMessageInjectionTargetOwner].ownerSettlement !==
+            target[replyMessageInjectionTargetOwner].ownerSettlement
+        ) {
+          return rejected("target_ended");
+        }
+        target = current;
+      }
     }
     using phase = params.diagnostics?.scope("detail.run_admission.steer_authority");
     assertCurrent();
