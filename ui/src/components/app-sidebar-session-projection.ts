@@ -22,6 +22,7 @@ import { sidebarRouteBelow, type SidebarRouteSelection } from "./app-sidebar-rou
 import {
   catalogErrorMessages,
   catalogSessionActivity,
+  runningSidebarCatalogs,
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
@@ -170,6 +171,7 @@ type SidebarPresentationReaders = {
   groups(): SidebarVisibleSections;
   tree(): SidebarRecentSession[];
   catalogs(): SidebarSessionCatalog[];
+  catalogSources(): SessionDataOwner["sessionCatalogs"];
   ownerOptions(): readonly SessionOwnerOption[];
 };
 
@@ -261,6 +263,8 @@ export class SidebarSessionProjection {
         ? host.sessionData.rosterSnapshot
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
+    const sources = groups?.grouped && catalogs ? readers.catalogSources() : undefined;
+    const catalogsSettled = catalogs && areSessionCatalogsSettled(data, sources);
     const tree = sessionsVisible ? readers.tree() : [];
     let navigationState: Navigation | undefined;
     const homes: SidebarRecentSession[] = [];
@@ -348,27 +352,40 @@ export class SidebarSessionProjection {
         this.#catalogPresentation.readRevision(
           () => [
             catalogs,
+            Boolean(sources),
             host.catalogSessionRows(),
             this.#mountedCatalogRevision,
-            areSessionCatalogsSettled(data),
+            catalogsSettled,
             data.visibleSessionLimits,
           ],
           () => {
             const projectedRowsByKey = host.catalogSessionRows();
+            const displayed = sources
+              ? runningSidebarCatalogs(sources, catalogs, projectedRowsByKey)
+              : catalogs;
             return [
-              catalogs.map(({ hosts, ...visible }) => [
+              displayed.map(({ hosts, ...visible }) => [
                 visible,
-                catalogErrorMessages({ ...visible, hosts }),
-                hosts.some(({ nextCursor }) => Boolean(nextCursor)),
+                sources
+                  ? hosts.map(({ hostId, pending, nextCursor, error }) => [
+                      hostId,
+                      pending,
+                      nextCursor,
+                      error,
+                    ])
+                  : [
+                      catalogErrorMessages({ ...visible, hosts }),
+                      hosts.some(({ nextCursor }) => Boolean(nextCursor)),
+                    ],
               ]),
-              catalogs.map((catalog) =>
+              displayed.map((catalog) =>
                 catalogSessionActivity(
                   catalog.visibleHosts.flatMap((catalogHost) => catalogHost.sessions),
                   projectedRowsByKey,
                 ),
               ),
               this.mountedCatalogRows(projectedRowsByKey),
-              areSessionCatalogsSettled(data),
+              catalogsSettled,
               data.visibleSessionLimits,
             ];
           },

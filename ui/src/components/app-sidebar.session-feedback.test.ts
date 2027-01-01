@@ -974,6 +974,58 @@ describe("sidebar session feedback", () => {
     expect(sidebar.querySelectorAll("[data-catalog-session-key]")).toHaveLength(2);
   });
 
+  it.each(["absent", "visible"])(
+    "enables an out-of-scope host's retained cursor with a %s sibling",
+    async (sibling) => {
+      const { sidebar, enableCatalog, reply, request, gatewayHarness } =
+        await emptyCatalogFixture();
+      const unowned = [{ threadId: "unowned", name: "Unrelated session" }];
+      const pending = catalogPage(unowned, "page-2");
+      pending.catalogs[0]!.hosts[0]!.pending = true;
+      if (sibling === "visible") {
+        pending.catalogs[0]!.hosts.push({
+          ...matchingCatalog().catalogs[0]!.hosts[0]!,
+          hostId: "node:other",
+          kind: "node",
+          label: "Other",
+        });
+      }
+      reply(async () => pending);
+      sidebar.toggleRunningSessions();
+      enableCatalog();
+      await vi.waitFor(() =>
+        expect(sidebar.sessionData.sessionCatalogLive.requestGeneration).toBeNull(),
+      );
+      expect((await pageButton(sidebar, catalogMore)).disabled).toBe(true);
+      const params = request.mock.calls.find(([method]) => method === "sessions.catalog.list")?.[1];
+      const progressId = asOptionalRecord(params)?.progressId;
+      expect(progressId).toEqual(expect.any(String));
+      const next = matchingCatalog();
+      next.catalogs[0]!.hosts[0]!.sessions[0]!.status = "running";
+      reply(async () => next);
+      gatewayHarness.publishEvent("sessions.catalog.host", {
+        agentId: "main",
+        progressId,
+        catalog: catalogPage(unowned, "page-2").catalogs[0],
+      });
+      await settleLitElement(sidebar);
+      const button = await pageButton(sidebar, catalogMore);
+      expect(button.disabled).toBe(false);
+      expect(button.textContent).toContain("Show more");
+      expect(sidebar.textContent).not.toContain("Unrelated session");
+      expect(sidebar.textContent).not.toContain("Catalog conversation");
+      button.click();
+      await vi.waitFor(() => expect(sidebar.textContent).toContain("Catalog conversation"));
+      expect(request).toHaveBeenCalledWith(
+        "sessions.catalog.list",
+        expect.objectContaining({
+          hostIds: ["gateway:local"],
+          cursors: { "gateway:local": "page-2" },
+        }),
+      );
+    },
+  );
+
   it("keeps a ready cursor usable while a different catalog host is pending", async () => {
     const { sidebar, enableCatalog, reply, request } = await emptyCatalogFixture();
     const first = matchingCatalog();

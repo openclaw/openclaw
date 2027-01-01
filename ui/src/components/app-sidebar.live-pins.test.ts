@@ -1,19 +1,28 @@
 /* @vitest-environment jsdom */
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import { IDBFactory } from "fake-indexeddb";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
+import {
+  createTestSessionCapability,
+  sessionsResult,
+} from "../lib/sessions/session-capability.test-support.ts";
+import { sidebarSnapshotScopeKey } from "../pages/chat/session-snapshot-prewarm.ts";
+import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   createGatewayHarness,
   createSessionsHarness,
   mountSidebar,
 } from "../test-helpers/app-sidebar.ts";
+import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { retryableGatewayError } from "../test-helpers/gateway-errors.test-support.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { disposeRoster, mountRoster } from "./app-sidebar-freshness.test-support.ts";
+import { parseSidebarSnapshot } from "./sidebar-snapshot-model.ts";
 
 it("keeps an off-page personal pin current and releases its observations", async () => {
   const key = "agent:main:shared-pin";
@@ -240,6 +249,92 @@ it("captures the current grouped roster and pins without persisting the temporar
     expect(snapshot()?.sections).toEqual(saved?.sections);
   } finally {
     disposeRoster(mounted);
+  }
+});
+
+it("saves an idle rename from another client while the running matches stay unchanged", async () => {
+  const idle = {
+    key: "agent:main:notes",
+    sessionId: "notes",
+    kind: "direct" as const,
+    label: "Draft notes",
+    updatedAt: 10,
+  };
+  const work = {
+    ...idle,
+    key: "agent:main:build",
+    sessionId: "build",
+    label: "Build",
+    hasActiveRun: true,
+  };
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const recoveryScope = "test-sidebar";
+  const harness = createGatewayHarness(
+    createTestGatewayClient((method) =>
+      method === "sessions.list" ? sessionsResult([work, idle]) : { groups: [] },
+    ),
+  );
+  harness.publish({
+    hello: {
+      ...harness.gateway.snapshot.hello!,
+      auth: { role: "operator", scopes: [], recoveryScope },
+    },
+  });
+  const sessions = createTestSessionCapability(harness.gateway);
+  await sessions.refresh({ agentId: "main", force: true });
+  const { sidebar, context, provider } = await mountSidebar(harness.gateway, sessions, "panel", {
+    defaultId: "main",
+    mainKey: "main",
+    scope: "per-sender",
+    agents: [{ id: "main" }],
+  });
+  const store = new SessionSnapshotStore();
+  const key = sidebarSnapshotScopeKey({
+    gatewayScope: gatewayCredentialScope(harness.gateway.connection.gatewayUrl),
+    recoveryScope,
+    profileId: null,
+  });
+  const savedLabels = async () => {
+    const saved = await store.readSidebar(key, parseSidebarSnapshot);
+    return saved?.sections.flatMap((section) => section.rows.map((row) => row.label));
+  };
+  try {
+    store.connect();
+    Object.assign(context.plugins, { registryStatus: "complete" });
+    sidebar.connected = true;
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sidebar.textContent).toContain("Build");
+    expect(sidebar.textContent).not.toContain("Draft notes");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rename = (row: typeof idle, label: string) =>
+      harness.publishEvent("sessions.changed", {
+        agentId: "main",
+        sessionKey: row.key,
+        reason: "patch",
+        session: { ...row, label },
+        ancestorSessions: [],
+      });
+    rename(work, "Building");
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Building"));
+    await vi.waitFor(() => expect(sidebar.snapshot.read().saved).toBe(true));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await savedLabels()).toEqual(expect.arrayContaining(["Draft notes", "Building"]));
+    rename(idle, "Final notes");
+    await vi.waitFor(() =>
+      expect(
+        sessions.presentation.result?.sessions.find((row) => row.key === idle.key)?.label,
+      ).toBe("Final notes"),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.waitFor(async () => expect(await savedLabels()).toContain("Final notes"));
+    expect(sidebar.textContent).toContain("Building");
+    expect(sidebar.textContent).not.toContain("Final notes");
+  } finally {
+    store.disconnect();
+    disposeRoster({ provider, sessions });
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   }
 });
 

@@ -31,6 +31,7 @@ import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
+import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
@@ -105,18 +106,26 @@ export class AppSidebarOwner
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
   readonly snapshot = createSidebarSnapshot(this);
+  private lastGroupedView?: SidebarVisibleSections;
 
   override shouldPublishSessionData(): boolean {
     this.snapshot.synchronize();
     return (
       !this.sidebarSnapshot &&
       this.sessionProjection.shouldPublishSessionData(this, {
-        groups: () =>
-          this.zonedVisibleSections(
+        groups: () => {
+          const view = this.zonedVisibleSections(
             this.selectedAgentSessionRows(this.getSessionNavigationState()),
-          ),
+          );
+          if (view.grouped && view.grouped !== this.lastGroupedView) {
+            this.snapshot.capture();
+          }
+          this.lastGroupedView = view.grouped;
+          return view;
+        },
         tree: () => this.visibleSessionTreeInOrder(),
         catalogs: () => this.sidebarSessionCatalogs(),
+        catalogSources: this.visibleSessionCatalogs,
         ownerOptions: () => this.ownerOptions,
       })
     );
