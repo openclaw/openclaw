@@ -201,6 +201,7 @@ it("explains a changed model catalog without exposing the private account detail
   expect(externalReply(error)).toEqual({
     text: "⚠️ Model settings changed during this reply. Check what finished before retrying.",
     isGenericRunnerFailure: false,
+    summaryAsTitle: true,
   });
 });
 

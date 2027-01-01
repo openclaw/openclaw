@@ -366,6 +366,7 @@ export async function prepareToolCallExecution(
 
 export type ToolPlanState = {
   executionStarted: boolean;
+  recoveringRepeat?: true;
   launches: Array<{ toolCall: AgentToolCall; settled: Promise<void> }>;
 };
 

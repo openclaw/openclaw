@@ -716,6 +716,17 @@ it("does not treat an AbortError matching transport timeout wording as a signal 
   expect(isSignalTimeoutReason(err)).toBe(false);
 });
 
+it("keeps Retry-After when a rate-limit error has no structured reset time", () => {
+  const now = Date.UTC(2027, 0, 1);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const error = { status: 429, message: "rate limited", headers: { "retry-after": "60" } };
+    expect(coerceToFailoverError(error)?.rateLimitResetAt).toBe(now + 60_000);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("reads structured rateLimitResetAt from nested causes only for valid rate-limit errors", () => {
   const resetAt = Date.UTC(2030, 0, 2, 3, 4);
   const cause = Object.assign(new Error("quota exhausted; retry in 10 seconds"), {
