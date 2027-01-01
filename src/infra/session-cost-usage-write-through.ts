@@ -64,21 +64,12 @@ type WriteThroughDatabase = UsageTablesDatabase &
     "transcript_events" | "transcript_rewrite_watermarks" | "session_windows" | "session_nodes"
   >;
 
-const readyStores = new WeakSet<object>();
-
 function writeThroughReady(db: EngineConnection): boolean {
-  if (readyStores.has(db)) {
-    return true;
-  }
-  if (
-    isPostgresSqlConnection(db) ||
-    !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "applied_seq")
-  ) {
-    return false;
-  }
-  readyStores.add(db);
-  return true;
+  return (
+    !isPostgresSqlConnection(db) &&
+    hasSessionUsageTables(db) &&
+    tableHasColumn(db, "session_usage_sources", "applied_seq")
+  );
 }
 
 export type TranscriptUsageCursor = {

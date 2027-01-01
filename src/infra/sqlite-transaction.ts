@@ -24,7 +24,7 @@ import {
   recordSqliteTransactionWriter,
   sqliteTransactionWriterSlot,
 } from "./sqlite-database-admission-context.js";
-import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
+import { isSqliteFullError, isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import {
   discardSqliteTransactionState,
   prepareSqliteTransactionCommit,
@@ -265,12 +265,12 @@ function discardUnsafeConnection(db: TransactionDatabase, error: unknown): void 
 function abortImmediateTransaction(
   db: TransactionDatabase,
   error: unknown,
-  commitStarted: boolean,
+  commitUncertain: boolean,
 ): void {
   if (db[abortedTransactionSymbol]) {
     return;
   }
-  if (!commitStarted && db.isOpen && !db.isTransaction) {
+  if (!commitUncertain && db.isOpen && !db.isTransaction) {
     discardSqliteTransactionState(db, error, "rolled-back");
     return;
   }
@@ -374,6 +374,7 @@ function settleSqliteTransactionSync<T>(
   const admissionWaitBefore = timing?.hostAdmissionWaitMs ?? 0;
   const databaseAdmissionWaitBefore = timing?.databaseAdmissionWaitMs ?? 0;
   let commitMs = 0;
+  let commitUncertain = false;
   const commit = () => {
     const startedAt = Date.now();
     const databaseAdmissionWaitBeforeCommit = timing?.databaseAdmissionWaitMs ?? 0;
@@ -383,7 +384,12 @@ function settleSqliteTransactionSync<T>(
       } finally {
         diagnostics.prepareCommitMs += Date.now() - startedAt;
       }
-      execTimedTransactionStep({ db, diagnostics, options, sql: "COMMIT", step: "commit" });
+      try {
+        execTimedTransactionStep({ db, diagnostics, options, sql: "COMMIT", step: "commit" });
+      } catch (error) {
+        commitUncertain = !isSqliteFullError(error);
+        throw error;
+      }
     } finally {
       commitMs +=
         Date.now() -
@@ -391,7 +397,6 @@ function settleSqliteTransactionSync<T>(
         ((timing?.databaseAdmissionWaitMs ?? 0) - databaseAdmissionWaitBeforeCommit);
     }
   };
-  let commitStarted = false;
   const operationLabel = options?.operationLabel || captureSqliteReaderOwner()?.operation;
   const hydration = operationLabel?.startsWith("sessions.transcript-hydration.") === true;
   let statementTiming: ReturnType<ReturnType<typeof startSqliteStatementTiming>> | undefined;
@@ -408,7 +413,7 @@ function settleSqliteTransactionSync<T>(
     }
     assertSyncTransactionResult(result);
     assertTransactionUsable(db);
-    commitStarted = true;
+    commitUncertain = true;
     if (options?.withCommit) {
       assertSyncTransactionResult(options.withCommit(commit));
     } else {
@@ -416,7 +421,7 @@ function settleSqliteTransactionSync<T>(
     }
     return result;
   } catch (error) {
-    abortImmediateTransaction(db, error, commitStarted);
+    abortImmediateTransaction(db, error, commitUncertain);
     assertTransactionUsable(db);
     throw error;
   } finally {

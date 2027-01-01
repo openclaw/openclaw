@@ -11,6 +11,7 @@ import {
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
+import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import {
   createResolvedModelPatch,
   createSessionsListResult,
@@ -137,7 +138,7 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
       expect(host.chatQueue).toMatchObject([
         { id: item.id, text: item.text, sendState: "waiting-idle" },
       ]);
-      resumeChatQueue(host);
+      await resumeChatQueue(host);
     }
     await waitForFast(() =>
       expectRpc(host.request, "chat.send", expect.objectContaining({ message: item.text })),
@@ -356,7 +357,7 @@ it.each([
         await steerQueuedChatMessage(host, row.id);
       } else {
         host.chatRunId = null;
-        resumeChatQueue(host);
+        await resumeChatQueue(host);
       }
       await waitForFast(() =>
         expectRpc(host.request, "chat.send", expect.objectContaining({ message: prompt })),
@@ -391,9 +392,18 @@ it.each(["before", "after"] as const)(
     onTestFinished(chatOutboxOwner(host).subscribe(host));
     onTestFinished(() => setChatQueuePaused(host, false));
     await host.sessions.refresh({ agentId: "main", force: true });
-    for (const text of ["Meeting notes", "Visible follow-up"]) {
-      host.chatMessage = text;
-      await handleSendChat(host, undefined, { followUpMode: "queue" });
+    const admission = captureChatOutboxAdmission(host, host.sessionKey);
+    for (const [index, text] of ["Meeting notes", "Visible follow-up"].entries()) {
+      chatOutboxOwner(host).admit(host, admission, {
+        id: `saved-${index}`,
+        text,
+        createdAt: index + 1,
+        sendRunId: `saved-run-${index}`,
+        sendAttempts: 0,
+        sendState: "waiting-idle",
+        ...admission.scope,
+        routingSessionKey: host.sessionKey,
+      });
     }
     expect(host.chatQueue).toHaveLength(2);
     const sourceId = host.chatQueue[0]!.id;

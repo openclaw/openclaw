@@ -4,9 +4,9 @@ import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { runtimeAuthMetadataState } from "./auth-profiles/runtime-snapshot-owner.js";
 import { retainFailedAudioScope } from "./model-catalog-account-outcomes.js";
 import { modelCatalogRouteVariantKey } from "./model-catalog-entry.js";
+import { createModelCatalogIdentityKeyResolver } from "./model-catalog-lookup.js";
 import { compareModelCatalogEntries } from "./model-catalog-order.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import {
   copyPreparedModelFullCatalogAuth,
   getPreparedModelFullCatalogAuth,

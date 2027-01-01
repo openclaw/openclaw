@@ -1,32 +1,21 @@
 import { randomInt } from "node:crypto";
 import { setImmediate as yieldToGateway } from "node:timers/promises";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
-import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   getOpenClawAgentDatabaseIfOpen,
   withOpenClawAgentDatabaseRuntime,
   runOpenClawAgentWriteTransaction,
-  resolveOpenClawAgentSqlitePath,
   type OpenClawAgentDatabase,
   type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
-import {
-  captureOpenClawAgentDatabaseExecutionAsync,
-  supportsOpenClawAgentDatabaseExecution,
-} from "../../state/openclaw-agent-execution.js";
-import {
-  openOpenClawAgentSqliteWorkerStore,
-  type OpenClawAgentSqliteWorkerStore,
-} from "../../state/openclaw-agent-worker-store.js";
+import type { OpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import {
   getSessionKysely,
   runExclusiveSqliteSessionWrite,
 } from "./session-accessor.sqlite-scope.js";
 import type { SqliteSessionWriteOperation } from "./session-accessor.sqlite-write-operation.js";
-import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import {
   publishUnchangedSessionTranscriptAuthority,
   publishUnchangedSessionTranscriptReceipts,
@@ -38,11 +27,6 @@ import {
   type TranscriptIndexScan,
   type TranscriptIndexScanPage,
 } from "./session-transcript-index-maintenance.js";
-import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
-import {
-  deleteOrphanedTranscriptIndexRowsInTransaction,
-  listSessionsNeedingTranscriptIndexReconcile,
-} from "./session-transcript-index.js";
 import type {
   TranscriptProjectionPublicationOperations,
   ProjectionPublisher,
@@ -295,87 +279,4 @@ export async function finalizePreparedProjection(
       return finalized;
     },
   );
-}
-
-export async function readSessionTranscriptIndexStatus(
-  params: OpenClawAgentDatabaseOptions,
-  assertCurrent?: () => void,
-  signal?: AbortSignal,
-  onTraversalLimit?: () => void,
-): Promise<boolean> {
-  signal?.throwIfAborted();
-  assertCurrent?.();
-  if (
-    captureSessionActorStorageOwner(
-      { ...params, storePath: params.path },
-      { assertCurrent() {}, authorize() {} },
-    )
-  ) {
-    return false;
-  }
-  const options: ReconcileDatabaseOptions = {
-    ...params,
-    env: { ...(params.env ?? process.env) },
-    path: resolveOpenClawAgentSqlitePath(params),
-    assertCurrent,
-  };
-  if (isSessionTranscriptIndexReady(options.path)) {
-    return false;
-  }
-  const execution = supportsOpenClawAgentDatabaseExecution(options)
-    ? await captureOpenClawAgentDatabaseExecutionAsync(options)
-    : undefined;
-  let client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations> | undefined;
-  try {
-    signal?.throwIfAborted();
-    assertCurrent?.();
-    if (execution) {
-      client = await openOpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>(
-        options,
-        { execution },
-        {
-          moduleUrl: resolveRuntimeWorkerUrl(
-            runtimeProcessEntrypoints.sessionTranscriptProjectionPublication,
-          ),
-          input: undefined,
-        },
-      );
-    }
-    const status: TranscriptProjectionPublicationOperations["preflight"]["output"] = client
-      ? await drainTranscriptIndexStatus(async () => {
-          const receipt = await client!.executeExisting(
-            { type: "preflight", input: undefined },
-            () => {
-              assertCurrent?.();
-              execution!.assertCurrent();
-            },
-            { signal },
-          );
-          return receipt?.value ?? { hasPending: false, hasMore: false, traversalComplete: true };
-        })
-      : await runProjectionWrite(
-          options,
-          "sessions.transcript-index.preflight",
-          (database) => {
-            deleteOrphanedTranscriptIndexRowsInTransaction(database.db);
-            return {
-              hasPending: listSessionsNeedingTranscriptIndexReconcile(database.db, 1).length > 0,
-              hasMore: false,
-              traversalComplete: true,
-            };
-          },
-          signal,
-        );
-    assertCurrent?.();
-    if (status.hasMore && !status.hasPending && status.traversal && !status.traversalComplete) {
-      onTraversalLimit?.();
-    }
-    return status.hasMore || status.hasPending;
-  } finally {
-    try {
-      await client?.close();
-    } finally {
-      await execution?.release();
-    }
-  }
 }

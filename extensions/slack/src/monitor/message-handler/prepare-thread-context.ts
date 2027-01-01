@@ -495,12 +495,20 @@ export async function resolveSlackThreadContextData(params: {
             ).catch(() => undefined);
             signal.throwIfAborted();
             const token = threadClient.token?.trim();
+            let refreshOmitted = false;
+            const missingMessageIds = new Set(historyParts.map((part) => part.entry.ts));
             const latestHistory =
               token && visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)
                 ? await racePromiseWithAbortSignal(
                     () =>
                       resolveSlackThreadHistory({
                         ...historyRequest,
+                        onOmission: () => {
+                          refreshOmitted = true;
+                        },
+                        onMessageSeen: (messageId) => {
+                          missingMessageIds.delete(messageId);
+                        },
                         assertCurrent: () => refreshSignal.throwIfAborted(),
                         client: createSlackLookupClient(token, {
                           fetch: params.ctx.app.webClientOptions?.fetch,
@@ -509,15 +517,18 @@ export async function resolveSlackThreadContextData(params: {
                         }),
                       }),
                     refreshSignal,
-                  ).catch(() => [])
-                : [];
+                  ).catch(() => undefined)
+                : undefined;
             signal.throwIfAborted();
-            const latestById = new Map(latestHistory.map((entry) => [entry.ts, entry]));
+            const latestById =
+              latestHistory && !refreshOmitted
+                ? new Map(latestHistory.map((entry) => [entry.ts, entry]))
+                : undefined;
             const readBody = (entry: SlackThreadStarter) => {
               if (entry.ts === params.threadTs) {
                 return typeof text === "string" ? text : historyBody(entry);
               }
-              const latest = latestById.get(entry.ts);
+              const latest = latestById?.get(entry.ts);
               return latest && latest.userId === entry.userId && latest.botId === entry.botId
                 ? latest.text
                 : historyBody(entry);
@@ -534,6 +545,7 @@ export async function resolveSlackThreadContextData(params: {
                   if (
                     (excludedBotRootTs !== undefined && part.entry.ts === excludedBotRootTs) ||
                     (isStarter && text === null) ||
+                    (!isStarter && latestById && missingMessageIds.has(part.entry.ts)) ||
                     (!part.retained && !edited) ||
                     (!part.hasMedia && !edited && remainingIds?.has(part.entry.ts) === false)
                   ) {

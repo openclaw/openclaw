@@ -9,6 +9,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
 /** Full-height viewer for a gateway-observable desktop source. */
@@ -21,15 +24,22 @@ internal fun DesktopScreen(
 ) {
   val isConnected by viewModel.isConnected.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
+  var documentTitle by remember(controlPage, source, session) { mutableStateOf<String?>(null) }
   ControlUiScreenFrame(
-    title = nativeString("Desktop"),
-    icon = SettingsRoute.Desktop.icon,
+    title = desktopTitle(documentTitle.takeIf { isConnected }),
     onBack = onBack,
     // Keep the viewer's touch toolbar above the soft keyboard.
     modifier = Modifier.imePadding(),
+    fullWidthContent = true,
   ) {
-    DesktopViewer(page = controlPage, isConnected = isConnected, source = source, session = session, onBack = onBack)
+    DesktopViewer(page = controlPage, isConnected = isConnected, source = source, session = session, onDocumentTitle = { documentTitle = it }, onBack = onBack)
   }
+}
+
+/** The page names the machine it is showing. Any other title, such as the app name, says nothing about it. */
+internal fun desktopTitle(documentTitle: String?): String {
+  val desktop = nativeString("Desktop")
+  return documentTitle?.takeIf { it.startsWith("$desktop · ") } ?: desktop
 }
 
 /** Shared viewer; native presentation never takes control or settles a pending question. */
@@ -40,6 +50,7 @@ internal fun DesktopViewer(
   source: String? = null,
   session: String? = null,
   interactive: Boolean = true,
+  onDocumentTitle: ((String?) -> Unit)? = null,
   onBack: () -> Unit,
 ) {
   if (isConnected && page != null) {
@@ -57,6 +68,7 @@ internal fun DesktopViewer(
           modifier = Modifier.fillMaxSize(),
           interactive = interactive,
           onLeaveRoute = onBack,
+          onDocumentTitle = onDocumentTitle,
         )
       }
     }
