@@ -22,8 +22,6 @@ export const MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES = 256 * 1024 * 1024;
 const MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES = 96;
 const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu;
 
-// The archive name itself may already be near the filesystem's component limit.
-// Keep temporary files on the same filesystem for rename and hard-link publication.
 export function sqliteArchiveTemporaryPath(
   archivePath: string,
   suffix: "jsonl-stage" | "stage" | "tmp",
