@@ -252,7 +252,7 @@ describe("outbound session persistence", () => {
       );
       const result = revoked
         ? expect(pending).rejects.toBe(refusal)
-        : expect(pending).resolves.toBeUndefined();
+        : expect(pending).resolves.toMatchObject({ sessionId: "retained", updatedAt: 100 });
       try {
         expect(deliveryContextFromSession(read())).toBeUndefined();
         allowed = !revoked;

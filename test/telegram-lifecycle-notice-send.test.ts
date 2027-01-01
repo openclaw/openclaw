@@ -6,16 +6,27 @@ import { expect, it } from "vitest";
 import { telegramOutbound, telegramPlugin } from "../extensions/telegram/api.js";
 import { getOrCreateAccountThrottler } from "../extensions/telegram/test-api.js";
 import type { ChannelHeartbeatAdapter } from "../src/channels/plugins/types.adapters.js";
-import { replaceSessionEntry } from "../src/config/sessions/session-accessor.js";
+import {
+  loadSessionEntryReadOnly,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../src/config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../src/config/sessions/session-accessor.sqlite-read.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { createGatewayInstanceRuntime } from "../src/gateway/server-instance-runtime.js";
 import type { GatewayLifecycleRuntime } from "../src/gateway/server-instance-runtime.types.js";
 import { registerGatewayLifecycleRuntime } from "../src/gateway/server-lifecycle-runtime-context.js";
 import { createContext } from "../src/gateway/server-plugin-in-process-dispatch.test-support.js";
+import {
+  deliverRestartSentinelNotice,
+  enqueueRestartSentinelNotice,
+  sendGatewayLifecycleNotice,
+} from "../src/gateway/server-restart-sentinel-notice.js";
 import { deliverOutboundPayloads } from "../src/infra/outbound/deliver.js";
 import { drainPendingDeliveriesCore } from "../src/infra/outbound/delivery-queue-recovery.js";
 import { loadUnfinishedDeliveries } from "../src/infra/outbound/delivery-queue-storage.js";
 import { createPendingFinalFixture } from "../src/infra/outbound/delivery-queue.test-helpers.js";
+import { captureLifecycleNoticeThread } from "../src/infra/outbound/lifecycle-notice-route.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -45,6 +56,7 @@ type TelegramPayload = {
   action?: string;
   chat_id?: string | number;
   message_thread_id?: number;
+  direct_messages_topic_id?: number;
 };
 
 async function startApi(stateDir: string, kind: "notice" | "typing") {
@@ -123,6 +135,257 @@ function beforeCompletion<T>(signal: Promise<T>, operation: Promise<unknown>, me
     }),
   ]);
 }
+
+it.each([
+  ["forum", "immediate"],
+  ["forum", "recovered"],
+  ["forum", "moved"],
+  ["forum", "unverified"],
+  ["forum", "changed namespace"],
+  ["inbox", "immediate"],
+  ["inbox", "recovered"],
+  ["inbox", "moved"],
+  ["inbox", "unverified"],
+  ["inbox", "changed namespace"],
+  ["inbox", "parent channel"],
+  ["inbox", "missing"],
+  ["forum", "missing"],
+  ["forum", "rate limited"],
+  ["forum", "capture flood"],
+  ["inbox", "capture timeout"],
+  ["forum", "capture exhausted"],
+  ["inbox", "capture missing"],
+  ["forum", "verify unavailable"],
+] as const)("binds a named Telegram notice to its numeric %s (%s)", async (scope, mode) => {
+  await withOpenClawTestState({ prefix: "notice-topic-" }, async ({ stateDir, sessionsDir }) => {
+    const inbox = scope === "inbox";
+    let isInbox = inbox;
+    let chatId = mode === "unverified" ? 123 : -100123;
+    const chat = () =>
+      mode === "parent channel"
+        ? { id: chatId, type: "channel" }
+        : {
+            id: chatId,
+            type: "supergroup",
+            ...(isInbox ? { is_direct_messages: true } : { is_forum: true }),
+          };
+    const calls: string[] = [];
+    const sends: TelegramPayload[] = [];
+    let floodedUntil = 0;
+    let retryAt = 0;
+    const api = await startJsonLoopback((body, response) => {
+      const { method, url } = response.req;
+      calls.push(method + " " + url);
+      if (method === "GET") {
+        if (mode === "capture exhausted" || (mode === "verify unavailable" && calls.length === 2)) {
+          replyJson(response, { ok: false, error_code: 503 }, 503);
+          return;
+        }
+        if (mode === "capture flood") {
+          if (calls.length === 1) {
+            floodedUntil = Date.now() + 1_000;
+            replyJson(
+              response,
+              { ok: false, error_code: 429, parameters: { retry_after: 1 } },
+              429,
+            );
+            return;
+          }
+          if (calls.length === 2) {
+            retryAt = Date.now();
+          }
+        }
+        if (mode === "capture timeout" && calls.length === 1) {
+          // A stalled body must leave time for the second lookup.
+          response.writeHead(200, { "content-type": "application/json" });
+          response.write('{"ok":true,');
+          return;
+        }
+        if (
+          mode === "capture missing" ||
+          (calls.length === 2 && (mode === "missing" || mode === "rate limited"))
+        ) {
+          const missing = mode !== "rate limited";
+          const code = missing ? 400 : 429;
+          replyJson(
+            response,
+            {
+              ok: false,
+              error_code: code,
+              description: missing ? "Bad Request: chat not found" : "Too Many Requests",
+            },
+            code,
+          );
+          return;
+        }
+        replyJson(response, { ok: true, result: chat() });
+        return;
+      }
+      const message: TelegramPayload = JSON.parse(body);
+      sends.push(message);
+      replyJson(response, {
+        ok: true,
+        result: {
+          message_id: 42,
+          date: 1,
+          chat: { ...chat(), id: Number(message.chat_id) },
+          ...(inbox
+            ? { direct_messages_topic: { topic_id: 77 } }
+            : { message_thread_id: 77, is_topic_message: true }),
+          text: message.text,
+        },
+      });
+    });
+    const cfg: OpenClawConfig = {
+      channels: {
+        telegram: {
+          apiRoot: api.url,
+          botToken: "123456:unused",
+          accounts: { work: { botToken: "654321:notice" } },
+        },
+      },
+    };
+    const { runtime, restore } = createLifecycle("notice", cfg);
+    const suffix = inbox ? ":direct-topic:77" : mode === "immediate" ? ":topic:77" : "";
+    const target = {
+      channel: "telegram",
+      accountId: "work",
+      to: "@notice_forum" + suffix,
+      threadId: suffix ? undefined : "77",
+    };
+    const lookup = "GET /bot654321:notice/getChat?chat_id=%40notice_forum";
+    const resolvedTo = "-100123" + suffix;
+    const unverified =
+      mode === "unverified" ||
+      mode === "parent channel" ||
+      mode === "capture exhausted" ||
+      mode === "capture missing";
+    const captureCalls = ["capture flood", "capture timeout", "capture exhausted"].includes(mode)
+      ? [lookup, lookup]
+      : [lookup];
+    try {
+      const noticeThread = await captureLifecycleNoticeThread(cfg, target);
+      const notice = {
+        ...target,
+        cfg,
+        message: "Restart complete",
+        noticeThread,
+        sessionKey: "agent:main:background-job",
+        revision: 123,
+      };
+      expect(calls).toEqual(captureCalls);
+      if (mode === "capture flood") {
+        expect(floodedUntil).toBeGreaterThan(0);
+        expect(retryAt).toBeGreaterThanOrEqual(floodedUntil);
+      }
+      if (unverified) {
+        expect(noticeThread).toEqual(target);
+      } else {
+        expect(noticeThread).toMatchObject({
+          ...target,
+          resolvedTo,
+          ownerId: expect.any(String),
+        });
+      }
+      if (mode === "moved") {
+        chatId = -100456;
+      } else if (mode === "changed namespace") {
+        isInbox = !isInbox;
+      }
+      if (mode === "verify unavailable") {
+        let unverifiedOwner = false;
+        const deliveryIntentId = "update-run-ack:unavailable";
+        const result = await sendGatewayLifecycleNotice({
+          ...notice,
+          deps: {},
+          deliveryIntentId,
+          onThreadOwnerUnavailable: () => {
+            unverifiedOwner = true;
+          },
+        });
+        expect(result).toEqual({ delivered: false });
+        expect(unverifiedOwner).toBe(true);
+        expect(calls).toEqual([lookup, lookup]);
+        expect(sends).toEqual([]);
+        expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+        return;
+      }
+      if (mode === "rate limited") {
+        await expect(enqueueRestartSentinelNotice(notice)).rejects.toThrow(
+          "Cannot verify the Telegram topic recipient",
+        );
+        expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+      }
+      const queued = await enqueueRestartSentinelNotice(notice);
+      if (mode === "moved" || mode === "changed namespace" || mode === "missing" || unverified) {
+        expect(queued).toMatchObject({
+          created: false,
+          rejectionReason: expect.stringContaining("destination"),
+        });
+        expect(calls).toEqual(unverified ? captureCalls : [...captureCalls, lookup]);
+        expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+        return;
+      }
+      expect(queued.created).toBe(true);
+      expect(await loadUnfinishedDeliveries(stateDir)).toMatchObject([
+        { to: resolvedTo, accountId: "work" },
+      ]);
+      chatId = -100456;
+      if (mode === "immediate") {
+        expect(
+          await deliverRestartSentinelNotice({
+            ...notice,
+            queueId: queued.id,
+            deps: {},
+            summary: "restart",
+          }),
+        ).toBe(true);
+      }
+      const recover = () =>
+        drainPendingDeliveriesCore({
+          cfg,
+          stateDir,
+          log: { info() {}, warn() {}, error() {} },
+          deliver: deliverOutboundPayloads,
+          drainKey: "named-notice",
+          logLabel: "recovery",
+          selectEntry: () => ({ match: true, bypassBackoff: true }),
+        });
+      await recover();
+      expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+      await recover();
+      const lookups = [...captureCalls, ...(mode === "rate limited" ? [lookup] : []), lookup];
+      expect(calls).toEqual([...lookups, "POST /bot654321:notice/sendMessage"]);
+      expect(sends).toMatchObject([
+        {
+          chat_id: "-100123",
+          text: notice.message,
+          ...(inbox ? { direct_messages_topic_id: 77 } : { message_thread_id: 77 }),
+        },
+      ]);
+      expect(sends[0]).not.toHaveProperty(inbox ? "message_thread_id" : "direct_messages_topic_id");
+      // A different producer exercises the actual destination append, including
+      // the endpoint match. The producer's own session needs no second copy.
+      const destination = {
+        storePath: path.join(sessionsDir(), "sessions.json"),
+        sessionKey: "agent:main:telegram:group:-100123:" + (inbox ? "direct-topic:77" : "topic:77"),
+      };
+      const entry = loadSessionEntryReadOnly(destination);
+      assert(entry);
+      const events = await loadTranscriptEvents({ ...destination, sessionId: entry.sessionId });
+      expect(events.map(readTranscriptEventMessage).filter(Boolean)).toEqual([
+        expect.objectContaining({
+          role: "assistant",
+          content: [{ type: "text", text: notice.message }],
+        }),
+      ]);
+    } finally {
+      runtime.close();
+      restore();
+      await api.close();
+    }
+  });
+});
 
 it.each(["allowed", "gateway closed", "policy revoked"] as const)(
   "checks %s after a real serialized account queue wait",

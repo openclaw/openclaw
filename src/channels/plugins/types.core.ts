@@ -597,6 +597,7 @@ export type ChannelMessageActionContext = {
   cfg: OpenClawConfig;
   params: Record<string, unknown>;
   progressSnapshot?: ChannelProgressDraftCompositorSnapshot;
+  transcriptRoute?: ChannelOutboundSessionRoute;
   reply?: OutboundReplyFacts;
   mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];

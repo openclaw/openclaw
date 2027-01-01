@@ -13,15 +13,18 @@ const MAX_STORED_ROUTE_CONTEXT_LENGTH = 140_000;
 
 export type ConversationRouteContext = {
   peerId?: string;
-  threadOwnerId?: string;
+  threadOwnerId?: string | null;
   guildId?: string;
   teamId?: string;
   parentPeerId?: string;
   memberRoleIds?: string[];
 };
 
-type ConversationRouteContextObservation = {
-  context?: ConversationRouteContext;
+type StoredRouteFacts = {
+  // An outbound route can confirm the default namespace without observing an
+  // inbound context. In particular, an absent context is different from null.
+  context?: ConversationRouteContext | null;
+  defaultThreadOwner?: true;
 };
 
 function normalizeBoundedId(value: unknown): string | undefined {
@@ -56,6 +59,10 @@ export function parseConversationRouteContext(
   }
   const context: ConversationRouteContext = {};
   for (const key of ["peerId", "threadOwnerId", "guildId", "teamId", "parentPeerId"] as const) {
+    if (key === "threadOwnerId" && value[key] === null) {
+      context.threadOwnerId = null;
+      continue;
+    }
     const id = normalizeBoundedId(value[key]);
     if (value[key] !== undefined && !id) {
       return undefined;
@@ -95,32 +102,41 @@ export function conversationRouteContextFromMsgContext(
 }
 
 type StoredConversationRouteContext = {
+  context?: ConversationRouteContext | null;
+  defaultThreadOwner?: "observed" | "confirmed";
   version: 1;
   writeId: string;
   observedAt: number;
-  context: ConversationRouteContext | null;
 };
 
 export function serializeStoredConversationRouteContext(
-  context: ConversationRouteContext | null,
+  context: ConversationRouteContext | null | undefined,
   observedAt: number,
+  defaultThreadOwner?: true,
 ): string {
-  const canonical = context === null ? null : parseConversationRouteContext(context);
-  if (context !== null && !canonical) {
+  const canonical = context == null ? context : parseConversationRouteContext(context);
+  if ((context != null && !canonical) || (context === undefined && !defaultThreadOwner)) {
     throw new Error("Invalid conversation route context");
+  }
+  // Older v1 readers discard every peer fact if a nested ID is null.
+  // Preserve whether the default came from inbound context or only a send.
+  const observedDefault = canonical?.threadOwnerId === null;
+  if (observedDefault) {
+    delete canonical.threadOwnerId;
   }
   return JSON.stringify({
     version: 1,
     writeId: randomUUID(),
     observedAt,
-    context: canonical ?? null,
+    context: canonical && !Object.keys(canonical).length ? null : canonical,
+    defaultThreadOwner: observedDefault ? "observed" : defaultThreadOwner ? "confirmed" : undefined,
   } satisfies StoredConversationRouteContext);
 }
 
 export function parseStoredConversationRouteContext(
   value: string | null,
   expectedObservedAt: number | null,
-): ConversationRouteContextObservation | undefined {
+): StoredRouteFacts | undefined {
   if (!value || value.length > MAX_STORED_ROUTE_CONTEXT_LENGTH) {
     return undefined;
   }
@@ -135,20 +151,34 @@ export function parseStoredConversationRouteContext(
   ) {
     return undefined;
   }
-  const context = parseConversationRouteContext(parsed.context);
-  if (parsed.context !== null && !context) {
+  const defaultThreadOwner = parsed.defaultThreadOwner === "confirmed" ? true : undefined;
+  if (parsed.context === undefined) {
+    return defaultThreadOwner ? { defaultThreadOwner } : undefined;
+  }
+  const context = parsed.context === null ? null : parseConversationRouteContext(parsed.context);
+  if (context === undefined || context?.threadOwnerId === null) {
     return undefined;
   }
-  return context ? { context } : {};
+  if (parsed.defaultThreadOwner === "observed") {
+    return context?.threadOwnerId
+      ? undefined
+      : { context: { ...context, threadOwnerId: null }, defaultThreadOwner: true };
+  }
+  return { context, defaultThreadOwner };
 }
 
 export function refreshStoredConversationRouteContext(
   value: string | null,
   previousObservedAt: number,
   observedAt: number,
+  defaultThreadOwner?: true,
 ): string | null {
   const stored = parseStoredConversationRouteContext(value, previousObservedAt);
-  return stored
-    ? serializeStoredConversationRouteContext(stored.context ?? null, observedAt)
+  return stored || defaultThreadOwner
+    ? serializeStoredConversationRouteContext(
+        stored?.context,
+        observedAt,
+        defaultThreadOwner ?? stored?.defaultThreadOwner,
+      )
     : null;
 }

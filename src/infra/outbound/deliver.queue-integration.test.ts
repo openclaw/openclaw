@@ -960,7 +960,7 @@ describe("durable outbound queue delivery", () => {
         const startedAt = Date.now();
         storedJob.agentId = "main";
         storedJob.enabled = false;
-        storedJob.delivery = { mode: "announce", channel: target.channel, to: target.to };
+        storedJob.delivery = { mode: "announce", ...target };
         storedJob.state = {
           lastRunAtMs: startedAt,
           lastRunStatus: "ok",
@@ -968,7 +968,17 @@ describe("durable outbound queue delivery", () => {
           lastDeliveryStatus: "not-delivered",
         };
         const storePath = path.join(tmpDir, "cron", "jobs.json");
-        await saveCronStore(storePath, { version: 1, jobs: [storedJob] });
+        const sibling = {
+          ...storedJob,
+          id: "other-topic",
+          delivery: { ...storedJob.delivery, threadId: 72 },
+        };
+        const parent = {
+          ...storedJob,
+          id: "parent",
+          delivery: { mode: "announce" as const, channel: target.channel, to: target.to },
+        };
+        await saveCronStore(storePath, { version: 1, jobs: [storedJob, sibling, parent] });
         const handle = claimCronRunReceiptForTest(storePath, storedJob, startedAt);
         cron = new CronService(cronTestDeps({ storePath, cronEnabled: false }));
         if (retargeted) {
@@ -979,16 +989,20 @@ describe("durable outbound queue delivery", () => {
         }
         const receipts = vi.fn();
         const states: string[] = [];
-        const result = await sendCronAnnouncePayloadStrict({
-          cfg: {
-            channels: {
-              telegram: {
-                botToken: "123456:source-prep-fixture",
-                richMessages: false,
-                apiRoot: http.url,
-              },
+        const cfg: OpenClawConfig = {
+          channels: {
+            telegram: {
+              botToken: "123456:source-prep-fixture",
+              richMessages: false,
+              apiRoot: http.url,
             },
           },
+        };
+        const configPath = path.join(tmpDir, "openclaw.json");
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+        await fs.writeFile(configPath, JSON.stringify(cfg));
+        const result = await sendCronAnnouncePayloadStrict({
+          cfg,
           deps: {},
           agentId: "main",
           jobId: storedJob.id,
@@ -1032,7 +1046,10 @@ describe("durable outbound queue delivery", () => {
           expect(retained.status).not.toBe("completed");
         }
         const current = await cron.readJob(storedJob.id);
-        expect(current?.delivery?.to).toBe(retargeted ? "-100777" : "-100123");
+        const expectedTo = retargeted ? "-100777" : confirmed ? "-100123" : target.to;
+        expect(current?.delivery?.to).toBe(expectedTo);
+        expect((await cron.readJob(sibling.id))?.delivery).toEqual(sibling.delivery);
+        expect((await cron.readJob(parent.id))?.delivery).toEqual(parent.delivery);
         expect(current?.state).toMatchObject({
           lastRunAtMs: startedAt,
           lastRunStatus: "ok",

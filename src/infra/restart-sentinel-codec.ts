@@ -5,7 +5,7 @@ import {
 import { z } from "zod";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import { updateRecoverySchema } from "./update-recovery.js";
-import { UpdateFailureFactSchema } from "./update-run-schema.js";
+import { LifecycleNoticeThreadSchema, UpdateFailureFactSchema } from "./update-run-schema.js";
 
 type RestartSentinelStats = z.infer<typeof restartSentinelStatsSchema>;
 type RestartSentinelContinuation = z.infer<typeof restartSentinelContinuationSchema>;
@@ -51,6 +51,7 @@ const restartSentinelStatsSchema = z
     mode: z.string().optional(),
     root: z.string().optional(),
     target: z.string().optional(),
+    noticeThread: LifecycleNoticeThreadSchema.optional(),
     requiresRestart: z.boolean().optional(),
     handoffId: z.string().optional(),
     runId: z.string().optional(),

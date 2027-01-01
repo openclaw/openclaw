@@ -772,7 +772,7 @@ extensions/telegram/src/send-context.ts	1
 extensions/telegram/src/send-edit.ts	1
 extensions/telegram/src/send-location.ts	2
 extensions/telegram/src/send-outbound.ts	1
-extensions/telegram/src/target-writeback.test-shared.ts	12
+extensions/telegram/src/target-writeback.test-shared.ts	3
 extensions/telegram/src/telegram-ingress-drain-factory.ts	1
 extensions/telegram/src/telegram-ingress-drain.ts	5
 extensions/telegram/src/telegram-ingress-spool.ts	1

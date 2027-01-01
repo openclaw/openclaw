@@ -589,6 +589,85 @@ async function expectPolicyAccepted(
   expect(scheduleGatewayRestart).not.toHaveBeenCalled();
 }
 
+it.each([false, true])(
+  "promises completion only when the acknowledgement is owned (queued %s)",
+  async (owned) => {
+    const notifier = await preparePolicyCase({});
+    notifier.mockResolvedValue(async () => ({ delivered: false, owned }));
+    const { payload } = await invoke({}, null, expectDefined(policyHost.context, "policy context"));
+    expect(payload).toMatchObject({ ok: true, ackDelivered: false, ackQueued: owned });
+    if (owned) {
+      expect(payload.acknowledgement).toContain("You'll get a message here");
+      expect(payload.message).toBeUndefined();
+    } else {
+      expect(payload.acknowledgement).toMatch(
+        /couldn’t confirm.+openclaw update status.+on the Gateway host/u,
+      );
+      expect(payload.acknowledgement).not.toContain("You'll get a message here");
+      expect(payload.message).toContain("Do not wait for a completion notice");
+    }
+    await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+  },
+);
+
+it("binds the scheduled update without a return address when the notice lookup fails", async () => {
+  const notifier = await preparePolicyCase({ commands: { ownerAllowFrom: ["slack:owner"] } });
+  notifier.mockRestore();
+  const { UpdateCampaignController } = await import("../../infra/update-campaign.js");
+  const campaign = new UpdateCampaignController(lifecycle.scheduler);
+  lifecycle.campaign = campaign;
+  const sha = "b".repeat(40);
+  const apply = vi.fn(async () => "applied" as const);
+  campaign.announce({
+    target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha, commitsBehind: 1 },
+    apply,
+    onChange: vi.fn(),
+  });
+  const announced = expectDefined(campaign.getState(), "announced update");
+  const read = vi
+    .spyOn(
+      await import("../session-utils-store-worker.js"),
+      "loadGatewaySessionEntryReadOnlyInWorker",
+    )
+    .mockRejectedValueOnce(new Error("session storage unavailable"));
+  const send = vi
+    .spyOn(await import("../server-restart-sentinel-notice.js"), "sendGatewayLifecycleNotice")
+    .mockResolvedValue({ delivered: false });
+  const requester = { channel: "slack", accountId: "primary", senderId: "owner" };
+  const sessionKey = "agent:main:slack:dm:owner:thread:123";
+  const { payload } = await invoke(
+    { requester, sessionKey },
+    null,
+    expectDefined(policyHost.context, "policy Gateway"),
+  );
+  await expectPolicyAccepted(payload, requester, "campaign");
+  const run = expectDefined((await listUpdateRunsAsync())[0], "bound update");
+  expect(campaign.getRunId()).toBe(run.runId);
+  expect(run.origin).toMatchObject({ campaignId: announced.id, requester });
+  expect(run.origin.deliveryContext).toBeUndefined();
+  expect(run.origin.noticeThread).toBeUndefined();
+  expect(prepareUpdate).toHaveBeenCalledWith(expect.objectContaining({ sha }));
+  expect(apply).not.toHaveBeenCalled();
+  expect(payload).toMatchObject({
+    ackDelivered: false,
+    ackQueued: false,
+    acknowledgement: expect.stringContaining("`openclaw update status` on the Gateway host"),
+  });
+  expect(run.steps).toContainEqual(
+    expect.objectContaining({
+      step: "notice:ack",
+      status: "skipped",
+      detail: "could not resolve the update notice destination",
+    }),
+  );
+  const { createUpdateRunNotifier } = await import("../update-run-notice.runtime.js");
+  const resume = await createUpdateRunNotifier(run, () => policyConfig, {});
+  await resume(run, "activating");
+  expect(read).toHaveBeenCalledOnce();
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ key: sessionKey }));
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("reports skipped completion notices when an owner updates from a Discord guild channel", async () => {
   const notifier = await preparePolicyCase({ commands: { ownerAllowFrom: ["discord:owner"] } });
   notifier.mockRestore();
@@ -611,8 +690,11 @@ it("reports skipped completion notices when an owner updates from a Discord guil
     entry,
   );
   const transport = await import("../server-restart-sentinel-notice.js");
-  vi.spyOn(transport, "resolveGatewayLifecycleNoticeRoute").mockResolvedValue(route);
-  const send = vi.spyOn(transport, "sendGatewayLifecycleNotice").mockResolvedValue(false);
+  const routing = await import("../../infra/outbound/lifecycle-notice-route.js");
+  vi.spyOn(routing, "resolveLifecycleNoticeRoute").mockResolvedValue(route);
+  const send = vi
+    .spyOn(transport, "sendGatewayLifecycleNotice")
+    .mockResolvedValue({ delivered: false });
   const result = await withGatewayToolCallerIdentity(
     {
       agentId: "main",
@@ -644,7 +726,7 @@ it("reports skipped completion notices when an owner updates from a Discord guil
     ackDelivered: false,
     ackQueued: false,
     acknowledgement: expect.stringMatching(
-      /Automatic completion notices.+Settings → Updates.+openclaw update status/u,
+      /Automatic completion notices.+Settings → Updates.+openclaw update status.+on the Gateway host/u,
     ),
   });
   expect.soft(result.details).toMatchObject({

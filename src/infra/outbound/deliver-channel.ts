@@ -192,6 +192,7 @@ function createPluginHandler(
     replyToMode: params.replyToMode,
     formatting: params.formatting,
     threadId: params.threadId,
+    ...(params.threadOwnerId !== undefined ? { threadOwnerId: params.threadOwnerId } : {}),
     identity: params.identity,
     gifPlayback: params.gifPlayback,
     forceDocument: params.forceDocument,
@@ -477,6 +478,7 @@ function createPluginHandler(
       to: params.to,
       accountId: params.accountId ?? undefined,
       threadId: overrides?.threadId ?? baseCtx.threadId,
+      ...(baseCtx.threadOwnerId !== undefined ? { threadOwnerId: baseCtx.threadOwnerId } : {}),
     }),
     sendMedia: (caption, mediaUrl, overrides) =>
       sendMessage(

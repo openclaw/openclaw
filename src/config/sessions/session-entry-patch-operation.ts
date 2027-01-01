@@ -7,6 +7,7 @@ import {
   projectAmbientTranscriptWatermark,
   type AmbientTranscriptWatermarkUpdate,
 } from "./ambient-transcript-watermark-projection.js";
+import { conversationIdentityFromSessionEntry } from "./conversation-identity.js";
 import {
   applySettledSessionGoalUsage,
   type SessionGoalBudgetAdmission,
@@ -126,6 +127,7 @@ type SessionEntryPatchStep = (
   | {
       kind: "last-route";
       threadOwnerId?: string | null;
+      onlyIfUnbound?: boolean;
       route: Omit<Parameters<typeof projectLastRoutePatch>[0], "existing">;
       creation: ReturnType<typeof buildSessionCreationStamp>;
     }
@@ -451,6 +453,13 @@ export function reduceSessionEntryPatch(
       return existingEntry ? patch : { ...operation.creation, ...patch };
     }
     case "last-route": {
+      if (
+        operation.onlyIfUnbound &&
+        existingEntry &&
+        conversationIdentityFromSessionEntry(existingEntry)
+      ) {
+        return null;
+      }
       const patch = projectLastRoutePatch({
         ...operation.route,
         threadOwnerId: operation.threadOwnerId,

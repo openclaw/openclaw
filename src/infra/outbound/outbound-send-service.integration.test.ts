@@ -3,6 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { listConversations } from "../../config/sessions/conversation-registry.js";
 import {
   loadSessionEntryReadOnly,
   loadTranscriptEvents,
@@ -19,6 +20,7 @@ import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/c
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { runMessageAction } from "./message-action-runner.js";
 import { executeSendAction } from "./outbound-send-service.js";
+import { bindOutboundSessionEntry } from "./outbound-session.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -189,3 +191,88 @@ it.each([
     }
   });
 });
+
+it.each([
+  { owner: "endpoint", replacement: null, kind: "core" },
+  { owner: null, replacement: "replacement", kind: "core" },
+  { owner: "endpoint", replacement: null, kind: "plugin" },
+  { owner: null, replacement: "replacement", kind: "plugin" },
+] as const)(
+  "preserves a rebound thread on $kind acceptance for $owner",
+  async ({ owner, replacement, kind }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const dir = tempDirs.make("openclaw-rebound-send-");
+      const storePath = path.join(dir, "agents", "main", "sessions", "sessions.json");
+      const cfg = { session: { store: storePath } };
+      const channel = "telegram" as const;
+      const sessionKey = "agent:main:telegram:group:-100123:topic:42";
+      const scope = { agentId: "main", sessionKey, storePath };
+      const accepted = {
+        sessionKey,
+        baseSessionKey: sessionKey,
+        chatType: "group" as const,
+        recipientSessionExact: true,
+        peer: { kind: "group" as const, id: "-100123:topic:42" },
+        from: "telegram:group:-100123:topic:42",
+        to: "-100123",
+        threadId: 42,
+        threadOwnerId: owner,
+      };
+      const writes: string[] = [];
+      const accept = async () => {
+        writes.push(kind);
+        await bindOutboundSessionEntry({
+          cfg,
+          channel,
+          route: { ...accepted, threadOwnerId: replacement },
+        });
+        return { channel, messageId: "confirmed" };
+      };
+      const plugin = {
+        ...createOutboundTestPlugin({
+          id: channel,
+          outbound: { deliveryMode: "direct", sendText: accept },
+          messaging: {
+            targetResolver: { looksLikeId: () => true },
+            resolveOutboundSessionRoute: () => accepted,
+          },
+        }),
+        ...(kind === "plugin"
+          ? {
+              actions: {
+                describeMessageTool: () => ({ actions: ["send" as const] }),
+                handleAction: async () => ({
+                  content: [],
+                  details: { ok: true, ...(await accept()) },
+                }),
+              },
+            }
+          : {}),
+      };
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      try {
+        const entry = await bindOutboundSessionEntry({ cfg, channel, route: accepted });
+        const result = await runMessageAction({
+          cfg,
+          action: "send",
+          params: { channel, target: accepted.to, threadId: 42, message: "Old thread" },
+          sessionKey: "agent:main:main",
+          sourceReplySessionKey: "agent:main:main",
+          agentId: "main",
+        });
+        expect(result).toMatchObject({ kind: "send", handledBy: kind });
+        expect(writes).toEqual([kind]);
+        const primary = (await listConversations(scope, { channel })).find(
+          (row) => row.role === "primary" && row.sessionKey === sessionKey,
+        );
+        expect(primary?.target).toBe(accepted.to);
+        expect(primary?.threadOwnerId ?? null).toBe(replacement);
+        const history = await loadTranscriptEvents({ ...scope, sessionId: entry.sessionId });
+        expect(history.map(readTranscriptEventMessage).filter(Boolean)).toEqual([]);
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);

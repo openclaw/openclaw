@@ -26,6 +26,7 @@ import {
 import type { QueuedSessionDelivery } from "../infra/session-delivery-queue.records.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
 import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.js";
+import { hasUpdateChatOrigin } from "../infra/update-run-record.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -46,7 +47,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 import { runStartupTasks, type StartupTask } from "./startup-tasks.js";
 import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
-  hasUpdateChatOrigin,
+  checkCapturedNoticeTarget,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
@@ -56,7 +57,8 @@ import {
 } from "./update-run-notice.runtime.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
-const CONTROL_PLANE_UPDATE_PENDING_RETRY_DELAY_MS = 2_000;
+const SENTINEL_RETRY_DELAY_MS = 2_000;
+const NOTICE_OWNER_MAX_RETRIES = 5;
 const CONTROL_PLANE_UPDATE_PENDING_MAX_ATTEMPTS = 900;
 
 export const settleQueuedSessionDelivery: SettleSessionDeliveryFn = async (
@@ -127,16 +129,53 @@ export async function recoverPendingProducedSessionDeliveries(params: {
   });
 }
 
-async function loadRestartSentinelStartupTask(params: {
+type RestartSentinelWake = {
   scheduler: GatewayScheduler;
   signal: AbortSignal;
   deps: CliDeps;
   attempt?: number;
-  context: DeliveryQueueStateContext;
+  context?: DeliveryQueueStateContext;
   shouldRun?: () => boolean;
   pendingUpdate?: PendingUpdateSentinelIdentity;
   trackWork?: (work: Promise<unknown>) => void;
-}): Promise<StartupTask | null> {
+  ownerRetry?: { revision: number; attempt: number };
+};
+
+function scheduleSentinelRetry(
+  params: RestartSentinelWake,
+  kind: "pending-update" | "notice-owner",
+) {
+  if (params.signal.aborted || params.shouldRun?.() === false) {
+    return;
+  }
+  const cancel = () => retry.cancel();
+  const retry = params.scheduler.schedule({
+    id: "restart-sentinel:" + kind,
+    delayMs: SENTINEL_RETRY_DELAY_MS,
+    run: () => {
+      params.signal.removeEventListener("abort", cancel);
+      if (params.signal.aborted || params.shouldRun?.() === false) {
+        return undefined;
+      }
+      const work = runWithGatewayIndependentRootWorkAdmission(
+        () => scheduleRestartSentinelWake(params),
+        "restart-sentinel:wake",
+        params.signal,
+      ).catch((err: unknown) => {
+        if (!params.signal.aborted) {
+          log.warn(`restart sentinel ${kind} retry failed: ${formatErrorMessage(err)}`);
+        }
+      });
+      params.trackWork?.(work);
+      return work;
+    },
+  });
+  params.signal.addEventListener("abort", cancel, { once: true });
+}
+
+async function loadRestartSentinelStartupTask(
+  params: RestartSentinelWake & { context: DeliveryQueueStateContext },
+): Promise<StartupTask | null> {
   const noticeContext = params.context;
   const queueContext = noticeContext.workerContext;
   const env = queueContext.environment;
@@ -155,6 +194,20 @@ async function loadRestartSentinelStartupTask(params: {
   const message = formatRestartSentinelMessage(payload);
   const updateRunId = updateRun?.runId;
   const summary = summarizeRestartSentinel(payload);
+  const onThreadOwnerUnavailable = () => {
+    const attempt = params.ownerRetry?.attempt ?? 0;
+    if (attempt >= NOTICE_OWNER_MAX_RETRIES) {
+      log.warn(
+        `${summary}: notice retained. Restore the original channel account and restart the Gateway to retry delivery.`,
+      );
+      return;
+    }
+    // This retry belongs only to the stored revision that failed verification.
+    scheduleSentinelRetry(
+      { ...params, ownerRetry: { revision: sentinelRevision, attempt: attempt + 1 } },
+      "notice-owner",
+    );
+  };
 
   const run = async () => {
     if (params.signal.aborted || params.shouldRun?.() === false) {
@@ -165,36 +218,10 @@ async function loadRestartSentinelStartupTask(params: {
     if (isPendingControlPlaneUpdateRestartSentinel(payload) && !pendingSnapshotSuperseded) {
       const attempt = params.attempt ?? 0;
       if (attempt < CONTROL_PLANE_UPDATE_PENDING_MAX_ATTEMPTS) {
-        const cancel = () => retry.cancel();
-        const retry = params.scheduler.schedule({
-          id: "restart-sentinel:pending-update",
-          delayMs: CONTROL_PLANE_UPDATE_PENDING_RETRY_DELAY_MS,
-          run: () => {
-            params.signal.removeEventListener("abort", cancel);
-            if (params.signal.aborted || params.shouldRun?.() === false) {
-              return undefined;
-            }
-            const work = runWithGatewayIndependentRootWorkAdmission(
-              () =>
-                scheduleRestartSentinelWake({
-                  ...params,
-                  attempt: attempt + 1,
-                  ...(pendingUpdate ? { pendingUpdate } : {}),
-                }),
-              "restart-sentinel:wake",
-              params.signal,
-            ).catch((err: unknown) => {
-              if (!params.signal.aborted) {
-                log.warn(
-                  `restart sentinel pending update retry failed: ${formatErrorMessage(err)}`,
-                );
-              }
-            });
-            params.trackWork?.(work);
-            return work;
-          },
-        });
-        params.signal.addEventListener("abort", cancel, { once: true });
+        scheduleSentinelRetry(
+          { ...params, attempt: attempt + 1, ...(pendingUpdate ? { pendingUpdate } : {}) },
+          "pending-update",
+        );
         return { status: "skipped" as const, reason: "update-restart-pending" };
       }
       log.warn(`${summary}: update restart sentinel remained pending after retry window`, {
@@ -229,8 +256,9 @@ async function loadRestartSentinelStartupTask(params: {
         params.deps,
         undefined,
         noticeContext,
+        payload,
       );
-      const result = await notify(updateRun, "finished");
+      const result = await notify(updateRun, "finished", { onThreadOwnerUnavailable });
       if (!result.owned) {
         return { status: "skipped" as const, reason: "update-notice-unowned" };
       }
@@ -274,19 +302,27 @@ async function loadRestartSentinelStartupTask(params: {
       entry,
       legacyKey: match?.key !== canonicalKey ? match?.key : undefined,
     };
-    const target = await resolveUpdateRunNoticeTarget({
-      cfg,
-      sessionKey,
-      session,
-      env,
-      explicitDeliveryContext: sessionKey ? payload.deliveryContext : undefined,
-      threadId: sessionKey ? payload.threadId : undefined,
-    });
+    const noticeThread = updateRun?.origin.noticeThread ?? payload.stats?.noticeThread;
+    const target = checkCapturedNoticeTarget(
+      await resolveUpdateRunNoticeTarget({
+        cfg,
+        sessionKey,
+        session,
+        env,
+        captured: noticeThread,
+        explicitDeliveryContext: sessionKey ? payload.deliveryContext : undefined,
+        threadId: sessionKey ? payload.threadId : undefined,
+      }),
+      noticeThread,
+    );
     queueContext.admission.assertCurrent();
-    if (target.kind === "none") {
-      await recordUpdateRunNoticeSkipped(updateRunId, target.reason, env);
+    const skipNotice = async (reason: string) => {
+      await recordUpdateRunNoticeSkipped(updateRunId, reason, env);
       await clearRestartSentinelIfRevision(sentinelRevision, env);
       return { status: "ran" as const };
+    };
+    if (target.kind === "none") {
+      return skipNotice(target.reason);
     }
     const noticeMessage = updateRun
       ? (renderUpdateRunNotice(
@@ -334,10 +370,15 @@ async function loadRestartSentinelStartupTask(params: {
           message: noticeMessage,
           sessionKey: canonicalKey,
           revision: sentinelRevision,
+          noticeThread,
+          onThreadOwnerUnavailable,
           ...(updateRunId ? { deliveryIntentId: `update-run-finished:${updateRunId}` } : {}),
         },
         noticeContext,
       );
+      if (queuedNotice.rejectionReason !== undefined) {
+        return skipNotice(queuedNotice.rejectionReason);
+      }
       noticeQueueId = queuedNotice.id;
       noticeQueueCreated = queuedNotice.created;
     }
@@ -382,16 +423,7 @@ async function loadRestartSentinelStartupTask(params: {
   };
 }
 
-export async function scheduleRestartSentinelWake(params: {
-  scheduler: GatewayScheduler;
-  signal: AbortSignal;
-  deps: CliDeps;
-  attempt?: number;
-  context?: DeliveryQueueStateContext;
-  shouldRun?: () => boolean;
-  pendingUpdate?: PendingUpdateSentinelIdentity;
-  trackWork?: (work: Promise<unknown>) => void;
-}) {
+export async function scheduleRestartSentinelWake(params: RestartSentinelWake) {
   if (params.signal.aborted || params.shouldRun?.() === false) {
     return;
   }

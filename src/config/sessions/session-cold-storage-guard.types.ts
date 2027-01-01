@@ -28,7 +28,10 @@ export type SessionColdLockedGuard = {
   sources: SessionSourcePredicate[];
   fence: Pick<
     SessionTranscriptWriteScope,
-    "expectedOwner" | "expectedLifecycleRevision" | "expectedWriterRunId"
+    | "expectedOwner"
+    | "expectedLifecycleRevision"
+    | "expectedWriterRunId"
+    | "expectedPrimaryConversationRef"
   >;
 };
 

@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   loadTranscriptEvents,
@@ -888,6 +888,217 @@ describe("scheduleRestartSentinelWake", () => {
       rowProjection.dispose();
     }
   });
+
+  it.each(["internal", "external", "incomplete", "embedded", "foreign account"])(
+    "honors the original topic when the startup route is %s",
+    async (mode) => {
+      const sessionKey = "agent:main:main";
+      const embedded = mode === "embedded" || mode === "foreign account";
+      const destination = embedded
+        ? { channel: "telegram", to: "-100123:topic:89", accountId: "acct-2" }
+        : { channel: "whatsapp", to: "+15550002", accountId: "acct-2" };
+      if (embedded) {
+        const ownerAccount = mode === "foreign account" ? "acct-3" : "acct-2";
+        setNoticeOwner(`account:telegram:${ownerAccount}:${destination.to}`);
+      }
+      const delivery = { ...destination, threadId: embedded ? undefined : "89" };
+      mocks.resolveOutboundTarget.mockReturnValue({ ok: true, to: destination.to });
+      const saved = sentinelFixture({
+        kind: "restart",
+        status: "ok",
+        ts: 123,
+        sessionKey,
+        ...(mode === "incomplete"
+          ? {}
+          : { deliveryContext: destination, threadId: delivery.threadId }),
+        stats: { noticeThread: { ...delivery, ownerId: "original" } },
+      });
+      mocks.readRestartSentinel.mockResolvedValue(saved);
+      mocks.deliveryContextFromSession.mockReturnValue(
+        embedded
+          ? { ...destination, threadId: "90" }
+          : mode === "external"
+            ? { channel: "whatsapp", to: "+15550003", accountId: "acct-3", threadId: "90" }
+            : { channel: "webchat" },
+      );
+      const admission = await import("../infra/outbound/deferred-delivery-admission.js");
+      const prepare = vi.fn(async () => "original");
+      vi.spyOn(admission, "admitLiveOutboundDelivery").mockResolvedValue({
+        status: "allowed",
+        prepareDeliveryThreadOwner: prepare,
+      });
+      await wakeRestartSentinel();
+      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+      if (mode === "incomplete" || mode === "foreign account") {
+        expect(prepare).not.toHaveBeenCalled();
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            mode === "incomplete" ? "captured thread" : "target is not a current command owner",
+          ),
+          expect.anything(),
+        );
+        expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+        return;
+      }
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(mocks.resolveOutboundTarget).toHaveBeenCalledWith(
+        expect.objectContaining(destination),
+      );
+      expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(delivery),
+        "restart-sentinel-notice:" + sessionKey + ":123",
+      );
+      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(delivery),
+      );
+    },
+  );
+
+  it.each([
+    "restored",
+    "replaced",
+    "superseded",
+    "stopped",
+    "exhausted",
+    "acknowledged",
+    "legacy",
+  ] as const)(
+    "keeps the original restart notice while verifying the thread owner (%s)",
+    async (mode) => {
+      const admission = await import("../infra/outbound/deferred-delivery-admission.js");
+      const delivery = {
+        channel: "whatsapp",
+        to: "+15550002",
+        accountId: "acct-2",
+        threadId: "89",
+      };
+      const sessionKey = "agent:main:main";
+      const noticeThread = mode === "legacy" ? undefined : { ...delivery, ownerId: "original" };
+      let restored = false;
+      const prepare = vi.fn(async () => {
+        if (mode === "exhausted" || !restored) {
+          throw new Error("owner unavailable");
+        }
+        return mode === "replaced" ? "other" : "original";
+      });
+      vi.spyOn(admission, "admitLiveOutboundDelivery").mockResolvedValue({
+        status: "allowed",
+        prepareDeliveryThreadOwner: prepare,
+      });
+      const run =
+        mode === "acknowledged" || mode === "legacy"
+          ? createUpdateRun({ trigger: "chat", origin: { sessionKey, deliveryContext: delivery } })
+          : undefined;
+      if (run) {
+        if (mode === "acknowledged") {
+          recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+        }
+        finishUpdateRun(run.runId, { status: "succeeded" });
+      }
+      const saved = sentinelFixture({
+        kind: run ? "update" : "restart",
+        status: "ok",
+        ts: 123,
+        sessionKey,
+        deliveryContext: delivery,
+        threadId: delivery.threadId,
+        stats: { mode: "npm", runId: run?.runId, noticeThread },
+      });
+      mocks.readRestartSentinel.mockResolvedValue(saved);
+      const work: Promise<unknown>[] = [];
+      await scheduleRestartSentinelWake({
+        scheduler,
+        signal: scheduler.signal,
+        deps: {},
+        trackWork: (task) => work.push(task),
+      });
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      if (mode === "legacy") {
+        expect(prepare).not.toHaveBeenCalled();
+        expect(clock.armedAtMs).toBeNull();
+        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+        assert(run);
+        expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(false);
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          expect.stringContaining("owner was not recorded"),
+          expect.anything(),
+        );
+        return;
+      }
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(mocks.clearSentinel).not.toHaveBeenCalled();
+      expect(clock.armedAtMs).not.toBeNull();
+      restored = true;
+      if (mode === "superseded") {
+        mocks.readRestartSentinel.mockResolvedValue(sentinelFixture(saved.payload, 124));
+      } else if (mode === "stopped") {
+        await scheduler.stop();
+      }
+      for (let attempt = 0; attempt < 6 && clock.armedAtMs !== null; attempt++) {
+        await clock.advanceBy(2000);
+        await Promise.all(work);
+      }
+      expect(clock.armedAtMs).toBeNull();
+      const sent = mode === "restored" || mode === "acknowledged";
+      const interrupted = mode === "stopped" || mode === "superseded";
+      expect(prepare).toHaveBeenCalledTimes(interrupted ? 1 : mode === "exhausted" ? 6 : 2);
+      expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledTimes(sent ? 1 : 0);
+      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledTimes(sent ? 1 : 0);
+      if (sent || mode === "replaced") {
+        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+      } else {
+        expect(mocks.clearSentinel).not.toHaveBeenCalled();
+      }
+      if (sent) {
+        expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+          expect.objectContaining(delivery),
+        );
+        expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          run
+            ? "update-run-finished:" + run.runId
+            : "restart-sentinel-notice:" + sessionKey + ":123",
+        );
+      }
+    },
+  );
+
+  it.each(["permanent", "transient"])(
+    "handles a %s restart notice admission failure before clearing the revision",
+    async (mode) => {
+      const admission = await import("../infra/outbound/deferred-delivery-admission.js");
+      const admit = vi.spyOn(admission, "admitLiveOutboundDelivery");
+      if (mode === "permanent") {
+        admit.mockResolvedValueOnce({
+          status: "permanent_rejection",
+          reason: "unavailable account",
+        });
+        mocks.clearSentinel.mockResolvedValueOnce(false);
+      } else {
+        admit.mockRejectedValueOnce(new Error("temporary preparation failure"));
+      }
+      await wakeRestartSentinel();
+      expect(admit).toHaveBeenCalledOnce();
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      if (mode === "permanent") {
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          expect.stringContaining("lifecycle notice skipped: unavailable account"),
+          expect.anything(),
+        );
+        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+      } else {
+        expect(mocks.clearSentinel).not.toHaveBeenCalled();
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          "startup task failed",
+          expect.objectContaining({ reason: "temporary preparation failure" }),
+        );
+      }
+    },
+  );
 
   it("stops delivery when guarded sentinel consumption fails", async () => {
     mocks.clearSentinel.mockRejectedValueOnce(new Error("database locked"));

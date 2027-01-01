@@ -70,6 +70,7 @@ export async function sendMessageTelegram(
       threadSpec,
       promptThread,
       threadParams: preparedThreadParams,
+      persistTarget,
       request: requestWithChatNotFound,
     } = await prepareTelegramOutbound({
       to,
@@ -91,6 +92,7 @@ export async function sendMessageTelegram(
       reportTelegramProviderDelivery({
         ...params,
         fallbackChatId: chatId,
+        persistTarget,
         requestedTo,
         requestedThreadId,
         successfulSendThread: threadSpec,

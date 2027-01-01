@@ -1,32 +1,36 @@
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { sleepWithAbort } from "@openclaw/retry";
-import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
-import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
+import {
+  durableMessageBatchMayHaveReachedRecipient,
+  sendDurableMessageBatchCore,
+} from "../channels/message/runtime.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-sqlite.js";
-import {
-  findPlatformMessageRejectedError,
-  isProvenDeliveryNotSentError,
-} from "../infra/delivery-recovery.shared.js";
+import { isProvenDeliveryNotSentError } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { admitLiveOutboundDelivery } from "../infra/outbound/deferred-delivery-admission.js";
 import { OUTBOUND_DELIVERY_LOG_SCOPE } from "../infra/outbound/deliver-log.js";
 import { prepareOutboundPayloadBatch } from "../infra/outbound/deliver-prepare.js";
 import { stageAndEnqueueOutboundDelivery } from "../infra/outbound/deliver-queue-admission.js";
-import { createQueuedDeliveryOwner } from "../infra/outbound/deliver-queue-state.js";
+import {
+  createQueuedDeliveryOwner,
+  findTerminalBatchRejection,
+} from "../infra/outbound/deliver-queue-state.js";
 import type { OutboundDeliveryResult } from "../infra/outbound/deliver-types.js";
 import { deliverOutboundPayloadsInternal } from "../infra/outbound/deliver.js";
 import { runOutboundDeliveryCommitHooks } from "../infra/outbound/delivery-commit-hooks.js";
-import { failPendingDelivery } from "../infra/outbound/delivery-queue-ack.js";
 import {
   withStableDeliveryPreparation,
   type StableDeliveryPreparationOwner,
 } from "../infra/outbound/delivery-queue-preparation.js";
+import { needsUnknownSendReconciliation } from "../infra/outbound/delivery-queue-reconciliation.js";
 import {
   drainPendingDeliveriesCore,
+  settleQueuedFailure,
   withActiveDeliveryClaim,
 } from "../infra/outbound/delivery-queue-recovery.js";
 import {
@@ -37,76 +41,31 @@ import {
   loadPendingDelivery,
   reserveDeliveryAttempt,
 } from "../infra/outbound/delivery-queue-storage.js";
+import type { LifecycleNoticeRoute } from "../infra/outbound/lifecycle-notice-route.js";
 import {
   createMessageSentEmitter,
   type MessageSentEvent,
 } from "../infra/outbound/message-sent-hook.js";
 import { acceptedPreparedOutboundEntries } from "../infra/outbound/prepared-batch.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
-import { resolveOutboundTarget } from "../infra/outbound/targets.js";
+import type { LifecycleNoticeThread } from "../infra/update-run-schema.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
-import type { DeliveryContext } from "../utils/delivery-context.shared.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
 const RESTART_NOTICE_RECOVERY_DELAY_MS = process.env.VITEST ? 1 : 1_000;
 const RESTART_NOTICE_MAX_ATTEMPTS = 45;
 const RESTART_NOTICE_RECOVERY_MAX_CYCLES = RESTART_NOTICE_MAX_ATTEMPTS + 1;
 
-type RestartSentinelNoticeRoute = {
-  channel: string;
-  to: string;
-  accountId?: string;
-  replyToId?: string;
-  threadId?: string;
-};
-
-type GatewayLifecycleNotice = RestartSentinelNoticeRoute & {
+type GatewayLifecycleNotice = LifecycleNoticeRoute & {
   cfg: OpenClawConfig;
   message: string;
+  noticeThread?: LifecycleNoticeThread;
+  onThreadOwnerUnavailable?: () => void;
   sessionKey?: string;
 };
-
-export async function resolveGatewayLifecycleNoticeRoute(params: {
-  cfg: OpenClawConfig;
-  deliveryContext?: DeliveryContext;
-  threadId?: string;
-}): Promise<RestartSentinelNoticeRoute | undefined> {
-  const origin = params.deliveryContext;
-  const channel = origin?.channel ? normalizeChannelId(origin.channel) : null;
-  if (!channel || !origin?.to) {
-    return undefined;
-  }
-  const resolved = await resolveOutboundTarget({
-    cfg: params.cfg,
-    channel,
-    to: origin.to,
-    accountId: origin.accountId,
-    mode: "implicit",
-  });
-  if (!resolved.ok) {
-    return undefined;
-  }
-  const threadId = params.threadId ?? stringifyRouteThreadId(origin.threadId);
-  const transport = getChannelPlugin(channel)?.threading?.resolveReplyTransport?.({
-    cfg: params.cfg,
-    accountId: origin.accountId,
-    threadId,
-  });
-  return {
-    channel,
-    to: resolved.to,
-    accountId: origin.accountId,
-    replyToId: transport?.replyToId ?? undefined,
-    threadId:
-      transport && Object.hasOwn(transport, "threadId")
-        ? stringifyRouteThreadId(transport.threadId)
-        : threadId,
-  };
-}
 
 export async function sendGatewayLifecycleNotice(
   params: GatewayLifecycleNotice & {
@@ -114,8 +73,9 @@ export async function sendGatewayLifecycleNotice(
     deliveryIntentId: string;
   },
   capturedContext?: DeliveryQueueStateContext,
-): Promise<boolean> {
+): Promise<{ delivered: boolean; rejectionReason?: string }> {
   let delivered = false;
+  let rejectionReason: string | undefined;
   try {
     const context = capturedContext ?? captureDeliveryQueueStateContext();
     await withTimeout(
@@ -125,10 +85,14 @@ export async function sendGatewayLifecycleNotice(
           params.deliveryIntentId,
           context,
         );
+        if (queued.rejectionReason !== undefined) {
+          rejectionReason = queued.rejectionReason;
+          log.warn(`update.run notice skipped: ${queued.rejectionReason}`);
+        }
         if (!queued.created) {
           return;
         }
-        await deliverGatewayLifecycleNoticeAttempt(
+        const claim = await deliverGatewayLifecycleNoticeAttempt(
           {
             ...params,
             summary: "update.run notice",
@@ -139,6 +103,9 @@ export async function sendGatewayLifecycleNotice(
           },
           context,
         );
+        if (claim.status === "claimed" && typeof claim.value === "object") {
+          rejectionReason = claim.value.rejectionReason;
+        }
       }),
       10_000,
       "update.run notice",
@@ -146,10 +113,41 @@ export async function sendGatewayLifecycleNotice(
   } catch (error) {
     log.warn(`update.run notice failed: ${formatErrorMessage(error)}`);
   }
-  return delivered;
+  return rejectionReason === undefined ? { delivered } : { delivered, rejectionReason };
 }
 
-type RestartSentinelNoticeEnqueueResult = { id: string; created: boolean };
+type RestartSentinelNoticeEnqueueResult = {
+  id: string;
+  created: boolean;
+  rejectionReason?: string;
+};
+
+export async function findGatewayLifecycleNoticeOwner(
+  id: string,
+  context: DeliveryQueueStateContext,
+): Promise<{ status: string; rejectionReason?: string } | null> {
+  const owner = await findDeliveryIntentOwner(id, undefined, context);
+  if (owner?.namespace !== "preparing") {
+    return owner;
+  }
+  if (owner.status === "pending") {
+    return null;
+  }
+  return owner.status === "completed"
+    ? { status: "skipped", rejectionReason: "notice previously rejected before publication" }
+    : owner;
+}
+
+async function existingNotice(
+  id: string,
+  context: DeliveryQueueStateContext,
+): Promise<RestartSentinelNoticeEnqueueResult> {
+  const owner = await findGatewayLifecycleNoticeOwner(id, context);
+  if (!owner) {
+    throw new Error("Restart sentinel notice has an active producer without durable custody");
+  }
+  return { id, created: false, rejectionReason: owner.rejectionReason };
+}
 
 const activeRestartNoticeEnqueues = new Map<string, Promise<RestartSentinelNoticeEnqueueResult>>();
 
@@ -175,8 +173,7 @@ async function enqueueGatewayLifecycleNotice(
 ): Promise<RestartSentinelNoticeEnqueueResult> {
   const active = activeRestartNoticeEnqueues.get(deliveryIntentId);
   if (active) {
-    await active;
-    return { id: deliveryIntentId, created: false };
+    return { ...(await active), created: false };
   }
   return await getOrCreatePromise(
     activeRestartNoticeEnqueues,
@@ -203,18 +200,12 @@ async function enqueueRestartSentinelNoticeOwned(
     if (preparation.status === "claimed") {
       return preparation.value;
     }
-    if (await findDeliveryIntentOwner(deliveryIntentId, undefined, context)) {
-      return { id: deliveryIntentId, created: false };
-    }
-    throw new Error(`Restart sentinel notice has an active producer without durable custody`);
+    return existingNotice(deliveryIntentId, context);
   });
   if (claim.status === "claimed") {
     return claim.value;
   }
-  if (await findDeliveryIntentOwner(deliveryIntentId, undefined, context)) {
-    return { id: deliveryIntentId, created: false };
-  }
-  throw new Error(`Restart sentinel notice has an active producer without durable custody`);
+  return existingNotice(deliveryIntentId, context);
 }
 
 async function enqueueRestartSentinelNoticeClaimed(
@@ -240,7 +231,60 @@ async function enqueueRestartSentinelNoticeClaimed(
     deliveryQueueStateContext: context,
     deliveryQueueStateDir: context.stateDir,
   };
+  const liveAdmission = await admitLiveOutboundDelivery(delivery, () =>
+    context.workerContext.admission.assertCurrent(),
+  );
+  if (liveAdmission.status === "permanent_rejection") {
+    return { id: deliveryIntentId, created: false, rejectionReason: liveAdmission.reason };
+  }
+  const captured = params.noticeThread;
+  const prepareOwner = liveAdmission.prepareDeliveryThreadOwner;
+  if (captured || prepareOwner) {
+    const rejected = {
+      id: deliveryIntentId,
+      created: false,
+      rejectionReason: !captured
+        ? "The original notice thread owner was not recorded. Check the result locally before contacting the original chat."
+        : "The original notice thread owner or destination could not be confirmed.",
+    };
+    if (
+      !captured ||
+      captured.ownerId === undefined ||
+      !prepareOwner ||
+      captured.channel !== params.channel ||
+      captured.accountId !== params.accountId ||
+      captured.to !== params.to ||
+      captured.threadId !== params.threadId
+    ) {
+      return rejected;
+    }
+    try {
+      if (captured.ownerId !== (await prepareOwner())) {
+        return rejected;
+      }
+      // Keep authorization on the original address. A reassigned username
+      // cannot take over delivery between capture, the first attempt and retry.
+      const resolvedTo = await liveAdmission.resolveNoticeRecipient?.("verify");
+      if (
+        (liveAdmission.resolveNoticeRecipient && !resolvedTo) ||
+        resolvedTo !== captured.resolvedTo
+      ) {
+        return rejected;
+      }
+      delivery.to = resolvedTo ?? captured.to;
+    } catch (error) {
+      // A temporary read failure can be retried before any hooks run.
+      // Throwing releases the claim instead of settling an undelivered notice.
+      params.onThreadOwnerUnavailable?.();
+      throw error;
+    }
+  }
+  const ownerId = captured?.ownerId;
   const preparedBatch = await prepareOutboundPayloadBatch(delivery, {
+    liveAdmission:
+      ownerId !== undefined
+        ? { ...liveAdmission, prepareDeliveryThreadOwner: () => ownerId }
+        : liveAdmission,
     onBeforeFirstModifier: preparationOwner.beforeFirstModifier,
   });
   await preparationOwner.markPrepared();
@@ -365,21 +409,22 @@ async function deliverGatewayLifecycleNoticeAttempt(
       to: params.to,
       sessionKey: params.sessionKey,
     });
-  const messageSentEvents: MessageSentEvent[] = [];
+  const messageSentEvents: { sourceIndex: number; event: MessageSentEvent }[] = [];
   const flushTerminalObservers = async (
     results: readonly OutboundDeliveryResult[],
+    to: string,
     runId?: string,
   ): Promise<void> => {
     const { emitMessageSent } = createMessageSentEmitter({
       hookRunner: getGlobalHookRunner(),
       channel: params.channel,
-      to: params.to,
+      to,
       accountId: params.accountId,
       sessionKeyForInternalHooks: params.sessionKey,
       runId,
       logPrefix: OUTBOUND_DELIVERY_LOG_SCOPE,
     });
-    for (const event of messageSentEvents) {
+    for (const { event } of messageSentEvents) {
       emitMessageSent(event);
     }
     messageSentEvents.length = 0;
@@ -419,7 +464,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
         {
           cfg: params.cfg,
           channel: params.channel,
-          to: params.to,
+          to: pending.to,
           accountId: params.accountId,
           replyToId: params.replyToId,
           threadId: params.threadId,
@@ -434,13 +479,51 @@ async function deliverGatewayLifecycleNoticeAttempt(
           deliveryQueueId: params.queueId,
           deliveryQueueOwner: owner,
           deferCommitHooks: true,
-          onMessageSentEvent: (event) => messageSentEvents.push(event),
+          onMessageSentEvent: (event, sourceIndex) =>
+            messageSentEvents.push({ event, sourceIndex }),
         },
         undefined,
         context,
       );
       if (send.status === "failed" || send.status === "partial_failed") {
-        throw send.error;
+        const error = formatErrorMessage(send.error);
+        if (durableMessageBatchMayHaveReachedRecipient(send)) {
+          await owner.fail(failDeliveryAfterPlatformSend, error).catch(() => undefined);
+          warn(`${params.summary}: delivery may have reached the chat: ${error}`);
+          return false;
+        }
+        const rejection = findTerminalBatchRejection([
+          send.error,
+          ...(send.payloadOutcomes ?? []).flatMap((outcome) =>
+            outcome.status === "failed" ? [outcome.error] : [],
+          ),
+        ]);
+        if (!rejection) {
+          throw send.error;
+        }
+        // Keep the pre-attempt snapshot. Only a proven rejection of this
+        // entire batch can settle the notice and update status together.
+        const settled = await settleQueuedFailure(
+          {
+            entry: pending,
+            cfg: params.cfg,
+            log,
+            stateDir: context.stateDir,
+            error,
+            rejectionError: rejection.message,
+            events: messageSentEvents,
+          },
+          context,
+        );
+        warn(`${params.summary}: outbound delivery permanently rejected: ${error}`);
+        if (
+          settled === "moved-to-failed" &&
+          !pending.settlement &&
+          !needsUnknownSendReconciliation(pending)
+        ) {
+          return { rejectionReason: "The channel rejected the notice before dispatch." };
+        }
+        return settled !== "failed";
       }
       const results = send.status === "sent" ? send.results : [];
       if (send.status === "sent" && results.length === 0) {
@@ -451,7 +534,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
       }
       try {
         await owner.ack();
-        await flushTerminalObservers(results, pending.preparedBatch.runId);
+        await flushTerminalObservers(results, pending.to, pending.preparedBatch.runId);
         return true;
       } catch (err) {
         const error = formatErrorMessage(err);
@@ -463,32 +546,6 @@ async function deliverGatewayLifecycleNoticeAttempt(
       }
     } catch (err) {
       const error = formatErrorMessage(err);
-      const permanentRejection = findPlatformMessageRejectedError(err);
-      if (permanentRejection) {
-        try {
-          const pending = await loadPendingDelivery(params.queueId, undefined, context);
-          if (pending) {
-            const settled = await failPendingDelivery(
-              {
-                id: params.queueId,
-                entry: pending,
-              },
-              undefined,
-              context,
-            );
-            if (settled.status === "failed") {
-              await flushTerminalObservers([], pending.preparedBatch.runId);
-            }
-          }
-        } catch (persistError) {
-          warn(
-            `${params.summary}: permanent rejection persistence failed; queued for recovery: ${formatErrorMessage(persistError)}`,
-          );
-          return false;
-        }
-        warn(`${params.summary}: outbound delivery permanently rejected: ${error}`);
-        return true;
-      }
       const recordFailure = isProvenDeliveryNotSentError(err)
         ? failDeliveryBeforePlatformSend
         : failDelivery;

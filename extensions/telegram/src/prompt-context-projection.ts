@@ -6,6 +6,20 @@ import {
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
+import { lookupTelegramChat } from "./api-fetch.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
+import { parseTelegramThreadId } from "./outbound-params.js";
+import {
+  normalizeTelegramChatId,
+  normalizeTelegramLookupTarget,
+  parseTelegramTarget,
+  replaceTelegramTargetChatId,
+} from "./targets.js";
+import { resolveTelegramSupergroupThreadScope } from "./thread-spec.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
+import { prepareTelegramDeliveryToken } from "./token.js";
+import { resolveTelegramDeliveryThread } from "./topic-conversation.js";
 
 export type TelegramPromptContextSource = { transcriptMessageId: string };
 export type TelegramPromptContextProjection = TelegramPromptContextSource & {
@@ -264,7 +278,81 @@ function isUnattributedForkRecap(
 
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
-  admitDeferredDelivery: ({ phase, threadId, queued }) => {
+  admitDeferredDelivery: ({ cfg, to, accountId, phase, threadId, queued }) => {
+    if (phase === "live" || queued?.unownedLifecycleNotice) {
+      const target = parseTelegramTarget(to);
+      const thread = resolveTelegramDeliveryThread(target, parseTelegramThreadId(threadId));
+      if (thread.scope !== "none") {
+        if (phase === "recovery") {
+          return {
+            status: "permanent_rejection",
+            reason:
+              "A queued Telegram restart or update notice has no saved thread owner. Check the result locally before contacting the original chat.",
+          };
+        }
+        const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
+        const config = mergeTelegramAccountConfig(cfg, account);
+        return {
+          status: "allowed",
+          ...(target.chatType === "unknown"
+            ? {
+                resolveNoticeRecipient: async (noticePhase) => {
+                  const chatId = normalizeTelegramLookupTarget(target.chatId);
+                  const token = chatId && (await prepareTelegramDeliveryToken(cfg, account));
+                  const resolved =
+                    chatId &&
+                    token &&
+                    (await lookupTelegramChat({
+                      token,
+                      chatId,
+                      apiRoot: config.apiRoot,
+                      proxyUrl: config.proxy,
+                      network: config.network,
+                      noticePhase,
+                    }));
+                  if (resolved && resolved.status === "missing") {
+                    return null;
+                  }
+                  if (!resolved || resolved.status !== "found") {
+                    throw new Error(
+                      "Cannot verify the Telegram topic recipient. Check the username or use a numeric chat ID.",
+                    );
+                  }
+                  const id = normalizeTelegramChatId(resolved.id);
+                  // A public channel is not its inbox. Only the same supergroup
+                  // namespace can receive this address's original topic field.
+                  if (
+                    !id ||
+                    !Number.isSafeInteger(Number(id)) ||
+                    Number(id) >= 0 ||
+                    resolveTelegramSupergroupThreadScope(resolved) !== thread.scope
+                  ) {
+                    return null;
+                  }
+                  return replaceTelegramTargetChatId(to, id);
+                },
+              }
+            : {}),
+          prepareDeliveryThreadOwner: async () => {
+            const endpoint = telegramApiEndpointId(config.apiRoot);
+            if (thread.scope !== "dm") {
+              return telegramTopicOwnerId(thread.scope, endpoint) ?? null;
+            }
+            const owner = telegramTopicOwnerId(
+              "dm",
+              endpoint,
+              resolveTelegramBotUserIdFromToken(await prepareTelegramDeliveryToken(cfg, account)),
+            );
+            if (!owner) {
+              throw new Error(
+                "Cannot verify the Telegram bot for this private topic. Restore the account credential and retry.",
+              );
+            }
+            return owner;
+          },
+        };
+      }
+    }
     if (
       phase === "recovery" &&
       threadId != null &&

@@ -23,6 +23,7 @@ import {
   saveCronJobsStore,
   saveCronJobsStoreChanges,
   saveCronJobsStoreWithRevisionByKey,
+  saveCronStore,
 } from "./store.js";
 import { expectPathMissing } from "./store.test-support.js";
 import { withCronStore } from "./store.worker.test-support.js";
@@ -296,6 +297,49 @@ it("persists full, changed, and runtime-only cron saves off the host through reo
     }
   });
 });
+
+it.each(["destination", "offer", "runtime"] as const)(
+  "guards loaded delivery edits against a concurrent %s change",
+  async (change) => {
+    await withCronStore("cron-worker-target", async (state) => {
+      const { storePath } = state;
+      const initial = cronWorkerFixture();
+      const primary = expectDefined(initial.jobs[0], "original");
+      primary.delivery = { mode: "announce", channel: "telegram", to: "@alerts" };
+      primary.pendingOwnerProfileId = "operator";
+      await saveCronJobsStore(storePath, initial);
+      const previous = (await state.load()).store;
+      const edit = structuredClone(previous);
+      const changed = expectDefined(edit.jobs[0]?.delivery, "target");
+      changed.to = "-100123";
+      const current = structuredClone(previous);
+      const live = expectDefined(current.jobs[0], "live");
+      const target = expectDefined(live.delivery, "live target");
+      const peer = expectDefined(current.jobs[1], "peer");
+      expect(live.pendingOwnerProfileId).toBe("operator");
+      if (change === "destination") {
+        target.to = "@other";
+      } else if (change === "offer") {
+        delete live.pendingOwnerProfileId;
+      } else {
+        live.state.lastRunAtMs = 45_000;
+        peer.name = "changed separately";
+      }
+      await saveCronJobsStore(storePath, current);
+      const save = saveCronStore(storePath, edit, { previous });
+      if (change === "runtime") {
+        await save;
+      } else {
+        await expect(save).rejects.toBeInstanceOf(CronJobsStoreChangedError);
+      }
+      const saved = (await state.load()).store;
+      expect(saved.jobs[0]?.delivery?.to).toBe(change === "runtime" ? "-100123" : target.to);
+      expect(saved.jobs[0]?.pendingOwnerProfileId).toBe(live.pendingOwnerProfileId);
+      expect(saved.jobs[0]?.state.lastRunAtMs).toBe(live.state.lastRunAtMs);
+      expect(saved.jobs[1]?.name).toBe(peer.name);
+    });
+  },
+);
 
 it("preserves the cron conflict error class across an actual worker save", async () => {
   await withCronStore("cron-worker-save-conflict", async (state) => {

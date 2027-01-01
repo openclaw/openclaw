@@ -11,7 +11,9 @@ import {
 } from "./outbound-message-context.js";
 import {
   assertTelegramProviderThread,
+  resolveTelegramMessageWritebackTarget,
   resolveTelegramProviderObservedThreadId,
+  resolveTelegramWritebackTarget,
 } from "./provider-thread-proof.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import {
@@ -19,7 +21,7 @@ import {
   createTelegramNonIdempotentRequestWithDiag,
   createTelegramRequestWithDiag,
   normalizeMessageId,
-  resolveAndPersistChatId,
+  resolveTelegramChatTarget,
   resolveTelegramMessageIdOrThrow,
   withTelegramApiContext,
   type TelegramActionTopic,
@@ -47,6 +49,7 @@ type PreparedTelegramOutbound = {
     Parameters<typeof recordOutboundMessageForPromptContext>[0],
     "contextThread" | "successfulSendThread"
   >;
+  persistTarget: Awaited<ReturnType<typeof resolveTelegramChatTarget>>["persist"];
   threadParams: ReturnType<typeof buildTelegramThreadReplyParams>;
   request: ReturnType<typeof createTelegramRequestWithDiag>;
 };
@@ -62,28 +65,42 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
   opts: TelegramMessageActionOpts & { topicTarget?: TelegramActionTopic },
   operation: (context: TelegramMessageActionContext<TMessageId>) => Promise<T>,
   shouldRetry?: (error: unknown) => boolean,
-  writebackAuthority: "caller" | "internal" = "caller",
+  writeback: "confirmed" | "skip" = "confirmed",
 ): Promise<T> {
   return withTelegramApiContext(opts, async (context) => {
     const { cfg } = context;
     const rawTarget = String(to);
-    const chatId = await resolveAndPersistChatId(context, {
-      lookupTarget: parseTelegramTarget(rawTarget).chatId,
+    const { chatId, persist } = await resolveTelegramChatTarget(context, {
+      target: parseTelegramTarget(rawTarget),
       persistTarget: rawTarget,
       verbose: opts.verbose,
-      gatewayClientScopes: writebackAuthority === "internal" ? undefined : opts.gatewayClientScopes,
+      gatewayClientScopes: opts.gatewayClientScopes,
     });
-    const request = createTelegramRequestWithDiag({
+    const runRequest = createTelegramRequestWithDiag({
       cfg,
       retry: opts.retry,
       verbose: opts.verbose,
       shouldRetry,
     });
+    const messageId = messageIdInput === undefined ? undefined : normalizeMessageId(messageIdInput);
+    const request: typeof runRequest = async (fn, label, options) => {
+      const result = await runRequest(fn, label, options);
+      // Only topic-addressed operations identify a destination on boolean success.
+      // A message ID alone says nothing about its parent, forum or inbox topic.
+      const confirmed =
+        result === true && opts.topicTarget && messageId !== undefined
+          ? { chatId, messageThreadId: messageId }
+          : resolveTelegramMessageWritebackTarget(result);
+      if (confirmed) {
+        await persist(confirmed);
+      }
+      return result;
+    };
     return operation({
       ...context,
       chatId,
-      ...(messageIdInput !== undefined ? { messageId: normalizeMessageId(messageIdInput) } : {}),
-      request,
+      ...(messageId !== undefined ? { messageId } : {}),
+      request: writeback === "skip" ? runRequest : request,
     } as TelegramMessageActionContext<TMessageId>);
   });
 }
@@ -154,24 +171,36 @@ export function buildTelegramProviderDeliveryResult(params: {
 
 export async function reportTelegramProviderDelivery(
   params: Parameters<typeof buildTelegramProviderDeliveryResult>[0] & {
+    persistTarget?: PreparedTelegramOutbound["persistTarget"];
     onPrepared?: (delivery: TelegramSendResult) => void;
     onDeliveryResult?: TelegramSendOpts["onDeliveryResult"];
   },
 ): Promise<TelegramSendResult> {
   const delivery = buildTelegramProviderDeliveryResult(params);
+  const confirmed = resolveTelegramWritebackTarget(params);
   params.onPrepared?.(delivery);
-  await params.onDeliveryResult?.(delivery);
+  let mismatch: Error | undefined;
   try {
     assertTelegramProviderThread({
       message: params.message,
       successfulSendThread: params.successfulSendThread,
     });
   } catch (error) {
-    throw createChannelPartialDeliveryError(error, {
+    mismatch = createChannelPartialDeliveryError(error, {
       messageIds: [delivery.messageId],
       ...(delivery.receipt ? { receipt: delivery.receipt } : {}),
       visibleReplySent: true,
     });
+  }
+  try {
+    await params.onDeliveryResult?.(delivery);
+  } finally {
+    if (!mismatch && confirmed) {
+      await params.persistTarget?.(confirmed);
+    }
+  }
+  if (mismatch) {
+    throw mismatch;
   }
   return delivery;
 }
@@ -204,8 +233,8 @@ export async function prepareTelegramOutbound(params: {
         chatType: target.chatType,
       })
     : undefined;
-  const chatId = await resolveAndPersistChatId(params.context, {
-    lookupTarget: target.chatId,
+  const { chatId, persist } = await resolveTelegramChatTarget(params.context, {
+    target,
     persistTarget: rawTarget,
     verbose: params.opts.verbose,
     gatewayClientScopes: params.opts.gatewayClientScopes,
@@ -221,6 +250,7 @@ export async function prepareTelegramOutbound(params: {
     useApiErrorLogging: params.useApiErrorLogging,
   });
   return {
+    persistTarget: persist,
     requestedTo: rawTarget,
     requestedThreadId: params.thread?.messageThreadId,
     chatId,
@@ -240,7 +270,7 @@ export async function finalizeTelegramOutbound(params: {
   context: TelegramApiContext;
   prepared: Pick<
     PreparedTelegramOutbound,
-    "chatId" | "threadSpec" | "promptThread" | "requestedTo" | "requestedThreadId"
+    "chatId" | "threadSpec" | "promptThread" | "requestedTo" | "requestedThreadId" | "persistTarget"
   >;
   result: Parameters<typeof recordOutboundMessageForPromptContext>[0]["message"];
   resultContext: string;
@@ -260,6 +290,7 @@ export async function finalizeTelegramOutbound(params: {
     message: params.result,
     messageId,
     fallbackChatId: params.prepared.chatId,
+    persistTarget: params.prepared.persistTarget,
     requestedTo: params.prepared.requestedTo,
     requestedThreadId: params.prepared.requestedThreadId,
     successfulSendThread: params.prepared.threadSpec,

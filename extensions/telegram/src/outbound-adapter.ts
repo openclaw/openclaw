@@ -8,10 +8,12 @@ import {
   createAttachedChannelResultAdapter,
   type ChannelOutboundAdapter,
 } from "openclaw/plugin-sdk/channel-send-result";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import { telegramTopicDeliveryOwner } from "./api-root.js";
 import { resolveTelegramInlineButtons, type TelegramInlineButtons } from "./button-types.js";
 import { TELEGRAM_MAX_CAPTION_LENGTH, telegramCaptionDeliveryMetadata } from "./caption.js";
 import {
@@ -201,6 +203,26 @@ export async function sendTelegramPayloadMessages(params: {
     htmlText: params.baseOpts.textMode === "html",
   });
   const telegramData = payload.channelData?.telegram as TelegramPayloadData | undefined;
+  for (const key of ["expectedApiEndpointId", "expectedBotUserId"] as const) {
+    const bound = telegramData?.[key];
+    const selected = params.baseOpts[key];
+    if (bound !== undefined && selected !== undefined && bound !== selected) {
+      throw new PlatformMessageNotDispatchedError(
+        "The saved Telegram recipient conflicts with the thread destination. Check the bot and Bot API endpoint before resending.",
+        { cause: undefined, retryable: false },
+      );
+    }
+  }
+  const baseOpts = {
+    ...params.baseOpts,
+    ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
+    ...(telegramData?.expectedApiEndpointId !== undefined
+      ? { expectedApiEndpointId: telegramData.expectedApiEndpointId }
+      : {}),
+    ...(telegramData?.expectedBotUserId !== undefined
+      ? { expectedBotUserId: telegramData.expectedBotUserId }
+      : {}),
+  };
   const quote = {
     quoteText: typeof telegramData?.quoteText === "string" ? telegramData.quoteText : undefined,
     quotePosition: telegramData?.quotePosition,
@@ -221,7 +243,7 @@ export async function sendTelegramPayloadMessages(params: {
     { supportsDisabled: richMessages },
   );
   const replyToMessageId = parseStrictPositiveInteger(
-    telegramData?.reaction?.replyToId ?? params.baseOpts.replyToMessageId,
+    telegramData?.reaction?.replyToId ?? baseOpts.replyToMessageId,
   );
   const promptContextSource = resolveTelegramPromptContextSource(params.payload);
   const projectionCursor = promptContextSource
@@ -231,14 +253,7 @@ export async function sendTelegramPayloadMessages(params: {
     ? { promptContextProjectionPlan: { cursor: projectionCursor, finalPart: true } }
     : {};
   const payloadOpts = {
-    ...params.baseOpts,
-    ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
-    ...(telegramData?.expectedApiEndpointId !== undefined
-      ? { expectedApiEndpointId: telegramData.expectedApiEndpointId }
-      : {}),
-    ...(telegramData?.expectedBotUserId !== undefined
-      ? { expectedBotUserId: telegramData.expectedBotUserId }
-      : {}),
+    ...baseOpts,
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
@@ -255,14 +270,14 @@ export async function sendTelegramPayloadMessages(params: {
     }
     if (text.trim()) {
       await params.send(params.to, text, {
-        ...params.baseOpts,
+        ...baseOpts,
         replyToMessageId: undefined,
         replyToIdSource: undefined,
         replyToMode: undefined,
       });
     }
     return await params.sendLocation(params.to, payload.location, {
-      ...params.baseOpts,
+      ...baseOpts,
       ...projectionOptions,
       buttons,
       ...quote,
@@ -276,15 +291,15 @@ export async function sendTelegramPayloadMessages(params: {
     if (typeof replyToMessageId !== "number") {
       throw new Error("Telegram reaction requires a reply target");
     }
-    await params.baseOpts.onPlatformSendDispatch?.();
-    params.baseOpts.signal?.throwIfAborted();
-    params.baseOpts.assertPlatformSendAuthorized?.();
     const reactionResult = await params.react(params.to, replyToMessageId, reactionEmoji, {
-      cfg: params.baseOpts.cfg,
-      accountId: params.baseOpts.accountId,
-      gatewayClientScopes: params.baseOpts.gatewayClientScopes,
-      signal: params.baseOpts.signal,
-      assertPlatformSendAuthorized: params.baseOpts.assertPlatformSendAuthorized,
+      cfg: baseOpts.cfg,
+      accountId: baseOpts.accountId,
+      gatewayClientScopes: baseOpts.gatewayClientScopes,
+      signal: baseOpts.signal,
+      expectedApiEndpointId: baseOpts.expectedApiEndpointId,
+      expectedBotUserId: baseOpts.expectedBotUserId,
+      onPlatformSendDispatch: baseOpts.onPlatformSendDispatch,
+      assertPlatformSendAuthorized: baseOpts.assertPlatformSendAuthorized,
       verbose: false,
     });
     if (!reactionResult.ok) {
@@ -307,6 +322,17 @@ export async function sendTelegramPayloadMessages(params: {
   });
 }
 
+function deliveryOwner(target: { to: string; threadOwnerId?: string | null }) {
+  if (target.threadOwnerId === undefined) {
+    return {};
+  }
+  const { chatType, directMessagesTopicId } = parseTelegramTarget(target.to);
+  return telegramTopicDeliveryOwner(
+    target.threadOwnerId,
+    directMessagesTopicId == null && chatType === "direct",
+  );
+}
+
 export function createTelegramOutboundAdapter(
   options: CreateTelegramOutboundAdapterOptions = {},
 ): ChannelOutboundAdapter {
@@ -325,6 +351,7 @@ export function createTelegramOutboundAdapter(
         verbose: false,
         cfg: params.cfg,
         messageThreadId: parseTelegramThreadId(params.threadId),
+        ...deliveryOwner(params),
         replyToMessageId: parseTelegramReplyToMessageId(params.replyToId),
         ...(params.replyToIdSource !== undefined
           ? { replyToIdSource: params.replyToIdSource }
@@ -434,6 +461,7 @@ export function createTelegramOutboundAdapter(
         (deliveredPart?.kind !== "text" &&
           result.meta !== undefined &&
           telegramCaptionDeliveryMetadata.has(result.meta));
+      const owner = deliveryOwner(target);
       registerTelegramQuestionDelivery({
         accountId,
         chatId,
@@ -444,6 +472,7 @@ export function createTelegramOutboundAdapter(
         clearButtons: async () => {
           const { editMessageReplyMarkupTelegram } = await loadSendModule();
           await editMessageReplyMarkupTelegram(chatId, messageId, [], {
+            ...owner,
             cfg,
             accountId,
             verbose: false,
@@ -452,6 +481,7 @@ export function createTelegramOutboundAdapter(
         annotate: async (finalText) => {
           const { editMessageTelegram } = await loadSendModule();
           await editMessageTelegram(chatId, messageId, finalText, {
+            ...owner,
             cfg,
             accountId,
             verbose: false,
@@ -472,6 +502,7 @@ export function createTelegramOutboundAdapter(
       const outboundTo = normalizeTelegramOutboundTarget(target.to);
       const pinTarget = parseTelegramTarget(outboundTo);
       await pinMessageTelegram(pinTarget.chatId, messageId, {
+        ...deliveryOwner(target),
         cfg,
         accountId: target.accountId ?? undefined,
         notify: pin.notify,

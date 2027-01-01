@@ -122,7 +122,8 @@ function assertCronStoreChangesCurrent(
     if (
       (before &&
         current &&
-        resolveCronJobConfigRevision(current) !== resolveCronJobConfigRevision(before)) ||
+        (current.pendingOwnerProfileId !== before.pendingOwnerProfileId ||
+          resolveCronJobConfigRevision(current) !== resolveCronJobConfigRevision(before))) ||
       (after && before && !current) ||
       (after && !before && current && !opts?.preserveConcurrentAdds)
     ) {

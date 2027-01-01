@@ -71,7 +71,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const config = context.getRuntimeConfig();
   const requester = params.requester;
   const internalChat = isInternalMessageChannel(requester?.channel);
-  const sessionKey = requester?.channel ? params.sessionKey : undefined;
   if (requester?.channel && !internalChat) {
     const authority = await prepareCommandOwnerAuthority(config, requester);
     const reason = !authority?.isCurrent(config)
@@ -94,6 +93,16 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
+  // Adoption stops the scheduled timer. Finish fallible reads first so
+  // an unavailable notice destination cannot leave an unbound campaign.
+  const channel = await readSavedUpdateChannel(config);
+  const notice =
+    requester?.channel && !internalChat
+      ? await (
+          await import("../update-run-notice-target.js")
+        ).prepareUpdateRunNotice(config, params.sessionKey)
+      : undefined;
+  const sessionKey = internalChat ? params.sessionKey : notice?.sessionKey;
   const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
   );
@@ -115,7 +124,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const campaign = adoption?.status === "adopted" ? adoption : undefined;
-  const channel = await readSavedUpdateChannel(config);
   const sha =
     params.target?.upstreamSha ??
     (campaign?.target.kind === "git" ? campaign.target.upstreamSha : undefined);
@@ -129,6 +137,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     : noticeInApp || isBrowserOperatorUiClient(client?.connect.client)
       ? "control-ui"
       : "api";
+  const { target, noticeThread } = notice ?? {};
   const run = await createUpdateRunAsync({
     trigger: campaign ? "campaign" : trigger,
     origin: {
@@ -137,6 +146,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       ...(requester ? { requester } : {}),
       ...(sessionKey ? { sessionKey } : {}),
       ...(internalChat ? { deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL } } : {}),
+      ...(target?.kind === "route" && noticeThread
+        ? { deliveryContext: target.deliveryContext, noticeThread }
+        : {}),
     },
     before: { version: VERSION },
     ...(sha ? { target: { kind: "git", sha } } : {}),
@@ -157,8 +169,18 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     `update.run ${run.runId} ${formatControlPlaneActor(resolveControlPlaneActor(client))}`,
   );
   const { createUpdateRunNotifier } = await import("../update-run-notice.runtime.js");
-  const notify = await createUpdateRunNotifier(run, () => context.getRuntimeConfig(), context.deps);
+  const notify = await createUpdateRunNotifier(
+    run,
+    () => context.getRuntimeConfig(),
+    context.deps,
+    target,
+  );
   const ack = await notify(run, "ack");
+  // The watcher only promises a terminal notification after a delivered or
+  // queued acknowledgement. A timeout can still settle later in the queue.
+  const unavailable = ack.skipped
+    ? "Automatic completion notices aren’t available for this conversation."
+    : "I couldn’t confirm automatic completion notices.";
   respond(true, {
     runId: run.runId,
     ok: true,
@@ -166,10 +188,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ackQueued: ack.owned,
     ...(noticeInApp
       ? { noticeInApp: true }
-      : ack.skipped
+      : !ack.owned
         ? {
-            acknowledgement:
-              "⬆️ Updating OpenClaw… Automatic completion notices aren’t available for this conversation. Open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+            acknowledgement: `⬆️ Updating OpenClaw… ${unavailable} Open Settings → Updates in the OpenClaw app or run \`openclaw update status\` on the Gateway host.`,
             message:
               "Reply with the update acknowledgement. Do not wait for a completion notice, run shell commands, or restart anything.",
           }

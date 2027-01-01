@@ -545,7 +545,11 @@ export async function createForumTopicTelegram(
     { ...opts, assertPlatformSendAuthorized },
     async (context): Promise<TelegramCreateForumTopicResult> => {
       const { account, api } = context;
-      const { chatId: normalizedChatId, request: requestWithDiag } = await prepareTelegramOutbound({
+      const {
+        chatId: normalizedChatId,
+        request: requestWithDiag,
+        persistTarget,
+      } = await prepareTelegramOutbound({
         to: chatId,
         context,
         opts,
@@ -568,7 +572,13 @@ export async function createForumTopicTelegram(
         () => api.createForumTopic(normalizedChatId, trimmedName, hasExtra ? extra : undefined),
       );
 
-      const topicId = result.message_thread_id;
+      const topicId = result?.message_thread_id;
+      if (!Number.isSafeInteger(topicId) || topicId <= 0) {
+        throw new Error(
+          "Telegram did not confirm topic creation. Check the topic in Telegram before taking further action.",
+        );
+      }
+      await persistTarget({ chatId: normalizedChatId });
 
       let warning: string | undefined;
       await recordTopicCreation(

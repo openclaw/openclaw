@@ -75,6 +75,12 @@ export async function withWorkerTranscriptWriteLock<T>(
     sessionId: scope.sessionId,
   };
   const fenced = scope;
+  const fence = {
+    expectedOwner: fenced.expectedOwner,
+    expectedLifecycleRevision: fenced.expectedLifecycleRevision,
+    expectedWriterRunId: fenced.expectedWriterRunId,
+    expectedPrimaryConversationRef: fenced.expectedPrimaryConversationRef,
+  };
   let releaseExecution = true;
   try {
     const owned = await prepareSessionSourceAuthority(assertOwned);
@@ -148,11 +154,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                 agentId: resolved.agentId,
                 sessionKey: resolved.sessionKey,
                 sources: owned.checks.map((check) => check.predicate),
-                fence: {
-                  expectedOwner: fenced.expectedOwner,
-                  expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-                  expectedWriterRunId: fenced.expectedWriterRunId,
-                },
+                fence,
               },
             );
           } catch (error) {
@@ -222,11 +224,7 @@ export async function withWorkerTranscriptWriteLock<T>(
         const claim = execution.captureGenerationClaim();
         const target = {
           scope: resolved,
-          fence: {
-            expectedWriterRunId: fenced.expectedWriterRunId,
-            expectedLifecycleRevision: fenced.expectedLifecycleRevision,
-            expectedOwner: fenced.expectedOwner,
-          },
+          fence,
           sources: owned.checks.map((check) => check.predicate),
         };
         let snapshot: SqliteTranscriptSnapshotState | undefined;

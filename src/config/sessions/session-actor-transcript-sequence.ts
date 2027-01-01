@@ -20,6 +20,7 @@ import { withTranscriptLockSettlement } from "./session-transcript-lock-settleme
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
 import {
   captureOwnedTranscriptWriteAssertion,
+  SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
@@ -94,6 +95,7 @@ export function withActorTranscriptWriteSequence<T>(
       sessionFile: sessionId,
       expectedLifecycleRevision: scope.expectedLifecycleRevision,
       expectedWriterRunId: scope.expectedWriterRunId,
+      expectedPrimaryConversationRef: scope.expectedPrimaryConversationRef,
       expectedOwner: scope.expectedOwner,
       assertCurrent: () => authority.assertCurrent(),
       messages: [
@@ -109,6 +111,9 @@ export function withActorTranscriptWriteSequence<T>(
       ],
     });
     if (result.rejectedReason || !result.transcriptVersion) {
+      if (result.rejectedReason === "session-rebound") {
+        throw new SessionTranscriptWriterClaimReboundError();
+      }
       throw new Error("Transcript session changed before append");
     }
     // SAFETY: The canonical append contract returns this message's persisted or replayed shape.

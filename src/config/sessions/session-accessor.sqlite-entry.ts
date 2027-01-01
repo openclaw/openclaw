@@ -665,6 +665,7 @@ export async function updateSessionLastRoute(
   params: UpdateSessionLastRouteParams & {
     assertCommitAllowed?: () => void;
     workerGuard?: SessionEntryPatchGuard;
+    onlyIfUnbound?: boolean;
   },
 ): Promise<SessionEntry | null> {
   return await updateSessionLastRouteInScope(
@@ -681,6 +682,7 @@ export async function updateSessionLastRouteInScope(
   params: Omit<UpdateSessionLastRouteParams, "storePath" | "sessionKey"> & {
     assertCommitAllowed?: SessionSourceAssertion;
     workerGuard?: SessionEntryPatchGuard;
+    onlyIfUnbound?: boolean;
   },
 ): Promise<SessionEntry | null> {
   if (params.ctx) {
@@ -708,6 +710,7 @@ export async function updateSessionLastRouteInScope(
     {
       kind: "last-route",
       threadOwnerId,
+      onlyIfUnbound: params.onlyIfUnbound,
       route: {
         channel: params.channel,
         to: params.to,

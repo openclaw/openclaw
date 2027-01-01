@@ -17,7 +17,6 @@ import {
   createRuntimeConfigWriteApplication,
   type RuntimeConfigWriteApplicationStatus,
 } from "../../config/runtime-write-application.js";
-import { extractDeliveryInfo } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   formatDoctorNonInteractiveHint,
@@ -351,7 +350,20 @@ export async function resolveGatewayConfigRestartWriteResult(params: {
   const { sessionKey, note, restartDelayMs, deliveryContext, threadId } = parseRestartRequestParams(
     params.requestParams,
   );
-  const sessionDelivery = await extractDeliveryInfo(sessionKey);
+  // Hot reload still persists the acknowledgement. A later startup can
+  // deliver it, so capture its original route even without a scheduled restart.
+  const {
+    deliveryContext: target,
+    threadId: topic,
+    noticeThread,
+  } = await (
+    await import("../update-run-notice-target.js")
+  ).prepareRestartNotice({
+    cfg: params.previousConfig,
+    sessionKey,
+    explicitDeliveryContext: deliveryContext,
+    threadId,
+  });
   const actor = resolveControlPlaneActor(params.client);
   const restartRequirement = resolveConfigRestartRequirement({
     ...params,
@@ -362,14 +374,15 @@ export async function resolveGatewayConfigRestartWriteResult(params: {
     status: "ok",
     ts: Date.now(),
     sessionKey,
-    deliveryContext: deliveryContext ?? sessionDelivery.deliveryContext,
-    threadId: threadId ?? sessionDelivery.threadId,
+    deliveryContext: target,
+    threadId: topic,
     message: note ?? null,
     doctorHint: formatDoctorNonInteractiveHint(),
     stats: {
       mode: params.mode,
       root: params.configPath,
       requiresRestart: restartRequirement.requiresRestart,
+      noticeThread,
     },
   };
   const sentinelPersisted = await writeRestartSentinel(payload).then(

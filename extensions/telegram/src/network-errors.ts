@@ -12,6 +12,7 @@ import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isTelegramChatNotFoundError } from "./send-error-predicates.js";
 
 const TELEGRAM_SUPERGROUP_MIGRATION_DESCRIPTION =
   "Bad Request: group chat was upgraded to a supergroup chat";
@@ -43,9 +44,9 @@ export function rethrowTelegramSendError(err: unknown): never {
     });
   }
   if (
-    isRecord(err) &&
-    err.error_code === 400 &&
-    (err.description === "Bad Request: chat not found" ||
+    isTelegramChatNotFoundError(err) ||
+    (isRecord(err) &&
+      err.error_code === 400 &&
       err.description === "Bad Request: message thread not found")
   ) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), { cause: err });

@@ -35,12 +35,15 @@ import { apiThrottler } from "./bot.runtime.js";
 import { deliverReplies } from "./bot/delivery.js";
 import { telegramPlugin } from "./channel.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
+import { sendTelegramPayloadMessages } from "./outbound-adapter.js";
+import { telegramDurableFinalPolicy } from "./prompt-context-projection.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramAccountThrottlersForTest,
   resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
+import { reactMessageTelegram, sendLocationTelegram, sendMessageTelegram } from "./send.js";
 import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
@@ -474,10 +477,14 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         channelData: { telegram: { reaction: { emoji: "👍", replyToId: nested } } },
       };
       if (entry === "adapter") {
+        const dispatches: number[] = [];
         const delivery = telegramOutbound.sendPayload!({
           cfg,
           to: "123",
           text,
+          onPlatformSendDispatch: async () => {
+            dispatches.push(requests.length);
+          },
           ...(failure === "api" ? {} : { replyToId: "888" }),
           payload,
         });
@@ -488,6 +495,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         } else {
           await delivery;
         }
+        expect(dispatches).toEqual(requests.map((_, index) => index));
       } else {
         const result = await deliverReplies({
           cfg,
@@ -554,17 +562,36 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     },
   );
 
+  it("keeps the payload preview veto over an explicit send default", async () => {
+    await sendTelegramPayloadMessages({
+      send: sendMessageTelegram,
+      sendLocation: sendLocationTelegram,
+      react: reactMessageTelegram,
+      to: "123",
+      baseOpts: { cfg, linkPreview: true },
+      payload: {
+        text: "https://example.invalid/info",
+        channelData: { telegram: { linkPreview: false } },
+      },
+    });
+    expectMethods("sendMessage");
+    expect(requestFields().link_preview_options).toEqual({ is_disabled: true });
+  });
+
   it("keeps the native reply on the location after its origin marker", async () => {
     await sendPayload(
       {
         text: "[origin: another conversation]",
         location: { ...location, accuracy: 5 },
-        channelData: { telegram: { quoteText: "exact quote", messageEffectId: effectId } },
+        channelData: {
+          telegram: { quoteText: "exact quote", messageEffectId: effectId, linkPreview: false },
+        },
       },
       { replyToId: "888" },
     );
     expectMethods("sendMessage", "sendLocation");
     expect(requests[0]!.fields.text).toBe("[origin: another conversation]");
+    expect(requestFields().link_preview_options).toEqual({ is_disabled: true });
     expect(requests[0]!.fields.reply_parameters).toBeUndefined();
     expect(requests[0]!.fields.reply_to_message_id).toBeUndefined();
     expect(requestFields().message_effect_id).toBeUndefined();
@@ -663,7 +690,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       payload: PayloadOptions["payload"],
       route: Pick<
         Parameters<typeof sendDurableMessageBatch>[0],
-        "to" | "threadId" | "session" | "retryAmbiguousFinalText"
+        "to" | "threadId" | "session" | "retryAmbiguousFinalText" | "transcriptRoute"
       >,
     ) {
       const result = await sendDurableMessageBatch({
@@ -701,6 +728,348 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       });
       return warn;
     }
+
+    it.each([
+      ["public forum", "-1001:topic:89", null],
+      ["ordinary group", "-1001", undefined],
+      ["ordinary private chat", "123", undefined],
+      ["channel inbox", "-1001:direct-topic:89", null],
+    ] as const)("selects the delivery owner for a %s", async (_, to, owner) => {
+      const admission = telegramDurableFinalPolicy.admitDeferredDelivery({
+        cfg: {},
+        channel: "telegram",
+        to,
+        phase: "live",
+      });
+      expect(admission.status).toBe("allowed");
+      if (owner === undefined) {
+        expect(admission).toStrictEqual({ status: "allowed" });
+      } else {
+        assert("prepareDeliveryThreadOwner" in admission && admission.prepareDeliveryThreadOwner);
+        expect(await admission.prepareDeliveryThreadOwner()).toBe(owner);
+      }
+    });
+
+    it("prepares a file-backed private owner off the main thread on each selection", async () => {
+      const tokenFile = path.join(mediaDir, "owner.bot");
+      const save = (value: string) => fs.writeFile(tokenFile, value, { mode: 0o600 });
+      const secret = await import("openclaw/plugin-sdk/secret-file-runtime");
+      using sync = vi.spyOn(secret, "tryReadSecretFileSync");
+      const worker = await import("openclaw/plugin-sdk/secret-file");
+      using read = vi.spyOn(worker, "readSecretFile");
+      const admission = telegramDurableFinalPolicy.admitDeferredDelivery({
+        cfg: accountConfig("work", { tokenFile }, { botToken: "111111:parent" }),
+        accountId: "work",
+        channel: "telegram",
+        to: "123",
+        threadId: 89,
+        phase: "live",
+      });
+      assert("prepareDeliveryThreadOwner" in admission && admission.prepareDeliveryThreadOwner);
+      const prepare = admission.prepareDeliveryThreadOwner;
+      expect(read).not.toHaveBeenCalled();
+      for (const [id, label] of [
+        ["123456", "initial"],
+        ["123456", "renewed"],
+        ["654321", "replacement"],
+      ] as const) {
+        await save(id + ":" + label);
+        expect(await prepare()).toBe(id);
+      }
+      await fs.unlink(tokenFile);
+      await expect(prepare()).rejects.toThrow("Cannot verify the Telegram bot");
+      expect(read).toHaveBeenCalledTimes(4);
+      expect(read).toHaveBeenLastCalledWith(tokenFile, "Telegram bot token", {
+        rejectSymlink: true,
+      });
+      expect(sync).not.toHaveBeenCalled();
+      expect(requests).toEqual([]);
+    });
+
+    it.each([
+      ["embedded", "123:topic:89", undefined],
+      ["split", "123", 89],
+    ] as const)("refuses to prepare an unverified private topic (%s)", async (_, to, threadId) => {
+      const tokenFile = path.join(
+        mediaDir,
+        "unavailable-" + (threadId ? "split" : "embedded") + ".bot",
+      );
+      actionCfg.channels = { telegram: { apiRoot: cfg.channels.telegram.apiRoot, tokenFile } };
+      const registry = telegramRegistry();
+      const rewrite = vi.fn(() => ({ payload: { text: "Ready" } }));
+      addTestHook({
+        registry,
+        pluginId: "edit",
+        hookName: "reply_payload_sending",
+        handler: rewrite,
+      });
+      initializeGlobalHookRunner(registry);
+      const result = await sendDurableMessageBatch({
+        cfg: actionCfg,
+        channel: "telegram",
+        accountId: "default",
+        to,
+        threadId,
+        replyPayloadSendingHook: {
+          kind: "final",
+          channel: "telegram",
+          context: { channelId: "telegram", accountId: "default", conversationId: to },
+        },
+        payloads: [{ text: "Private" }],
+      });
+      expect(result).toMatchObject({
+        status: "failed",
+        error: expect.objectContaining({
+          message: expect.stringContaining("Cannot verify the Telegram bot"),
+        }),
+      });
+      expect(rewrite).not.toHaveBeenCalled();
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      await fs.writeFile(tokenFile, "654321:replacement", { mode: 0o600 });
+      await drainRecap();
+      expect(requests).toEqual([]);
+    });
+
+    it.each([
+      ["embedded", "-1001:topic:89", undefined, true],
+      ["split", "-1001", 89, true],
+      ["matching", "-1001:topic:89", "89", true],
+      ["replacement bot", "-1001:topic:89", undefined, false],
+    ] as const)(
+      "binds a queued forum send without a transcript route (%s)",
+      async (_, to, threadId, moved) => {
+        const account = actionCfg.channels!.telegram!;
+        const root = cfg.channels.telegram.apiRoot;
+        const entries = await queueForRecovery({ text: "Ready" }, { to, threadId });
+        const endpoint = createHash("sha256")
+          .update(new URL(root.replace(/\/+$/u, "") + "/").href)
+          .digest("hex")
+          .slice(0, 32);
+        expect(entries).toHaveLength(1);
+        expect(entries[0]).not.toHaveProperty("preparedBatch.threadOwnerId");
+        if (moved) {
+          account.apiRoot = root + "/other";
+        } else {
+          account.botToken = "654321:replacement";
+        }
+        const warn = await drainRecap();
+        if (moved) {
+          expect(requests).toEqual([]);
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("Bot API endpoint changed"));
+        } else {
+          expect(endpoints).toEqual(["/bot654321:replacement/sendMessage"]);
+          expectFields({ chat_id: "-1001", message_thread_id: 89, text: "Ready" });
+        }
+        expect(entries[0]).toHaveProperty("preparedBatch.deliveryThreadOwnerId", endpoint);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    async function selectTopic(to = "123:topic:89", separate = false) {
+      const tokenFile = path.join(mediaDir, "route.bot");
+      const useBot = (token: string) => fs.writeFile(tokenFile, token, { mode: 0o600 });
+      await useBot(cfg.channels.telegram.botToken);
+      const account = { apiRoot: cfg.channels.telegram.apiRoot, tokenFile };
+      actionCfg.channels = { telegram: account };
+      const accountId = "default";
+      const transcriptRoute = await telegramPlugin.messaging!.resolveOutboundSessionRoute!({
+        cfg: actionCfg,
+        accountId,
+        agentId: "main",
+        target: to,
+        ...(separate && { threadId: 89 }),
+      });
+      assert(transcriptRoute);
+      if (separate) {
+        expect(transcriptRoute.threadOwnerId).toBeUndefined();
+      } else {
+        expect(transcriptRoute.threadOwnerId).toBeDefined();
+      }
+      return { useBot, account, route: { to, threadId: 89, transcriptRoute } };
+    }
+
+    it.each(["text", "location", "preface", "reaction", "plugin"] as const)(
+      "keeps a replacement bot out of an addressed topic send (%s)",
+      async (kind) => {
+        const { useBot, route } = await selectTopic();
+        await useBot("654321:replacement");
+        if (kind === "plugin") {
+          await expect(
+            send({ to: route.to, message: "Approved" }, { transcriptRoute: route.transcriptRoute }),
+          ).rejects.toThrow(/Telegram bot changed/);
+        } else {
+          const onDeliveryResult = vi.fn();
+          const phases: string[] = [];
+          const result = await sendDurableMessageBatch({
+            cfg: actionCfg,
+            channel: "telegram",
+            accountId: "default",
+            ...route,
+            onDeliveryResult,
+            onPlatformSendDispatch: async () => {
+              phases.push("check");
+            },
+            withDirectAdapterHandoff: (initiate) => {
+              phases.push("adapter");
+              return initiate();
+            },
+            payloads: [
+              kind === "reaction"
+                ? { channelData: { telegram: { reaction: { emoji: "👍", replyToId: "777" } } } }
+                : kind === "text"
+                  ? { text: "Approved" }
+                  : { location, ...(kind === "preface" && { text: "Visit" }) },
+            ],
+          });
+          expect(result).toMatchObject({
+            status: "failed",
+            error: expect.objectContaining({
+              message: expect.stringContaining("Telegram bot changed"),
+            }),
+          });
+          expect(phases).toEqual(["check", "adapter"]);
+          expect(onDeliveryResult).not.toHaveBeenCalled();
+        }
+        expect(requests).toEqual([]);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["addressed", "123:topic:89", "original"],
+      ["addressed", "123:topic:89", "renewed"],
+      ["addressed", "123:topic:89", "replaced"],
+      ["addressed", "123:topic:89", "moved"],
+      ["addressed", "-1001:topic:89", "forum"],
+      ["split", "123", "renewed"],
+      ["split", "123", "replaced"],
+      ["split", "123", "moved"],
+      ["split", "123:topic:77", "renewed"],
+      ["split", "123:topic:77", "replaced"],
+      ["split", "123:topic:77", "moved"],
+      ["embedded", "123:topic:89", "renewed"],
+      ["embedded", "123:topic:89", "replaced"],
+      ["embedded", "123:topic:89", "moved"],
+      ["matching", "123:topic:89", "renewed"],
+      ["matching", "123:topic:89", "replaced"],
+      ["matching", "123:topic:89", "moved"],
+    ] as const)(
+      "keeps the selected thread owner across hook replacement and queue recovery (%s at %s, %s)",
+      async (source, to, change) => {
+        const forum = change === "forum";
+        const separate = source === "split";
+        const omittedRoute = source === "embedded" || source === "matching";
+        const { useBot, account, route } = await selectTopic(to, separate);
+        const registry = telegramRegistry();
+        const rewrite = vi.fn(() => ({ payload: { text: "Ready" } }));
+        addTestHook({
+          registry,
+          pluginId: "edit",
+          hookName: "reply_payload_sending",
+          handler: rewrite,
+        });
+        initializeGlobalHookRunner(registry);
+        const destination = omittedRoute
+          ? { to, ...(source === "matching" ? { threadId: 89 } : {}) }
+          : route;
+        const entries = await queueForRecovery(
+          { text: "Draft" },
+          { ...destination, retryAmbiguousFinalText: true },
+        );
+        expect(entries).toMatchObject([
+          {
+            retryAmbiguousFinalText: true,
+            preparedBatch: {
+              entries: [{ payload: { text: "Ready" } }],
+            },
+          },
+        ]);
+        if (separate || omittedRoute) {
+          const endpoint = createHash("sha256")
+            .update(new URL(account.apiRoot.replace(/\/+$/u, "") + "/").href)
+            .digest("hex")
+            .slice(0, 32);
+          expect(entries[0]).toHaveProperty(
+            "preparedBatch.deliveryThreadOwnerId",
+            `123456.${endpoint}`,
+          );
+          expect(entries[0]).not.toHaveProperty("preparedBatch.threadOwnerId");
+        } else {
+          expect(entries[0]).toHaveProperty(
+            "preparedBatch.threadOwnerId",
+            route.transcriptRoute.threadOwnerId,
+          );
+          expect(entries[0]).not.toHaveProperty("preparedBatch.deliveryThreadOwnerId");
+        }
+        expect(entries[0]).not.toHaveProperty("preparedBatch.entries.0.payload.channelData");
+        expect(JSON.stringify(entries)).not.toContain(cfg.channels.telegram.botToken);
+        if (change === "moved") {
+          account.apiRoot += "/other";
+        } else if (change !== "original") {
+          await useBot(change === "renewed" ? "123456:renewed" : "654321:replacement");
+        }
+        const warn = await drainRecap();
+        expect(rewrite).toHaveBeenCalledOnce();
+        if (change === "replaced" || change === "moved") {
+          expect(requests).toEqual([]);
+          expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining(
+              change === "moved" ? "Bot API endpoint changed" : "Telegram bot changed",
+            ),
+          );
+        } else {
+          expectMethods("sendMessage");
+          const recipient = forum
+            ? "654321:replacement"
+            : change === "original"
+              ? cfg.channels.telegram.botToken
+              : "123456:renewed";
+          expect(endpoints).toEqual([`/bot${recipient}/sendMessage`]);
+          expectFields({ chat_id: forum ? "-1001" : "123", message_thread_id: 89, text: "Ready" });
+        }
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    it.each(["123", "123:topic:77"])(
+      "checks a separately addressed private thread before live dispatch (%s)",
+      async (to) => {
+        const { useBot, route } = await selectTopic(to, true);
+        const registry = telegramRegistry();
+        const replace = vi.fn(async () => {
+          await useBot("654321:replacement");
+          return { payload: { text: "Ready" } };
+        });
+        addTestHook({
+          registry,
+          pluginId: "edit",
+          hookName: "reply_payload_sending",
+          handler: replace,
+        });
+        initializeGlobalHookRunner(registry);
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          ...route,
+          replyPayloadSendingHook: {
+            kind: "final",
+            channel: "telegram",
+            context: { channelId: "telegram", accountId: "default", conversationId: to },
+          },
+          payloads: [{ text: "Draft" }],
+        });
+        expect(replace).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({
+          status: "failed",
+          error: expect.objectContaining({
+            message: expect.stringContaining("Telegram bot changed"),
+          }),
+        });
+        expect(requests).toEqual([]);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
 
     async function preparePrivateRecap() {
       using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
@@ -826,6 +1195,79 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
       },
     );
+
+    it.each(["bot", "endpoint"] as const)(
+      "rejects a prebound recap when the %s changes before split admission",
+      async (change) => {
+        const { account, prefix, prepared } = await preparePrivateRecap();
+        const payload = setReplyPayloadMetadata(prepared.formatRecap!("Private copy"), {
+          bindDeliveryChannelData: prepared.bindRecapDelivery,
+        });
+        if (change === "bot") {
+          account.botToken = "654321:replacement";
+        } else {
+          account.apiRoot = prefix + "other";
+        }
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          to: "123",
+          threadId: 89,
+          payloads: [payload],
+        });
+        expect(requests).toEqual([]);
+        expect(result).toMatchObject({
+          status: "failed",
+          error: expect.objectContaining({
+            message: expect.stringContaining("saved Telegram recipient conflicts"),
+          }),
+        });
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    it("refuses an attachment when the prepared route conflicts with its recipient", async () => {
+      const { account, botApiEndpointId, prepared } = await preparePrivateRecap();
+      account.botToken = "654321:replacement";
+      await expect(
+        sendPayload(
+          { ...prepared.formatRecap!("Private copy"), mediaUrl: photoPath },
+          {
+            cfg: actionCfg,
+            mediaLocalRoots: [mediaDir],
+            threadId: 89,
+            threadOwnerId: `654321.${botApiEndpointId}`,
+          },
+        ),
+      ).rejects.toMatchObject({ retryable: false });
+      expect(requests).toEqual([]);
+    });
+
+    it("rejects a queued recap whose two saved recipients disagree", async () => {
+      const { account, botApiEndpointId, prepared } = await preparePrivateRecap();
+      const [entry] = await queueForRecovery(prepared.formatRecap!("Private copy"), {
+        to: "123",
+        threadId: 89,
+      });
+      assert(typeof entry?.id === "string");
+      account.botToken = "654321:replacement";
+      const { db } = openOpenClawStateDatabase();
+      const updated = db
+        .prepare(
+          `UPDATE delivery_queue_entries
+          SET entry_json = json_set(entry_json, '$.preparedBatch.deliveryThreadOwnerId', ?)
+          WHERE id = ? AND status = 'pending'`,
+        )
+        .run(`654321.${botApiEndpointId}`, entry.id);
+      expect(updated.changes).toBe(1);
+      const warn = await drainRecap();
+      expect(requests).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("saved Telegram recipient conflicts"),
+      );
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+    });
 
     it.each(["removed", "replaced"] as const)(
       "retains the original recipient after a reply hook %s the recap data",
@@ -981,6 +1423,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         if (identity === "unattributed") {
           expect(entries[0]).not.toHaveProperty(data + "expectedBotUserId");
           expect(entries[0]).not.toHaveProperty(data + "expectedApiEndpointId");
+          restorePreBindingBatch(entries[0]?.id);
         } else {
           expect(entries[0]).toHaveProperty(data + "expectedBotUserId", 123456);
           expect(entries[0]).toHaveProperty(
@@ -1010,21 +1453,72 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
-    function restorePreBindingBatch(id: unknown) {
+    it("protects a fresh private delivery even without a payload binding", async () => {
+      const { account, prepared } = await preparePrivateRecap();
+      const payload = prepared.formatRecap!("Private copy");
+      payload.channelData = { telegram: { linkPreview: false } };
+      const entries = await queueForRecovery(payload, { to: "123", threadId: 89 });
+      expect(entries[0]).toHaveProperty("preparedBatch.deliveryThreadOwnerId");
+      expect(entries[0]).not.toHaveProperty("preparedBatch.threadOwnerId");
+      expect(entries[0]).not.toHaveProperty(
+        "preparedBatch.entries.0.payload.channelData.telegram.expectedBotUserId",
+      );
+      account.botToken = "654321:replacement";
+      const warn = await drainRecap();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Telegram bot changed"));
+      expect(requests).toEqual([]);
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+    });
+
+    function restorePreBindingBatch(id: unknown, noticeId?: string) {
       assert(typeof id === "string");
       const { db } = openOpenClawStateDatabase();
       const result = db
         .prepare(
           `UPDATE delivery_queue_entries
-          SET entry_json = json_remove(entry_json, '$.preparedBatch.deliveryBindingsApplied')
+          SET id = coalesce(?, id),
+              entry_json = json_remove(CASE WHEN ? IS NULL THEN entry_json
+                ELSE json_set(entry_json, '$.id', ?, '$.completionRetention', 'permanent') END,
+              '$.preparedBatch.deliveryBindingsApplied',
+              '$.preparedBatch.deliveryThreadOwnerId')
           WHERE id = ? AND status = 'pending'`,
         )
-        .run(id);
+        .run(noticeId ?? null, noticeId ?? null, noticeId ?? null, id);
       expect(result.changes).toBe(1);
-      expect(readQueuedDeliveryEntriesForTest(state.stateDir)[0]).not.toHaveProperty(
-        "preparedBatch.deliveryBindingsApplied",
-      );
+      const saved = readQueuedDeliveryEntriesForTest(state.stateDir)[0];
+      expect(saved).not.toHaveProperty("preparedBatch.deliveryBindingsApplied");
+      expect(saved).not.toHaveProperty("preparedBatch.deliveryThreadOwnerId");
     }
+
+    it.each([
+      { kind: "restart", to: "-1001:topic:89", threadId: undefined },
+      { kind: "update", to: "123", threadId: "89" },
+    ])(
+      "stops an unowned $kind notice before contacting a Telegram topic",
+      async ({ kind, to, threadId }) => {
+        const key = "agent:main:main";
+        const entries = await queueForRecovery(
+          { text: "Saved result" },
+          { to, threadId, session: { key, agentId: "main" } },
+        );
+        const noticeId =
+          kind === "restart"
+            ? "restart-sentinel-notice:" + key + ":123"
+            : "update-run-finished:3aebec39-23f4-4a99-b77e-e53b8d5c4fdb";
+        restorePreBindingBatch(entries[0]?.id, noticeId);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toMatchObject([
+          {
+            id: noticeId,
+            completionRetention: "permanent",
+            session: { key },
+          },
+        ]);
+        const warn = await drainRecap();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("has no saved thread owner"));
+        expect(requests).toEqual([]);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
 
     it("recovers an older plain SDK reply with a hook footer on a forum fork", async () => {
       const registry = telegramRegistry();

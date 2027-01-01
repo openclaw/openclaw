@@ -3,6 +3,7 @@ import type {
   ChannelMessageDeferredDeliveryAdmissionResult,
 } from "../../channels/message/types.js";
 import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
+import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 
 export async function prepareDeferredDeliveryAdmission(
   params: ChannelMessageDeferredDeliveryAdmissionContext,
@@ -19,4 +20,22 @@ export async function prepareDeferredDeliveryAdmission(
     owner?.assertCurrent?.();
     return adapter?.durableFinal?.admitDeferredDelivery?.(params) ?? { status: "allowed" };
   };
+}
+
+export async function admitLiveOutboundDelivery(
+  params: DeliverOutboundPayloadsParams,
+  assertCurrent: () => void,
+): Promise<ChannelMessageDeferredDeliveryAdmissionResult> {
+  const admission = await prepareDeferredDeliveryAdmission(
+    {
+      cfg: params.cfg,
+      channel: params.channel,
+      to: params.to,
+      accountId: params.accountId,
+      threadId: params.threadId,
+      phase: "live",
+    },
+    { agentId: params.session?.agentId, assertCurrent },
+  );
+  return admission();
 }

@@ -3,7 +3,7 @@ import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import { formatErrorMessage } from "../errors.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
-import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
+import { acceptedPreparedOutboundEntries, preparedThreadOwnerId } from "./prepared-batch.js";
 
 type RecoveryTranscriptOptions = {
   cfg: OpenClawConfig;
@@ -44,6 +44,7 @@ export async function commitRecoveredVisibleMessages(
       to: entry.to,
       accountId: entry.accountId,
       threadId: entry.threadId,
+      expectedThreadOwnerId: preparedThreadOwnerId(entry.preparedBatch),
       producer: entry.session,
       provenance: entry.transcriptProvenance,
       expectedGeneration: entry.sessionGeneration

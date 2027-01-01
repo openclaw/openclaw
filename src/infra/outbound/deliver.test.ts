@@ -841,6 +841,44 @@ describe("deliverOutboundPayloads", () => {
     expect(sendMatrix).toHaveBeenCalledOnce();
   });
 
+  it.each(["saved-owner", null, undefined])(
+    "prepares a delivery owner only for an unbound route (%s)",
+    async (threadOwnerId) => {
+      const prepareDeliveryThreadOwner = vi.fn(async () => "current-owner");
+      const sessionKey = "agent:main:matrix:channel:room";
+      const batch = await prepareOutboundPayloadBatch(
+        {
+          cfg: {},
+          channel: "matrix",
+          to: "!room:example",
+          threadId: "thread",
+          payloads: [{ text: "first" }, { text: "second" }],
+          deps: { matrix: vi.fn() },
+          transcriptRoute: {
+            sessionKey,
+            baseSessionKey: sessionKey,
+            peer: { kind: "channel", id: "!room:example" },
+            chatType: "channel",
+            from: "matrix:room",
+            to: "!room:example",
+            threadOwnerId,
+          },
+        },
+        { liveAdmission: { status: "allowed", prepareDeliveryThreadOwner } },
+      );
+      expect(batch.deliveryBindingsApplied).toBe(true);
+      if (threadOwnerId === undefined) {
+        expect(prepareDeliveryThreadOwner).toHaveBeenCalledOnce();
+        expect(batch).toHaveProperty("deliveryThreadOwnerId", "current-owner");
+        expect(batch).not.toHaveProperty("threadOwnerId");
+      } else {
+        expect(prepareDeliveryThreadOwner).not.toHaveBeenCalled();
+        expect(batch).toHaveProperty("threadOwnerId", threadOwnerId);
+        expect(batch).not.toHaveProperty("deliveryThreadOwnerId");
+      }
+    },
+  );
+
   it("cancels at the awaited modifier checkpoint before policy runs", async () => {
     const checkpoint = createDeferredCore();
     const entered = createDeferredCore();

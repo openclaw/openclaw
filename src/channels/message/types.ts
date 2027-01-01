@@ -167,6 +167,7 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   replyToIdSource?: "explicit" | "implicit";
   replyToMode?: ReplyToMode;
   threadId?: string | number | null;
+  threadOwnerId?: string | null;
   silent?: boolean;
   signal?: AbortSignal;
   gatewayClientScopes?: readonly string[];
@@ -287,7 +288,12 @@ export type ChannelMessageUnknownSendReconciliationResult =
     };
 
 export type ChannelMessageDeferredDeliveryAdmissionResult =
-  | { status: "allowed" }
+  | {
+      status: "allowed";
+      prepareDeliveryThreadOwner?: () => string | null | Promise<string | null>;
+      /** Only capture may choose the recipient. Verification must match that saved destination. */
+      resolveNoticeRecipient?: (phase: "capture" | "verify") => Promise<string | null>;
+    }
   | { status: "permanent_rejection"; reason: string };
 
 export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawConfig> = {
@@ -302,6 +308,8 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
     readonly sessionKey?: string;
     readonly conversationType?: SilentReplyConversationType;
     readonly deliveryBindingsApplied: boolean;
+    /** A retained restart or update notice with no proof of the original thread owner. */
+    readonly unownedLifecycleNotice?: boolean;
     /** The original send recorded a requester on the outbound session. */
     readonly hasRequester: boolean;
     /** Whether the producer enabled ambiguous-send retries for a single plain text reply. */

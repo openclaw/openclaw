@@ -29,10 +29,18 @@ export type PreparedOutboundBatch = {
   channelNormalized?: true;
   /** Fresh live preparation applied the original payload's binding after hooks. */
   deliveryBindingsApplied?: true;
+  threadOwnerId?: string | null;
+  deliveryThreadOwnerId?: string | null;
   runId?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   entries: PreparedOutboundBatchEntry[];
 };
+
+// Dispatch and history must check the same snapshot. A null owner attests
+// the public endpoint, while an absent owner carries no evidence.
+export function preparedThreadOwnerId(batch: PreparedOutboundBatch) {
+  return batch.threadOwnerId !== undefined ? batch.threadOwnerId : batch.deliveryThreadOwnerId;
+}
 
 export function createUnmodifiedPreparedOutboundBatch(
   payloads: readonly ReplyPayload[],

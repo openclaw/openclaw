@@ -149,6 +149,7 @@ export type SessionTranscriptWriteScope = Omit<SessionTranscriptAccessScope, "se
   sessionId?: string;
   expectedWriterRunId?: string;
   expectedLifecycleRevision?: string;
+  expectedPrimaryConversationRef?: string;
   expectedOwner?: Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId">;
 };
 
@@ -326,6 +327,7 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionId?: string;
   initialSessionEntry?: SessionEntry;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
+  expectedPrimaryConversationRef?: string;
   expectedWriterRunId?: SessionTranscriptTurnExpectedState["expectedWriterRunId"];
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;

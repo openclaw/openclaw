@@ -377,7 +377,9 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
-  const hasTopicAddress = params.dmTopicId != null || (isForum && threadSpec.id != null);
+  const hasTopicAddress =
+    params.dmTopicId != null ||
+    (threadSpec.id != null && (isForum || threadSpec.scope === "direct-messages"));
   const threadOwnerId =
     hasTopicAddress && params.botApiEndpointId !== undefined
       ? telegramTopicOwnerId(threadSpec.scope, params.botApiEndpointId, params.botUserId)
@@ -604,9 +606,7 @@ export async function buildTelegramInboundContextPayload(
         ...(params.dmTopicId != null
           ? { topicId: params.dmTopicId, botUserId: params.botUserId }
           : {}),
-        ...(params.dmTopicId != null || (isForum && threadSpec.id != null)
-          ? { botApiEndpointId: params.botApiEndpointId }
-          : {}),
+        ...(hasTopicAddress ? { botApiEndpointId: params.botApiEndpointId } : {}),
         commandSource: executableSource,
         commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
           botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
@@ -665,7 +665,13 @@ export async function buildTelegramInboundContextPayload(
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
-      ConversationRouteThreadOwnerId: threadOwnerId,
+      ConversationRouteThreadOwnerId:
+        threadOwnerId ??
+        (hasTopicAddress &&
+        params.botApiEndpointId === "telegram" &&
+        (threadSpec.scope === "forum" || threadSpec.scope === "direct-messages")
+          ? null
+          : undefined),
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey

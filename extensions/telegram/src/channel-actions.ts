@@ -423,6 +423,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
         inboundEventKind: ctx.inboundEventKind,
         gatewayClientScopes: ctx.gatewayClientScopes,
         deliveryRetryOwner: ctx.deliveryRetryOwner,
+        transcriptRoute: ctx.transcriptRoute,
         onPlatformSendDispatch: ctx.onPlatformSendDispatch,
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
         skipQueue: ctx.skipQueue,

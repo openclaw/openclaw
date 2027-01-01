@@ -6,6 +6,7 @@ import {
   stripImplicitReplyToId,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import type { ChannelMessageDeferredDeliveryAdmissionResult } from "../../channels/message/types.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { HookRunner } from "../../plugins/hooks.js";
@@ -118,6 +119,7 @@ function projectMarkdownImages(payload: ReplyPayload): ReplyPayload {
 }
 
 type OutboundPayloadPreparationOptions = {
+  liveAdmission?: Extract<ChannelMessageDeferredDeliveryAdmissionResult, { status: "allowed" }>;
   admittedReasoning?: true;
   onBeforeFirstModifier?: () => Promise<void>;
   hookRunner?: HookRunner;
@@ -135,6 +137,10 @@ export async function prepareStructuredOutboundPayloadBatch(
   structuredPlan: readonly OutboundPayloadPlan[] | undefined,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
+  const threadOwnerId = params.transcriptRoute?.threadOwnerId;
+  const prepareOwner = options?.liveAdmission?.prepareDeliveryThreadOwner;
+  const deliveryThreadOwnerId =
+    threadOwnerId === undefined && prepareOwner ? await prepareOwner() : undefined;
   const reply = normalizeOutboundReplyFacts(params);
   const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
   const createPlan = options?.admittedReasoning
@@ -275,6 +281,12 @@ export async function prepareStructuredOutboundPayloadBatch(
     schemaVersion: PREPARED_OUTBOUND_BATCH_SCHEMA_VERSION,
     sourcePayloadCount: params.payloads.length,
     channelNormalized: true,
+    ...(options?.liveAdmission ? { deliveryBindingsApplied: true as const } : {}),
+    ...(threadOwnerId !== undefined
+      ? { threadOwnerId }
+      : deliveryThreadOwnerId !== undefined
+        ? { deliveryThreadOwnerId }
+        : {}),
     ...(runId ? { runId } : {}),
     ...(params.executionIdentityToken
       ? { executionIdentityToken: params.executionIdentityToken }

@@ -478,7 +478,7 @@ export const telegramPlugin = createChatChannelPlugin({
           ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
         });
         if (isGroup) {
-          if (thread.scope !== "forum" || resolvedThreadId === undefined) {
+          if (resolvedThreadId === undefined) {
             return baseRoute;
           }
           // Returning to the public endpoint must drop a previous proxy's namespace.

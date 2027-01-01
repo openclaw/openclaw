@@ -32,7 +32,7 @@ vi.mock("../../media/read-capability.js", () => ({
 // mock-isolation: Capture destination history without a session store.
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commit,
-  pluginActionSendRecorded: () => false,
+  pluginActionHistoryHandled: () => false,
   runPluginActionHistoryScope: (_producer: unknown, run: () => Promise<unknown>) => run(),
 }));
 
@@ -356,6 +356,17 @@ it("records plain plugin sends with fallback media under their delivery identity
     payloadIndex: 0,
   });
 });
+
+it.each(["owner", null])(
+  "passes the selected thread owner %s to plugin delivery and history",
+  async (threadOwnerId) => {
+    const route = { ...transcriptRoute, threadId: "42", threadOwnerId };
+    const params = { ...destination, transcriptRoute: { ...route, threadOwnerId: "untrusted" } };
+    await send({ params, transcriptRoute: route }, { threadId: "42" });
+    expectCall(mocks.dispatch, { transcriptRoute: route });
+    expectCall(mocks.commit, { route, expectedThreadOwnerId: threadOwnerId });
+  },
+);
 
 it("keeps a confirmed plugin send when its history write fails", async () => {
   mocks.commit.mockRejectedValueOnce(new Error("transcript unavailable"));

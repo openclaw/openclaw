@@ -229,7 +229,9 @@ export function prepareSessionConversationIdentity(params: {
       delete identity.fallbackLabel;
     }
   }
-  return { identity, addressOnly };
+  const defaultThreadOwner =
+    threadOwnerId === null || routeContext?.threadOwnerId === null ? (true as const) : undefined;
+  return { identity, addressOnly, defaultThreadOwner };
 }
 
 export function conversationIdentityFromSessionEntry(

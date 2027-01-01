@@ -7,6 +7,43 @@ import { createPluginMaintenanceRetry, renderUpdateRunSummary } from "./update-r
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 describe("update conversation notices", () => {
+  it.each(["chat", "campaign"] as const)(
+    "reports a skipped chat completion in local update status for %s",
+    (trigger) => {
+      const run = {
+        status: "succeeded",
+        reason: null,
+        phase: "finished",
+        trigger,
+        verification: { noticeDelivered: false },
+        origin: trigger === "campaign" ? { requester: { channel: "telegram" } } : {},
+      } as const;
+      const summary = renderUpdateRunSummary(run);
+      expect(summary).toContain("OpenClaw updated.");
+      expect(summary).toContain("completion notice was not delivered to chat");
+      expect(renderUpdateRunNotice(run, "finished")).not.toContain(
+        "completion notice was not delivered",
+      );
+    },
+  );
+  it.each([
+    { trigger: "control-ui", noticeDelivered: false },
+    { trigger: "chat", noticeDelivered: true },
+    { trigger: "chat", noticeDelivered: undefined },
+  ] as const)(
+    "omits a spurious completion warning for $trigger with delivery $noticeDelivered",
+    ({ trigger, noticeDelivered }) => {
+      const run = {
+        status: "succeeded",
+        reason: null,
+        phase: "finished",
+        trigger,
+        verification: { noticeDelivered },
+      } as const;
+      expect(renderUpdateRunSummary(run)).not.toContain("completion notice was not delivered");
+    },
+  );
+
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
     ["succeeded", null, "✅ OpenClaw updated."],
     [

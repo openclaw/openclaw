@@ -39,7 +39,10 @@ import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { commitRecoveredVisibleMessages } from "../infra/outbound/delivery-queue-transcript.js";
-import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
+import {
+  bindOutboundSessionEntry,
+  type OutboundSessionRoute,
+} from "../infra/outbound/outbound-session.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
 import {
   sendDurableMessageBatch,
@@ -64,7 +67,12 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { commitConfirmedVisibleMessage } from "./confirmed-visible-message.js";
+import { chatRef, type ChatRef } from "./chat-ref.js";
+import {
+  commitConfirmedVisibleMessage,
+  pluginActionHistoryHandled,
+  runPluginActionHistoryScope,
+} from "./confirmed-visible-message.js";
 import { beginSessionEffect } from "./session-controller.lifecycle.js";
 
 const route: OutboundSessionRoute = {
@@ -93,6 +101,7 @@ describe("confirmed visible message ownership", () => {
     const storePath = path.join(dir, "agents", "main", "sessions", "sessions.json");
     return {
       storePath,
+      stateDir: dir,
       params: {
         config: { session: { store: storePath } },
         channel: "telegram" as const,
@@ -386,6 +395,8 @@ describe("confirmed visible message ownership", () => {
     cfg: OpenClawConfig,
     target: { channel: string; to: string; threadId?: number },
     id: string,
+    owners: { threadOwnerId?: string | null; deliveryThreadOwnerId?: string | null } = {},
+    sessionGeneration?: ChatRef,
   ) {
     const payloads = [{ text: id }];
     const warnings: string[] = [];
@@ -399,9 +410,11 @@ describe("confirmed visible message ownership", () => {
           attemptCount: 1,
           retryCount: 0,
           session: { agentId: "main", key: "agent:main:background-job" },
+          sessionGeneration,
           preparedBatch: {
             ...createUnmodifiedPreparedOutboundBatch(payloads),
             channelNormalized: true,
+            ...owners,
           },
           renderedBatchPlan: createRenderedMessageBatchPlan(payloads),
         },
@@ -431,6 +444,294 @@ describe("confirmed visible message ownership", () => {
       ),
     );
   }
+
+  it.each([
+    ["endpoint", "owner"],
+    [null, "owner"],
+    ["endpoint", "chat"],
+    [null, "chat"],
+  ] as const)(
+    "does not rebind a receiving session after a confirmed send for thread owner %s changed %s",
+    async (threadOwnerId, changed) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const { params, storePath } = setup();
+        const accepted = { ...route, threadOwnerId };
+        const replacement =
+          changed === "chat"
+            ? {
+                ...accepted,
+                from: "telegram:group:-100456:topic:42",
+                to: "-100456",
+                peer: { ...route.peer, id: "-100456" },
+              }
+            : { ...route, threadOwnerId: threadOwnerId === null ? "next" : null };
+        const bind = (selected: OutboundSessionRoute) =>
+          bindOutboundSessionEntry({
+            cfg: params.config,
+            channel: params.channel,
+            route: selected,
+          });
+        await bind(accepted);
+        await bind(replacement);
+        const scope = { agentId: "main", sessionKey: route.sessionKey, storePath };
+        const primary = async () =>
+          (await listConversations(scope, { channel: params.channel })).find(
+            (row) => row.sessionKey === route.sessionKey && row.role === "primary",
+          );
+        const before = await primary();
+        expect(before?.target).toBe(replacement.to);
+        expect(before?.threadOwnerId ?? null).toBe(replacement.threadOwnerId);
+        await runPluginActionHistoryScope(undefined, async () => {
+          expect(
+            await commitConfirmedVisibleMessage({
+              ...params,
+              route: accepted,
+              expectedThreadOwnerId: threadOwnerId,
+            }),
+          ).toMatchObject({
+            ok: true,
+            skipped: true,
+            diagnostics: expect.stringContaining("thread owner"),
+          });
+          expect(pluginActionHistoryHandled()).toBe(true);
+        });
+        expect((await primary())?.conversationRef).toBe(before!.conversationRef);
+        await expectHistory(scope);
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: replacement,
+            to: replacement.to,
+            deliveryId: "new-send",
+          }),
+        ).toEqual({ ok: true });
+        await expectHistory(scope, params.payload.text);
+      });
+    },
+  );
+
+  it("accepts the same General topic under its explicit spelling", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(telegramPlugin, async (storePath) => {
+      const config = { session: { store: storePath } };
+      const general = {
+        ...route,
+        sessionKey: "agent:main:telegram:group:-100123:topic:1",
+        threadOwnerId: "endpoint",
+        threadId: 1,
+        from: "telegram:group:-100123:topic:1",
+        to: "telegram:-100123",
+        peer: { ...route.peer, id: "-100123:topic:1" },
+      };
+      await bindOutboundSessionEntry({ cfg: config, channel: "telegram", route: general });
+      const to = "telegram:-100123:topic:1";
+      const session = { agentId: "main", sessionKey: general.sessionKey, storePath };
+      expect(await listConversations(session, { channel: "telegram" })).toMatchObject([
+        { target: general.to, threadId: "1", role: "primary" },
+      ]);
+      expect(
+        await commitConfirmedVisibleMessage({
+          config,
+          channel: "telegram",
+          to,
+          threadId: 1,
+          route: { ...general, to },
+          payload: { text: "General" },
+          deliveryId: "general",
+          payloadIndex: 0,
+        }),
+      ).toEqual({ ok: true });
+      await expectHistory(session, "General");
+    });
+  });
+
+  it.each([false, true])(
+    "requires explicit public ownership for a recovered forum receipt (pinned=%s)",
+    async (pinned) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const { params, storePath, stateDir } = setup();
+        const session = { sessionKey: route.sessionKey, storePath, agentId: "main" };
+        const generation = pinned ? chatRef(session) : undefined;
+        const target = { channel: params.channel, to: route.to, threadId: 42 };
+        // Before endpoint scoping, both public and private Bot API servers
+        // wrote the same forum reference without recording an owner.
+        expect(await commitConfirmedVisibleMessage(params)).toMatchObject({ ok: true });
+        await closeOpenClawAgentDatabasesAsync(stateDir);
+        expect(
+          await recoverText(params.config, target, "unknown", { threadOwnerId: null }, generation),
+        ).toEqual([expect.stringContaining("thread owner")]);
+        const selected = { ...route, threadOwnerId: null };
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: selected,
+            expectedThreadOwnerId: null,
+            deliveryId: "late-public-receipt",
+          }),
+        ).toMatchObject({ ok: true, skipped: true });
+        await expectHistory(session, params.payload.text);
+        await bindOutboundSessionEntry({
+          cfg: params.config,
+          channel: params.channel,
+          route: selected,
+        });
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: selected,
+            expectedThreadOwnerId: null,
+            deliveryId: "confirmed-public",
+            payload: { text: "confirmed" },
+          }),
+        ).toMatchObject({ ok: true });
+        await closeOpenClawAgentDatabasesAsync(stateDir);
+        expect(
+          await recoverText(params.config, target, "public", { threadOwnerId: null }, generation),
+        ).toEqual([]);
+        expect(
+          await recoverText(params.config, target, "public", { threadOwnerId: null }, generation),
+        ).toEqual([]);
+        await expectHistory(session, params.payload.text, "confirmed", "public");
+      });
+    },
+  );
+
+  it.each([
+    ["endpoint", "threadOwnerId"],
+    [null, "threadOwnerId"],
+    ["endpoint", "deliveryThreadOwnerId"],
+    [null, "deliveryThreadOwnerId"],
+  ] as const)(
+    "checks the queued thread owner %s before writing recovered history via %s",
+    async (threadOwnerId, field) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const { params, storePath } = setup();
+        const active = { ...route, threadOwnerId };
+        const other = threadOwnerId === null ? "endpoint" : null;
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: active,
+            expectedThreadOwnerId: other,
+          }),
+        ).toMatchObject({ skipped: true });
+        expect(
+          loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath }),
+        ).toBeUndefined();
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: active,
+            expectedThreadOwnerId: threadOwnerId,
+          }),
+        ).toMatchObject({ ok: true });
+        const target = { channel: params.channel, to: route.to, threadId: 42 };
+        expect(await recoverText(params.config, target, "other", { [field]: other })).toEqual([
+          expect.stringContaining("thread owner"),
+        ]);
+        expect(
+          await recoverText(params.config, target, "same", { [field]: threadOwnerId }),
+        ).toEqual([]);
+        await expectHistory(
+          { sessionKey: route.sessionKey, storePath },
+          params.payload.text,
+          "same",
+        );
+      });
+    },
+  );
+
+  it("does not claim a private topic from a dispatch-only owner on a bare reply", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(telegramPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath } };
+      const target = { channel: "telegram", to: "telegram:123", threadId: 42 };
+      expect(await recoverText(cfg, target, "private", { deliveryThreadOwnerId: "bot" })).toEqual([
+        expect.stringContaining("thread owner"),
+      ]);
+      expect(
+        await listConversations({ agentId: "main", storePath }, { channel: target.channel }),
+      ).toEqual([]);
+    });
+  });
+
+  it.each(["endpoint", null] as const)(
+    "keeps a separate thread owner %s across confirmed delivery and recovery",
+    async (ownerId) => {
+      const replacement = ownerId === null ? "endpoint" : null;
+      let changeOwner: (() => Promise<void>) | undefined;
+      const sent: unknown[] = [];
+      const plugin = createOutboundTestPlugin({
+        id: "telegram",
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ threadOwnerId }) => {
+            sent.push(threadOwnerId);
+            await changeOwner?.();
+            return { channel: "telegram", messageId: "accepted" };
+          },
+        },
+      });
+      await withRecoveryChannel(plugin, async (storePath) => {
+        const cfg = { session: { store: storePath } };
+        const scope = { agentId: "main", sessionKey: route.sessionKey, storePath };
+        const target = { channel: "telegram", to: route.to, threadId: 42 };
+        const bind = async (threadOwnerId: string | null) => {
+          await bindOutboundSessionEntry({
+            cfg,
+            channel: target.channel,
+            route: { ...route, threadOwnerId },
+          });
+        };
+        const send = async (text: string) => {
+          const payloads = [{ text }];
+          const diagnostics: string[] = [];
+          const results = await deliverOutboundPayloads({
+            ...target,
+            cfg,
+            payloads,
+            preparedBatch: {
+              ...createUnmodifiedPreparedOutboundBatch(payloads),
+              channelNormalized: true,
+              deliveryThreadOwnerId: ownerId,
+            },
+            session: { key: "agent:main:background-job", agentId: "main" },
+            onTranscriptDiagnostic: (reason) => diagnostics.push(reason),
+          });
+          expect(results).toHaveLength(1);
+          return diagnostics;
+        };
+        await bind(ownerId);
+        changeOwner = () => bind(replacement);
+        const mismatch = [expect.stringContaining("thread owner")];
+        expect(await send("old immediate")).toEqual(mismatch);
+        expect(sent).toEqual([ownerId]);
+        expect(
+          await recoverText(cfg, target, "old recovered", { deliveryThreadOwnerId: ownerId }),
+        ).toEqual(mismatch);
+        await expectHistory(scope);
+        const current = (await listConversations(scope, { channel: target.channel })).find(
+          (row) => row.sessionKey === route.sessionKey && row.role === "primary",
+        );
+        expect(current?.target).toBe(target.to);
+        expect(current?.threadOwnerId ?? null).toBe(replacement);
+        changeOwner = undefined;
+        await bind(ownerId);
+        expect(await send("same immediate")).toEqual([]);
+        expect(sent).toEqual([ownerId, ownerId]);
+        expect(
+          await recoverText(cfg, target, "same recovered", { deliveryThreadOwnerId: ownerId }),
+        ).toEqual([]);
+        await expectHistory(scope, "same immediate", "same recovered");
+      });
+    },
+  );
 
   it("records confirmed recovery for an IRC nick only when all DMs share Home", async () => {
     const { ircPlugin } = await loadBundledPluginFacade<{ ircPlugin: ChannelPlugin }>({

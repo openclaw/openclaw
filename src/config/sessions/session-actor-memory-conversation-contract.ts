@@ -18,6 +18,7 @@ export type SessionActorMemoryConversationLink = {
   lastSeenAt: number;
   routeContext?: ConversationRouteContext;
   routeContextObserved?: true;
+  defaultThreadOwner?: true;
 };
 export type SessionActorMemoryConversationAddress = {
   identity: ConversationIdentity;
