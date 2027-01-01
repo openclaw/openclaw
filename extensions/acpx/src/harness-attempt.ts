@@ -936,8 +936,6 @@ export async function runAcpHarnessAttempt(params: {
         const facts = options.media?.filter((fact) => hasPromptImageInput({ media: [fact] })) ?? [];
         const offloaded = imageOrder.filter((kind) => kind === "offloaded").length;
         const indexed = loaded.imageFactIndexes.filter((index) => index !== null).length;
-        // Every inline image survived, every "offloaded" entry was loaded from its file,
-        // and every image fact came back as an image.
         if (
           loaded.failedMediaCount ||
           !loaded.images.length ||

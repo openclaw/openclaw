@@ -71,9 +71,11 @@ messages join the running turn when the agent supports steering. Antigravity
 agents, the message runs as a follow-up turn.
 
 If the model accepts images, you can send one or more images with or without a
-caption during the turn. If the model does not accept images, or an image fails
-to load, the whole message waits for the next turn. If OpenClaw could not read
-any image of a channel message, its text joins the running turn without them.
+caption during the turn. If the model does not accept images, or an image cannot
+be read, the whole message waits for the next turn. Channel messages have two
+exceptions: if OpenClaw could not read any of the downloaded images, the text
+joins the running turn without them, and if the channel could not download some
+of the images, the rest of the message joins.
 
 Use `/acp steer` when the target is an ACP harness session:
 
