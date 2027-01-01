@@ -265,6 +265,7 @@ describe("prepared reply routing", () => {
         expect(outcome.getDeliveredPayload()).toBeUndefined();
         writeGate.resolve();
         const receipt = await withinTest(settled, signal);
+        assert(receipt, "Expected the final dispatcher receipt");
         expect(receipt.counts.final).toMatchObject({
           delivered: writeOutcome === "stored" ? 2 : 1,
           failedAfterSend: writeOutcome === "rejected" ? 1 : 0,

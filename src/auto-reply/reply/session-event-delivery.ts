@@ -284,6 +284,7 @@ export function createSessionEventReplyDelivery(params: {
         }
         state.deliveryError = result.error ?? "Session event delivery failed";
       }
+      return;
     },
   };
   return state;

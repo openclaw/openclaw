@@ -118,7 +118,9 @@ it("returns a withdrawn task to its follow-up without the abandoned event result
       operation.fail("run_failed", new Error("original event failed"));
       operation.complete();
       await operation.ownerSettlement;
-      await captureSessionControllerSourceSettlement(expectDefined(run.controllerInput));
+      await captureSessionControllerSourceSettlement(
+        expectDefined(run.controllerInput, "Withdrawn steer source"),
+      );
       await finishSteeredReplyCompletion(operation);
       expect(deliver).toHaveBeenCalledExactlyOnceWith(answer);
     } finally {
