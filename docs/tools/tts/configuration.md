@@ -14,6 +14,11 @@ TTS config lives under `tts` in `~/.openclaw/openclaw.json`. Pick a
 preset and adapt the provider block. The `speakerVoice`/`speakerVoiceId`
 fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still work.
 
+Google and OpenRouter speech can use the saved account selected by a Models
+connection when the speech and Models endpoints match. If you use a different
+speech endpoint, set its key in `tts.providers.<provider>.apiKey`; the saved Models
+key is not sent to that destination.
+
 <Tabs>
   <Tab title="Azure Speech">
 ```json5

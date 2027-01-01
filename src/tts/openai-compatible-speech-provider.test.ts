@@ -8,6 +8,10 @@ import {
   clearAuthProfileMigrationDiagnostics,
   markAuthProfileMigrationRequired,
 } from "../agents/auth-profiles/legacy-source-diagnostic.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildTalkTtsConfig } from "../gateway/talk/handlers/speech-config.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
@@ -94,6 +98,7 @@ function mockAudioResponse(bytes = [4, 5, 6]) {
 
 describe("createOpenAiCompatibleSpeechProvider", () => {
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
     clearAuthProfileMigrationDiagnostics();
     postJsonRequestMock.mockReset();
     resolveProviderHttpRequestConfigMock.mockClear();
@@ -286,16 +291,22 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     "different-query",
     "literal-migration",
     "profile-migration",
+    "ambient-agent",
+    "resolved-secret",
   ])("resolves a %s Models account before sending speech", async (type) => {
     await withOpenClawTestState({}, async (state) => {
       const cfg: OpenClawConfig = {
+        ...(type === "ambient-agent" ? { agents: { entries: { speaker: {} } } } : {}),
         auth: { order: { demo: ["demo:ordered"] } },
         models: {
           providers: {
             demo: {
               baseUrl: "https://example.test/v1",
               models: [],
-              apiKey: type === "literal-migration" ? "selected-key" : "demo:selected",
+              apiKey:
+                type === "literal-migration" || type === "resolved-secret"
+                  ? "selected-key"
+                  : "demo:selected",
               ...(type === "no-auth" ? { auth: "none", api: "openai-completions" } : {}),
             },
           },
@@ -337,6 +348,33 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
           }),
         );
       }
+      if (type === "ambient-agent") {
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            "demo:selected": { type: "api_key", provider: "demo", key: "shared-wrong-key" },
+          },
+        });
+      }
+      if (type === "resolved-secret") {
+        const source = structuredClone(cfg);
+        if (source.models?.providers?.demo) {
+          source.models.providers.demo.apiKey = {
+            source: "env",
+            provider: "default",
+            id: "SPEECH_TEST_KEY",
+          };
+        }
+        setRuntimeConfigSnapshot(cfg, source);
+        markAuthProfileMigrationRequired(
+          state.agentDir("speaker"),
+          new AuthProfileMigrationRequiredError({
+            agentDir: state.agentDir("speaker"),
+            sources: [{ kind: "legacy-oauth", path: legacyPath }],
+            affectedProviders: null,
+          }),
+        );
+      }
       mockAudioResponse();
       if (type === "refused") {
         postJsonRequestMock.mockResolvedValue({
@@ -351,7 +389,7 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
       const result = provider.synthesize({
         ...defaultRequest,
         cfg,
-        agentDir: state.agentDir("speaker"),
+        agentDir: type === "ambient-agent" ? undefined : state.agentDir("speaker"),
         providerConfig:
           type === "speech-key"
             ? { apiKey: "direct-key", baseUrl: "https://other.example.test/v1" }
@@ -363,7 +401,11 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
                   ? { baseUrl: "https://example.test/v1?account=other" }
                   : {},
       });
-      if (type === "bound" || type === "speech-key" || type === "literal-migration") {
+      if (
+        ["bound", "speech-key", "literal-migration", "ambient-agent", "resolved-secret"].includes(
+          type,
+        )
+      ) {
         await expect(result).resolves.toMatchObject({ audioBuffer: Buffer.from([4, 5, 6]) });
         const headers = mockFirstObjectArg(postJsonRequestMock).headers;
         expect(headers instanceof Headers && headers.get("Authorization")).toBe(

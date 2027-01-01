@@ -17,9 +17,17 @@ export async function resolveSpeechModelApiKey(params: {
   if (!apiKey) {
     return undefined;
   }
+  const { resolveProviderConfigSecretInput } =
+    await import("../agents/model-auth-provider-config.js");
+  if (resolveProviderConfigSecretInput(params.cfg, params.provider).ref) {
+    return apiKey;
+  }
+  const { resolveDefaultAgentDir } = await import("../agents/agent-scope-config.js");
+  const agentDir =
+    params.agentDir?.trim() || (params.cfg ? resolveDefaultAgentDir(params.cfg) : undefined);
   const { loadAuthProfileStoreForRuntimeAsync } =
     await import("../agents/auth-profiles/store-runtime.js");
-  const store = await loadAuthProfileStoreForRuntimeAsync(params.agentDir, {
+  const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
     config: params.cfg,
     externalCli: { mode: "none" },
     readOnly: true,
@@ -34,10 +42,12 @@ export async function resolveSpeechModelApiKey(params: {
     );
   }
   if (new URL(params.baseUrl).href !== new URL(params.modelBaseUrl).href) {
-    throw new Error(`Speech cannot use a saved ${params.provider} key at a different destination.`);
+    throw new Error(
+      `Speech cannot use a saved ${params.provider} key at a different destination. Set tts.providers.${params.provider}.apiKey for that speech endpoint.`,
+    );
   }
   const { resolveProviderEntryApiKeyAuth } = await import("../agents/model-auth-provider.js");
-  const auth = await resolveProviderEntryApiKeyAuth({ ...params, store });
+  const auth = await resolveProviderEntryApiKeyAuth({ ...params, agentDir, store });
   const resolved = auth?.apiKey ?? apiKey;
   registerSecretValueForRedaction(resolved);
   return resolved;
