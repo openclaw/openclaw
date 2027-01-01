@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { SessionTreeEntry } from "@openclaw/agent-core";
-import { sql, type Expression, type RawBuilder } from "kysely";
+import { expressionBuilder, sql, type Expression, type RawBuilder } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import {
@@ -291,20 +291,45 @@ export function projectModelContextNavigationSql(
   const synthetic = /* kysely-allow-raw: pairing prefers real results over synthetic missing-result placeholders. */ sql<number>`COALESCE(json_extract(${event}, ${`$.message.details.${SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY}`}), 0) = 1 OR EXISTS (
     SELECT 1 FROM json_each(${event}, '$.message.content') WHERE type = 'object'
     AND ${contentPropertySql(event, "type")} = 'text' AND ${contentPropertySql(event, "text")} = ${LEGACY_MISSING_TOOL_RESULT_TEXT})`;
-  const details = sql<string>`json_patch(${jsonObjectValue(db, {
-    [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: jsonValue(
-      db,
-      sql`CASE WHEN (${synthetic}) THEN 'true' ELSE 'false' END`,
-    ),
-  })}, CASE WHEN ${messageOperatorKind} IS NULL THEN '{}' ELSE ${jsonObjectValue(db, { kind: messageOperatorKind })} END)`;
+  const eb = expressionBuilder();
+  const details = eb.fn<string>("json_patch", [
+    jsonObjectValue(db, {
+      [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: jsonValue(
+        db,
+        sql`CASE WHEN (${synthetic}) THEN 'true' ELSE 'false' END`,
+      ),
+    }),
+    eb
+      .case()
+      .when(messageOperatorKind, "is", null)
+      .then(sql.lit("{}"))
+      .else(jsonObjectValue(db, { kind: messageOperatorKind }))
+      .end(),
+  ]);
   const status = jsonPathValue(db, event, statusPath);
-  const messageDetails = sql<string>`CASE WHEN ${jsonPathValue(db, event, sql.lit("$.message.role"))} = 'toolResult'
-    OR ${jsonType(db, event, statusPath)} = 'text' THEN ${jsonSetPath(
-      db,
-      details,
-      sql.lit("$.status"),
-      sql`CASE WHEN ${jsonType(db, event, statusPath)} = 'text' THEN ${status} ELSE NULL END`,
-    )} ELSE ${details} END`;
+  const messageDetails = eb
+    .case()
+    .when(
+      eb.or([
+        eb(jsonPathValue(db, event, sql.lit("$.message.role")), "=", "toolResult"),
+        eb(jsonType(db, event, statusPath), "=", "text"),
+      ]),
+    )
+    .then(
+      jsonSetPath(
+        db,
+        details,
+        sql.lit("$.status"),
+        eb
+          .case()
+          .when(jsonType(db, event, statusPath), "=", "text")
+          .then(status)
+          .else(null)
+          .end(),
+      ),
+    )
+    .else(details)
+    .end();
   const navigation = /* kysely-allow-raw: retain readable empty bodies only for navigation outside the model window. */ sql<string>`CASE ${sqliteEntryType}
     WHEN 'message' THEN json_set(${entry}, '$.message', json_set(${messageFacts},
       '$.content', json(${calls}), '$.command', '', '$.output', '',

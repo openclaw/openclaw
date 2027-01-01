@@ -1091,7 +1091,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         itemId,
         mode: "auto",
         admission: options.admission,
-        pendingUserEntryId: options.admission?.entryId,
+        pendingUserEntryId:
+          settings.keepRecentTokens === 0 ? options.admission?.entryId : undefined,
         requestBudget: this.modelWindowRequestBudget(options.transport),
         transport: options.transport,
         settings,
