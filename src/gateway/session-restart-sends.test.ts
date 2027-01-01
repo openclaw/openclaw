@@ -37,7 +37,7 @@ const otherRunId = resolveSessionsSendRunId(RUN, "call_2", {
 
 type Case = {
   name: string;
-  arrived?: { runId: string; waiting: boolean; text?: string };
+  arrived?: { runId: string; waiting: boolean; text?: string; cancelled?: true };
   args?: Record<string, unknown>;
   owner?: string;
   earlierResult?: true;
@@ -110,6 +110,16 @@ const cases: Case[] = [
     state: undefined,
   },
   {
+    name: "cancelled while waiting under an older run ID with a text the saved call does not show",
+    arrived: {
+      runId: "random-run",
+      waiting: true,
+      text: "changed by a plugin",
+      cancelled: true,
+    },
+    state: "failed",
+  },
+  {
     name: "never arrived, another message from the same chat did",
     arrived: { runId: otherRunId, waiting: false, text: "another message" },
     state: "failed",
@@ -162,20 +172,32 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
       __openclaw: { runId: RUN },
     });
     if (testCase.arrived) {
-      const { runId, waiting, text = TEXT } = testCase.arrived;
+      const { runId, waiting, text, cancelled } = testCase.arrived;
       const message = {
         role: "user" as const,
-        content: text,
+        content: text ?? TEXT,
         timestamp: 1,
         idempotencyKey: `${runId}:user`,
-        provenance: {
-          kind: "inter_session" as const,
-          sourceSessionKey: SENDER,
-          sourceTool: "sessions_send",
-        },
+        ...(text
+          ? {
+              provenance: {
+                kind: "inter_session" as const,
+                sourceSessionKey: SENDER,
+                sourceTool: "sessions_send",
+              },
+            }
+          : {}),
       };
       if (waiting) {
-        await stageSessionPendingInput(receiver, { runId, assertCurrent: () => {}, message });
+        const receipt = await stageSessionPendingInput(receiver, {
+          runId,
+          assertCurrent: () => {},
+          message,
+        });
+        if (cancelled) {
+          receipt.finish("cancelled", "failed");
+          await receipt.settled?.();
+        }
       } else {
         await append(receiver, message);
       }
