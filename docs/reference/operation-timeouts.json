@@ -279,6 +279,8 @@
     {"surface":"operation","key":"gateway.discussion-title-wait","unit":"ms","fallback":10000,"locations":["src/gateway/server-methods/session-discussion.ts:115"]},
     {"surface":"operation","key":"gateway.node-package-update","unit":"ms","fallback":900000,"locations":["src/gateway/node-package-update.ts:95"]},
     {"surface":"operation","key":"gateway.node-package-update-reconnect","unit":"ms","fallback":180000,"locations":["src/gateway/node-package-update.ts:123"]},
+    {"surface":"operation","key":"gateway.plugin-drain","unit":"ms","fallback":20000,"locations":["src/gateway/server-plugin-reload-cleanup.ts:113"]},
+    {"surface":"operation","key":"gateway.plugin-retry-drain","unit":"ms","fallback":45000,"locations":["src/gateway/server-plugin-reload-cleanup.ts:607"]},
     {"surface":"operation","key":"gateway.session-file-stat-probe","unit":"ms","fallback":2000,"locations":["src/gateway/server-methods/sessions-files-stat.ts:87"]},
     {"surface":"operation","key":"infra.native-broker-idle","unit":"ms","fallback":60000,"locations":["src/infra/worker-native-lifecycle.ts:394"]},
     {"surface":"operation","key":"media.video.generation","unit":"ms","fallback":120000,"locations":["src/plugin-sdk/video-generation.ts:152"]},
