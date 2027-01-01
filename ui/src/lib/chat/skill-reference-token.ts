@@ -1,6 +1,7 @@
+import { findMarkdownLinkDestinations } from "../../../../packages/markdown-core/src/markdown-link-regions.js";
 import {
   githubLinkLengthBeforeCjk,
-  markdownWebLinkRegions,
+  mayHaveMarkdownWebLinks,
 } from "../../components/markdown-link-boundary.ts";
 import { createIdleImport } from "../idle-import.ts";
 
@@ -12,26 +13,28 @@ let matchLinks:
 const markdown = createIdleImport(() => import("../../components/markdown-web-links.ts"));
 
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
-  const angled = /<https?:\/\/(?:\\.|[^\\<>\r\n])*/giu;
-  const bare = /(?<!<)https?:\/\/[^ \t\r\n"]*/giu;
-  const { destinations } = markdownWebLinkRegions(value);
+  const bare = /https?:\/\/[^ \t\r\n"]*/giu;
+  const destinations = mayHaveMarkdownWebLinks(value)
+    ? findMarkdownLinkDestinations(value)
+    : undefined;
   function nextBare() {
     const address = bare.exec(value);
     if (address) {
       const scheme = address[0].indexOf(":") + 1;
       const github = githubLinkLengthBeforeCjk(address[0].slice(scheme));
       const length = github === undefined ? address[0].length : scheme + github;
-      bare.lastIndex = destinations.get(address.index) ?? address.index + length;
+      bare.lastIndex = destinations?.get(address.index) ?? address.index + length;
     }
     return address;
   }
-  let angle = angled.exec(value);
+  const ranges = destinations?.entries();
+  let range = ranges?.next().value;
   let address = nextBare();
   return candidates.some(({ start }) => {
-    while (angle && angled.lastIndex <= start) {
-      angle = angled.exec(value);
+    while (range && range[1] <= start) {
+      range = ranges?.next().value;
     }
-    if (angle && angle.index < start) {
+    if (range && range[0] <= start) {
       return false;
     }
     while (address && bare.lastIndex <= start) {

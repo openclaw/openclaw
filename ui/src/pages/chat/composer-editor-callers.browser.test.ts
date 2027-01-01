@@ -115,6 +115,7 @@ describe.each(["chat", "new-session"] as const)(
     }
 
     const separateSkillPrefixes = [
+      "Review <https://example.org/guide ",
       "[docs](https://example.org/guide)",
       "https://example.org/ use (",
       "https://example.org/ use ",
@@ -700,12 +701,13 @@ describe.each(["chat", "new-session"] as const)(
         await vi.dynamicImportSettled();
         await userEvent.keyboard(" ");
         await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
-        for (const expected of [typed, initial]) {
+        const history = disjoint ? ["draft", initial, typed] : [initial, typed];
+        for (const expected of history.toReversed()) {
           await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
           f.refresh();
           f.expectValue(expected);
         }
-        for (const expected of [typed, `${typed} `]) {
+        for (const expected of [...history.slice(1), `${typed} `]) {
           await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
           f.refresh();
           f.expectValue(expected);

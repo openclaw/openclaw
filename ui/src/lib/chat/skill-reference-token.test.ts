@@ -9,6 +9,7 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     "[a](<https://example.org/a b>)",
   ];
   const separate = [
+    "Review <https://example.org/guide ",
     "[docs](https://example.org/guide)",
     "[docs](https://example.org/a(b))",
     "https://example.org/ use (",

@@ -29,6 +29,7 @@ export function createReferenceComposerBinding(
       | undefined;
     let previousInput: typeof entryHistory;
     let typingOrigin: typeof entryHistory;
+    let typingStart: typeof entryHistory;
     let typingEnd: number | undefined;
     let pasteOrigin: (NativeComposerPaste & { hasUrl: boolean }) | undefined;
     const loader = createIdleImport(
@@ -111,8 +112,12 @@ export function createReferenceComposerBinding(
                 : undefined;
           previousInput = entryHistory;
           const precedingTyping = typingOrigin;
+          const startsTyping = event.inputType === "insertText" && typingStart !== undefined;
           typingOrigin =
-            event.inputType === "insertText" ? (typingOrigin ?? previousInput) : undefined;
+            event.inputType === "insertText"
+              ? (typingStart ?? typingOrigin ?? previousInput)
+              : undefined;
+          typingStart = undefined;
           typingEnd = event.inputType === "insertText" ? node.selectionStart : undefined;
           const hasUrl = webScheme.test(node.value);
           if (!skillProbe?.hasReferences()) {
@@ -137,15 +142,18 @@ export function createReferenceComposerBinding(
               } else if (pasteOrigin) {
                 pasteOrigin.redo.length = 0;
               }
-              if (previousInput && (event.inputType === "insertFromPaste" || redo)) {
+              const paste = event.inputType === "insertFromPaste";
+              if (
+                previousInput &&
+                (startsTyping || paste) &&
+                precedingTyping &&
+                precedingTyping.value !== previousInput.value
+              ) {
                 pasteOrigin ??= { applied: [], redo: [], hasUrl };
-                if (
-                  !pasteOrigin.applied.length &&
-                  precedingTyping &&
-                  precedingTyping.value !== previousInput.value
-                ) {
-                  pasteOrigin.applied.push({ before: precedingTyping, after: previousInput });
-                }
+                pasteOrigin.applied.push({ before: precedingTyping, after: previousInput });
+              }
+              if (previousInput && (paste || redo)) {
+                pasteOrigin ??= { applied: [], redo: [], hasUrl };
                 pasteOrigin.applied.push({ before: previousInput, after: entryHistory });
               }
             }
@@ -183,7 +191,7 @@ export function createReferenceComposerBinding(
     const stopActivation = registerComposerActivation(node, {
       request: () => {
         if (entryHistory?.value !== node.value) {
-          typingOrigin = undefined;
+          typingOrigin = typingStart = undefined;
           if (pasteOrigin) {
             entryHistory = previousInput = pasteOrigin = undefined;
             editing = undefined;
@@ -251,7 +259,8 @@ export function createReferenceComposerBinding(
             node.selectionStart !== typingEnd ||
             node.selectionStart !== node.selectionEnd)
         ) {
-          typingOrigin = snapshot();
+          typingStart = snapshot();
+          entryHistory = typingStart;
         }
         const copied = dropped;
         dropped = undefined;
