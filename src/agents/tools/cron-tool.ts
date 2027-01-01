@@ -192,8 +192,9 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         (personal?.editsOnly || personalTask) &&
         !isPersonalAutomationAction(
           action,
-          !personal?.editsOnly || personal.callerScopedCreation === true,
-          personal?.remindersOnly && !personalTask,
+          !personal?.editsOnly ||
+            personal.callerScopedCreation === true ||
+            (personal.remindersOnly === true && !personalTask),
         )
       ) {
         throw new Error(

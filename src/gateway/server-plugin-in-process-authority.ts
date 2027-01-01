@@ -368,8 +368,7 @@ export function resolveInProcessGatewayDispatch(
       (!ceiling || personal.personalProfileId === ceiling.profileId) &&
       isPersonalAutomationAction(
         method.slice(5),
-        personal.callerScopedCreation === true,
-        personal.personalRemindersOnly,
+        personal.callerScopedCreation === true || personal.personalRemindersOnly === true,
       );
     const selfCall =
       ceiling &&

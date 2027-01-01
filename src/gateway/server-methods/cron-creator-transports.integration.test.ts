@@ -1560,7 +1560,10 @@ it("lets a linked person set only plain reminders in someone else's topic", asyn
     accountId: "default",
   };
 
-  await turn((tools) => addJob(tools, "Plants", { ...reminder, payload }));
+  await turn(async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "plan", names: ["Plants"] });
+    await addJob(tools, "Plants", { ...reminder, payload });
+  });
   await turn(
     (tools) =>
       addJob(tools, "Queued plants", {
