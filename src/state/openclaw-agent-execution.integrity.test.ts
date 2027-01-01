@@ -123,7 +123,7 @@ const makeEnv = (prefix: string) => ({
   OPENCLAW_STATE_DIR: fs.realpathSync(tempDirs.make(prefix)),
 });
 const checks = () => Array.from(new Int32Array(counter.checks));
-const initialized = (scope: AgentDatabaseExecutionScope, sessionId: string, agentId = "main") =>
+const initialized = (scope: AgentDatabaseExecutionScope, sessionId: string, agentId: string) =>
   scope.execute({
     type: "session.transcript.initialize",
     input: { sessionKey: `agent:${agentId}:${sessionId}`, sessionId },

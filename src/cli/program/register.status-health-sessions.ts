@@ -18,6 +18,7 @@ type SessionsListCliOptions = Omit<Parameters<typeof sessionsCommand>[0], "limit
 
 const SESSIONS_PARENT_OPTION_FLAGS = {
   json: "--json",
+  statusOnly: "--status-only",
   verbose: "--verbose",
   store: "--store",
   agent: "--agent",
@@ -50,6 +51,10 @@ function rejectUnsupportedSessionsParentOptions(
 function addSessionsListOptions(command: Command): Command {
   return command
     .option("--json", "Output as JSON", false)
+    .option(
+      "--status-only",
+      "List agent IDs, session keys, and stored statuses only (requires --json)",
+    )
     .option("--verbose", "Verbose logging", false)
     .option("--store <path>", "Legacy session store selector path")
     .option("--agent <id>", "Agent id to inspect (required for multiple explicit agents)")
@@ -161,7 +166,7 @@ function registerSessionsLifecycleCommand(
       rejectUnsupportedSessionsParentOptions(
         operation,
         parentOpts,
-        ["store", "allAgents", "active", "limit", "verbose"],
+        ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
         "the gateway resolves target stores from each key and --agent",
       );
       const timeoutMs = parseStrictPositiveInteger(opts.timeout);
@@ -294,6 +299,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
     const parentOpts = command.parent?.opts<SessionsListCliOptions>();
     await runSessionsListCli({
       json: Boolean(opts.json || parentOpts?.json),
+      ...(opts.statusOnly || parentOpts?.statusOnly ? { statusOnly: true } : {}),
       verbose: Boolean(opts.verbose || parentOpts?.verbose),
       store: opts.store ?? parentOpts?.store,
       agent: opts.agent ?? parentOpts?.agent,
@@ -323,7 +329,12 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       "Retire stale direct-DM session rows that no longer match session.dmScope=main",
       false,
     )
-    .option("--active-key <key>", "Protect this session key from budget-eviction")
+    .option("--active-key <key>", "Protect this session key from budget-eviction", (key) => {
+      if (!key.trim()) {
+        throwExpectedCliError("--active-key must not be blank");
+      }
+      return key;
+    })
     .option("--json", "Output JSON", false)
     .addHelpText(
       "after",
@@ -350,7 +361,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
     .action(
       localSessionsAction(
         "cleanup",
-        ["active", "limit", "verbose"],
+        ["active", "limit", "statusOnly", "verbose"],
         "session-list filters cannot scope session maintenance",
         async () => (await import("../../commands/sessions-cleanup.js")).sessionsCleanupCommand,
       ),
@@ -374,7 +385,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
     .action(
       localSessionsAction(
         "tail",
-        ["json", "active", "limit", "verbose"],
+        ["json", "active", "limit", "statusOnly", "verbose"],
         "trajectory tail emits human-readable progress and selects sessions separately",
         async () => (await import("../../commands/sessions-tail.js")).sessionsTailCommand,
       ),
@@ -393,7 +404,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
     .action(
       localSessionsAction(
         "export-trajectory",
-        ["allAgents", "active", "limit", "verbose"],
+        ["allAgents", "active", "limit", "statusOnly", "verbose"],
         "trajectory export targets one session and cannot apply session-list filters",
         async () => (await import("../../commands/export-trajectory.js")).exportTrajectoryCommand,
       ),
@@ -419,7 +430,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
     .action(
       localSessionsAction(
         "export-trajectories",
-        ["allAgents", "active", "limit", "verbose", "store"],
+        ["allAgents", "active", "limit", "statusOnly", "verbose", "store"],
         "bulk trajectory export targets one configured agent store",
         async () =>
           (await import("../../commands/export-trajectories.js")).exportTrajectoriesCommand,
@@ -461,7 +472,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
         rejectUnsupportedSessionsParentOptions(
           "import",
           parentOpts,
-          ["store", "allAgents", "active", "limit", "verbose"],
+          ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
           "catalog imports use Gateway sources; pass --limit after import to bound --all",
         );
         await runCommandWithRuntime(defaultRuntime, async () => {
@@ -472,6 +483,62 @@ export function registerStatusHealthSessionsCommands(program: Command) {
               catalogId,
               threadId,
               agent: opts.agent ?? parentOpts?.agent,
+              json: Boolean(opts.json || parentOpts?.json),
+            },
+            defaultRuntime,
+          );
+        });
+      },
+    );
+
+  addSessionsGatewayOptions(sessionsCmd.command("force-kill <key>"))
+    .description(
+      "Emergency: tell a stuck session, its subagents and its commands to stop without waiting, and drop its queued messages",
+    )
+    .addHelpText(
+      "after",
+      () =>
+        `\n${theme.heading("Examples:")}\n${formatHelpExamples([
+          [
+            'openclaw sessions force-kill "agent:main:main"',
+            "Tell a stuck session's work to stop when Stop takes too long.",
+          ],
+        ])}\n\n${theme.muted(
+          "Use Stop first. Force-kill requires operator.admin. If storage stalls, pass the full key (agent:<id>:<name>). Force-kill uses the running turn to find the session and drops its queued messages. Saved history stays readable. Use Stop for turns waiting to resume after a restart or external subagents with no running parent turn. If the session stays stuck, restart the Gateway.",
+        )}`,
+    )
+    .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))
+    .action(
+      async (
+        key: string,
+        opts: {
+          agent?: string;
+          timeout?: string;
+          url?: string;
+          token?: string;
+          password?: string;
+          json?: boolean;
+        },
+        command: Command,
+      ) => {
+        const parentOpts = command.parent?.opts<SessionsListCliOptions>();
+        rejectUnsupportedSessionsParentOptions(
+          "force-kill",
+          parentOpts,
+          ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
+          "the gateway resolves the target session from <key> and --agent",
+        );
+        await runCommandWithRuntime(defaultRuntime, async () => {
+          const { sessionsForceKillCommand } =
+            await import("../../commands/sessions-force-kill.js");
+          await sessionsForceKillCommand(
+            {
+              key,
+              agent: opts.agent ?? parentOpts?.agent,
+              timeout: opts.timeout,
+              url: opts.url,
+              token: opts.token,
+              password: opts.password,
               json: Boolean(opts.json || parentOpts?.json),
             },
             defaultRuntime,
@@ -511,7 +578,7 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       rejectUnsupportedSessionsParentOptions(
         "compact",
         parentOpts,
-        ["store", "allAgents", "active", "limit", "verbose"],
+        ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
         "the gateway resolves the target store from <key> and --agent",
       );
       const maxLines = parseStrictPositiveInteger(opts.maxLines);

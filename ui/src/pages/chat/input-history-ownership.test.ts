@@ -1,12 +1,15 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
+import { switchChatHistoryBranch } from "./chat-history-actions.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
 } from "./chat-pane-history.test-support.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.ts";
+import { recordNonTranscriptInputHistory } from "./input-history.ts";
 
 const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
 const down = { key: "ArrowDown", selectionStart: 0, selectionEnd: 0 } as const;
@@ -18,6 +21,176 @@ const clipped = (id: string, timestamp: number) => ({
 });
 const full = "A complete repeated instruction.";
 const restored = { ok: true, message: { role: "user", content: full } };
+
+async function loadedComposer(source: "cached" | "accepted" = "accepted") {
+  const page = { sessionId: "current", messages: [nativeHistoryMessage(1)] };
+  const request = vi.fn().mockResolvedValue(page);
+  const { state } = createNativeShowEarlierPane(request);
+  const load = () => loadChatHistory(state, { deferBranches: true });
+  if (source === "cached") {
+    state.currentSessionId = page.sessionId;
+    state.chatMessages = page.messages;
+  } else {
+    await load();
+  }
+  state.handleChatDraftChange("Ask @Sam", [{ profileId: "sam", start: 4, end: 8 }]);
+  return { state, request, load };
+}
+
+it("recalls visible prompts during a refresh but not while opening another chat", async () => {
+  const { state, load } = await loadedComposer();
+  const refresh = load();
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("message 1");
+  expect(state.handleChatInputHistoryKey(down)).toBe(true);
+  expect(state.chatMessage).toBe("Ask @Sam");
+  await refresh;
+  state.sessionKey = "agent:main:other";
+  const opening = load();
+  expect(state.handleChatInputHistoryKey(up)).toBe(false);
+  expect(state.chatMessage).toBe("Ask @Sam");
+  await opening;
+});
+
+it.each(["accepted", "cached"] as const)(
+  "keeps %s prompts out until a notified branch switch succeeds",
+  async (source) => {
+    const { state, request, load } = await loadedComposer(source);
+    recordNonTranscriptInputHistory(state, "Old version prompt");
+    request
+      .mockRejectedValueOnce(new Error("History unavailable"))
+      .mockResolvedValueOnce({ sessionId: "current", messages: [nativeHistoryMessage(3)] });
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("Old version prompt");
+    handlePageGatewayEvent(state, {
+      type: "event",
+      event: "sessions.changed",
+      payload: { sessionKey: state.sessionKey, reason: "branch-switch" },
+    });
+    expect(state.chatLoading).toBe(true);
+    expect(state.handleChatInputHistoryKey(up)).toBe(false);
+    expect(state.chatMessage).toBe("Ask @Sam");
+    expect(await load()).toBeUndefined();
+    expect(state.chatLoading).toBe(false);
+    expect(state.handleChatInputHistoryKey(up)).toBe(false);
+    await load();
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("message 3");
+  },
+);
+
+it.each(["accepted", "cached"] as const)(
+  "retires %s local prompts when the chat is gone",
+  async (source) => {
+    const { state, request, load } = await loadedComposer(source);
+    recordNonTranscriptInputHistory(state, "Old version prompt");
+    request.mockResolvedValueOnce({ messages: [] });
+    await load();
+    expect(state.currentSessionId).toBeNull();
+    expect(await state.handleChatInputHistoryKey(up)).toBe(false);
+    expect(state.chatMessage).toBe("Ask @Sam");
+  },
+);
+
+it("preserves the parked draft before the chat has a transcript", async () => {
+  const { state, request, load } = await loadedComposer("cached");
+  state.currentSessionId = null;
+  state.chatMessages = [];
+  recordNonTranscriptInputHistory(state, "/status");
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("/status");
+  request.mockResolvedValueOnce({ messages: [] });
+  await load();
+  expect(state.chatMessage).toBe("Ask @Sam");
+  expect(state.chatMentions).toEqual([{ profileId: "sam", start: 4, end: 8 }]);
+});
+
+it("finishes an admitted cached lookup while its chat refreshes", async () => {
+  const { state, request, load } = await loadedComposer("cached");
+  state.chatMessages = [clipped("cached", 1)];
+  const lookup = Promise.withResolvers<typeof restored>();
+  const history = Promise.withResolvers<unknown>();
+  request.mockReturnValueOnce(lookup.promise).mockReturnValueOnce(history.promise);
+  const pending = state.handleChatInputHistoryKey(up);
+  await vi.waitFor(() => expect(request.mock.lastCall?.[0]).toBe("chat.message.get"));
+  const refresh = load();
+  try {
+    lookup.resolve(restored);
+    expect(await pending).toBe(true);
+    expect(state.chatMessage).toBe(full);
+  } finally {
+    history.resolve({ sessionId: "current", messages: state.chatMessages });
+    await refresh;
+  }
+  expect(state.handleChatInputHistoryKey(down)).toBe(true);
+  expect(state.chatMessage).toBe("Ask @Sam");
+});
+
+it.each(["branch switch", "window reset"])("rejects delayed recall during a %s", async (reason) => {
+  const { state, request, load } = await loadedComposer();
+  request.mockResolvedValueOnce({ sessionId: "current", messages: [clipped("old", 1)] });
+  await load();
+  const lookup = Promise.withResolvers<typeof restored>();
+  const change = Promise.withResolvers<object>();
+  vi.spyOn(state.sessions, "switchBranch").mockReturnValue(change.promise);
+  request.mockReturnValueOnce(lookup.promise);
+  const pending = state.handleChatInputHistoryKey(up);
+  await vi.waitFor(() => expect(request.mock.lastCall?.[0]).toBe("chat.message.get"));
+  const switching =
+    reason === "branch switch" ? switchChatHistoryBranch(state, "selected") : undefined;
+  if (!switching) {
+    chatHistoryRequests(state).windowReset = { isCurrent: () => true };
+  }
+  try {
+    lookup.resolve(restored);
+    expect(await pending).toBe(false);
+    expect(state.chatMessage).toBe("Ask @Sam");
+    expect(state.handleChatInputHistoryKey(up)).toBe(false);
+    recordNonTranscriptInputHistory(state, "Previous version");
+  } finally {
+    change.resolve({});
+    await (switching ?? load());
+  }
+  if (reason === "window reset") {
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("Previous version");
+  }
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("message 1");
+});
+
+it.each([
+  { sessionId: "current", windowReset: true, edited: false },
+  { sessionId: "current", windowReset: true, edited: true },
+  { sessionId: "replacement", windowReset: false, edited: false },
+])(
+  "preserves the draft across transcript replacement ($sessionId, edited: $edited)",
+  async ({ sessionId, windowReset, edited }) => {
+    const { state, request, load } = await loadedComposer();
+    recordNonTranscriptInputHistory(state, "Discarded prompt");
+    request.mockResolvedValueOnce({
+      sessionId,
+      messages: [nativeHistoryMessage(3)],
+      windowReset,
+    });
+    const refresh = load();
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("Discarded prompt");
+    if (edited) {
+      state.handleChatDraftChange("My newer edit");
+    }
+    await refresh;
+    expect(state.chatMessage).toBe(edited ? "My newer edit" : "Ask @Sam");
+    expect(state.chatMentions).toEqual(edited ? [] : [{ profileId: "sam", start: 4, end: 8 }]);
+    expect(state.handleChatInputHistoryKey(down)).toBe(false);
+    if (sessionId === "current") {
+      expect(state.handleChatInputHistoryKey(up)).toBe(true);
+      expect(state.chatMessage).toBe("Discarded prompt");
+    }
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("message 3");
+  },
+);
 
 it("keeps in-flight older recall when real hydration refreshes the same recent window", async () => {
   const older = Promise.withResolvers<unknown>();

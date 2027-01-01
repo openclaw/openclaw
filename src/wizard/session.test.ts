@@ -37,7 +37,7 @@ async function expectTerminal(session: WizardSession, status = "done") {
   expect(await session.next()).toMatchObject({ done: true, status });
 }
 
-function textSession(options: Parameters<WizardPrompter["text"]>[0] = { message: "Name" }) {
+function textSession(options: Parameters<WizardPrompter["text"]>[0]) {
   return new WizardSession(async (prompter) => {
     await prompter.text(options);
   });

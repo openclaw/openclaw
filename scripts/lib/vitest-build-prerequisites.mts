@@ -572,7 +572,8 @@ export async function prepareVitestControlUi(
         doctorUiConsumers.some(({ file, configs: consumerConfigs }) =>
           selectsFile(file, consumerConfigs),
         ) ||
-        (!(isE2eBuildSkipped(env) || env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY === "1") &&
+        // The prebuilt QA runtime does not include the separately built Control UI.
+        (env.OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY !== "1" &&
           (realGatewayFiles ??= getUiE2eRealGatewayTestFiles()).some((file) =>
             selectsFile(file, [CONTROL_UI_E2E_CONFIG]),
           ))
@@ -619,6 +620,13 @@ export async function prepareVitestControlUi(
 
 function isE2eBuildSkipped(env: NodeJS.ProcessEnv) {
   return env.OPENCLAW_E2E_SKIP_BUILD === "1" || env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1";
+}
+
+export function useE2eSource() {
+  console.error(
+    "[test] selected E2E files run from source; skipping the build (take a file that needs dist off e2eSourceTestFiles in test/vitest/vitest.unit-paths.mjs)",
+  );
+  return { OPENCLAW_E2E_SKIP_BUILD: "1" };
 }
 
 export async function prepareE2eVitestRuntime(env: NodeJS.ProcessEnv) {

@@ -21,6 +21,7 @@ import { resolveRealtimeVoiceAgentConsultToolsAllow } from "../../../talk/agent-
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../talk/describe-view-tool.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { decideTurnGrant } from "../../operator-admission.js";
+import { gatewayWithRole } from "../../operator-role.test-support.js";
 import { resolveChatSendCallerContext } from "../../server-methods/gateway-client-identity.js";
 import { fixedStoreOwnershipConfig } from "../../server-methods/sessions-fixed-store.test-support.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "../../server-methods/types.js";
@@ -2913,19 +2914,12 @@ describe("role-required Talk session creation", () => {
         relaySessionId: "relay-required",
       });
       const config: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: {
-                sessions: { others: "none" },
-                agents: ["main"],
-                scopes: ["operator.talk"],
-                sandbox: "required",
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("guest", {
+          sessions: { others: "none" },
+          agents: ["main"],
+          scopes: ["operator.talk"],
+          sandbox: "required",
+        }),
         ...realtimeConfig({ provider: "openai", providers: { openai: {} } }),
       };
 

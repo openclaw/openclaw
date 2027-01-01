@@ -83,6 +83,9 @@ export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): 
   }
   const result = await maybeRepairCodexSessionRoutes({
     cfg: ctx.cfg,
+    ...(ctx.configResult.referenceSource?.resolved
+      ? { preMigrationCfg: ctx.configResult.referenceSource.resolved }
+      : {}),
     modelReplacements: ctx.options.modelReplacements,
     ...(ctx.configResult.retiredModelRefConfig
       ? { retiredModelRefConfig: ctx.configResult.retiredModelRefConfig }
@@ -170,6 +173,22 @@ export async function runSessionTranscriptLabelsHealth(
   const { noteSessionTranscriptLabelHealth } =
     await import("../commands/doctor-session-transcript-labels.js");
   await noteSessionTranscriptLabelHealth(sessionTranscriptRepairInputs(ctx));
+}
+
+export async function checkSessionTranscriptSearchTextContributionPending(
+  ctx: DoctorHealthFlowContext,
+): Promise<DoctorMaintenancePending> {
+  const { checkSessionTranscriptSearchTextRepairPending } =
+    await import("../commands/doctor-session-transcript-search-text.js");
+  return checkSessionTranscriptSearchTextRepairPending(sessionTranscriptRepairInputs(ctx));
+}
+
+export async function runSessionTranscriptSearchTextHealth(
+  ctx: DoctorHealthFlowContext,
+): Promise<void> {
+  const { noteSessionTranscriptSearchTextHealth } =
+    await import("../commands/doctor-session-transcript-search-text.js");
+  await noteSessionTranscriptSearchTextHealth(sessionTranscriptRepairInputs(ctx));
 }
 
 export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise<void> {

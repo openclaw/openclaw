@@ -10,6 +10,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   captureChannelOperatorRunAuthority,
   prepareGatewayOperatorRunAuthority,
@@ -27,19 +28,12 @@ function config(
   scopes: GatewayOperatorRoleDefinition["scopes"] = ["operator.admin"],
 ): OpenClawConfig {
   return {
-    gateway: {
-      roles: {
-        default: "member",
-        definitions: {
-          member: {
-            sessions: { others: "none" },
-            agents: "*",
-            scopes,
-            ...(cyber ? { accessPrograms: { cyber } } : {}),
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("member", {
+      sessions: { others: "none" },
+      agents: "*",
+      scopes,
+      ...(cyber ? { accessPrograms: { cyber } } : {}),
+    }),
   };
 }
 

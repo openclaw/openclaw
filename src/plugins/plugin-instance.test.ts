@@ -6,6 +6,7 @@ import { buildPluginApi, createUnavailableRuntime } from "./api-builder.js";
 import { instrumentPluginInstanceApi } from "./api-facades.js";
 import { runPluginRegistration } from "./api-lifecycle.js";
 import { registerPluginCommandInRegistry } from "./command-registration.js";
+import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import type {
   PluginAgentEventSubscriptionRegistration,
   PluginRuntimeLifecycleRegistration,
@@ -26,14 +27,16 @@ import {
   throwing,
   trackCompletion,
 } from "./plugin-instance.test-support.js";
+import { PluginInvocationScope } from "./plugin-invocation-scope.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
-import { adoptPluginRegistryRecords } from "./registry-lifecycle.js";
+import { adoptPluginRegistryRecords, markPluginRegistryRetired } from "./registry-lifecycle.js";
 import {
   getPluginRuntimeGatewayRequestScope as getScope,
   withPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -60,13 +63,52 @@ it.each(["call", "cleanup", "consumer", "host prelude"] as const)(
     expect(result).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(result?.errors).toHaveLength(1);
-    expect(drainTimeout(result?.errors[0]).forcedRetirement).toEqual({
+    const timeout = drainTimeout(result?.errors[0]);
+    expect(timeout.forcedRetirement).toEqual({
       activeCallCount: kind === "consumer" ? 0 : 1,
       retainedConsumerCount: kind === "consumer" ? 1 : 0,
     });
+    expect(timeout.message).toContain("The hung plugin is still stopping after 5 seconds.");
+    if (kind === "host prelude" || kind === "cleanup") {
+      expect(timeout.message).toContain(
+        kind === "host prelude"
+          ? "cleaning up in the Gateway"
+          : "running the plugin’s cleanup steps",
+      );
+      expect(timeout.message).toContain("Cleanup tasks: 1");
+    }
     expect(instance.lifecycle.signal.aborted).toBe(true);
     expectUnavailable(() => instance.run(() => "late"));
     expect(releaseModules).not.toHaveBeenCalled();
+  },
+);
+
+it.each([0, 1])(
+  "reports an owner admission separately from %i running callbacks",
+  async (count) => {
+    vi.useFakeTimers();
+    const { instance } = createOwnedInstance("owner-retirement");
+    const owner = instance.retainOwnerWork();
+    const finish = createDeferredCore();
+    const callback = count ? owner.run(() => finish.promise) : undefined;
+    const released = vi.fn();
+    instance.onModuleDispose(released);
+    const disposal = instance.dispose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const timeout = drainTimeout((await disposal).errors[0]);
+    try {
+      expect(timeout.forcedRetirement?.activeCallCount).toBe(count);
+      expect(timeout.message).toContain(
+        `Running tasks: ${count}. Permissions still open for background work: 1.`,
+      );
+      expect(released).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      owner.release();
+      await Promise.allSettled([callback]);
+      await timeout.settled;
+    }
+    expect(released).toHaveBeenCalledOnce();
   },
 );
 
@@ -656,7 +698,9 @@ it("refuses an earlier result whose final release crosses the retirement deadlin
   result.resolve("finished before timeout");
   await vi.advanceTimersByTimeAsync(5_000);
   await rejected;
-  expect((await retirement).errors).toMatchObject([{ forcedRetirement: { activeCallCount: 1 } }]);
+  const timeout = drainTimeout((await retirement).errors[0]);
+  expect(timeout.message).toContain("unloading the plugin. Running tasks: 0");
+  expect(timeout.forcedRetirement?.activeCallCount).toBe(1);
   removal.resolve();
 });
 
@@ -703,6 +747,119 @@ it("preserves prepared caller scope and follows an adopted instance for detached
   );
   expect(getScope()).toBeUndefined();
   await instance.dispose();
+});
+
+it.each(["released view", "retired generation frame", "retired frame without the record"])(
+  "routes a fresh late call to the adopted registry after retirement (%s)",
+  async (kind) => {
+    const { record, registry: first, instance } = createOwnedInstance("late-owned");
+    const next = { ...createEmptyPluginRegistry(), plugins: [record] };
+    const scope = new PluginInvocationScope(first, [instance]);
+    let observed: ReturnType<typeof getScope>;
+    let generation: ReturnType<typeof getPluginRuntimeGenerationRegistry>;
+    let snapshot: ReturnType<typeof getCurrentPluginMetadataSnapshot>;
+    const callback = instance.wrap(() => {
+      observed = getScope();
+      generation = getPluginRuntimeGenerationRegistry();
+      snapshot = getCurrentPluginMetadataSnapshot();
+    });
+    const view = scope.wrap(callback);
+    scope.release();
+    adoptPluginRegistryRecords(next);
+    markPluginRegistryRetired(first);
+    const outsideSnapshot = getCurrentPluginMetadataSnapshot();
+    if (kind === "released view") {
+      view();
+    } else {
+      const frame = kind === "retired generation frame" ? first : createEmptyPluginRegistry();
+      if (frame !== first) {
+        markPluginRegistryRetired(frame);
+      }
+      const caller = { isWebchatConnect: () => false, invokeWithSessionNodeAuthority: vi.fn() };
+      withPluginRuntimeGatewayRequestScope(caller, () =>
+        withPluginRuntimeGenerationScope(
+          {
+            metadataSnapshot: createPluginMetadataSnapshotFixture({
+              plugins: [{ id: record.id, origin: record.origin, source: record.source }],
+            }),
+            pluginRegistry: frame,
+          },
+          callback,
+        ),
+      );
+      expect(observed?.invokeWithSessionNodeAuthority).toBe(caller.invokeWithSessionNodeAuthority);
+    }
+    expect(observed?.pluginRegistry).toBe(next);
+    expect(observed?.pluginId).toBe(record.id);
+    expect(generation).toBeUndefined();
+    expect(snapshot).toBe(outsideSnapshot);
+    await instance.dispose();
+  },
+);
+
+it.each([
+  "admitted reentry",
+  "wrapped argument callback",
+  "retained consumer",
+  "cleanup lease",
+  "adopted pin without retirement",
+])("keeps the pinned registry and generation frame for %s", async (kind) => {
+  const { record, registry: first, instance } = createOwnedInstance("pinned");
+  const next = { ...createEmptyPluginRegistry(), plugins: [record] };
+  let observed: ReturnType<typeof getScope>;
+  let generation: ReturnType<typeof getPluginRuntimeGenerationRegistry>;
+  const observe = () => {
+    observed = getScope();
+    generation = getPluginRuntimeGenerationRegistry();
+  };
+  const consumer =
+    kind === "retained consumer" ? instance.retainConsumer(undefined, first) : undefined;
+  const retire = () => {
+    adoptPluginRegistryRecords(next);
+    markPluginRegistryRetired(first);
+  };
+  if (kind === "adopted pin without retirement") {
+    adoptPluginRegistryRecords(next);
+  } else if (kind !== "admitted reentry" && kind !== "wrapped argument callback") {
+    retire();
+  }
+  withPluginRuntimeGenerationScope(
+    {
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ id: record.id, origin: record.origin, source: record.source }],
+      }),
+      pluginRegistry: first,
+    },
+    () => {
+      if (kind === "admitted reentry") {
+        instance.runInRegistry(first, () => {
+          retire();
+          instance.run(observe);
+        });
+      } else if (kind === "wrapped argument callback") {
+        instance.runInRegistry(first, () => {
+          retire();
+          instance.wrap((cb: () => void) => cb())(observe);
+        });
+      } else if (kind === "retained consumer") {
+        consumer?.run(observe);
+      } else if (kind === "cleanup lease") {
+        instance.runCleanup(observe);
+      } else {
+        instance.runInRegistry(first, observe);
+      }
+    },
+  );
+  expect(observed?.pluginRegistry).toBe(first);
+  expect(generation).toBe(first);
+  consumer?.release();
+  await instance.dispose();
+});
+
+it("still refuses fresh calls when the owner registry retires without adoption", () => {
+  const { registry, instance } = createOwnedInstance("quiesced");
+  markPluginRegistryRetired(registry);
+  expectUnavailable(() => instance.run(() => "late"));
 });
 
 it("owns grouped SDK registrations through registration closure and instance disposal", async () => {

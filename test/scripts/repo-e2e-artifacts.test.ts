@@ -190,7 +190,9 @@ describe("repo E2E artifact transfer", () => {
         "extensions/demo/assets",
         "extensions/demo/dist",
       );
-      execFileSync("tar", ["-xzf", path.join(artifact, "repo-e2e-build.tar.gz")], { cwd: root });
+      execFileSync("tar", ["--zstd", "-xf", path.join(artifact, "repo-e2e-build.tar.zst")], {
+        cwd: root,
+      });
       expect(requirement(root)).toEqual({ shouldBuild: false, reason: "clean" });
       expect(mtime("dist/.buildstamp")).toBeLessThan(mtime("package.json"));
       transferThroughWorkflowHarness("restore", artifact, profile, root);
@@ -243,7 +245,7 @@ describe("repo E2E artifact transfer", () => {
   it("rejects corrupt archives before extraction", () => {
     const { root, artifact, transfer, remove } = fixture();
     transfer("pack");
-    fs.appendFileSync(path.join(artifact, "repo-e2e-build.tar.gz"), "corruption");
+    fs.appendFileSync(path.join(artifact, "repo-e2e-build.tar.zst"), "corruption");
     remove("dist");
     expect(() => transfer("restore")).toThrow("archive digest mismatch");
     expect(fs.existsSync(path.join(root, "dist"))).toBe(false);

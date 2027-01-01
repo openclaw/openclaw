@@ -7,10 +7,8 @@ read_when:
 title: "Exa search"
 ---
 
-[Exa AI](https://exa.ai/) is a `web_search` provider. It offers the `auto`,
-`neural`, `fast`, `deep`, `deep-reasoning`, and `instant` search modes described
-in [Search modes](#search-modes). It also has built-in content extraction
-(highlights, text, summaries).
+[Exa AI](https://exa.ai/) is a `web_search` provider with several [search modes](#search-modes). It can also
+extract text, highlights, and summaries from the results.
 
 ## Install plugin
 
@@ -64,17 +62,13 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 }
 ```
 
-**Environment alternative:** set `EXA_API_KEY` in the Gateway environment. For
-a gateway install, put it in `~/.openclaw/.env`. See
-[Env vars](/help/faq#env-vars-and-env-loading).
+You can set `EXA_API_KEY` in the Gateway environment instead of `apiKey`, for example in
+`~/.openclaw/.env`. See [Env vars](/help/faq#env-vars-and-env-loading).
 
 ## Base URL override
 
-Set `plugins.entries.exa.config.webSearch.baseUrl` to route Exa search
-requests through a compatible proxy or alternate endpoint. OpenClaw
-normalizes bare hosts by prepending `https://` and appends `/search` unless
-the path already ends there. The resolved endpoint is part of the search
-cache key, so results from different endpoints are never shared.
+Set `plugins.entries.exa.config.webSearch.baseUrl` to use a compatible proxy or another endpoint. OpenClaw
+adds `https://` and `/search` if they are missing.
 
 ## Tool parameters
 
@@ -128,11 +122,7 @@ await web_search({
 | `highlights`    | `boolean \| { maxCharacters, query, numSentences, highlightsPerUrl }` | Extract key sentences  |
 | `summary`       | `boolean \| { query }`                                                | AI-generated summary   |
 
-If `contents` is omitted, Exa defaults to `{ highlights: true }` so results
-include key-sentence excerpts. Result descriptions resolve from highlights
-first, then summary, then full text -- whichever is available first. Results
-also preserve the raw `highlightScores` and `summary` fields from the Exa API
-response when available.
+Without `contents`, results include highlights.
 
 ### Search modes
 
@@ -147,11 +137,8 @@ response when available.
 
 ## Notes
 
-- `count` accepts up to 100, subject to Exa search-type limits.
-- Results are cached for 15 minutes by default. Configure the shared
-  `tools.web.search.cacheTtlMinutes` (minutes) and
-  `tools.web.search.timeoutSeconds` (default 30s) to change caching and
-  request timeout for all `web_search` providers, including Exa.
+Results are cached for 15 minutes. To change caching or the 30-second timeout for all `web_search` providers,
+set `tools.web.search.cacheTtlMinutes` and `tools.web.search.timeoutSeconds`.
 
 ## Related
 

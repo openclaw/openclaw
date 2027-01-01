@@ -16,6 +16,7 @@ import {
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   resolveOpenClawInstallationRootSync,
   resolveOpenClawPackageRootSync,
@@ -30,6 +31,7 @@ import {
   getGatewaySuspendAdmissionPhase,
   onGatewaySuspendAdmissionChange,
 } from "../process/gateway-work-admission.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { LegacyTrial } from "../update/legacy-trial-record.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -83,6 +85,7 @@ type InstallationObserver = {
   legacyTrial?: LegacyTrial;
   legacyTrialChecked?: boolean;
   legacyTrialCheck?: Promise<void>;
+  legacyTrialSettlement: Deferred<boolean>;
   recoverTrialHistory?: () => Promise<boolean>;
   pluginMaintenanceRunning?: boolean;
 };
@@ -103,6 +106,7 @@ export function registerGatewayInstallationReplacementHandler(
     installationRoot,
     updateKey: installationRoot ? resolveUpdateInstallRoot(installationRoot) : null,
     running: { version: VERSION, buildId: resolveRuntimeServiceBuildId() },
+    legacyTrialSettlement: createDeferredCore<boolean>(),
     onReplacement,
   };
   installationState.observer = observer;
@@ -113,10 +117,21 @@ export function registerGatewayInstallationReplacementHandler(
   });
   return () => {
     releaseSuspension();
+    observer.legacyTrialSettlement.resolve(false);
     if (installationState.observer === observer) {
       installationState.observer = undefined;
     }
   };
+}
+
+export function waitForLegacyTrialSettlement(buildId: string, signal: AbortSignal) {
+  const observer = installationState.observer;
+  if (!observer || observer.running.buildId !== buildId) {
+    throw new Error(
+      "Release trial is not settled. Start the Gateway to finish activation or rollback, then retry the database operation.",
+    );
+  }
+  return racePromiseWithAbortSignal(observer.legacyTrialSettlement.promise, signal);
 }
 
 export function getGatewayInstallationReplacement(): GatewayInstallationReplacement | undefined {
@@ -262,6 +277,7 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
         observer.legacyTrial,
       );
       observer.legacyTrialChecked = true;
+      observer.legacyTrialSettlement.resolve(Boolean(observer.recoverTrialHistory));
     })
     .finally(() => {
       observer.legacyTrialCheck = undefined;

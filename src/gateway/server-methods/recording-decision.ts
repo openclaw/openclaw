@@ -1,0 +1,264 @@
+import { acceptsAudioBlocks } from "@openclaw/ai/provider-types";
+import type {
+  ModelsListParams,
+  ModelsListResult,
+} from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
+import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
+import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
+import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
+import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
+import {
+  nativeRuntimeRejectsAudio,
+  selectedAccountAudioInput,
+  selectedRuntimeRejectsRecording,
+  hasAuthoredInputWithoutAudio,
+  recordingDestinationRevision,
+  supportsRecordingInput,
+  supportsRecordingRuntime,
+} from "../../agents/model-input.js";
+import {
+  resolveDefaultModelForAgent,
+  resolveEffectiveModelFallbacks,
+  sessionModelFallbackSelection,
+} from "../../agents/model-selection-config.js";
+import {
+  allowsStoredModelOverride,
+  createModelVisibilityPolicy,
+} from "../../agents/model-visibility-policy.js";
+import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
+import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
+import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
+import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection.js";
+import { preparedRecordingCatalog } from "./models-list-context.js";
+
+type Recording = NonNullable<ModelsListResult["recording"]>;
+const unavailable: Recording = { supported: false, revision: "unavailable" };
+
+export function recordingDecision(input: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  scope?: ChatMetadataReadParams;
+  draft?: ModelsListParams["recordingTarget"];
+  operatorModelPolicy?: PreparedOperatorModelPolicy;
+  discovered?: ModelCatalogSnapshot;
+  result: ModelsListResult;
+  catalog: ModelsListResult;
+}): Recording {
+  const { cfg, agentId, scope, draft, operatorModelPolicy, result, catalog } = input;
+  const session = scope?.sessionEntry;
+  if (
+    cfg.cloudWorkers?.requiredProfile ||
+    scope?.workerInference === "worker" ||
+    scope?.turnModel?.unsupportedChat
+  ) {
+    return unavailable;
+  }
+  const facts = preparedRecordingCatalog.get(result.models);
+  const normalization = {
+    cfg,
+    agentId,
+    manifestPlugins: facts?.projector.metadataSnapshot ?? [],
+    allowPluginNormalization: false,
+    allowManifestNormalization: true,
+  };
+  const primary = resolveDefaultModelForAgent(normalization);
+  const turn = scope?.turnModel;
+  const initial =
+    draft ??
+    (turn?.probeFallback && operatorModelPolicy && !operatorModelPolicy.allows(turn)
+      ? turn.probeFallback
+      : turn) ??
+    primary;
+  if (!initial) {
+    return unavailable;
+  }
+  const visibility = createModelVisibilityPolicy({
+    ...normalization,
+    defaultProvider: primary?.provider ?? initial.provider,
+    defaultModel: primary,
+    catalog: facts?.projector.snapshot.entries ?? result.models,
+  });
+  const locked = session?.modelSelectionLocked;
+  let requested = { provider: initial.provider, model: initial.model };
+  if (!locked && !allowsStoredModelOverride(visibility, requested, session)) {
+    if (draft) {
+      return unavailable;
+    }
+    const target = turn?.channelSelection ?? primary;
+    if (!target) {
+      return unavailable;
+    }
+    try {
+      const selected = visibility.resolveSelection({ ...target, routeResolution: "resolved" });
+      if (!selected) {
+        return unavailable;
+      }
+      requested = selected;
+    } catch (error) {
+      if (error instanceof ToolAuthorizationError) {
+        return unavailable;
+      }
+      throw error;
+    }
+  }
+  if (operatorModelPolicy && !operatorModelPolicy.allows(requested)) {
+    if (locked || draft) {
+      return unavailable;
+    }
+    const permitted = resolveOperatorModelDefault({
+      ...normalization,
+      model: requested,
+      policy: operatorModelPolicy,
+      allows: visibility.allows,
+    });
+    if (!permitted) {
+      return unavailable;
+    }
+    requested = permitted;
+  }
+  const pin = facts?.projector.userPinForProvider(requested.provider);
+  const configured = scope?.turnModel;
+  const runtimeFor = (provider: string, model: string) =>
+    draft?.agentRuntime ??
+    resolveSessionCatalogRuntime(
+      session,
+      configured?.replacedOverride ||
+        configured?.model !== model ||
+        configured?.provider !== provider
+        ? { cfg, provider }
+        : undefined,
+    );
+  const attempt = previewModelFallbackAttempt({
+    cfg,
+    agentId,
+    agentDir: facts?.params.agentDir ?? resolveEffectiveAgentDir(cfg, agentId),
+    onEligibilityChangeAt: facts?.projector.accountCatalog?.invalidateAt,
+    sessionKey: scope?.sessionKey,
+    sessionId: session?.sessionId,
+    provider: requested.provider,
+    model: requested.model,
+    requestedRouteResolution: "resolved",
+    authStore: facts?.projector.authStore ?? null,
+    manifestPlugins: facts?.projector.metadataSnapshot ?? [],
+    userLockedAuthProfileId: pin,
+    operatorModelPolicy,
+    resolveAgentHarnessRuntimeOverride: runtimeFor,
+    fallbacksOverride: resolveEffectiveModelFallbacks({
+      cfg,
+      agentId,
+      sessionKey: scope?.sessionKey,
+      selectedModel: requested,
+      modelSelectionLocked: locked,
+      selectionContext: "chat",
+      ...(draft
+        ? { hasSessionModelOverride: true, modelOverrideSource: "user" as const }
+        : sessionModelFallbackSelection(session, requested)),
+    }),
+  });
+  if (!attempt) {
+    return unavailable;
+  }
+  const { provider, model } = attempt;
+  const row = findSelectedCatalogEntry({ catalog: catalog.models, provider, model });
+  const runtime = runtimeFor(provider, model);
+  const choice =
+    isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
+      ? row
+      : row?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
+  const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
+  if (!choice || !supportsRecordingRuntime(runtimeId)) {
+    return unavailable;
+  }
+  const profile = resolveFallbackAuthProfileId({
+    cfg,
+    authStore: facts?.projector.authStore ?? null,
+    userLockedAuthProfileId: pin,
+    candidate: attempt,
+  });
+  const named = profile !== undefined && profile !== pin;
+  const chosen =
+    facts && named
+      ? createModelCatalogDecisions({
+          ...facts.params,
+          profileProvider: provider,
+          preferredProfileId: profile,
+          pinnedProfileId: profile,
+        })
+      : facts?.projector;
+  const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
+  const { entry, evaluation, sourceEntry } =
+    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
+  const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
+  const profileId = evaluation?.selectedProfileId ?? profile;
+  const pickerAccountUnavailable =
+    choice.unavailableReason === "auth-failed" ||
+    choice.unavailableReason === "missing-auth" ||
+    choice.unavailableReason === "cooldown";
+  if (
+    (chosen &&
+      selectedRuntimeRejectsRecording(chosen, runtimeId, evaluation?.selectedCredential)) ||
+    (entry &&
+      nativeRuntimeRejectsAudio(
+        sourceEntry,
+        evaluation?.selectedRoute ?? entry,
+        profileId,
+        chosen,
+      )) ||
+    (choice.available === false &&
+      !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
+      !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
+    (evaluation?.availability === false &&
+      !(attempt.cooldownProbe && evaluation.unavailableReason === "cooldown")) ||
+    (requiredProfile !== undefined && evaluation?.selectedProfileId !== requiredProfile)
+  ) {
+    return unavailable;
+  }
+  const accountAudio =
+    entry && chosen
+      ? selectedAccountAudioInput(chosen, profileId, entry, evaluation?.selectedRoute ?? entry)
+      : undefined;
+  const supported = entry
+    ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
+        cfg,
+        accountAudio,
+        manifestRegistry: facts?.projector.metadataSnapshot?.manifestRegistry,
+      })
+    : choice.input?.includes("audio") === true;
+  if (!supported) {
+    const discovered = input.discovered;
+    const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
+    if (
+      accountAudio === false ||
+      entry?.inference?.audioInput === false ||
+      (entry &&
+        hasAuthoredInputWithoutAudio({
+          cfg,
+          provider: entry.provider,
+          modelId: entry.id,
+          route: evaluation?.selectedRoute ?? entry,
+        })) ||
+      !refreshed ||
+      refreshed.inference?.audioInput === false ||
+      !acceptsAudioBlocks(refreshed.api) ||
+      !discovered?.acceptedDiscoveryOrigins?.some((origin) => origin.provider === provider)
+    ) {
+      return unavailable;
+    }
+  }
+  const revision = recordingDestinationRevision({
+    agentId,
+    provider,
+    model,
+    runtime: runtimeId,
+    profileId,
+    auth: chosen,
+    api: evaluation?.selectedRoute?.api ?? entry?.api,
+    baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
+  });
+  return { supported: true, revision };
+}

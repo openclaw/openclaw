@@ -267,7 +267,18 @@ describe("scripts/test-projects changed-target routing", () => {
     );
   });
 
-  it.each(["action.yml", "install-packages.sh"])(
+  it("selects the sealer suite for an archive reader implementation change alone", () => {
+    const source = "scripts/docker/install-sh-smoke/archive-reader.go";
+    const target = "test/scripts/install-smoke-candidate-payload.test.ts";
+    withTinyFileTree({ [source]: "package main\n", [target]: "export {};\n" }, (cwd) => {
+      expect(changedPlan([source], { cwd, boundedOwners: true })).toMatchObject({
+        mode: "targets",
+        targets: [target],
+      });
+    });
+  });
+
+  it.each(["action.yml", "install-packages.sh", "setup-java.sh", "adoptium.asc"])(
     "selects SDK installation coverage for toolchain %s changes",
     (file) => {
       const source = `.github/actions/setup-android-toolchain/${file}`;
@@ -415,7 +426,7 @@ describe("scripts/test-projects changed-target routing", () => {
       const absolute = path.join(cwd, target);
       expectRun(planRuns([absolute], cwd), "unit", { forwardedArgs: [absolute] });
       expectRun(planRuns(["--watch", target], cwd), "unit", {
-        forwardedArgs: [target],
+        forwardedArgs: ["--watch", target],
         watchMode: true,
       });
     });
@@ -1322,6 +1333,7 @@ export const single = {
             includePatterns: args.some((arg) => arg.endsWith(".config.ts"))
               ? null
               : args.filter((arg) => arg !== "--watch"),
+            forwardedArgs: watchMode ? ["--watch"] : [],
             watchMode,
           },
         );
@@ -1397,7 +1409,7 @@ export const single = {
         databaseWorkerWatchTests: databaseWorkerCoreTestFiles.filter((file) =>
           file.startsWith(`${target.split("/**")[0]}/`),
         ),
-        forwardedArgs: [],
+        forwardedArgs: ["--watch"],
         includePatterns: [target.endsWith(".test.ts") ? target : `${target}/**/*.test.ts`],
         watchMode: true,
       },
@@ -1741,7 +1753,10 @@ export const single = {
   });
 
   it("keeps the top-level extensions watch target on its aggregate owner", () => {
-    expectRun(planRuns(["--watch", "extensions"]), "full-extensions", { watchMode: true });
+    expectRun(planRuns(["--watch", "extensions"]), "full-extensions", {
+      forwardedArgs: ["--watch"],
+      watchMode: true,
+    });
   });
 
   it.each(["extension-telegram", "extension-matrix"])(
@@ -1839,7 +1854,7 @@ export const single = {
         databaseWorkerWatchTests: databaseWorkerExtensionTestFiles.filter((file) =>
           file.startsWith("extensions/matrix/"),
         ),
-        forwardedArgs: [],
+        forwardedArgs: ["--watch"],
         includePatterns: expect.arrayContaining(["extensions/matrix/**/*.test.ts"]),
         watchMode: true,
       },

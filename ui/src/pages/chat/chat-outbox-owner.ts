@@ -2,6 +2,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { adoptClosedTabOutboxes } from "../../lib/chat/outbox-adoption.ts";
 import {
   chatOutboxAttentionOwners,
   notifyChatOutboxAttentionChanges,
@@ -63,6 +64,8 @@ import {
   retireOutboxPayload,
 } from "./outbox-payloads.ts";
 
+type PromptReceipt = { item: ChatQueueItem; current?(): boolean; removed?(): boolean };
+export const projectedPrompts = new WeakMap<object, PromptReceipt>();
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
 type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
@@ -122,6 +125,7 @@ function samePayloadInput(
 
 class ChatOutboxGatewayOwner {
   readonly admissions = new ChatOutboxAdmissions(() => this.prune());
+  readonly savedInputs = new Map<string, PromptReceipt>();
   attentionRevision = 0;
   private readonly hosts = new Map<Host, HostProjection>();
   private readonly panes = new Set<Host>();
@@ -243,6 +247,7 @@ class ChatOutboxGatewayOwner {
     }
     const live = entries.get(id);
     if (
+      (live?.item.sendRunId && live.item.sendRunId === this.savedInputs.get(id)?.item.sendRunId) ||
       (live?.expectedDurableVersion &&
         (!durable || !sameQueuedDeliveryVersion(live.expectedDurableVersion, durable))) ||
       (live?.submissionIsCurrent && !live.submissionIsCurrent())
@@ -314,6 +319,9 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
+    try {
+      this.savedInputs.forEach((saved, id) => saved.removed?.() && this.savedInputs.delete(id));
+    } catch {}
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
@@ -388,7 +396,7 @@ class ChatOutboxGatewayOwner {
     }
   }
   adoptSubscriptions(host: Composer): void {
-    const previous = subscriptions.get(host)?.owner;
+    const previous = subscriptions.get(host)?.binding.owner;
     if (!previous || previous === this) {
       return;
     }
@@ -397,7 +405,8 @@ class ChatOutboxGatewayOwner {
       if (outboxOwnerKey(pane) !== this.ownerGatewayKey) {
         continue;
       }
-      subscriptions.get(pane)!.owner = this;
+      const subscription = subscriptions.get(pane)!;
+      subscription.binding = { owner: this };
       previous.retireHost(pane);
       hostOwners.delete(pane);
       pane.chatQueue = [];
@@ -413,6 +422,9 @@ class ChatOutboxGatewayOwner {
   private attach(host: Host): void {
     this.panes.add(host);
     this.unsubscribe ??= subscribeStoredChatOutboxChanges(() => this.publish(undefined, true));
+    if (!host.connected) {
+      void adoptClosedTabOutboxes(host);
+    }
   }
   private detach(host: Host): void {
     this.admissions.cancelRequests(host);
@@ -425,7 +437,7 @@ class ChatOutboxGatewayOwner {
     this.prune(host);
   }
   subscribe(host: Host, onDiscard?: (item: ChatQueueItem) => void): () => void {
-    const subscription = { owner: this, onDiscard };
+    const subscription = { binding: { owner: this }, onDiscard };
     subscriptions.set(host, subscription);
     this.attach(host);
     this.reconcile(host, this.state(host));
@@ -434,9 +446,17 @@ class ChatOutboxGatewayOwner {
       if (subscriptions.get(host) !== subscription) {
         return;
       }
-      subscriptions.delete(host);
-      subscription.owner.detach(host);
+      subscriptions.set(host, null);
+      subscription.binding.owner.detach(host);
     };
+  }
+  *paneBindings() {
+    for (const pane of owners.get(this.ownerGatewayKey)?.panes ?? []) {
+      const binding = chatOutboxPaneBinding(pane);
+      if (binding) {
+        yield binding;
+      }
+    }
   }
   private reconcile(host: Host, state: HostProjection): void {
     const outboxes = listOutboxes(host);
@@ -752,6 +772,7 @@ class ChatOutboxGatewayOwner {
     ) {
       return null;
     }
+    delete this.savedInputs.get(id)?.current;
     const located = captured
       ? { scope: captured.entry.scope, item: captured.item, durable: undefined }
       : this.locateResult(host, id);
@@ -777,10 +798,15 @@ class ChatOutboxGatewayOwner {
         [{ expected: located.item, next: null }],
         located.scope.agentId,
         options?.discard ? true : undefined,
+        undefined,
+        this.savedInputs.get(id) ?? projectedPrompts.get(located.item),
       );
       // The row can disappear before failed verification; retirement needs the recorded outcome.
       options?.onPersistence?.(outcome);
       if (outcome !== "committed") {
+        if (outcome === "unverified" && projectedPrompts.has(located.item)) {
+          this.projectLive(host, located.scope, id);
+        }
         this.syncHost(host);
         return null;
       }
@@ -789,6 +815,8 @@ class ChatOutboxGatewayOwner {
       if (!durable && options?.discard && located.item.sendState === "failed") {
         retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
       }
+      projectedPrompts.delete(located.item);
+      this.savedInputs.delete(id);
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
       this.change(host, id);
@@ -995,6 +1023,7 @@ class ChatOutboxGatewayOwner {
     const empty = () =>
       !this.unsubscribe &&
       !this.pendingSends.size &&
+      !this.savedInputs.size &&
       !this.live.size &&
       !this.hosts.size &&
       !this.volatile.size &&
@@ -1012,10 +1041,15 @@ class ChatOutboxGatewayOwner {
 }
 const owners = new Map<string, ChatOutboxGatewayOwner>();
 const hostOwners = new WeakMap<Host, ChatOutboxGatewayOwner>();
+export type ChatOutboxPaneBinding = { readonly owner: ChatOutboxGatewayOwner };
 const subscriptions = new WeakMap<
   Composer,
-  { owner: ChatOutboxGatewayOwner; onDiscard?: (item: ChatQueueItem) => void }
+  { binding: ChatOutboxPaneBinding; onDiscard?: (item: ChatQueueItem) => void } | null
 >();
+export function chatOutboxPaneBinding(host: Host) {
+  const subscription = subscriptions.get(host);
+  return subscription ? subscription.binding : subscription;
+}
 export function chatOutboxOwner(host: Composer): ChatOutboxGatewayOwner {
   const key = outboxOwnerKey(host);
   const owner = owners.get(key) ?? new ChatOutboxGatewayOwner(key);

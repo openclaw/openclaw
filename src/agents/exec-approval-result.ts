@@ -6,6 +6,7 @@ const EXEC_METADATA_PREFIXES = [
   ["finished", "exec finished (", "\n"],
   ["outcome-unknown", "exec outcome unknown (", "\n"],
   ["not-dispatched", "exec not dispatched (", "\n"],
+  ["approval-read-failed", "exec policy unread (", "\n"],
 ] as const;
 const EXEC_METADATA_PREFIX_MAX_LENGTH = Math.max(
   ...EXEC_METADATA_PREFIXES.map(([, prefix]) => prefix.length),
@@ -110,6 +111,9 @@ export function formatExecDeniedReasonMessage(deniedReason: string): string {
   }
   if (reason.includes("approval-request-failed") || reason === "request-failed") {
     return "Command did not run: approval request failed.";
+  }
+  if (reason.includes("ssh-access-changed")) {
+    return "Command did not run: an operator updated the SSH machine or this agent's access to it while the command waited. Check the machine and allowMachines settings.";
   }
   return "Command did not run.";
 }

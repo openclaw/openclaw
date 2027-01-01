@@ -3,7 +3,7 @@
 
   position: fixed;
   position-anchor: auto;
-  position-area: none;
+  position-area: none !important;
   inset: 0 !important;
   width: 100%;
   max-width: none;

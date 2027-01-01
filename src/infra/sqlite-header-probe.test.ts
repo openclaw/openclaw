@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { shortenHomePath } from "../utils.js";
 import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
 import { injectHeaderReadFailure } from "./sqlite-header-probe.test-support.js";
@@ -14,10 +15,7 @@ import { failedUpdateRun } from "./update-failure-report.test-support.js";
 await preparePublicUpdateFailureIdentifiers();
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["EBUSY", "EPERM"])(
   "retries transient Windows %s reads without losing SQLite classification",
