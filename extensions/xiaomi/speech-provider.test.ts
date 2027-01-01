@@ -318,7 +318,7 @@ it("masks the request key while preserving the native refusal and retry details"
     ),
   );
   await expect(synthesize({ providerConfig: { apiKey: key } })).rejects.toMatchObject({
-    message: "Xiaomi TTS API error (403): Request refused ***; check account access.",
+    message: "Xiaomi TTS API error (403): Request refused ***; check account access. [code=denied]",
     statusCode: 403,
     code: "denied",
     retryAfterMs: 2000,
