@@ -38,6 +38,7 @@ import {
 } from "../../sessions/session-controller.wait.js";
 import { SESSION_WATCHDOG_CLEANUP_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { settleReplyDispatcher, withReplyDispatcher } from "../dispatch-dispatcher.js";
+import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import {
   createDispatcher,
@@ -60,9 +61,17 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import type { DispatchFromConfigParams } from "./dispatch-from-config.types.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import { createQueueTestRun } from "./queue.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { bindReplySourceInput } from "./reply-source-binding.js";
+import {
+  adoptSteeredReplyCompletion,
+  bindSteeredReplyCompletion,
+  captureSteeredReplyPayloads,
+  finishSteeredReplyCompletion,
+  recordSteeredReplyCompletion,
+} from "./steered-reply-completion.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 let listActiveSessionRunKeys: typeof import("../../sessions/session-controller.queries.js").listActiveSessionRunKeys;
@@ -165,6 +174,70 @@ describe("dispatchReplyFromConfig owner settlement", () => {
     expect(delivered).toHaveLength(1);
     expect(delivered[0]?.isError).toBe(true);
     expect(delivered[0]?.text?.trim()).toBeTruthy();
+  });
+
+  it("delivers missing-reply recovery before completing an empty joined task", async ({
+    signal,
+  }) => {
+    const sessionKey = "agent:main:joined-fallback";
+    let operation: Operation | undefined;
+    const batches: QueuedFollowupReplyBatch[] = [];
+    const deliver = Object.assign(
+      async (batch: QueuedFollowupReplyBatch) => {
+        batches.push(batch);
+      },
+      { ownsCompletion: (channel: string | undefined) => channel === "discord" },
+    );
+    const joined = createQueueTestRun({
+      prompt: "joined request",
+      originatingChannel: "discord",
+      originatingTo: "channel:joined-fallback",
+      queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver },
+    });
+    const execution = {
+      onStarted() {},
+      onTerminal() {},
+      onDelivered: () => finishSteeredReplyCompletion(operation),
+    };
+    const dispatcher = createReplyDispatcher({
+      deliver: (payload) => captureSteeredReplyPayloads(operation)([payload], "reply-hooked"),
+    });
+    const dispatched = withReplyDispatcher({
+      dispatcher,
+      run: () =>
+        dispatchOwned({
+          sessionKey,
+          context: { Body: "answer the joined request", InternalTurnSource: "event" },
+          dispatcher,
+          replyOptions: { internalEventExecution: execution },
+          replyResolver: async (_ctx, options) => {
+            operation = options?.replyOperation;
+            expect(operation).toBeDefined();
+            markReplyOperationUserReplyAccepted(operation!, "required");
+            bindSteeredReplyCompletion(
+              operation,
+              "empty-event",
+              { ...joined, run: { ...joined.run, internalEventExecution: execution } },
+              () => {},
+            );
+            adoptSteeredReplyCompletion(operation!, joined, { Provider: "discord" });
+            recordSteeredReplyCompletion(operation, { kind: "completed" });
+            return undefined;
+          },
+        }),
+    });
+    try {
+      await withinTest(dispatched, signal);
+      expect(batches).toHaveLength(1);
+      expect(batches[0]).toMatchObject({
+        completion: { kind: "completed" },
+        payloads: [{ isError: true, text: expect.stringMatching(/\S/u) }],
+      });
+    } finally {
+      await finishSteeredReplyCompletion(operation, { kind: "aborted" });
+      operation?.complete();
+      await Promise.allSettled([dispatched]);
+    }
   });
 
   it.each([
