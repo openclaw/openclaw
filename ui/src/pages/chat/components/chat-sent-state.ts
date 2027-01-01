@@ -29,7 +29,11 @@ export function createSentState(sent: () => ReturnType<typeof readSentTo>) {
   const read = async (): Promise<Settled | undefined> => {
     const send = sent();
     const runId = send?.runId;
-    if (!runId || (state() !== "queued" && state() !== "failed")) {
+    if (
+      !runId ||
+      receipt()?.state === "sent" ||
+      !["queued", "sent", "failed"].includes(state() ?? "")
+    ) {
       return undefined;
     }
     const reply = await gateway?.snapshot.client

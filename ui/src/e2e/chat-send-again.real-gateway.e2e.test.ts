@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright-core";
 import { describe, expect, it } from "vitest";
 import { appendTranscriptMessage } from "../../../src/config/sessions/session-accessor.js";
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.js";
+import { writeToolCall } from "../../../test/e2e/qa-lab/runtime/gateway-session-steering.test-support.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
+import { createDeferred } from "../../../test/helpers/promise.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
@@ -16,10 +19,16 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const SENDER = "agent:main:dashboard:sender";
 const RECEIVER = "agent:main:dashboard:receiver";
 const TEXT = "Please add the new setting.";
+const BUSY = "agent:main:dashboard:busy";
+const COORDINATOR = "agent:main:dashboard:coordinator";
+const WAITING = ["Please check the login page.", "Please skip the old page."] as const;
 
 describe("sending an undelivered message again through a real Gateway", () => {
   let instance: OpenClawTestInstance;
   const requests: string[] = [];
+  const busy = createDeferred();
+  const release = createDeferred();
+  let sends = 0;
   const suite = createControlUiE2eSuite({
     name: "Send again real Gateway",
     startServerBeforeBrowser: true,
@@ -29,6 +38,19 @@ describe("sending an undelivered message again through a real Gateway", () => {
           const body = (await buffer(request)).toString();
           if (body.includes(TEXT)) {
             requests.push(body);
+          }
+          if (body.includes("COORDINATOR-TASK") && sends < WAITING.length) {
+            writeToolCall(response, "sessions_send", {
+              sessionKey: BUSY,
+              message: WAITING[sends++],
+              mode: "followup",
+              timeoutSeconds: 0,
+            });
+            return;
+          }
+          if (body.includes("BUSY-TASK")) {
+            busy.resolve();
+            await release.promise;
           }
           writeOpenAiResponsesText(response, {
             text: "Setting added.",
@@ -49,7 +71,13 @@ describe("sending an undelivered message again through a real Gateway", () => {
           defaults: { utilityModel: "" },
           config: {
             update: { checkOnStart: false },
-            tools: { profile: "minimal", codeMode: false, toolSearch: false },
+            tools: {
+              profile: "minimal",
+              alsoAllow: ["sessions_send"],
+              sessions: { visibility: "all" },
+              codeMode: false,
+              toolSearch: false,
+            },
           },
         });
         ensureGatewayOwnerProfile("Synthetic Viewer", { env: created.env });
@@ -148,6 +176,80 @@ describe("sending an undelivered message again through a real Gateway", () => {
               await page.goto(controlUiSessionUrl(suite.server.baseUrl, RECEIVER, "chat"));
               await page.getByText("Setting added.", { exact: true }).waitFor();
               await page.screenshot({ path: path.join(suite.artifactDir, "real-receiver.png") });
+            },
+          ),
+      }));
+
+    it("shows a message behind a busy turn as queued until it arrives or is cancelled", (test) =>
+      suite.runScenario(test, {
+        retainedState: () => instance.stateDir,
+        run: () =>
+          suite.withPage(
+            { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
+            async ({ page }) => {
+              const history = async (sessionKey: string) =>
+                (
+                  JSON.parse(
+                    await callGateway(instance, "chat.history", { sessionKey, limit: 50 }),
+                  ) as { messages: { role: string; content: { text: string }[] }[] }
+                ).messages;
+              const copies = async () => {
+                const messages = (await history(BUSY)).map((message) => JSON.stringify(message));
+                return WAITING.map(
+                  (text) => messages.filter((message) => message.includes(text)).length,
+                );
+              };
+              const send = (sessionKey: string, message: string) =>
+                callGateway(instance, "chat.send", {
+                  sessionKey,
+                  message,
+                  deliver: false,
+                  idempotencyKey: randomUUID(),
+                });
+              try {
+                for (const key of [BUSY, COORDINATOR]) {
+                  await callGateway(instance, "sessions.create", { key, agentId: "main" });
+                }
+                await send(BUSY, "BUSY-TASK: a long turn.");
+                await busy.promise;
+                await send(COORDINATOR, "COORDINATOR-TASK: tell the other chat.");
+                await page.goto(suite.server.baseUrl);
+                await pairFixture(page, instance);
+                await page.goto(controlUiSessionUrl(suite.server.baseUrl, COORDINATOR, "chat"));
+                await waitForControlUiGatewayReady(page);
+                const labels = () =>
+                  page.locator(".chat-group--sent-message .chat-reply-attribution").allInnerTexts();
+                const shows = (first: RegExp, second: RegExp) =>
+                  expect
+                    .poll(labels, { timeout: 30_000 })
+                    .toEqual([expect.stringMatching(first), expect.stringMatching(second)]);
+                const picture = (name: string) =>
+                  page.screenshot({ path: path.join(suite.artifactDir, name + ".png") });
+
+                await shows(/^Queued message/u, /^Queued message/u);
+                expect(await copies()).toEqual([0, 0]);
+                await picture("real-waiting");
+
+                const runId = (await history(COORDINATOR))
+                  .filter((message) => message.role === "toolResult")
+                  .map((message) => JSON.parse(message.content[0]!.text).runId as string)[1];
+                await callGateway(instance, "chat.abort", {
+                  sessionKey: BUSY,
+                  runId,
+                  discardPendingInput: true,
+                });
+                await shows(/^Queued message/u, /^Message not sent/u);
+
+                release.resolve();
+                await shows(/^Sent message/u, /^Message not sent/u);
+                await page.reload();
+                await waitForControlUiGatewayReady(page);
+                await shows(/^Sent message/u, /^Message not sent/u);
+                await picture("real-settled");
+                expect(await copies()).toEqual([1, 0]);
+              } finally {
+                release.resolve();
+              }
             },
           ),
       }));
