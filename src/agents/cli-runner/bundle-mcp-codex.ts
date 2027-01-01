@@ -155,12 +155,15 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
       ]),
     );
   const mcp_servers = normalize(resolvedConfig.config);
+  if (Object.keys(mcp_servers).length === 0) {
+    return undefined;
+  }
   options?.onOriginalConfig?.({
     mcp_servers: resolvedConfig.originalConfig
       ? normalize(resolvedConfig.originalConfig)
       : mcp_servers,
   });
-  return Object.keys(mcp_servers).length === 0 ? undefined : { mcp_servers };
+  return { mcp_servers };
 }
 
 export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
