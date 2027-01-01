@@ -245,11 +245,26 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
       kind: "exec" as const,
       text: "Exec completed (second)",
     };
-    const originFacts = { sourceRunId: "launch-A", operatorSource };
-    await owe({ ...first, originFacts });
-    await owe({ ...second, originFacts, restartTraceparent });
+    const originFacts = { sourceRunId: "launch-A", operatorSource, mcpTask: true as const };
+    const one = "Image: /tmp/one.png";
+    const two = "Image: /tmp/two.png";
+    await owe({ ...first, originFacts: { ...originFacts, mcpTaskImages: one } });
+    await owe({
+      ...second,
+      originFacts: { ...originFacts, mcpTaskImages: two },
+      restartTraceparent,
+    });
     expect((await readPendingOwed(first))?.restartTraceparent).toBeUndefined();
-    await fold({ ...first, text: `${first.text}\n${second.text}`, restartTraceparent }, [second]);
+    const mcpTaskImages = `${one}\n${two}`;
+    await fold(
+      {
+        ...first,
+        text: `${first.text}\n${second.text}`,
+        restartTraceparent,
+        originFacts: { mcpTask: true, mcpTaskImages },
+      },
+      [second],
+    );
     expect((await readPendingOwed(first))?.restartTraceparent).toBe(restartTraceparent);
     const stored = rows("session_pending_inputs", "idempotency_key, message_json") as Array<{
       idempotency_key: string;
@@ -260,7 +275,7 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
     expect(JSON.parse(stored[0]!.message_json)).toMatchObject({
       content: "Exec completed (first)\nExec completed (second)",
       kind: "exec",
-      originFacts,
+      originFacts: { ...originFacts, mcpTaskImages },
     });
   }));
 

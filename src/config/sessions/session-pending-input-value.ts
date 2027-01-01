@@ -143,7 +143,13 @@ export function restagePendingInputMessageJson(stored: string, next: string): st
     return stored;
   }
   const { kind, originFacts } = row;
-  return JSON.stringify({ ...JSON.parse(next), kind, ...(originFacts ? { originFacts } : {}) });
+  const message = asOptionalRecord(JSON.parse(next));
+  const saved = asOptionalRecord(originFacts);
+  const images = asOptionalRecord(message?.originFacts)?.mcpTaskImages;
+  if (saved?.mcpTask === true && typeof images === "string") {
+    saved.mcpTaskImages = images;
+  }
+  return JSON.stringify({ ...message, kind, ...(originFacts ? { originFacts } : {}) });
 }
 
 export function consumedPendingInputReceipt(
