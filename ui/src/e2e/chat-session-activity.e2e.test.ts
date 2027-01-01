@@ -200,13 +200,18 @@ suite.define(() => {
           messages: [],
           inputReceipts: [first, receipt("send-docs:resend", state)],
         });
-        await gateway.setMethodResponse("sessions.get", { messages: [], inputReceipts: [first] });
+        await gateway.setMethodResponse("sessions.get", {
+          messages: [],
+          inputReceipts: [first],
+          sessionId: "docs-id",
+        });
         await gateway.deferNext("chat.send");
         await again.click();
         const sent = await gateway.waitForRequest("chat.send");
         expect(sent.params).toMatchObject({
           sessionKey: target("docs"),
           message: "Please add the new setting.",
+          expectedSessionId: "docs-id",
           idempotencyKey: "send-docs:resend",
         });
         expect(await again.count()).toBe(0);

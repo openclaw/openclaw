@@ -34,6 +34,7 @@ type Case = {
   reset?: true;
   laterMessages?: number;
   laterBytes?: number;
+  laterWaiting?: number;
   state: "sent" | "queued" | "failed" | undefined;
 };
 
@@ -73,6 +74,12 @@ const cases: Case[] = [
     state: undefined,
   },
   {
+    name: "waiting under an older run ID, before 20 other messages",
+    arrived: { runId: "random-run", waiting: true },
+    laterWaiting: 20,
+    state: undefined,
+  },
+  {
     name: "arrived with a text the saved call does not show",
     arrived: { runId: changedRunId, waiting: false, text: "changed by a plugin" },
     state: undefined,
@@ -88,6 +95,7 @@ const cases: Case[] = [
     args: { sessionKey: undefined, label: "Receiver" },
     state: undefined,
   },
+  { name: "addressed by a short name", args: { sessionKey: "main" }, state: undefined },
   { name: "passive notice", args: { mode: "notify" }, state: undefined },
   { name: "automation run", args: { sessionKey: CRON_RUN }, state: undefined },
   { name: "report to the chat that started it", owner: RECEIVER, state: undefined },
@@ -104,6 +112,7 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
     const sender = scope(SENDER, "sender-id");
     const receiver = scope(RECEIVER, "receiver-id");
     scope(CRON_RUN, "cron-id");
+    scope("agent:main:main", "main-id");
     const append = (target: typeof sender, message: Record<string, unknown>) =>
       appendTranscriptMessage(target, { message: { timestamp: 1, ...message } });
     if (testCase.earlierResult) {
@@ -146,6 +155,19 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
         role: "user",
         content: `later ${index}`.padEnd(testCase.laterBytes ?? 0, "."),
         timestamp: 2,
+      });
+    }
+    for (let index = 0; index < (testCase.laterWaiting ?? 0); index += 1) {
+      const runId = `waiting-${index}`;
+      await stageSessionPendingInput(receiver, {
+        runId,
+        assertCurrent: () => {},
+        message: {
+          role: "user",
+          content: `waiting ${index}`,
+          timestamp: 2,
+          idempotencyKey: `${runId}:user`,
+        },
       });
     }
     if (testCase.reset) {
