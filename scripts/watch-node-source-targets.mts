@@ -9,7 +9,6 @@ import { runTasksWithConcurrency } from "../src/utils/run-with-concurrency.ts";
 import { runNodeConfigFiles } from "./run-node-watch-paths.mts";
 import type { WatchOptions } from "./watch-node-observation.mts";
 
-// Bound source discovery independently of backend transport resources.
 const SOURCE_OBSERVATION_LIMITS = {
   mappings: 128,
   entries: 100_000,
@@ -52,7 +51,6 @@ function relativeInside(parent: string, child: string): string | undefined {
     : relative;
 }
 
-/** Name mapping only. Notifications never become discovery/read inputs. */
 export function sourceTargetPaths(group: SourceTargetGroup, relative: string): string[] {
   const physical = path.resolve(group.authority.rootReal, relative);
   const selected = new Set<string>();
@@ -74,8 +72,6 @@ export function excludeSourceTarget(
 ): boolean {
   const physical = path.resolve(group.authority.rootReal, entry.path);
   for (const mapping of group.mappings) {
-    // A selected path's parents must stay visible, including an intermediate
-    // link replacing packages/foo in packages/foo/src. They are not source files.
     if (relativeInside(physical, mapping.physical) !== undefined) {
       return false;
     }
@@ -85,7 +81,6 @@ export function excludeSourceTarget(
   );
 }
 
-/** All successful Roots remain pinned, including temporarily unused targets. */
 export function createSourceTargetDiscovery(
   cwd: string,
   paths: readonly string[],
@@ -101,13 +96,11 @@ export function createSourceTargetDiscovery(
       .find((authority) => relativeInside(authority.rootReal, target) !== undefined);
 
   const targetAuthority = async (requested: string, signal: AbortSignal) => {
-    // Resolve components before `..` through the filesystem before ascending.
     const spelling = path.sep === "\\" ? requested.replaceAll("/", path.sep) : requested;
     const parts = spelling.split(path.sep);
     const parent = parts.indexOf("..");
     const remaining = parent < 0 ? "" : parts.splice(parent).join(path.sep);
     const target = path.resolve(parts.join(path.sep) || path.parse(spelling).root);
-    // Never re-admit a replaced Root, even after its last alias disappeared.
     const previous = pinnedRoot(target);
     if (previous) {
       return { authority: previous, target, remaining };
@@ -184,7 +177,6 @@ export function createSourceTargetDiscovery(
       if (relative === undefined) {
         throw new Error("Linked source outside admitted Root");
       }
-      // Prefix trees cover intermediate aliases; literal files remain entry scopes.
       const first = relative.split(path.sep)[0] || ".";
       const scope: WatchScope =
         first === (relative || ".") && mapping.kind === "entry"
@@ -203,7 +195,6 @@ export function createSourceTargetDiscovery(
         linkKind: Mapping["kind"],
       ) => {
         signal.throwIfAborted();
-        // Link names come from guarded discovery, never advisory notifications.
         if ((await observationPrefixKind(authority, path.dirname(link), signal)) !== "directory") {
           return;
         }
@@ -228,7 +219,6 @@ export function createSourceTargetDiscovery(
         const targetRoot = path.parse(text).root;
         const base = path.resolve(authority.rootReal, path.dirname(link), targetRoot || ".");
         const declared = base + path.sep + text.slice(targetRoot.length);
-        // Keep the target-parent authority independent of the selected suffix.
         const admitted = await targetAuthority(declared, signal);
         const tail = [admitted.remaining, suffix].filter(Boolean).join(path.sep).split(path.sep);
         const parent = tail.indexOf("..");
@@ -353,7 +343,6 @@ export function createSourceTargetDiscovery(
   };
   return {
     async discover(signal: AbortSignal): Promise<SourceTargetGroup[]> {
-      // Retry bounded directory/link churn under the same pinned authority.
       for (let pass = 0; ; pass++) {
         try {
           return await discover(signal);

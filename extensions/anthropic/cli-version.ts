@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
-import { parseClaudeCodeVersion, supportsClaudeDynamicSystemPromptSections } from "./cli-shared.js";
+import { parseClaudeCodeVersion } from "./claude-code-version-requirement.js";
+import { supportsClaudeDynamicSystemPromptSections } from "./cli-shared.js";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 
 const log = createSubsystemLogger("anthropic-cli-version");
@@ -19,7 +20,6 @@ async function readExecutableIdentity(executable: string): Promise<string> {
   return JSON.stringify([executable, realPath, stat.mtimeMs, stat.size]);
 }
 
-/** Share installed-file evidence between native CLI capabilities and OAuth identity. */
 export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
   let current: VersionProbe | undefined;
   const probe = async (executable: string | undefined, initialFailure: string) => {
@@ -27,7 +27,6 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
     try {
       if (executable) {
         failure = "probe-error";
-        // The runner retains process cleanup; requests need not wait for a slow tree kill.
         const result = await withTimeout(
           api.runtime.system.runCommandWithTimeout([executable, "--version"], {
             timeoutMs: 1_500,
@@ -47,9 +46,7 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
           failure = "unparseable-output";
         }
       }
-    } catch {
-      // Keep raw subprocess output, paths and error text out of diagnostics.
-    }
+    } catch {}
     log.warn(
       `Claude Code version probe: ${failure}; OAuth requests keep the built-in version floor`,
     );
@@ -60,7 +57,6 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
     let key: string | undefined;
     let failure = "executable-missing";
     try {
-      // Login-shell PATH discovery can block well beyond the request probe budget.
       executable = resolveClaudeTerminalExecutable(process.env, {
         pathStrategy: "direct",
       })?.executable;
@@ -71,7 +67,6 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
       if (current && current.key === key) {
         return current.result;
       }
-      // Metadata reads yield; resolve again before launching through the existing validator.
       if (
         key &&
         resolveClaudeTerminalExecutable(process.env, { pathStrategy: "direct" })?.executable !==
@@ -83,8 +78,6 @@ export function createClaudeCodeVersionProbe(api: OpenClawPluginApi) {
       key = undefined;
       failure = "probe-error";
     }
-    // One entry shares in-flight work and caches failures until the installed file changes.
-    // A replacement during a probe is observed on the next request.
     const next: VersionProbe = {
       key,
       version: undefined,

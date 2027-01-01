@@ -1,5 +1,3 @@
-// Real-Gateway proof for #144265: a parent spawns a visible child in one
-// direct-message turn and sends it a waited message in the next turn.
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -98,8 +96,6 @@ async function startProofProvider() {
       const developerText = JSON.stringify(
         body.input.filter((item) => item.role === "developer" || item.role === "system"),
       );
-      // Compatible Responses endpoints keep runtime context in user-role carriers
-      // after the user turn; select the latest user-authored message instead.
       const userTexts = body.input
         .filter((item) => item.role === "user")
         .map((item) => inputText(item.content));
@@ -149,7 +145,6 @@ async function startProofProvider() {
             visible: true,
             mode: "run",
             model: CHILD_MODEL,
-            // Isolate waited-send delivery from the initial spawn handoff.
             expectsCompletionMessage: false,
           });
         }
@@ -209,7 +204,6 @@ function withModels(config: OpenClawConfig): OpenClawConfig {
   return {
     ...config,
     logging: { ...config.logging, level: "debug" },
-    // The synthetic provider emits these two controlled tool calls directly.
     tools: { ...config.tools, toolSearch: { enabled: false } },
     agents: {
       ...config.agents,
@@ -236,8 +230,6 @@ it("returns the waited reply inline without an announce run against the child", 
   cleanups.push(async () => expect((await owner.stop()).errors).toEqual([]));
   const gateway = await owner.start({
     repoRoot: REPO_ROOT,
-    initializeCurrentRuntimeState: true,
-    // Source-mode startup exceeds the child Gateway's listen deadline.
     command: {
       executablePath: process.execPath,
       argsPrefix: ["dist/index.js"],
@@ -300,18 +292,17 @@ it("returns the waited reply inline without an announce run against the child", 
   await waitForRun(provider.spawn);
   await waitUntilIdle();
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(1);
+  expect(provider.requests.filter((request) => request.kind === "parent")).toHaveLength(2);
 
   await sendTurn(PROMPT_SEND, PARENT_DONE);
   await waitForRun(provider.send);
   await waitUntilIdle();
   const childKey = provider.spawn?.childSessionKey;
   const child = (await listSessions()).sessions.find((entry) => entry.key === childKey);
-  // Close the owned Gateway before freezing evidence; provider and bus stay live
-  // while its admitted work drains and its process exits.
   await gateway.stop();
   expect(provider.errors).toEqual([]);
   expect(child).toMatchObject({ spawnedBy: PARENT_KEY, parentSessionKey: PARENT_KEY });
-  expect(provider.send).toMatchObject({
+  expect(provider.send, JSON.stringify(provider.send)).toMatchObject({
     status: "ok",
     reply: CHILD_MARKER,
     delivery: { status: "skipped" },

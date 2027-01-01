@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   parseSkillFrontmatter,
@@ -38,6 +40,18 @@ describe("resolveSkillManifestMetadata install validation", () => {
     const specs = targets.map(([kind, field, safe]) => ({ kind, [field]: safe }));
     expect(resolveInstall(...specs)).toEqual(specs);
   });
+
+  it("gives Spotify users the tapped Homebrew formula for spogo", () => {
+    const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
+    const frontmatter = parseSkillFrontmatter(
+      fs.readFileSync(path.join(repoRoot, "skills", "spotify-player", "SKILL.md"), "utf8"),
+    );
+    const spogo = resolveSkillManifestMetadata(frontmatter)?.install?.find((spec) =>
+      spec.bins?.includes("spogo"),
+    );
+    expect(spogo?.formula).toBe("steipete/tap/spogo");
+  });
+
   it.each(targets.filter((target) => target[3]))(
     "rejects unsafe %s targets",
     (kind, field, _safe, unsafe) => {

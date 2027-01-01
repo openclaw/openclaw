@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestConfigFileStore } from "../commands/test-runtime-config-helpers.js";
 import { resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { recordPluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { createPluginManifestIdNormalizer } from "./plugin-manifest-id-normalizer.js";
@@ -68,7 +69,7 @@ vi.mock("./registry-refresh.js", () => ({
 }));
 
 const { uninstallManagedPlugin } = await import("./management-uninstall.js");
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 
 function mockConfig(
   configPath: string,
@@ -144,59 +145,66 @@ describe("plugin management uninstall channel ownership", () => {
     );
   });
 
-  it.each([
-    {
-      label: "a disabled channel plugin",
-      enabled: false,
-      channelIds: ["owned-channel", "owned-channel-backup"],
-    },
-  ])(
-    "preserves manifest channel ownership when uninstalling $label",
-    async ({ enabled, channelIds }) => {
-      const root = tempDirs.make("openclaw-managed-linked-uninstall-");
-      const configPath = path.join(root, "openclaw.json");
-      const pluginId = "custom-plugin";
-      const installPath = "/tmp/openclaw-managed-linked-custom-plugin";
-      const installRecord = { source: "path", sourcePath: installPath, installPath } as const;
-      const channels = {
-        [pluginId]: { enabled: true },
-        "owned-channel": { enabled: true },
-        "owned-channel-backup": { enabled: true },
-        discord: { enabled: true },
-      };
-      mockConfig(configPath, { plugins: { entries: { [pluginId]: { enabled } } }, channels });
-      mocks.installRecords.mockResolvedValue({ [pluginId]: installRecord });
-      mocks.metadata.mockReturnValue(
-        packageMetadata(pluginId, { [pluginId]: installRecord }, [
-          { id: pluginId, enabled, channels: channelIds },
-        ]),
-      );
-
-      const result = await uninstallManagedPlugin({
-        pluginId,
+  it("refuses a wider Gateway uninstall plan before writing for an exact request", async () => {
+    const root = tempDirs.make("openclaw-exact-uninstall-");
+    const records = { alpha: { source: "path" as const, installPath: root, sourcePath: root } };
+    mockConfig(path.join(root, "openclaw.json"), {
+      plugins: { entries: { alpha: { enabled: true } } },
+    });
+    mocks.installRecords.mockResolvedValue(records);
+    mocks.metadata.mockReturnValue(
+      packageMetadata("alpha", records, [{ id: "alpha" }, { id: "sibling" }]),
+    );
+    await expect(
+      uninstallManagedPlugin({
+        pluginId: "alpha",
+        exactOnly: true,
         env: { OPENCLAW_STATE_DIR: root },
-      });
+      }),
+    ).rejects.toThrow("outside the approved target");
+    expect(mocks.replaceConfig).not.toHaveBeenCalled();
+    expect(mocks.commitRecords).not.toHaveBeenCalled();
+  });
 
-      const ownedChannelIds = channelIds;
-      expect(mocks.commitRecords).toHaveBeenCalledWith(
-        expect.objectContaining({
-          nextConfig: expect.objectContaining({
-            channels: Object.fromEntries(
-              Object.entries(channels).filter(
-                ([channelId]) => !ownedChannelIds.includes(channelId),
-              ),
-            ),
-          }),
-          nextInstallRecords: {},
+  it("preserves manifest channel ownership when uninstalling a disabled channel plugin", async () => {
+    const enabled = false;
+    const channelIds = ["owned-channel", "owned-channel-backup"];
+    const root = tempDirs.make("openclaw-managed-linked-uninstall-");
+    const configPath = path.join(root, "openclaw.json");
+    const pluginId = "custom-plugin";
+    const installPath = "/tmp/openclaw-managed-linked-custom-plugin";
+    const installRecord = { source: "path", sourcePath: installPath, installPath } as const;
+    const channels = {
+      [pluginId]: { enabled: true },
+      "owned-channel": { enabled: true },
+      "owned-channel-backup": { enabled: true },
+      discord: { enabled: true },
+    };
+    mockConfig(configPath, { plugins: { entries: { [pluginId]: { enabled } } }, channels });
+    mocks.installRecords.mockResolvedValue({ [pluginId]: installRecord });
+    mocks.metadata.mockReturnValue(
+      packageMetadata(pluginId, { [pluginId]: installRecord }, [
+        { id: pluginId, enabled, channels: channelIds },
+      ]),
+    );
+
+    const result = await uninstallManagedPlugin({
+      pluginId,
+      env: { OPENCLAW_STATE_DIR: root },
+    });
+
+    expect(mocks.commitRecords).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nextConfig: expect.objectContaining({
+          channels: Object.fromEntries(
+            Object.entries(channels).filter(([channelId]) => !channelIds.includes(channelId)),
+          ),
         }),
-      );
-      expect(result.removed).toEqual([
-        "plugin settings",
-        "install record",
-        ...(ownedChannelIds.length > 0 ? ["channel config"] : []),
-      ]);
-    },
-  );
+        nextInstallRecords: {},
+      }),
+    );
+    expect(result.removed).toEqual(["plugin settings", "install record", "channel config"]);
+  });
 
   it("fails closed when an owner record has no authoritative child metadata", async () => {
     const pluginId = "custom-plugin";
@@ -466,22 +474,20 @@ describe("plugin management uninstall channel ownership", () => {
       env: { OPENCLAW_STATE_DIR: root },
     });
 
-    expect(mocks.commitRecords).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nextInstallRecords: {},
-        nextConfig: {
-          channels: undefined,
-          plugins: {
-            allow: ["other"],
-            entries: {
-              other: { enabled: true },
-              "pack/one": { enabled: false },
-              "pack/two": { enabled: false },
-            },
+    expectPartialCall(mocks.commitRecords, {
+      nextInstallRecords: {},
+      nextConfig: {
+        channels: undefined,
+        plugins: {
+          allow: ["other"],
+          entries: {
+            other: { enabled: true },
+            "pack/one": { enabled: false },
+            "pack/two": { enabled: false },
           },
         },
-      }),
-    );
+      },
+    });
     expect(result.pluginId).toBe("pack");
     expect(result.warnings).toContain(
       'Uninstalled package "pack" and all owned plugin entries: pack/one, pack/two.',
@@ -489,112 +495,109 @@ describe("plugin management uninstall channel ownership", () => {
   });
 
   it.each([
-    { mode: "linked", keepFiles: false, linked: true },
-    { mode: "remove-files", keepFiles: false, linked: false },
-  ])(
-    "retains uninstall ownership when runtime drain rejects for $mode",
-    async ({ keepFiles, linked }) => {
-      const root = await fs.realpath(tempDirs.make("uninstall-runtime-refusal-"));
-      const configPath = path.join(root, "openclaw.json");
-      const configFiles = createTestConfigFileStore();
-      const sourcePath = path.join(root, "source");
-      const installPath = linked ? sourcePath : path.join(root, "extensions", "demo");
-      await fs.mkdir(installPath, { recursive: true });
-      await fs.writeFile(path.join(installPath, "index.js"), "export default {};\n");
-      const installRecord = { source: "path" as const, sourcePath, installPath };
-      let records: Record<string, PluginInstallRecord> = { demo: installRecord };
-      let config: OpenClawConfig = {
-        plugins: { entries: { demo: { enabled: true } }, load: { paths: [installPath] } },
-      };
-      await fs.writeFile(configPath, JSON.stringify(config));
-      mockConfig(configPath, () => config, "current");
-      mocks.installRecords.mockImplementation(async () => records);
-      mocks.replaceConfig.mockImplementation(
-        async ({ sourceConfig }: { sourceConfig: OpenClawConfig }) => {
-          config = sourceConfig;
-          await fs.writeFile(configPath, JSON.stringify(config));
-          return {
+    { mode: "linked", linked: true },
+    { mode: "remove-files", linked: false },
+  ])("retains uninstall ownership when runtime drain rejects for $mode", async ({ linked }) => {
+    const root = await fs.realpath(tempDirs.make("uninstall-runtime-refusal-"));
+    const configPath = path.join(root, "openclaw.json");
+    const configFiles = createTestConfigFileStore();
+    const sourcePath = path.join(root, "source");
+    const installPath = linked ? sourcePath : path.join(root, "extensions", "demo");
+    await fs.mkdir(installPath, { recursive: true });
+    await fs.writeFile(path.join(installPath, "index.js"), "export default {};\n");
+    const installRecord = { source: "path" as const, sourcePath, installPath };
+    let records: Record<string, PluginInstallRecord> = { demo: installRecord };
+    let config: OpenClawConfig = {
+      plugins: { entries: { demo: { enabled: true } }, load: { paths: [installPath] } },
+    };
+    await fs.writeFile(configPath, JSON.stringify(config));
+    mockConfig(configPath, () => config, "current");
+    mocks.installRecords.mockImplementation(async () => records);
+    mocks.replaceConfig.mockImplementation(
+      async ({ sourceConfig }: { sourceConfig: OpenClawConfig }) => {
+        config = sourceConfig;
+        await fs.writeFile(configPath, JSON.stringify(config));
+        return {
+          ...configFiles.write(config, configPath),
+          persistedHash: "disabled",
+          persistedSourceConfig: config,
+        };
+      },
+    );
+    mocks.commitRecords.mockImplementation(
+      async ({
+        nextConfig,
+        nextInstallRecords,
+        writeOptions,
+      }: Parameters<
+        typeof import("./install-record-commit.js").commitPluginInstallRecordsWithConfig
+      >[0]) => {
+        config = nextConfig;
+        records = nextInstallRecords;
+        await fs.writeFile(configPath, JSON.stringify(config));
+        const afterWrite = writeOptions?.afterWrite ?? { mode: "auto" as const };
+        return {
+          configWrite: {
             ...configFiles.write(config, configPath),
-            persistedHash: "disabled",
+            persistedHash: "removed",
             persistedSourceConfig: config,
-          };
-        },
-      );
-      mocks.commitRecords.mockImplementation(
-        async ({
-          nextConfig,
-          nextInstallRecords,
-          writeOptions,
-        }: Parameters<
-          typeof import("./install-record-commit.js").commitPluginInstallRecordsWithConfig
-        >[0]) => {
-          config = nextConfig;
-          records = nextInstallRecords;
-          await fs.writeFile(configPath, JSON.stringify(config));
-          const afterWrite = writeOptions?.afterWrite ?? { mode: "auto" as const };
-          return {
-            configWrite: {
-              ...configFiles.write(config, configPath),
-              persistedHash: "removed",
-              persistedSourceConfig: config,
-              afterWrite,
-              followUp: resolveConfigWriteFollowUp(afterWrite),
-            },
-          };
-        },
-      );
-      mocks.metadata.mockImplementation(() =>
-        packageMetadata(
-          "demo",
-          records,
-          records.demo
-            ? [
-                {
-                  id: "demo",
-                  enabled: config.plugins?.entries?.demo?.enabled,
-                  source: path.join(installPath, "index.js"),
-                },
-              ]
-            : [],
-        ),
-      );
-      const failure = new Error("synthetic runtime replacement refused");
-      let reject = true;
-      let generation = 0;
-      const applyRuntime = vi.fn<
-        NonNullable<Parameters<typeof uninstallManagedPlugin>[0]["applyRuntime"]>
-      >(async () => {
-        if (reject) {
-          throw failure;
-        }
-        return { operationId: "uninstall", generation: ++generation, pluginIds: ["demo"] };
-      });
-      const request = {
-        pluginId: "demo",
-        keepFiles,
-        env: { OPENCLAW_STATE_DIR: root },
-        applyRuntime,
-      };
-      await expect(uninstallManagedPlugin(request)).rejects.toBe(failure);
-      expect(config.plugins?.entries?.demo?.enabled).toBe(false);
-      expect(records.demo).toEqual(installRecord);
-      expect(mocks.commitRecords).not.toHaveBeenCalled();
-      expect((await fs.stat(installPath)).isDirectory()).toBe(true);
-
-      reject = false;
-      const result = await uninstallManagedPlugin(request);
-      expect(result.pluginId).toBe("demo");
-      expect(records.demo).toBeUndefined();
-      expect(config.plugins?.entries?.demo?.enabled).toBe(false);
-      expect(config.plugins?.load?.paths ?? []).not.toContain(installPath);
-      expect(mocks.commitRecords).toHaveBeenCalledOnce();
-      if (keepFiles || linked) {
-        expect((await fs.stat(installPath)).isDirectory()).toBe(true);
-      } else {
-        await expect(fs.stat(installPath)).rejects.toMatchObject({ code: "ENOENT" });
+            afterWrite,
+            followUp: resolveConfigWriteFollowUp(afterWrite),
+          },
+        };
+      },
+    );
+    mocks.metadata.mockImplementation(() =>
+      packageMetadata(
+        "demo",
+        records,
+        records.demo
+          ? [
+              {
+                id: "demo",
+                enabled: config.plugins?.entries?.demo?.enabled,
+                source: path.join(installPath, "index.js"),
+              },
+            ]
+          : [],
+      ),
+    );
+    const failure = new Error("synthetic runtime replacement refused");
+    let reject = true;
+    let generation = 0;
+    const applyRuntime = vi.fn<
+      NonNullable<Parameters<typeof uninstallManagedPlugin>[0]["applyRuntime"]>
+    >(async () => {
+      if (reject) {
+        throw failure;
       }
-    },
-  );
+      return { operationId: "uninstall", generation: ++generation, pluginIds: ["demo"] };
+    });
+    const request = {
+      pluginId: "demo",
+      keepFiles: false,
+      env: { OPENCLAW_STATE_DIR: root },
+      applyRuntime,
+    };
+    await expect(uninstallManagedPlugin(request)).rejects.toBe(failure);
+    expect(config.plugins?.entries?.demo?.enabled).toBe(false);
+    expect(records.demo).toEqual(installRecord);
+    expect(mocks.commitRecords).not.toHaveBeenCalled();
+    expect((await fs.stat(installPath)).isDirectory()).toBe(true);
+
+    reject = false;
+    const result = await uninstallManagedPlugin(request);
+    expect(result.pluginId).toBe("demo");
+    expect(records.demo).toBeUndefined();
+    expect(config.plugins?.entries?.demo?.enabled).toBe(false);
+    expect(config.plugins?.load?.paths ?? []).not.toContain(installPath);
+    expect(mocks.commitRecords).toHaveBeenCalledOnce();
+    if (linked) {
+      expect((await fs.stat(installPath)).isDirectory()).toBe(true);
+    } else {
+      await expect(fs.stat(installPath)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  });
 
   it("keeps config readable after removing an aliased package and preserves intervening edits", async () => {
     const root = await fs.realpath(tempDirs.make("openclaw-managed-uninstall-alias-"));
@@ -677,18 +680,16 @@ describe("plugin management uninstall channel ownership", () => {
     expect(result.application).toEqual({ ...finalApplication, warnings: [cleanupWarning] });
     expect(result.warnings).toContain(cleanupWarning);
     expect(result.removed).toContain("load path");
-    expect(mocks.commitRecords).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nextInstallRecords: {},
-        nextConfig: expect.objectContaining({
-          logging: { level: "debug" },
-          plugins: {
-            entries: { demo: { enabled: false } },
-            load: { paths: [unrelatedPath, addedPath] },
-          },
-        }),
+    expectPartialCall(mocks.commitRecords, {
+      nextInstallRecords: {},
+      nextConfig: expect.objectContaining({
+        logging: { level: "debug" },
+        plugins: {
+          entries: { demo: { enabled: false } },
+          load: { paths: [unrelatedPath, addedPath] },
+        },
       }),
-    );
+    });
     await expect(fs.stat(installPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await fs.stat(sourcePath)).isDirectory()).toBe(true);
   });

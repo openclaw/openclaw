@@ -1,12 +1,10 @@
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
-import type {
-  SessionWorkspaceDirectory,
-  SessionWorkspaceFilter,
-} from "./chat-sidebar-content-types.ts";
+import type { SessionWorkspaceFilter } from "./chat-sidebar-content-types.ts";
 
-type BrowserEntry = NonNullable<SessionWorkspaceListResult["browser"]>["entries"][number];
+type Browser = NonNullable<SessionWorkspaceListResult["browser"]>;
+type BrowserEntry = Browser["entries"][number];
 export type WorkspaceCatalogFile = {
   key: string;
   path: string;
@@ -16,7 +14,8 @@ export type WorkspaceCatalogFile = {
   activity?: "modified" | "read" | "mixed";
   artifactId?: string;
   mimeType?: string;
-  /** Last modification reported by the Gateway; absent for missing files and artifacts. */
+  size?: number;
+  missing?: boolean;
   updatedAtMs?: number;
 };
 export type WorkspaceCatalogRow = WorkspaceCatalogFile & { directory: boolean };
@@ -29,7 +28,25 @@ export function splitWorkspaceFilename(name: string): { stem: string; extension:
 }
 
 const absolutePath = (path: string) => /^(?:\/|[a-z]:[\\/])/i.test(path);
-const parentPath = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const parentPath = (path: string) => {
+  const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+  return parent === "." ? "" : parent;
+};
+
+export function workspaceFolderTrail(path: string): {
+  parent: string;
+  folders: { path: string; label: string }[];
+} {
+  const segments = path.split("/");
+  const literalRoot = segments[0] === "." ? 1 : 0;
+  return {
+    parent: parentPath(path),
+    folders: segments.slice(literalRoot).map((label, index) => ({
+      path: segments.slice(0, literalRoot + index + 1).join("/"),
+      label,
+    })),
+  };
+}
 const activityMatches = (
   activity: WorkspaceCatalogFile["activity"],
   filter: SessionWorkspaceFilter,
@@ -52,10 +69,10 @@ function mergeActivity(
   return "mixed";
 }
 
-/** Projection of actual listed/touched paths. It never scans or fetches a tree. */
 export function projectWorkspaceCatalog(
   list: SessionWorkspaceListResult | null,
-  directories: Readonly<Record<string, Pick<SessionWorkspaceDirectory, "browser">>> = {},
+  directories: readonly Browser[] = [],
+  filePlacement: "project" | "session" = "project",
 ) {
   const project = new Map<string, WorkspaceCatalogRow>();
   const session = new Map<string, WorkspaceCatalogFile>();
@@ -85,34 +102,43 @@ export function projectWorkspaceCatalog(
       name: entry.name,
       origin: "workspace",
       activity: mergeActivity(project.get(entry.path)?.activity, entry.sessionKind),
+      size: entry.kind === "file" ? entry.size : undefined,
       directory: entry.kind === "directory",
     });
-    addParents(entry.path);
+    if (filePlacement === "project") {
+      addParents(entry.path);
+    }
   };
-  for (const directory of Object.values(directories)) {
-    for (const entry of directory.browser?.entries ?? []) {
+  for (const directory of directories) {
+    for (const entry of directory.entries) {
       addEntry(entry);
     }
   }
-  if (!list?.browser?.search) {
-    for (const entry of list?.browser?.entries ?? []) {
+  const browser = list?.browser;
+  if (
+    browser &&
+    (!browser.search || filePlacement === "session") &&
+    !directories.includes(browser)
+  ) {
+    for (const entry of browser.entries) {
       addEntry(entry);
     }
   }
   for (const file of list?.files ?? []) {
-    // Session request paths are cwd-relative; only workspacePath establishes root identity.
     const path = file.workspacePath;
     const entry: WorkspaceCatalogFile = {
-      key: path === undefined ? `file:${file.path}` : fileKey(path),
+      key: filePlacement === "session" || path === undefined ? `file:${file.path}` : fileKey(path),
       path: file.path,
       workspacePath: file.workspacePath,
       name: file.name,
       origin: "session",
       activity: file.kind,
       mimeType: file.mimeType,
+      size: file.size,
+      missing: file.missing,
       updatedAtMs: file.updatedAtMs,
     };
-    if (path === undefined || absolutePath(path)) {
+    if (filePlacement === "session" || path === undefined || absolutePath(path)) {
       session.set(entry.key, {
         ...entry,
         activity: mergeActivity(session.get(entry.key)?.activity, entry.activity),
@@ -135,13 +161,13 @@ export function projectWorkspaceCatalog(
       origin: "session",
       artifactId: artifact.id,
       mimeType: artifact.mimeType,
+      size: artifact.sizeBytes,
     });
   }
   const sources = { session: [...session.values()], project };
   return { ...sources, filters: workspaceCatalogFilters(sources) };
 }
 
-/** Folder views can display only their project subtree, never session-only sources. */
 export function workspaceCatalogFilters(
   catalog: {
     project: ReadonlyMap<string, WorkspaceCatalogRow>;
@@ -171,6 +197,7 @@ export function workspaceCatalogFilters(
 export function workspaceCatalogChildren(
   catalog: { project: ReadonlyMap<string, WorkspaceCatalogRow> },
   filter: SessionWorkspaceFilter,
+  flatPath?: string,
 ): ReadonlyMap<string, readonly WorkspaceCatalogRow[]> {
   const children = new Map<string, WorkspaceCatalogRow[]>();
   if (filter === "artifacts") {
@@ -191,7 +218,7 @@ export function workspaceCatalogChildren(
     if (filter !== "all" && !relevant.has(path)) {
       continue;
     }
-    const parent = parentPath(path);
+    const parent = flatPath ?? parentPath(path);
     const siblings = children.get(parent) ?? [];
     siblings.push(file);
     children.set(parent, siblings);
@@ -205,19 +232,26 @@ export function workspaceCatalogChildren(
 export function workspaceCatalogSearch(
   list: SessionWorkspaceListResult | null,
   query: string,
-): WorkspaceCatalogFile[] {
+  filePlacement: "project" | "session" = "project",
+): (WorkspaceCatalogFile & { directory?: boolean })[] {
   const search = query.trim();
   if (!search) {
     return [];
   }
-  // Canonically equivalent names may arrive in either Unicode form; compare on NFC.
   const normalizedSearch = foldSearchCase(search).normalize("NFC");
-  const catalog = projectWorkspaceCatalog(list);
-  const results = new Map<string, WorkspaceCatalogFile>();
-  for (const entry of [...catalog.session, ...catalog.project.values()]) {
+  const catalog = projectWorkspaceCatalog(list, [], filePlacement);
+  const results = new Map<string, WorkspaceCatalogFile & { directory?: boolean }>();
+  const project =
+    filePlacement === "session" && list?.browser?.search ? [] : catalog.project.values();
+  for (const entry of [...catalog.session, ...project]) {
     if (
-      !("directory" in entry && entry.directory) &&
-      [entry.name, entry.workspacePath, entry.path].some(
+      (filePlacement === "session" || !("directory" in entry && entry.directory)) &&
+      [
+        entry.name,
+        entry.workspacePath,
+        entry.path,
+        ...(filePlacement === "session" ? [entry.artifactId, entry.mimeType] : []),
+      ].some(
         (value) =>
           value !== undefined && foldSearchCase(value).normalize("NFC").includes(normalizedSearch),
       )
@@ -225,10 +259,9 @@ export function workspaceCatalogSearch(
       results.set(entry.key, entry);
     }
   }
-  // A previous query must never supply the next query's project results.
   if (list?.browser?.search?.toLowerCase() === search.toLowerCase()) {
     for (const entry of list.browser.entries) {
-      if (entry.kind === "directory") {
+      if (entry.kind === "directory" && filePlacement !== "session") {
         continue;
       }
       const key = sessionWorkspaceFileKey(list.sessionKey, list.root, entry.path);
@@ -246,6 +279,8 @@ export function workspaceCatalogSearch(
           workspacePath: entry.path,
           origin: "workspace",
           activity: entry.sessionKind,
+          size: entry.kind === "file" ? entry.size : undefined,
+          ...(filePlacement === "session" ? { directory: entry.kind === "directory" } : {}),
         });
       }
     }

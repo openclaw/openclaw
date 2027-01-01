@@ -1,5 +1,3 @@
-// Covers command-session resolution for a yielded parent whose children complete
-// after its transcript was admitted: the parent generation must survive.
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -31,7 +29,6 @@ describe("resolveSession with a yielded parent", () => {
     const startedAt = Date.now() - 60_000;
     const yieldedAt = startedAt + 20_000;
 
-    // A yielded run retains its timing without claiming a terminal outcome.
     const running = deriveGatewaySessionLifecycleSnapshot({
       session: { updatedAt: startedAt },
       event: {
@@ -76,7 +73,6 @@ describe("resolveSession with a yielded parent", () => {
     const first = await resolveSession({ cfg, sessionKey, agentId });
     expect(first.sessionId).toBe(parentSessionId);
 
-    // The first completion's prompt admission lands after the registry row.
     await appendTranscriptEvent(
       { agentId, sessionId: parentSessionId, sessionKey, storePath },
       { type: "custom", timestamp: new Date().toISOString() },

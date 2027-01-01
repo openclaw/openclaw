@@ -6,12 +6,10 @@ export const AGENT_COLD_ARCHIVE_CHUNKS_SQL = extractSqliteTableSchema(
   "session_transcript_cold_archive_chunks",
 );
 
-/** Earlier readers only understand one file per cold window. */
 export function withoutAgentColdArchiveChunks(schema: string): string {
   return schema.replace(`${AGENT_COLD_ARCHIVE_CHUNKS_SQL}\n\n`, "");
 }
 
-/** Retain the exact predecessor catalog until the versioned PostgreSQL step runs. */
 export function withoutAgentPostgresColdArchiveChunks(schema: string): string {
   return schema
     .replace(/CREATE TABLE "session_transcript_cold_archive_chunks" \([\s\S]*?\n\);\n\n/gu, "")

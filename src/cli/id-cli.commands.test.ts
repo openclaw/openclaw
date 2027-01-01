@@ -11,6 +11,7 @@ import {
   type SignedStatement,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { authorizeOperatorScopesForMethod } from "../gateway/method-scopes.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli } from "./gateway-rpc.js";
 import { registerIdCli } from "./id-cli.js";
 
@@ -68,7 +69,6 @@ beforeEach(() => {
     output += String(chunk);
     return true;
   });
-  // Fixed RPC I/O with the production scope gate, not a permissive method mock.
   vi.mocked(callGatewayFromCli)
     .mockClear()
     .mockImplementation(async (method, _opts, params, extra) => {
@@ -131,21 +131,86 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function run(command: "status" | "rebind", json = true) {
+const validRebind = ["--kit-stdin", "--yes", "--code", "test-link-code"];
+async function run(command: "status" | "rebind", json = true, rebindArgs = validRebind) {
   const program = new Command().exitOverride();
   registerIdCli(program);
-  await program.parseAsync(
-    [
-      "id",
-      command,
-      ...(json ? ["--json"] : []),
-      ...(command === "rebind" ? ["--kit-stdin", "--yes", "--code", "test-link-code"] : []),
-    ],
-    { from: "user" },
-  );
+  const args = [command, ...(json ? ["--json"] : []), ...(command === "rebind" ? rebindArgs : [])];
+  await program.parseAsync(["id", ...args], { from: "user" });
 }
 
 describe("registered id commands", () => {
+  it.each(["available", "switching", "failed"])(
+    "shows remote access upgrade state: %s",
+    async (state) => {
+      vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+        protocol: { active: "v1", offered: "v2" },
+        upgrade: {
+          state,
+          hostname: "studio.example.test",
+          ...(state === "failed" ? { reason: "Different successor" } : {}),
+        },
+      });
+      await run("status", false);
+      expect(output).toContain("Protocol: v1 active, v2 offered");
+      expect(output).toContain(`Remote access upgrade: ${state} (studio.example.test)`);
+      expect(output.includes("local Control UI")).toBe(state === "available");
+      expect(output.includes("Different successor")).toBe(state === "failed");
+    },
+  );
+
+  it.each([
+    [null, "Remote access isn't set up."],
+    ["v2", "Remote access setup isn't finished."],
+  ])("says what is left to set up when the active protocol is %s", async (active, message) => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+      status: { state: "standby", reason: "checking" },
+      protocol: { active, offered: "v2" },
+      link: { linked: false },
+    });
+    await run("status", false);
+    expect(output).toContain(message);
+    expect(output).not.toContain("starting");
+  });
+
+  it.each([
+    [{ state: "failed", reason: "Check the Gateway log." }, "off: Check the Gateway log."],
+    [
+      { state: "unconfigured", missing: ["relayUrl", "issuerUrl"] },
+      "Set gateway.openclawId.relayUrl, gateway.openclawId.issuerUrl",
+    ],
+  ])("says how to fix %o", async (status, message) => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({ status, link: { linked: false } });
+    await run("status", false);
+    expect(output).toContain(message);
+  });
+
+  it("prints why remote access can't be set up", async () => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+      protocol: { active: null, offered: "v2" },
+      setupProblem: "Discovery is out of date",
+      status: { state: "standby", reason: "checking" },
+      link: { linked: false },
+    });
+    await run("status", false);
+    expect(output).toContain("Remote access can't be set up yet: Discovery is out of date");
+    expect(output).not.toContain("choose Set up remote access");
+  });
+
+  it("prints relay recovery advice from the Gateway status", async () => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+      status: {
+        state: "on",
+        tunnel: { relayOnline: false, relayError: "Upgrade the relay and configure relay_urls." },
+      },
+      link: { linked: false },
+    });
+    await run("status", false);
+    expect(output).toContain(
+      "Remote access: relay offline. Upgrade the relay and configure relay_urls.",
+    );
+  });
+
   it.each(["status", "rebind"] as const)(
     "authorizes %s through the real method scope gate",
     async (command) => {
@@ -215,6 +280,24 @@ describe("registered id commands", () => {
     await expect(run("rebind")).rejects.toThrow("commit refused");
     expect(commits).toHaveLength(0);
     expect(output).toBe("");
+  });
+
+  it("shows a rebind option refusal as an expected CLI error", async () => {
+    await expect(run("rebind", false, ["--yes"])).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run("rebind", false, ["--kit-stdin"])).rejects.toThrow("--kit-stdin needs --code");
+    const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    try {
+      Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
+      await expect(run("rebind", false, [])).rejects.toThrow(
+        "id rebind reads the recovery kit from a terminal prompt.",
+      );
+    } finally {
+      if (stdinTty) {
+        Object.defineProperty(process.stdin, "isTTY", stdinTty);
+      } else {
+        Reflect.deleteProperty(process.stdin, "isTTY");
+      }
+    }
   });
 
   it("treats a full command rerun as a new signed rotation, not a commit replay", async () => {

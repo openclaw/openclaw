@@ -8,7 +8,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Expanded video gallery" });
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
-// Existing synthetic VP9 fixture; no generated media is added to the source tree.
 const video = readFileSync(new URL("./fixtures/video-poster.mp4", import.meta.url));
 
 type NativeControlNode = {
@@ -18,7 +17,6 @@ type NativeControlNode = {
   shadowRoots?: NativeControlNode[];
 };
 
-// CDP is used only to locate Chromium's closed native controls. Input is real mouse input.
 async function nativeVideoControlBox(cdp: CDPSession, control: string) {
   const { result } = await cdp.send("Runtime.evaluate", {
     expression: 'document.querySelector("openclaw-image-lightbox").querySelector("video")',
@@ -109,7 +107,9 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}chat`);
           await gateway.waitForRequest("sessions.messages.subscribe");
-          // Lazy media admission creates the expand button only near the viewport.
+          await waitForChatScrollIdle(page);
+          await scrollChatThreadToTop(page);
+          await waitForChatScrollIdle(page);
           await scrollChatThreadToTop(page);
           const expand = page.getByRole("button", {
             name: "Expand before.mp4 in the media overlay",
@@ -175,7 +175,6 @@ suite.define(() => {
             const box = await nativeVideoControlBox(controls, name);
             await page.mouse.click(box.x + box.width * fraction, box.y + box.height / 2);
           };
-          // Pause using the real native button, then scrub the real timeline.
           if (!(await player.evaluate((media: HTMLVideoElement) => media.paused))) {
             await clickNative("play-button");
           }

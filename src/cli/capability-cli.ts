@@ -4,8 +4,10 @@ import { getCommandPathWithRootOptions, normalizeRootLogLevelArgv } from "./argv
 import { CAPABILITY_METADATA } from "./capability-cli/metadata.js";
 import { providerSummaryText } from "./capability-cli/output.js";
 import { runCapabilityCommand } from "./capability-cli/providers-command.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { removeCommandByName } from "./program/command-tree.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 const capabilityCommandGroups = [
   [
@@ -24,6 +26,10 @@ const capabilityCommandGroups = [
   [
     "video",
     async () => (await import("./capability-cli/video.js")).registerVideoCapabilityCommands,
+  ],
+  [
+    "music",
+    async () => (await import("./capability-cli/music.js")).registerMusicCapabilityCommands,
   ],
   ["web", async () => (await import("./capability-cli/web.js")).registerWebCapabilityCommands],
   [
@@ -44,6 +50,7 @@ export async function registerCapabilityCli(
     .alias("capability")
     .description("Run provider-backed inference commands through a stable CLI surface")
     .addHelpText("after", () => formatDocsHelp("/cli/infer"));
+  applyParentDefaultHelpAction(capability.helpCommand(true));
 
   capability
     .command("list")
@@ -69,14 +76,12 @@ export async function registerCapabilityCli(
         const id = String(opts.name);
         const entry = CAPABILITY_METADATA.find((candidate) => candidate.id === id);
         if (!entry) {
-          throw new Error(`Unknown capability: ${String(opts.name)}`);
+          throwExpectedCliError(`Unknown capability: ${id}`);
         }
         return entry;
       }),
     );
 
-  // Root log levels are normalized after registration. Reuse that view for selection,
-  // leaving help and unknown options ahead of a domain on the complete-tree path.
   const selectionArgv = normalizeRootLogLevelArgv(argv);
   const commandPath = getCommandPathWithRootOptions(selectionArgv, 2);
   const primary = commandPath[0];
@@ -87,7 +92,6 @@ export async function registerCapabilityCli(
           mode: "command-path",
         })
       : undefined;
-  // The raw tail marks both leading and post-parent `--`; only the former retains a domain.
   const selectedName = commandArgs?.[0] === FLAG_TERMINATOR ? commandPath[1] : commandArgs?.[0];
   if (selectedName === "list" || selectedName === "inspect") {
     return;

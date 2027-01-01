@@ -23,7 +23,7 @@ const currentKey = "agent:main:main";
 const targetKeys = ["agent:main:dashboard:first", "agent:main:dashboard:second"];
 const session = (sessionKey: string) => loadSessionEntry({ agentId: "main", sessionKey });
 const values = (
-  field: "category" | "archivedAt" | "pinnedAt",
+  field: "category" | "archivedAt" | "sidebarRoot",
   keys = [...targetKeys, currentKey],
 ) => keys.map((key) => session(key)?.[field]);
 function createTool(
@@ -127,13 +127,29 @@ describe("sessions tool batch patch", () => {
       expect(values("category")).toEqual(["Done", "Replacement", undefined]);
     }));
 
-  it("continues valid archives after missing identity and current-session targets", () =>
+  it("continues valid promotions and archives after missing identity and current-session targets", () =>
     withStoredTool(async (tool) => {
+      const targets = [
+        { sessionKey: targetKeys[0] },
+        { sessionKey: targetKeys[1], expectedSessionId: "target-2" },
+      ];
+      expect(Value.Check(tool.parameters, { action: "patch", targets, sidebarRoot: true })).toBe(
+        true,
+      );
+      const promoted = await tool.patch({ targets, sidebarRoot: true });
+      expect(promoted.details).toMatchObject({
+        status: "partial",
+        succeeded: [1],
+        failed: [0],
+        errors: [{ index: 0, message: expect.stringContaining("durable session identity") }],
+      });
+      expect(values("sidebarRoot")).toEqual([undefined, true, undefined]);
+
       const result = await tool.patch({
         targets: [
-          { sessionKey: targetKeys[0] },
+          targets[0],
           { sessionKey: currentKey, expectedSessionId: "current-session" },
-          { sessionKey: targetKeys[1], expectedSessionId: "target-2" },
+          targets[1],
         ],
         archived: true,
       });
@@ -146,13 +162,10 @@ describe("sessions tool batch patch", () => {
       async (tool) => {
         const result = await tool.patch({
           targets: [{ sessionKey: targetKeys[0] }, { sessionKey: "current" }],
-          pinned: true,
+          group: "Visible",
         });
         expect(result.details).toMatchObject({ status: "partial", succeeded: [1], failed: [0] });
-        expect(values("pinnedAt", [currentKey, targetKeys[0]!])).toEqual([
-          expect.any(Number),
-          undefined,
-        ]);
+        expect(values("category", [currentKey, targetKeys[0]!])).toEqual(["Visible", undefined]);
       },
       { tools: { sessions: { visibility: "self" } } },
     ));

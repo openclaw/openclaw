@@ -68,7 +68,6 @@ describe("scheduled cron session retirement through the Gateway", () => {
     callGateway<T>({ method, params, timeoutMs: 15_000 });
   const entry = (sessionKey: string) =>
     loadExactSessionEntry({ storePath: sessionStorePath, sessionKey })?.entry;
-  // Plain-local placements and turn claims live with the in-process Gateway placement owner.
   const placement = (sessionId: string) => placements.getAsync(sessionId);
   const history = async (id: string) =>
     (await call<{ entries: CronRunLogEntry[] }>("cron.runs", { id })).entries;
@@ -87,7 +86,6 @@ describe("scheduled cron session retirement through the Gateway", () => {
     await fs.mkdir(plugin);
     const backend = path.join(plugin, "backend.mjs");
     await fs.writeFile(backend, backendSource(receipts.endpoint));
-    // Exercise the documented CLI backend plugin contract with a real child process.
     await writeCliPluginFixture(
       plugin,
       "openclaw-cron-retirement-fixture",
@@ -169,7 +167,6 @@ describe("scheduled cron session retirement through the Gateway", () => {
   }, 120_000);
 
   it("retires removed and one-shot scheduled jobs through the same Gateway", async ({ signal }) => {
-    // Runtime test setup resets plugin registrations after each test, so both flows share this test.
     const retainedRuns = new Map<string, CronRunLogEntry[]>();
     const startedRuns = [];
     for (const id of ["removed", "one-shot"] as const) {
@@ -192,7 +189,6 @@ describe("scheduled cron session retirement through the Gateway", () => {
         delivery: { mode: "none" },
       });
       const baseKey = `agent:main:cron:${job.id}`;
-      // Keep the first backend blocked so the second scheduled tick must observe its live receipt.
       await withinTest(receipts.waitFor(control, `${id}.started`), signal);
       expect(existsSync(marker(id, "started"))).toBe(true);
       const base = entry(baseKey);
@@ -218,7 +214,6 @@ describe("scheduled cron session retirement through the Gateway", () => {
             ok: true,
             removed: true,
           });
-          // Removal must drain the backend still held at the file barrier before deleting its row.
           expect(entry(baseKey)?.sessionId).toBe(sessionId);
           expect((await placement(sessionId))?.turnClaim?.claimId).toEqual(expect.any(String));
         }
@@ -241,7 +236,6 @@ describe("scheduled cron session retirement through the Gateway", () => {
           ]);
         if (!oneShot) {
           expect(existsSync(marker(id, "cancelled"))).toBe(true);
-          // Unpersisted terminal run state remains history, separate from the reusable base.
           expect(entry(runKey)).toMatchObject({
             sessionId,
             status: "killed",

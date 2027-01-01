@@ -1,28 +1,91 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
-import { splitMediaOutput } from "./parse-output.js";
+import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link-spans.js";
+import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
+import { createInlineMediaExtractor, splitMediaOutput } from "./parse-output.js";
 
-/** Splits tool/stdout text into visible text, media attachments, voice tags, and ordered segments. */
+function scanFileLinks(text: string, keepFileLink?: (destination: string) => boolean) {
+  const links = findMarkdownFileLinkSpans(text);
+  const spans: Array<(typeof links)[number] & { fileLink: true; keep: boolean }> = [];
+  const lineBreak = /[\r\n]/g;
+  let lineStart = 0;
+  let lineEnd = -1;
+  const advanceTo = (offset: number) => {
+    while (lineEnd < offset) {
+      if (lineEnd >= 0) {
+        lineStart = lineEnd + 1;
+      }
+      lineEnd = lineBreak.exec(text)?.index ?? text.length;
+      if (lineEnd === text.length) {
+        break;
+      }
+    }
+  };
+  let index = 0;
+  while (index < links.length) {
+    advanceTo(expectDefined(links[index], "file link").start);
+    const group: typeof links = [];
+    let cursor = lineStart;
+    let standalone = true;
+    for (; index < links.length; index += 1) {
+      const link = expectDefined(links[index], "file link");
+      if (group.length > 0 && link.start > lineEnd) {
+        break;
+      }
+      standalone &&= !text.slice(cursor, link.start).trim();
+      cursor = link.end;
+      advanceTo(link.end);
+      group.push(link);
+    }
+    standalone &&= !text.slice(cursor, lineEnd).trim();
+    for (const link of group) {
+      spans.push({
+        ...link,
+        fileLink: true,
+        keep: !standalone || keepFileLink?.(link.destination) === true,
+      });
+    }
+  }
+  return spans;
+}
+
 export function splitMediaFromOutput(
   raw: string,
-  /** Controls which non-MEDIA syntaxes may be lifted into media attachments. */
   options: {
     extractAudioDirectives?: boolean;
     extractMarkdownImages?: boolean;
     extractMediaDirectives?: boolean;
     preserveTrailingWhitespace?: boolean;
     markdownImageAllowlist?: readonly string[];
-    /** Observes accepted audio directives after media extraction. */
+    keepFileLink?: (destination: string) => boolean;
     onAudioDirective?: () => void;
   } = {},
 ): ReturnType<typeof splitMediaOutput> {
-  // The public parser's allowlist opts into image extraction even when the flag is false.
   const extractMarkdownImages =
     options.markdownImageAllowlist !== undefined || options.extractMarkdownImages === true;
+  const extractFileLinks = options.extractMediaDirectives !== false;
   return splitMediaOutput(
     raw,
-    options,
-    extractMarkdownImages
-      ? { scan: findMarkdownImageSpans, allowlist: options.markdownImageAllowlist }
+    {
+      ...options,
+      extractAudioDirectives:
+        options.extractAudioDirectives === false ? false : parseInlineDirectives,
+    },
+    extractMarkdownImages || extractFileLinks
+      ? createInlineMediaExtractor((text) => {
+          const spans = [
+            ...(extractMarkdownImages ? findMarkdownImageSpans(text) : []),
+            ...(extractFileLinks ? scanFileLinks(text, options.keepFileLink) : []),
+          ].toSorted((left, right) => left.start - right.start);
+          let end = 0;
+          return spans.filter((span) => {
+            if (span.start < end) {
+              return false;
+            }
+            end = span.end;
+            return true;
+          });
+        }, options)
       : undefined,
   );
 }

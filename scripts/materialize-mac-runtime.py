@@ -17,8 +17,6 @@ spec = importlib.util.spec_from_file_location(
 native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
 
-# PE/COFF machine identifiers (winnt.h), including bigobj/import-object headers;
-# XCOFF is big endian. Weak prefix hits must not override file's positive text verdict.
 COFF_MAGICS = {value.to_bytes(2, "little") for value in (
     0x14c, 0x166, 0x169, 0x184, 0x1a2, 0x1a3, 0x1a6, 0x1a8,
     0x1c0, 0x1c2, 0x1c4, 0x1d3, 0x1f0, 0x1f1, 0x200, 0x266,
@@ -40,23 +38,18 @@ def native_slices(stream, parts):
         ["/usr/bin/lipo", "-info", fd_path],
         pass_fds=(stream.fileno(),), stdout=subprocess.PIPE, check=True,
     ).stdout
-    # -archs can concatenate fat resource slices; -info separates them.
-    # Bind its complete, single-line result to the requested descriptor.
     fd_pattern = re.escape(fd_path.encode())
     match = re.fullmatch(
         rb"(?:Architectures in the fat file: " + fd_pattern +
         rb" are: ([a-zA-Z0-9_]+(?: [a-zA-Z0-9_]+)*) ?|Non-fat file: " +
         fd_pattern + rb" is architecture: ([a-zA-Z0-9_]+))\n", info,
     )
-    # lipo can report an unknown CPU with exit 0; it is not an omission verdict.
     if not match or b"unknown" in info:
         raise ValueError(f"Uncertain runtime native slices: {parts!r}")
     return (match[1] or match[2]).split()
 
 
 def classify(batch, architectures):
-    # Inherited /dev/fd names bind tools to the same objects later copied.
-    # Darwin dup/dev-fd readers share cursors: rewind before EVERY operation.
     fds = tuple(stream.fileno() for _, stream, _ in batch)
     for _, stream, _ in batch:
         stream.seek(0)
@@ -79,7 +72,6 @@ def classify(batch, architectures):
             if not (description.startswith(b"Mach-O") or description == b"data" or b"ar archive" in description):
                 raise ValueError(f"Unclassified runtime native header: {entry.parts!r}")
             slices = native_slices(stream, entry.parts)
-            # Optional packages have distinct per-architecture names in the shared tree.
             if not set(arch.encode() for arch in architectures).intersection(slices):
                 reason = f"lacks {','.join(architectures)} ({b' '.join(slices).decode()})"
         elif re.search(rb"^(?:ELF|PE32|MS-DOS executable)|\b(?:COFF|XCOFF)\b", description):
@@ -87,8 +79,6 @@ def classify(batch, architectures):
             if len(header) < minimum or re.search(rb"invalid|corrupt|truncated|unknown|missing", description, re.I):
                 raise ValueError(f"Malformed runtime native image: {entry.parts!r}")
             reason = f"not Darwin ({description.decode(errors='replace')})"
-        # file trims trailing NULs and guesses unknown 8-bit encodings as text.
-        # Neither proves that a binary-prefix candidate is an ordinary resource.
         elif b"\0" in header or not re.search(
             rb"(?:^|, )(?:ASCII|Unicode|ISO-8859|(?:International )?EBCDIC) text\b", description
         ):
@@ -110,8 +100,6 @@ def validate_links(entries, tree):
         if exact in entries:
             return {exact}
         observed = native.content_identity(tree.lstat_child(parent, name))
-        # Existing same-parent hardlinks have identical metadata, but copying
-        # splits their output inodes. Retain every equivalent leaf, not one spelling.
         matches = {child for child in children[parent]
                    if native.content_identity(entries[child].info) == observed}
         if not matches:
@@ -190,7 +178,6 @@ def materialize(source, destination, parent, architectures):
             shutil.copyfileobj(stream, output)
             if output.tell() != entry.info.st_size:
                 raise ValueError(f"Short runtime copy: {entry.parts!r}")
-            # Darwin writes clear setuid; drain buffered bytes before restoring mode.
             output.flush()
             os.fchmod(output.fileno(), stat.S_IMODE(entry.info.st_mode))
         retained_files += 1
@@ -208,9 +195,6 @@ def materialize(source, destination, parent, architectures):
         handles.close()
         batch.clear()
 
-    # The build owns the private staging parent exclusively until return. Source
-    # substitution is untrusted; concurrent writers to output/parent are not supported.
-    # mkdir claims only a fresh output; cleanup never removes an existing occupant.
     os.mkdir(destination, 0o700)
     directories.append(destination)
     try:
@@ -240,8 +224,6 @@ def materialize(source, destination, parent, architectures):
                     output = os.path.join(destination, *entry.parts)
                     os.symlink(entry.target, output)
                     os.lchmod(output, stat.S_IMODE(entry.info.st_mode))
-            # Source and output volumes may have different name equivalence. Check
-            # literal links only after all exist, while output directories are accessible.
             for parts, equivalents in targets.items():
                 actual = native.identity(os.stat(os.path.join(destination, *parts)))
                 if not any(actual == native.identity(os.lstat(os.path.join(destination, *target)))
@@ -271,7 +253,6 @@ def merge_materialized(source, destination):
     Shared resources must match exactly. Disjoint native slices may be combined
     before codesigning; overlapping CPU slices remain a conflict.
     """
-    # Apple's Python keeps a random-device descriptor after tempfile initializes.
     import tempfile
 
     source, destination = (os.path.abspath(root) for root in (source, destination))
@@ -360,8 +341,6 @@ def merge_materialized(source, destination):
             existing_tree.validate()
             source_tree.validate()
 
-        # Preflight finishes before mutation. Reopen through the inventory owner
-        # and bind copied bytes to the same admitted source objects.
         added_directories, added_links = [], []
         with native.open_native_inventory_tree(source) as copying_tree:
             for entry in copying_tree.entries():

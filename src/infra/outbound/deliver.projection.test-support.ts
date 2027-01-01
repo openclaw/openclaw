@@ -56,7 +56,6 @@ function acceptedEntry(batch: Awaited<ReturnType<typeof prepareOutboundPayloadBa
   return entry;
 }
 
-// Keep registration in deliver.test.ts so its hoisted queue/hooks and per-case registry reset apply.
 export function registerOutboundPreparationMetadataTests({
   matrixChunkConfig: cfg,
   matrixOutboundForTest: outbound,

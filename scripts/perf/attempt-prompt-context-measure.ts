@@ -1,10 +1,3 @@
-/**
- * Actual prompt-context argument expression microbenchmark; not a phase/Gateway load test.
- * node --expose-gc scripts/perf/attempt-prompt-context-measure.ts --iterations 5000
- * Pass --source <saved attempt-prompt-phase.ts> for a baseline; alternate revisions.
- * CPU is untraced; sampling includes/excludes minor-collected objects separately.
- * Holds 128 through minor/full GC: forced owner survival, not production promotion.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

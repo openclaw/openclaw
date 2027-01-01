@@ -12,6 +12,43 @@ import {
 } from "./cli-json-stdout-contract.test-support.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
+it.each([false, true])("reports an out-of-range config array index (json=%s)", async (json) => {
+  await withCliHome(async (tempHome) => {
+    const configPath = path.join(tempHome, "openclaw.json");
+    await writeJson(configPath, { browser: { enabled: false, extraArgs: ["--lang=en-US"] } });
+    const run = (selector: string) =>
+      runBuiltCli(
+        tempHome,
+        ["config", "get", selector, ...(json ? ["--json"] : [])],
+        {
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: path.join(tempHome, "state"),
+          TMPDIR: tempHome,
+          TMP: tempHome,
+          TEMP: tempHome,
+        },
+        { inheritEnvironment: false },
+      );
+
+    const result = run("browser.extraArgs[5]");
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(1);
+    const message = "Index 5 is out of range for config array browser.extraArgs. Use index 0.";
+    if (json) {
+      expectCliError(result.stdout, message);
+      expect(result.stderr).toBe("");
+    } else {
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(`${message}\n`);
+    }
+
+    const retry = run("browser.extraArgs[0]");
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stderr).toBe("");
+    expect(retry.stdout).toBe(json ? '"--lang=en-US"\n' : "--lang=en-US\n");
+  });
+});
+
 it.each([
   { name: "routed agents list", overrides: {} },
   { name: "Commander agents list", overrides: { OPENCLAW_DISABLE_ROUTE_FIRST: "1" } },
@@ -86,6 +123,47 @@ it.each([
     expect(result.stdout).toContain("gateway.port");
     expect(result.stderr).toContain("openclaw doctor");
     await expectMissing(path.join(stateDir, "state", "openclaw.sqlite"));
+  });
+});
+
+it("prints the fallback schema when the root config is malformed", async () => {
+  await withCliHome(async (home) => {
+    const configPath = path.join(home, "openclaw.json");
+    const stateDir = path.join(home, "selected-state");
+    const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+    const malformed = "{\n  gateway: { port: 18789 },\n";
+    const unopened = "not a SQLite database";
+    await fs.writeFile(configPath, malformed);
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    await fs.writeFile(databasePath, unopened);
+
+    const result = runBuiltCli(
+      home,
+      ["config", "schema"],
+      {
+        OPENCLAW_CONFIG_PATH: configPath,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_TEST_FAST: undefined,
+        TMPDIR: home,
+        TMP: home,
+        TEMP: home,
+      },
+      { inheritEnvironment: false },
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      type: "object",
+      properties: {
+        $schema: { type: "string" },
+        gateway: { properties: { port: { type: "integer" } } },
+        channels: { properties: { telegram: { type: "object" } } },
+      },
+    });
+    expect(await fs.readFile(configPath, "utf8")).toBe(malformed);
+    expect(await fs.readFile(databasePath, "utf8")).toBe(unopened);
+    expect(await fs.readdir(path.dirname(databasePath))).toEqual(["openclaw.sqlite"]);
   });
 });
 
@@ -260,6 +338,41 @@ it("keeps `config schema` stdout parseable at debug log level", async () => {
     expect(parsed.properties?.$schema).toEqual({ type: "string" });
     expect(result.stdout).not.toContain("possibly sensitive key found");
     expect(result.stderr).not.toContain("possibly sensitive key found");
+  });
+});
+
+it("distinguishes a removable prefix from a syntax error in config validation", async () => {
+  await withCliHome(async (home) => {
+    const configPath = path.join(home, "openclaw.json");
+    const validate = () =>
+      runBuiltCli(
+        home,
+        ["config", "validate", "--json"],
+        { OPENCLAW_CONFIG_PATH: configPath },
+        {
+          inheritEnvironment: false,
+        },
+      );
+    const valid = '{gateway: {mode: "local", port: 19783}}';
+    await fs.writeFile(`${configPath}.last-good`, valid);
+    await fs.writeFile(configPath, '{gateway: {mode: "local" port: 19783}}');
+    const failed = validate();
+    expect(failed.status, failed.stderr).toBe(1);
+    const result = JSON.parse(failed.stdout);
+    expect(result).toMatchObject({
+      valid: false,
+      repairHint: expect.stringMatching(/edit.*config file/i),
+      issues: [{ path: "<root>", message: expect.stringContaining("JSON5") }],
+    });
+    expect(result.repairHint).toContain(".last-good");
+    expect(result.repairHint).not.toContain("doctor --fix");
+    await fs.copyFile(`${configPath}.last-good`, configPath);
+    const corrected = validate();
+    expect(corrected.status, corrected.stderr).toBe(0);
+    expect(JSON.parse(corrected.stdout)).toMatchObject({ valid: true });
+
+    await fs.writeFile(configPath, `stray text\n${valid}`);
+    expect(JSON.parse(validate().stdout).repairHint).toContain("doctor --fix");
   });
 });
 

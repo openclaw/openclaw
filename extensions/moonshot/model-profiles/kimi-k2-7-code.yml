@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: moonshot-kimi-k2-7-code
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/9c5f392d785f50fc141dab61e8f559467ec1ed66/extensions/moonshot/openclaw.plugin.json#L165-L224
+      revision: 9c5f392d785f50fc141dab61e8f559467ec1ed66
+extends: openclaw/base
+appliesTo:
+  providers: [moonshot]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: low

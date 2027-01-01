@@ -1,17 +1,10 @@
 import { expect } from "vitest";
 
-/** Checks both run replacement and the session-change broadcast emitted after steer. */
 export function expectSubagentFollowupReactivation(params: {
   replaceSubagentRunAfterSteerMock: unknown;
   broadcastToConnIds: unknown;
   childSessionKey: string;
   status: "queued" | "running";
-  /**
-   * Canonical follow-up prompt text the caller passed to
-   * `reactivateCompletedSubagentSession`. Mirrors the `task` override now
-   * threaded through `replaceSubagentRunAfterSteer` so restart redispatch
-   * rewraps the dispatched follow-up instead of the stale original task.
-   */
   task?: string;
 }) {
   expect(params.replaceSubagentRunAfterSteerMock).toHaveBeenCalledWith({

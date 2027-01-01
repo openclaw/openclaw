@@ -1,21 +1,34 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { clearRotatedSessionMetadata } from "../../agents/session-reset-metadata.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { resolveReplyMessageInjectionFailure } from "../../sessions/session-controller.message-injection-failure.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
+import { buildCreatedSessionGoal } from "./goals-transitions.js";
+import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import { patchSessionEntryCore, replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { readSessionPendingInputByKey } from "./session-accessor.sqlite-pending-inputs.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import { persistSessionTranscriptTurn } from "./session-accessor.transcript-turn.js";
 import { createSessionCompoundWorkerFixture as fixture } from "./session-compound-worker.test-support.js";
-import { acquireSessionInputActor, bindUserTurnInputActor } from "./session-input-actor.js";
+import {
+  acquireSessionInputActor,
+  bindUserTurnInputActor,
+  withSessionInputActor,
+} from "./session-input-actor.js";
+import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import { createUserPendingInput } from "./session-pending-input.test-support.js";
+import { deriveSessionLifecycleSnapshot } from "./session-run-lifecycle-projection.js";
+import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
+import { recoverTerminalSessionEntryForVisibleTurn } from "./terminal-status.js";
 import { withSessionTranscriptSourcePublication } from "./transcript-write-context.js";
 
 afterEach(() => {
@@ -230,9 +243,13 @@ it.each([
       const prepare = vi.fn<
         NonNullable<Parameters<typeof createUserTurnTranscriptRecorder>[0]["beforeMessageWrite"]>
       >(({ message: preparedMessage }) => preparedMessage);
+      const entry = expectDefined(f.read(), "initial session entry");
       const recorder = createUserTurnTranscriptRecorder({
         message,
-        target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: f.read() },
+        target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: entry },
+        ...(change === "lifecycle"
+          ? { expectedSessionState: buildSessionTranscriptTurnExpectedState(entry) }
+          : {}),
         beforeMessageWrite: prepare,
         updateMode: "none",
         onPersistenceError() {},
@@ -287,6 +304,235 @@ it.each([
     });
   },
 );
+
+it.each([
+  { phase: "acceptInput", recovery: "visible turn", aborted: false },
+  { phase: "adoptRun", recovery: "visible turn", aborted: false },
+  { phase: "acceptInput", recovery: "rotated session", aborted: false },
+  { phase: "adoptRun", recovery: "rotated session", aborted: false },
+  { phase: "acceptInput", recovery: "visible turn", aborted: true },
+  { phase: "adoptRun", recovery: "visible turn", aborted: true },
+] as const)(
+  "settles input prepared after $recovery recovery when a run starts before $phase (aborted=$aborted)",
+  async ({ phase, recovery, aborted }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const f = fixture();
+      const failed = {
+        ...expectDefined(f.read(), "initial session entry"),
+        status: "failed" as const,
+        abortedLastRun: false,
+      };
+      replaceSessionEntrySync(
+        f.scope,
+        recovery === "visible turn"
+          ? recoverTerminalSessionEntryForVisibleTurn(failed)
+          : clearRotatedSessionMetadata(failed),
+      );
+      const entry = expectDefined(f.read(), "recovered session entry");
+      expect(entry.abortedLastRun).toBeUndefined();
+      const input = expectDefined(
+        await acquireSessionInputActor(
+          { ...f.scope, target: f.target },
+          { assertCurrent() {}, assertReadable() {} },
+        ),
+        "durable input actor",
+      );
+      const message = {
+        role: "user" as const,
+        content: "Queued before the run started.",
+        timestamp: 1,
+        idempotencyKey: "queued-input",
+      };
+      const persist = () => {
+        const recorder = createUserTurnTranscriptRecorder({
+          message,
+          target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: entry },
+          expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
+          updateMode: "none",
+          onPersistenceError() {},
+        });
+        bindUserTurnInputActor(recorder, { phase, acquire: async () => input });
+        return recorder.persistApproved();
+      };
+      const startRun = async () => {
+        await patchSessionEntryCore(f.scope, () => ({
+          ...deriveSessionLifecycleSnapshot({
+            session: entry,
+            event: { ts: 2, data: { phase: "start", startedAt: 2 } },
+          }),
+          ...(aborted ? { abortedLastRun: true } : {}),
+        }));
+        expect(f.read()?.abortedLastRun).toBe(aborted);
+      };
+      if (phase === "acceptInput") {
+        const execute = input.actor.acceptInput.bind(input.actor);
+        vi.spyOn(input.actor, "acceptInput").mockImplementationOnce(async (...args) => {
+          await startRun();
+          return execute(...args);
+        });
+      } else {
+        const execute = input.actor.adoptRun.bind(input.actor);
+        vi.spyOn(input.actor, "adoptRun").mockImplementationOnce(async (...args) => {
+          await startRun();
+          return execute(...args);
+        });
+      }
+      try {
+        const messages = () => f.events().filter((event) => event.type === "message");
+        if (aborted) {
+          await expect(persist()).rejects.toThrow(
+            "Session actor turn was refused by its current owner",
+          );
+          expect(messages()).toEqual([]);
+        } else {
+          await expect(persist()).resolves.toMatchObject({ appended: true, message });
+          await expect(persist()).resolves.toMatchObject({ appended: false, message });
+          expect(messages()).toEqual([expect.objectContaining({ message })]);
+        }
+      } finally {
+        await input.actor.release();
+      }
+    });
+  },
+);
+
+it.each([
+  { phase: "acceptInput", explicit: false },
+  { phase: "acceptInput", explicit: true },
+  { phase: "adoptRun", explicit: false },
+  { phase: "adoptRun", explicit: true },
+] as const)(
+  "admits $phase after prior-run completion unless its lifecycle was explicit (explicit=$explicit)",
+  async ({ phase, explicit }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const f = fixture();
+      const expectedState = { status: undefined, abortedLastRun: false };
+      await patchSessionEntryCore(f.scope, () => ({
+        ...expectedState,
+        lifecycleRevision: "same-session",
+        activeWriterRunId: "preceding-run",
+      }));
+      const input = expectDefined(
+        await acquireSessionInputActor(
+          { ...f.scope, target: f.target },
+          { assertCurrent() {}, assertReadable() {} },
+        ),
+        "durable input actor",
+      );
+      const authority = { assertCurrent() {}, authorize() {} };
+      let completion: ReturnType<typeof input.actor.completeTurn> | undefined;
+      const recorder = createUserTurnTranscriptRecorder({
+        message: {
+          role: "user",
+          content: "Follow up after completion.",
+          timestamp: 2,
+          idempotencyKey: "next-input",
+        },
+        target: { ...f.scope, expectedSessionId: f.scope.sessionId, sessionEntry: undefined },
+        ...(explicit ? { expectedSessionState: expectedState } : {}),
+        beforeMessageWrite: ({ message }) => {
+          completion = input.actor.completeTurn(
+            {
+              commandId: "preceding-run-complete",
+              phaseId: "completion",
+              bookkeeping: {
+                sessionId: f.scope.sessionId,
+                lifecycleRevision: "same-session",
+                writerRunId: "preceding-run",
+                expectedState,
+                lifecycle: { status: "done", abortedLastRun: false },
+              },
+            },
+            authority,
+          );
+          return message;
+        },
+        updateMode: "none",
+      });
+      bindUserTurnInputActor(recorder, { phase, acquire: async () => input });
+      try {
+        const persistence = recorder.persistApproved();
+        if (explicit) {
+          await expect(persistence).rejects.toThrow(
+            "Session actor turn was refused by its current owner",
+          );
+          expect(f.events().filter((event) => event.type === "message")).toEqual([]);
+        } else {
+          await expect(persistence).resolves.toMatchObject({ appended: true });
+          expect(f.events().filter((event) => event.type === "message")).toHaveLength(1);
+        }
+        await expect(completion).resolves.toMatchObject({ kind: "committed" });
+        expect(f.read()).toMatchObject({
+          sessionId: f.scope.sessionId,
+          lifecycleRevision: "same-session",
+          status: "done",
+          abortedLastRun: false,
+        });
+      } finally {
+        await input.actor.release();
+      }
+    });
+  },
+);
+
+it("keeps actor release during input preparation a terminal custody refusal", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const f = fixture();
+    const pending = expectDefined(
+      await stageSessionPendingInput(
+        f.scope,
+        createUserPendingInput("closed-actor", "Retain pending input", "closed-actor:user"),
+      ),
+      "pending input",
+    );
+    const input = expectDefined(
+      await acquireSessionInputActor(
+        { ...f.scope, target: f.target },
+        { assertCurrent() {}, assertReadable() {} },
+      ),
+      "durable input actor",
+    );
+    try {
+      const error = await pending
+        .run(() =>
+          withSessionInputActor({ phase: "adoptRun", acquire: async () => input }, () =>
+            persistSessionTranscriptTurn(f.scope, {
+              expectedSessionId: f.scope.sessionId,
+              messages: [
+                {
+                  message: pending.message,
+                  shouldAppend: async () => {
+                    await input.actor.release();
+                    return true;
+                  },
+                },
+              ],
+              updateMode: "none",
+            }),
+          ),
+        )
+        .then(
+          () => undefined,
+          (failure: unknown) => failure,
+        );
+      expect(error).toBeInstanceOf(SessionPendingInputCustodyError);
+      expect(
+        resolveReplyMessageInjectionFailure(error, { assertCurrent() {}, accepted: false }),
+      ).toEqual({ status: "failed", error });
+      expect(readSessionPendingInputByKey(f.database, f.scope, "closed-actor:user")).toMatchObject({
+        state: "queued",
+      });
+      expect(f.events()).toEqual([]);
+    } finally {
+      pending.finish("interrupted", "failed");
+      await pending.settled?.();
+      await input.actor.release();
+    }
+  });
+});
 
 it("retains actor-bound recorder custody through a durable worker publication failure", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -363,7 +609,7 @@ it("retains actor-bound recorder custody through a durable worker publication fa
       expect(published).toHaveBeenCalledOnce();
     } finally {
       try {
-        recorder.finishPendingInput?.("interrupted");
+        recorder.finishPendingInput?.("interrupted", "failed");
         await recorder.waitForPendingInputSettlement?.();
       } finally {
         await input.actor.release();
@@ -448,22 +694,19 @@ it.each(["worker", "native"] as const)(
         storePath: state.statePath("goal-source.sqlite"),
       };
       const failure = new Error("synthetic postcommit failure");
+      const entry = { sessionId: scope.sessionId, updatedAt: Date.now() };
       const sourceCommitted = vi.fn<Parameters<typeof withSessionTranscriptSourcePublication>[1]>();
       const persistence = expect(
         withSessionTranscriptSourcePublication(scope, sourceCommitted, () =>
           persistSessionTranscriptTurn(scope, {
             expectedSessionId: scope.sessionId,
-            initialSessionEntry: { sessionId: scope.sessionId, updatedAt: Date.now() },
-            sessionTurnMutation: {
-              kind: "goal",
-              runId: "goal-source-run",
-              operation: {
-                action: "start",
-                objective: "Retain this committed Goal.",
-                operationId: "goal-source-operation",
-                requestFingerprint: "goal-source-fingerprint",
-                issuedAtMs: Date.now(),
-              },
+            initialSessionEntry: {
+              ...entry,
+              goal: buildCreatedSessionGoal(
+                entry,
+                { objective: "Retain this committed Goal." },
+                Date.now(),
+              ),
             },
             messages: [
               {

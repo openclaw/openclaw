@@ -4,6 +4,8 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import type { ExecToolConfig } from "../../../config/types.tools.js";
+import { evaluateShellAllowlistWithAuthorization } from "../../../infra/exec-approvals-allowlist.js";
+import { resolveExecSafeBinRuntimePolicy } from "../../../infra/exec-safe-bin-runtime-policy.js";
 import {
   collectExecSafeBinCoverageWarnings,
   collectExecSafeBinTrustedDirHintWarnings,
@@ -48,7 +50,9 @@ it.each([
   [["awk", "sed"], ["awk", "sed"], false],
 ] as const)("scaffolds only custom bins: %j", (bins, warned, scaffold) => {
   const result = maybeRepairExecSafeBinProfiles(binConfig([...bins]));
-  expect(result.config).toEqual(binConfig([...bins], scaffold ? { myfilter: {} } : undefined));
+  expect(result.config).toEqual(
+    binConfig([...bins], scaffold ? { myfilter: { maxPositional: 0 } } : undefined),
+  );
   expect(result.changes).toHaveLength(scaffold ? 1 : 0);
   expect(result.warnings).toEqual(
     warned.map((bin) =>
@@ -57,13 +61,13 @@ it.each([
   );
 });
 
-it("flags safeBins that resolve outside trusted directories", () => {
+it("flags safeBins that resolve outside trusted directories", async () => {
   const tempDir = tempDirs.make("openclaw-safe-bin-");
   const binPath = join(tempDir, "custom-safe-bin");
   writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
   chmodSync(binPath, 0o755);
   process.env.PATH = [tempDir, originalPath].filter((entry) => entry.length > 0).join(delimiter);
-  const hits = scanExecSafeBinTrustedDirHints(
+  const hits = await scanExecSafeBinTrustedDirHints(
     binConfig(["custom-safe-bin"], { "custom-safe-bin": {} }),
   );
   expect(hits).toStrictEqual([
@@ -73,4 +77,67 @@ it("flags safeBins that resolve outside trusted directories", () => {
     `- tools.exec.safeBins entry 'custom-safe-bin' resolves to '${binPath}' outside trusted safe-bin dirs.`,
     "- If intentional, add the binary directory to tools.exec.safeBinTrustedDirs (global or agent scope).",
   ]);
+});
+
+it.runIf(process.platform !== "win32")(
+  "repairs custom bins without allowing file operands",
+  async () => {
+    const cfg = binConfig(["cat"]);
+    const repair = maybeRepairExecSafeBinProfiles(cfg);
+    for (const [config, allowsStdin] of [
+      [cfg, false],
+      [repair.config, true],
+    ] as const) {
+      const policy = await resolveExecSafeBinRuntimePolicy({ global: config.tools?.exec });
+      for (const [command, expected] of [
+        ["cat", allowsStdin],
+        ["cat .env", false],
+        ["cat a/../../outside.txt", false],
+      ] as const) {
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command,
+          allowlist: [],
+          ...policy,
+          env: { PATH: "/usr/bin:/bin" },
+        });
+        expect(result, command).toMatchObject({ analysisOk: true, allowlistSatisfied: expected });
+      }
+    }
+    expect(repair.config.tools?.exec?.safeBinProfiles).toEqual({ cat: { maxPositional: 0 } });
+    expect(repair.changes).toEqual([
+      expect.stringContaining("stdin-only; no positional arguments"),
+    ]);
+  },
+);
+
+it("keeps built-in profiles without suggesting or writing overrides", () => {
+  const cfg = binConfig(["head", "tr", "grep"]);
+  expect(scanExecSafeBinCoverage(cfg)).toEqual([]);
+  expect(maybeRepairExecSafeBinProfiles(cfg)).toEqual({ config: cfg, changes: [], warnings: [] });
+});
+
+it("preserves explicit profiles and scaffolds custom bins in agent scope", () => {
+  const cfg: OpenClawConfig = {
+    ...binConfig(["cat"], { cat: { maxPositional: 1 } }),
+    agents: {
+      entries: {
+        runner: {
+          tools: {
+            exec: {
+              safeBins: ["cat", "tee", "head", "curl"],
+              safeBinProfiles: { curl: {} },
+            },
+          },
+        },
+      },
+    },
+  };
+  const result = maybeRepairExecSafeBinProfiles(cfg);
+  expect(result.config.tools?.exec).toEqual(cfg.tools?.exec);
+  expect(result.config.agents?.entries?.runner?.tools?.exec?.safeBinProfiles).toEqual({
+    curl: {},
+    tee: { maxPositional: 0 },
+  });
+  expect(result.changes).toHaveLength(1);
+  expect(maybeRepairExecSafeBinProfiles(result.config).changes).toEqual([]);
 });

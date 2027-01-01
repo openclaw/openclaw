@@ -29,8 +29,6 @@ import { createProcessSupervisor } from "../../src/process/supervisor/supervisor
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
-// Measures the production decoder, supervisor, sanitizer and output registry, without a
-// Gateway/model. Each completed subprocess is one synthetic exec turn, not a chat turn.
 const { values } = parseArgs({
   options: {
     phase: { type: "string", default: "cpu" },
@@ -63,7 +61,6 @@ if (values["verify-against"]) {
     "A\x1b]title\x1b\\B\x9dtitle\x07C\x1b[6n\x1b[?1hD\x1b[?1l",
     "A\x1b[6\x07nB\x1b[31\x18mC\x1b[[31mD\x1b(31mE\x1b[unfinished",
   ];
-  // Include every Unicode code point, including lone surrogates and C0/C1 controls.
   for (let start = 0; start <= 0x10ffff; start += 4096) {
     corpus.push(
       Array.from({ length: 4096 }, (_, index) => String.fromCodePoint(start + index)).join(""),
@@ -199,7 +196,6 @@ async function runTurn(bytes: number, intervalMs: number) {
         for (const chunk of chunkString(sanitized)) {
           appendOutput(session, "stdout", chunk);
           appendCalls++;
-          // Foreground updates read this field after each append in the real exec callback.
           if (values.updates) {
             assert(session.tail.length <= 2000);
             updateReads++;
@@ -270,9 +266,6 @@ try {
   loop.reset();
   console.log("BASH_OUTPUT_MEASURE_START");
   const startedAtEpochMs = Date.now();
-  // This separate diagnostic pass counts JS-requested backing bytes, including
-  // pooled allocations. Nested calls (concat -> allocUnsafe) count only once.
-  // Native pipe allocations are outside these public Buffer allocation APIs.
   let bufferBytes = 0;
   let bufferAllocations = 0;
   let bufferDepth = 0;

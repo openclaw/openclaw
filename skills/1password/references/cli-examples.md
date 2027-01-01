@@ -7,21 +7,16 @@
 
 ## Read
 
-- `op read op://app-prod/db/password`
-- `op read "op://app-prod/db/one-time password?attribute=otp"`
-- `op read "op://app-prod/ssh key/private key?ssh-format=openssh"`
-- `op read --out-file ./key.pem op://app-prod/server/ssh/key.pem`
+Prefer passing a secret reference to the consuming process with `op run`. Do not print resolved secrets to chat or tool logs.
 
 ## Run
 
 - `export DB_PASSWORD="op://app-prod/db/password"`
-- `op run --no-masking -- printenv DB_PASSWORD`
-- `op run --env-file="./.env" -- printenv DB_PASSWORD`
+- `op run -- ./app` (the application reads `DB_PASSWORD` without printing it)
 
 ## Inject
 
-- `echo "db_password: {{ op://app-prod/db/password }}" | op inject`
-- `op inject -i config.yml.tpl -o config.yml`
+If the application requires a file, inject into an authorized owner-only location, never a shared checkout or stdout.
 
 ## Whoami / accounts
 

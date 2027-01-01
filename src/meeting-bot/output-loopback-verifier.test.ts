@@ -69,7 +69,6 @@ it("keeps the rolling deadline after verification and starts fresh after expiry 
   const verified = health();
   expect(verified.verifiedOutputGeneration).toBe(1);
 
-  // Six seconds queued after the match keep the same generation past its original deadline.
   verifier.recordOutput(Buffer.concat(Array<Buffer>(7).fill(output)));
   verifier.recordOutput(output.subarray(0, output.byteLength / 2));
   nowMs = 6_000;

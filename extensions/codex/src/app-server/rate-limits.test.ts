@@ -66,12 +66,14 @@ describe("formatCodexUsageLimitErrorMessage", () => {
     {
       name: "reports authoritative unexhausted usage",
       options: {
+        message: "Quota exceeded. Check your plan and billing details.",
         rateLimits: {
           rateLimits: bucket({ primary: window(0, null, null), rateLimitReachedType: null }),
         },
         rateLimitsAuthoritative: true,
       },
-      expected: /current account usage does not report an exhausted limit/,
+      expected:
+        /current account usage does not report an exhausted limit.*Quota exceeded\. Check your plan and billing details\./,
       rejected: /subscription usage limit|could not determine a reset time/,
     },
     {
@@ -130,8 +132,8 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     });
 
     expect(buildCodexAppServerUsageSnapshot(payload).windows).toEqual([
-      { label: "5h", usedPercent: 100, resetAt: primaryReset * 1000 },
-      { label: "Week", usedPercent: 100, resetAt: weeklyReset * 1000 },
+      { label: "5h", usedPercent: 100, resetAt: primaryReset * 1000, durationMs: 18_000_000 },
+      { label: "Week", usedPercent: 100, resetAt: weeklyReset * 1000, durationMs: 604_800_000 },
     ]);
     expect(summarizeCodexAccountUsage(payload, nowMs)?.usageLine).toBe(
       "weekly 100% \u00b7 short-term 100%",

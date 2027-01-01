@@ -1,8 +1,6 @@
-import {
-  resolveAgentWorkspaceDir,
-  resolveConfiguredAgentId,
-  resolveDefaultAgentId,
-} from "../agents/agent-scope.js";
+import { resolveAgentOperationAgentId } from "../agents/agent-scope-config.js";
+import { resolveAgentWorkspaceDir, resolveConfiguredAgentId } from "../agents/agent-scope.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import {
@@ -24,10 +22,15 @@ async function createDefaultOnboardingRecommendationsStore(
 ): Promise<OnboardingRecommendationsStore> {
   const requested = requestedAgentId?.trim();
   if (requestedAgentId !== undefined && !requested) {
-    throw new Error("--agent must not be blank");
+    throwExpectedCliError("--agent must not be blank");
   }
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const agentId = requested ? resolveConfiguredAgentId(cfg, requested) : resolveDefaultAgentId(cfg);
+  const agentId = requested
+    ? resolveConfiguredAgentId(cfg, requested)
+    : resolveAgentOperationAgentId(cfg, undefined, {
+        surface: "onboarding recommendations",
+        hint: "Pass --agent <id> or set agents.defaults.systemAgent.agentId.",
+      });
   const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
   return createOnboardingRecommendationsStore({ workspaceDir });
 }
@@ -86,8 +89,6 @@ export async function onboardRecommendationsCommand(
     }
   }
   const record = hasLegacyClawHubId ? null : stored;
-  // The bootstrap consumes only safe opaque install ids. Marketplace prose,
-  // model reasons, and local app labels are untrusted prompt input.
   const matches = bootstrapRecommendations(record);
   if (opts.json) {
     writeRuntimeJson(runtime, matches);

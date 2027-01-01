@@ -4,7 +4,6 @@ import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { projectGateway } from "../reactive/application.ts";
 import { useOptionalApplication } from "../reactive/context.ts";
 
-/** Raw Canvas documents keep presentation custody, not transport authority. */
 export function createCanvasFramePresentation(
   contentKey: () => string,
   source: () => string | undefined,

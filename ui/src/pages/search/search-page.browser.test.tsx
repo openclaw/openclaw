@@ -1,5 +1,6 @@
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import type {
   WebSearchStatusResult,
   WebSearchTestResult,
@@ -12,6 +13,8 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
+import "../../lib/toast-host.tsx";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -29,6 +32,15 @@ describe("Search settings", () => {
   const providerPath = pathForProvider("searxng");
   const ready = searchStatus("searxng", "SearXNG", { hint: "Self-hosted search" });
   const unsafeContent = '<img src=x onerror="alert(1)">';
+  const transportNotice =
+    "The Gateway did not return a test result. Check the connection, then run the test again.";
+  const providerNotice =
+    "The search provider could not authenticate. Check its credentials and account access.";
+  function mountToaster() {
+    const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    onTestFinished(() => host.remove());
+    return host;
+  }
   const searchResult = (overrides: Partial<WebSearchTestResult>): WebSearchTestResult => ({
     provider: "searxng",
     status: "ok",
@@ -40,8 +52,10 @@ describe("Search settings", () => {
     options: {
       result?: WebSearchStatusResult;
       admin?: boolean;
+      scopes?: string[];
       config?: Record<string, unknown>;
       modelsResponse?: Promise<ModelCatalogResult>;
+      getModelsResponse?: () => Promise<ModelCatalogResult>;
       waitReady?: boolean;
     } = {},
   ) {
@@ -52,7 +66,7 @@ describe("Search settings", () => {
     const page = await mountSearch({
       hello: gatewayHelloForMethods(
         [],
-        options.admin === false ? ["operator.read"] : ["operator.admin"],
+        options.scopes ?? (options.admin === false ? ["operator.read"] : ["operator.admin"]),
       ),
       waitReady: options.waitReady,
       waitForRefresh: true,
@@ -65,7 +79,9 @@ describe("Search settings", () => {
           : method === "webSearch.test"
             ? testResponse
             : method === "models.list"
-              ? (options.modelsResponse ?? Promise.resolve({ models: [] }))
+              ? (options.getModelsResponse?.() ??
+                options.modelsResponse ??
+                Promise.resolve({ models: [] }))
               : method === "plugins.credentials.inspect"
                 ? Promise.resolve({ baseHash: "one", credential: { kind: "missing" } })
                 : Promise.resolve({});
@@ -121,7 +137,7 @@ describe("Search settings", () => {
     });
     await waitForSolid(() =>
       expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t load search settings",
+        "The Gateway returned incomplete search settings.",
       ),
     );
     expect(page.input("Search query")).toBeNull();
@@ -133,6 +149,16 @@ describe("Search settings", () => {
     expect(page.element.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it("shows the read-access denial without calling webSearch.status", async () => {
+    const page = await mount({ scopes: ["operator.sessions.read"], waitReady: false });
+    await waitForSolid(() =>
+      expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
+        "This connection doesn’t have read access to web search settings. Ask the person who manages your access to grant it.",
+      ),
+    );
+    expect(page.calls("webSearch.status")).toEqual([]);
+  });
+
   it("keeps accepted controls when a refresh returns a partial status", async () => {
     const page = await mount();
     const query = page.input("Search query");
@@ -141,7 +167,7 @@ describe("Search settings", () => {
     page.click("Refresh search status");
     await waitForSolid(() =>
       expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t load search settings",
+        "The Gateway returned incomplete search settings.",
       ),
     );
     expect(page.input("Search query")).toBe(query);
@@ -187,6 +213,8 @@ describe("Search settings", () => {
     expect(query.value).toBe("Keep my search draft");
     expect(page.calls("webSearch.test")).toHaveLength(0);
     page.runtime.state.lastError = "Could not load search settings";
+    page.runtime.state.configReadFailed = true;
+    page.runtime.state.configFormDirty = true;
     page.runtime.publish();
     flush();
     page.click("Retry");
@@ -194,6 +222,23 @@ describe("Search settings", () => {
     expect(page.runtime.refresh).toHaveBeenCalledOnce();
     expect(page.runtime.refreshSchema).toHaveBeenCalledOnce();
     expect(page.runtime.retry).not.toHaveBeenCalled();
+  });
+
+  it("leaves rejected and unconfirmed drafts to the shared Settings save card", async () => {
+    const page = await mount();
+    page.runtime.state.configFormDirty = true;
+    page.runtime.state.configAutoSaveStatus = "rejected";
+    page.runtime.state.lastError = "Choose a supported value.";
+    page.runtime.publish();
+    flush();
+    expect(page.element.querySelector('[role="alert"]')).toBeNull();
+
+    page.runtime.state.configAutoSaveStatus = "error";
+    page.runtime.state.lastError = "Could not confirm the save.";
+    page.runtime.publish();
+    flush();
+    expect(page.element.querySelector('[role="alert"]')).toBeNull();
+    expect(page.button("Test search").disabled).toBe(true);
   });
 
   it.each([
@@ -232,7 +277,6 @@ describe("Search settings", () => {
         page.gateway.publish(page.snapshot);
       }
       if (request === "test") {
-        // The new agent's route has nothing to test, so the test leaves with the old one.
         await waitForSolid(() =>
           change === "agent"
             ? expect(page.input("Search query")).toBeNull()
@@ -286,31 +330,113 @@ describe("Search settings", () => {
   });
 
   it.each(["success", "failure"] as const)(
-    "loads current status after catalog %s",
+    "shows current status while the background catalog ends in %s",
     async (outcome) => {
       const catalog = createDeferred<ModelCatalogResult>();
       const page = await mount({ modelsResponse: catalog.promise, waitReady: false });
-      expect(page.calls("webSearch.status")).toHaveLength(0);
+      await page.statusRequested;
       await waitForSolid(() =>
-        expect(page.element.querySelector(".settings-loading-skeleton")).not.toBeNull(),
+        expect(page.element.querySelector('select[aria-label="Search provider"]')).not.toBeNull(),
       );
+      expect(page.calls("webSearch.status")).toHaveLength(1);
+      expect(page.element.querySelector(".settings-loading-skeleton")).toBeNull();
+      expect(page.element.querySelector('select[aria-label="Search provider"]')).not.toBeNull();
+      page.expectText("Configured");
       if (outcome === "success") {
-        page.setResult({ ...ready, agentId: "scout" });
-        page.setAgent("scout");
-        catalog.resolve({ models: [{ id: "local", name: "Local model", provider: "example" }] });
+        catalog.resolve({
+          models: [
+            { id: "local", name: "Another model", provider: "another" },
+            { id: "local", name: "Local model", provider: "example" },
+          ],
+        });
       } else {
         catalog.reject(new Error("Model catalog unavailable"));
       }
-      await page.statusRequested;
       await page.settle();
-      const statuses = page.calls("webSearch.status");
-      expect(statuses).toHaveLength(1);
-      expect(statuses[0]?.[1]).toEqual({ agentId: outcome === "success" ? "scout" : "main" });
-      expect(page.element.querySelector('select[aria-label="Search provider"]')).not.toBeNull();
+      await waitForSolid(() =>
+        expect(
+          page.element.querySelector(".model-picker .picker-select__trigger")?.textContent,
+        ).toContain(
+          outcome === "success" ? "Agent default · Local model" : "Agent default · example/local",
+        ),
+      );
+      expect(page.calls("webSearch.status")).toHaveLength(1);
       expect(page.element.querySelector(".settings-loading-skeleton")).toBeNull();
       page.expectText("Configured");
     },
   );
+
+  it("updates the model picker when cold catalog discovery completes", async () => {
+    let catalog: ModelCatalogResult = {
+      models: [],
+      pendingProviders: ["example"],
+    };
+    const page = await mount({ getModelsResponse: async () => catalog });
+    const pickerLabel = () =>
+      page.element.querySelector(".model-picker .picker-select__trigger")?.textContent;
+    expect(pickerLabel()).toContain("Agent default · example/local");
+    expect(page.calls("models.list")).toHaveLength(1);
+    expect(page.calls("models.list")[0]?.[1]).toEqual({ agentId: "main", view: "configured" });
+
+    catalog = { models: [{ id: "local", name: "Discovered model", provider: "example" }] };
+    invalidateModelCatalogCache(page.snapshot.client!, { agentId: "main" });
+    page.gateway.publishEvent({
+      type: "event",
+      event: "chat.metadata.changed",
+      payload: { agentId: "main", modelCatalogChanged: true },
+    });
+    await waitForSolid(() => expect(pickerLabel()).toContain("Agent default · Discovered model"));
+    expect(page.calls("models.list")).toHaveLength(2);
+    expect(page.calls("webSearch.status")).toHaveLength(1);
+  });
+
+  it.each([499, 500])("keeps large model catalogs searchable at %i models", async (length) => {
+    if (length === 500) {
+      await import("../../components/select-picker-window.tsx");
+    }
+    const models = Array.from({ length }, (_, index) => ({
+      id: `model-${index}`,
+      name: `Model ${index}`,
+      provider: "example",
+    }));
+    const page = await mount({ modelsResponse: Promise.resolve({ models }) });
+    const picker = page.element.querySelector(".model-picker")!;
+    const trigger = picker.querySelector<HTMLButtonElement>(".picker-select__trigger")!;
+    const options = () => picker.querySelectorAll<HTMLElement>('[role="option"]');
+    trigger.click();
+    await expect.poll(() => options().length).toBeGreaterThan(0);
+    if (length === 499) {
+      expect(options()).toHaveLength(500);
+      return;
+    }
+    expect(options().length).toBeLessThan(50);
+    expect(options()[0]?.getAttribute("aria-setsize")).toBe("501");
+
+    const search = picker.querySelector<HTMLInputElement>(".picker-select__search")!;
+    editInput(search, "Model 499", false);
+    await expect
+      .poll(() =>
+        document
+          .getElementById(search.getAttribute("aria-activedescendant")!)
+          ?.getAttribute("data-value"),
+      )
+      .toBe("example/model-499");
+    expect(options()).toHaveLength(1);
+    await userEvent.keyboard("{Enter}");
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({
+      agentId: "main",
+      modelProvider: "example",
+      modelId: "model-499",
+    });
+
+    trigger.click();
+    await expect.poll(() => options()[1]?.getAttribute("data-value")).toBe("");
+    options()[1]!.click();
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({ agentId: "main" });
+    expect(page.calls("models.list")).toHaveLength(1);
+  });
 
   it("offers no test when the route has nothing to test", async () => {
     const page = await mount({
@@ -416,9 +542,55 @@ describe("Search settings", () => {
     expect(page.input("Independent request key")).toBeNull();
   });
 
+  it("offers configured secret providers through Search's credential writer", async () => {
+    const credentialPath = [...providerPath, "apiKey"];
+    const page = await mount({
+      config: {
+        ...atPath(providerPath, {}),
+        secrets: {
+          defaults: { env: "shell-env" },
+          providers: { shell: { source: "env", allowlist: ["SEARCH_API_KEY"] } },
+        },
+      },
+      result: searchStatus("searxng", "SearXNG", {
+        configPath: providerPath,
+        credential: { path: credentialPath, label: "Provider credential", envVars: [] },
+      }),
+    });
+    page.click("SearXNG");
+    await page.settle();
+    page.click("Use a secret reference: Provider credential");
+    await waitForSolid(() =>
+      expect(page.element.querySelector('button[aria-label="Provider: shell-env"]')).not.toBeNull(),
+    );
+    page.element
+      .querySelector<HTMLButtonElement>('button[aria-label="Provider: shell-env"]')!
+      .click();
+    await waitForSolid(() =>
+      expect(document.querySelector('[role="option"][data-value="shell"]')).not.toBeNull(),
+    );
+    document.querySelector<HTMLElement>('[role="option"][data-value="shell"]')!.click();
+    flush();
+    editInput(
+      page.element.querySelector<HTMLInputElement>('input[aria-label="Identifier"]')!,
+      "SEARCH_API_KEY",
+      false,
+    );
+    flush();
+    expect(page.runtime.patchForm).not.toHaveBeenCalled();
+    page.click("Save");
+    await waitForSolid(() => expect(page.runtime.flushFormChanges).toHaveBeenCalledOnce());
+    expect(page.runtime.patchForm).toHaveBeenCalledWith(credentialPath, {
+      source: "env",
+      provider: "shell",
+      id: "SEARCH_API_KEY",
+    });
+  });
+
   it.each(["success", "provider error", "request error"] as const)(
-    "locks the query through %s and clears health on editing",
+    "shows %s for the submitted query and clears health on editing",
     async (outcome) => {
+      const toaster = mountToaster();
       const page = await mount();
       const query = page.input("Search query");
       const button = page.button("Test search");
@@ -429,7 +601,7 @@ describe("Search settings", () => {
       page.click("Test search");
       expect(page.calls("webSearch.test")).toHaveLength(1);
       try {
-        await waitForSolid(() => expect(query).toMatchObject({ disabled: true, value: "Query A" }));
+        await waitForSolid(() => page.expectStatus("Searching…"));
       } finally {
         if (outcome === "request error") {
           pending.reject(new Error("Previous transport error"));
@@ -449,34 +621,46 @@ describe("Search settings", () => {
                     ],
                     citations: [{ title: "Unsafe", url: "javascript:alert(1)" }],
                   }
-                : { status: "error", error: "Previous provider error" },
+                : { status: "error", latencyMs: 37, error: providerNotice },
             ),
           );
         }
       }
       await page.settle();
-      page.expectText(outcome === "success" ? "Search succeeded" : "Couldn’t search. Try again.");
+      page.expectStatus(
+        outcome === "success"
+          ? "Search succeeded"
+          : outcome === "provider error"
+            ? "Search test failed"
+            : "No test result received",
+      );
       expect(query.disabled).toBe(false);
       expect(page.calls("webSearch.test")[0]?.[1]).toMatchObject({ query: "Query A" });
       if (outcome === "success") {
-        // The result proves the route; its pages and answer stay out of Settings.
         page.expectText("SearXNG · 1 ms");
         page.expectNoText("Previous answer", "Docs");
         expect(page.element.querySelector("a[href], img")).toBeNull();
+        expect(toaster.toasts).toHaveLength(0);
       }
       if (outcome === "provider error") {
-        page.expectText("Previous provider error");
+        page.expectText("SearXNG · 37 ms");
+        page.expectNoText(providerNotice);
+        expect(toaster.toasts.map(({ options }) => options)).toEqual([
+          { severity: "error", message: providerNotice },
+        ]);
       }
       if (outcome === "request error") {
-        page.expectText("Previous transport error");
+        page.expectNoText("Previous transport error", transportNotice);
+        expect(toaster.toasts.map(({ options }) => options)).toEqual([
+          { severity: "error", message: transportNotice },
+        ]);
         const retry = pendingResult(searchResult({ content: "Previous retry" }));
         page.setTestResponse(retry.promise);
         button.click();
         await waitForSolid(() => {
-          page.expectNoText("Previous transport error");
           page.expectStatus("Searching…");
           expect(page.input("Search query")).toBe(query);
-          expect(query.disabled).toBe(true);
+          expect(query.disabled).toBe(false);
           expect(page.button("Searching…")).toBe(button);
         });
         retry.complete();
@@ -494,6 +678,66 @@ describe("Search settings", () => {
     },
   );
 
+  it.each(["success", "failure"] as const)(
+    "keeps the next draft through a late %s",
+    async (outcome) => {
+      const toaster = mountToaster();
+      const page = await mount();
+      const query = page.edit("Search query", "Query A", false);
+      const pending = createDeferred<unknown>();
+      page.setTestResponse(pending.promise);
+      page.click("Test search");
+      try {
+        await waitForSolid(() => page.expectStatus("Searching…"));
+        await userEvent.fill(query, "Query B");
+        await userEvent.keyboard("{Enter}");
+        page.expectStatus("Not tested");
+        expect(page.button("Searching…").disabled).toBe(true);
+        expect(page.calls("webSearch.test").map(([, params]) => params)).toEqual([
+          expect.objectContaining({ query: "Query A" }),
+        ]);
+      } finally {
+        if (outcome === "success") {
+          pending.resolve(searchResult({ content: "Previous answer" }));
+        } else {
+          pending.reject(new Error("Previous transport error"));
+        }
+      }
+      await page.settle();
+      expect(query.value).toBe("Query B");
+      page.expectStatus("Not tested");
+      page.expectNoText("Previous transport error", "Search succeeded");
+      expect(toaster.toasts).toHaveLength(0);
+      page.setTestResponse(Promise.resolve(searchResult({ content: "New answer" })));
+      page.click("Test search");
+      await page.settle();
+      expect(page.calls("webSearch.test")[1]?.[1]).toMatchObject({ query: "Query B" });
+      page.expectStatus("Search succeeded");
+    },
+  );
+
+  it("keeps an over-limit query editable and submits the corrected 500 code points", async () => {
+    const page = await mount();
+    const query = page.input("Search query");
+    const atLimit = "🪁".repeat(499) + "駅";
+    await userEvent.fill(query, atLimit + "!");
+    expect(query.value).toBe(atLimit + "!");
+    expect(query.ariaInvalid).toBe("true");
+    page.expectText("Shorten the search query to 500 characters or fewer.");
+    expect(page.button("Test search").disabled).toBe(true);
+    await userEvent.keyboard("{Enter}");
+    expect(page.calls("webSearch.test")).toHaveLength(0);
+
+    await userEvent.keyboard("{End}{Backspace}");
+    expect(query.value).toBe(atLimit);
+    expect(query.ariaInvalid).toBeNull();
+    page.expectNoText("Shorten the search query to 500 characters or fewer.");
+    page.click("Test search");
+    await page.settle();
+    expect(page.calls("webSearch.test")).toHaveLength(1);
+    expect(page.calls("webSearch.test")[0]?.[1]).toMatchObject({ query: atLimit });
+  });
+
   it("submits Enter but ignores IME confirmation", async () => {
     const page = await mount();
     const query = page.input("Search query");
@@ -510,7 +754,6 @@ describe("Search settings", () => {
     flush();
     expect(page.calls("webSearch.test")).toHaveLength(1);
 
-    // WebKit can deliver the committing Enter just after compositionend with both flags cleared.
     editInput(query, "大阪", false);
     query.dispatchEvent(new CompositionEvent("compositionend", { data: "大阪", bubbles: true }));
     query.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -603,21 +846,12 @@ describe("Search configuration lifecycle", () => {
       apiKey: { type: "string", title: "Example API key" },
     });
     if (options.advanced) {
-      const group = (title: string, properties: JsonSchema["properties"]): JsonSchema => ({
-        type: "object",
-        title,
-        additionalProperties: false,
-        properties,
-      });
       Object.assign(
         (schema.properties ??= {}),
         schemaAt(searchPath, {
           enabled: { type: "boolean" },
           provider: { type: "string" },
           maxResults: { type: "integer", title: "Result limit", default: 5 },
-          openaiCodex: group("OpenAI Codex", {
-            userLocation: group("User location", { city: { type: "string", title: "City" } }),
-          }),
         }).properties,
       );
     }
@@ -635,8 +869,14 @@ describe("Search configuration lifecycle", () => {
     const writeStarted = createDeferred<{ raw: string; baseHash: string }>();
     const searchResponse = options.searchResponse ?? Promise.resolve(testResult);
     let statusResponse: Promise<WebSearchStatusResult> | undefined;
+    let configReadError: GatewayRequestError | undefined;
     const responses: Record<string, (params: unknown) => Promise<unknown>> = {
-      "config.get": async () => structuredClone(stored),
+      "config.get": async () => {
+        if (configReadError) {
+          throw configReadError;
+        }
+        return structuredClone(stored);
+      },
       "config.schema": async () => ({ schema, uiHints: {}, version: "test-1", generatedAt: "" }),
       "config.set": (params) => {
         writeStarted.resolve(params as { raw: string; baseHash: string });
@@ -683,11 +923,48 @@ describe("Search configuration lifecycle", () => {
         ),
       writeStarted,
       setStored: (patch: Partial<ConfigSnapshot>) => Object.assign(stored, patch),
+      setConfigReadError: (error: GatewayRequestError) => (configReadError = error),
       setStatusResponse: (next: Promise<WebSearchStatusResult> | undefined) => {
         statusResponse = next;
       },
     };
   }
+
+  it("explains failed reference Save and Cancel without duplicating Search Settings feedback", async () => {
+    const page = await mount();
+    const feedback = page.mountSettingsFeedback();
+    page.click("Use a secret reference: Example API key");
+    const modal = await waitForSolid(() => {
+      const dialog = page.element.querySelector("dialog[open]");
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    });
+    const identifier = modal.querySelector<HTMLInputElement>('input[aria-label="Identifier"]')!;
+    editInput(identifier, "SYNTHETIC_SEARCH_REFERENCE", false);
+    flush();
+    page.click("Save");
+    await page.writeStarted.promise;
+    page.rejectSave();
+    const alert = () => modal.querySelector('.callout[role="alert"]')?.textContent;
+    await waitForSolid(() => {
+      expect(alert()).toContain("The Gateway rejected the save");
+      expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
+      page.expectNoText("Synthetic save rejected");
+    });
+    page.setConfigReadError(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Synthetic read failed" }),
+    );
+    page.click("Cancel");
+    await waitForSolid(() => {
+      expect(alert()).toContain("OpenClaw couldn’t reload the configuration");
+      page.expectNoText("Synthetic read failed");
+      page.expectText("Search settings unavailable");
+      expect(page.button("Retry").disabled).toBe(false);
+    });
+    expect(identifier.value).toBe("SYNTHETIC_SEARCH_REFERENCE");
+    expect(page.calls("config.set")).toHaveLength(1);
+    expect(modal.querySelector(".app-toast")).toBeNull();
+  });
 
   it.each([
     { label: "Search endpoint", value: "https://replacement.example.test" },
@@ -734,30 +1011,17 @@ describe("Search configuration lifecycle", () => {
     await page.runtime.flushFormChanges();
   });
 
-  it("gives nested advanced settings their own rows", async () => {
-    const page = await mount({ advanced: true });
-    page.element.querySelector<HTMLDetailsElement>("details")!.open = true;
-    const label = "OpenAI Codex: User location: City";
-    const row = page.input(label).closest(".settings-row--stacked-on-narrow")!;
-    expect(row.querySelector(".settings-row__title")?.textContent).toBe(label);
-    expect(row.querySelectorAll("input")).toHaveLength(1);
-    expect(row.textContent!.split(label)).toHaveLength(2);
-    page.edit(label, "Bengaluru");
-    const submitted = await page.writeStarted.promise;
-    expect(JSON.parse(submitted.raw)).toMatchObject(
-      atPath([...searchPath, "openaiCodex", "userLocation", "city"], "Bengaluru"),
-    );
-    page.save.resolve({ config: JSON.parse(submitted.raw), hash: "saved-2" });
-    await page.runtime.flushFormChanges();
-  });
-
   it.each([
     { label: "Search endpoint", phase: "pending" },
     { label: "Search endpoint", phase: "rejected" },
     { label: "Search endpoint", phase: "pending reverted" },
     { label: "Example API key", phase: "rejected" },
   ])("blocks tests for a $phase $label save while allowing repair", async ({ label, phase }) => {
+    const toastHost = document.createElement("openclaw-toast-host");
+    document.body.append(toastHost);
+    onTestFinished(() => toastHost.remove());
     const page = await mount();
+    const feedback = phase === "rejected" ? page.mountSettingsFeedback() : null;
     const field = page.edit(label, "synthetic-replacement");
     const committed = page.runtime.flushFormChanges();
     await page.writeStarted.promise;
@@ -772,19 +1036,27 @@ describe("Search configuration lifecycle", () => {
       page.rejectSave();
       await committed;
     }
-    flush();
     try {
-      expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
-      expect(page.testButton().disabled).toBe(true);
+      await waitForSolid(() => {
+        expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
+        expect(page.testButton().disabled).toBe(true);
+      });
       page.testButton().click();
       expect(page.calls("webSearch.test")).toHaveLength(0);
-      if (phase === "rejected") {
+      if (feedback) {
         await waitForSolid(() => {
           expect(field).toMatchObject({ isConnected: true, disabled: false });
           expect(page.input(label)).toBe(field);
+          expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
         });
-        page.expectText("Synthetic save rejected");
-        expect(page.button("Retry")).toBeDefined();
+        expect(page.element.querySelector('.callout[role="alert"]')).toBeNull();
+        page.expectNoText("Synthetic save rejected");
+        const retry = feedback.getByRole("button", { name: "Retry" });
+        expect(retry).toMatchObject({ disabled: false });
+        retry.click();
+        await waitForSolid(() => expect(page.calls("config.set")).toHaveLength(2));
+        expect(page.calls("config.set")[1]?.[1]).toEqual(page.calls("config.set")[0]?.[1]);
+        expect(toastHost.toasts).toHaveLength(0);
       }
     } finally {
       if (phase !== "rejected") {
@@ -805,7 +1077,7 @@ describe("Search configuration lifecycle", () => {
         await page.settle(true);
         page.expectStatus("Search succeeded");
       } else {
-        await waitForSolid(() => expect(page.input("Search query").disabled).toBe(true));
+        await waitForSolid(() => page.expectStatus("Searching…"));
       }
       page.runtime.patchForm(endpointPath, "https://draft.example.test");
       await waitForSolid(() => page.expectStatus("Not tested"));

@@ -7,7 +7,6 @@ export function finalizeRuntimePromptImages<TImage extends object>(
 ): { images: TImage[]; imageFactIndexes: RuntimePromptImageFactIndex[] } {
   const images = entries.map((entry) => entry.image);
   const imageFactIndexes = entries.map((entry) => entry.factIndex);
-  // Carry fact ownership without changing provider-visible bytes.
   Object.defineProperty(images, RUNTIME_PROMPT_IMAGE_FACT_INDEXES, {
     configurable: true,
     value: [...imageFactIndexes],

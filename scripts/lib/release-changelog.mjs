@@ -1,4 +1,3 @@
-// One dependency-free owner for working-tree and immutable Git changelog artifacts.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -104,7 +103,6 @@ function sourceReader({ rootDir, ref }) {
     if (typeof ref !== "string" || !ref || ref.startsWith("-")) {
       throw new Error(`Invalid changelog Git ref: ${ref}`);
     }
-    // Resolve once; all tree/blob reads use that immutable object, never a moving ref.
     const oid = git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
     const files = new Map(
       git(["ls-tree", "-rz", oid, "--", "CHANGELOG.md", "CHANGELOG/"])
@@ -116,6 +114,7 @@ function sourceReader({ rootDir, ref }) {
         }),
     );
     return {
+      ref: oid,
       files: [...files.keys()],
       read(name) {
         const meta = files.get(name);
@@ -299,7 +298,8 @@ function readRelease(reader, state, requestedVersion) {
 export function findReleaseChangelog(params) {
   const version = normalizeVersion(params.version);
   const reader = sourceReader(params);
-  return readRelease(reader, layout(reader), version);
+  const result = readRelease(reader, layout(reader), version);
+  return result && { ...result, ref: reader.ref };
 }
 
 /** @param {ChangelogSource & { version: string }} params */

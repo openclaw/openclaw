@@ -58,8 +58,6 @@ export function selectGatewayConnectAuth(
   const authBootstrapToken =
     !authToken && !resolvedDeviceToken && !authPassword ? bootstrapToken : undefined;
   return {
-    // Only explicit shared auth may suppress verified human identity. Cached
-    // device credentials belong in deviceToken, even though both are signed.
     authToken,
     authBootstrapToken,
     authDeviceToken: useRetryToken ? storedToken : undefined,

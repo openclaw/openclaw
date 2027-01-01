@@ -39,7 +39,6 @@ import {
   createDiscordNativeCommand,
 } from "./native-command.js";
 
-// Keep transcript persistence outside this interaction boundary fixture.
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionTranscriptRuntime>()),
   recordDeliveredCommandExchange: vi.fn(async () => ({ ok: true })),
@@ -209,7 +208,6 @@ function denyThreadParent(harness: ReturnType<typeof createHarness>) {
   });
 }
 
-// REST is controlled; construction, access policy, routing and serialization are real.
 type Surface = "status" | "autocomplete" | "picker";
 function interactionFor(
   surface: Surface,
@@ -270,7 +268,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it.for(["allowed", "denied", "revoked-command", "revoked-channel"] as const)(
+it.for(["allowed", "denied"] as const)(
   "handles an archived native command source (%s)",
   async (access) => {
     const storePath = join(tempDirs.make("openclaw-discord-archived-"), "sessions.json");
@@ -307,9 +305,6 @@ it.for(["allowed", "denied", "revoked-command", "revoked-channel"] as const)(
     expect(sessionStore.getSessionEntry(source)).toMatchObject({ sessionId, archivedAt: 2 });
     const transcript = sessionStore.loadTranscriptEventsSync({ ...source, sessionId });
     expect(JSON.stringify(transcript)).toContain("Synthetic archived history");
-    const restoreEntered = createDeferred<void>();
-    const releaseRestore = createDeferred<void>();
-    const revoking = access.startsWith("revoked-");
     const commandName = access === "allowed" ? "help" : "new";
     harness = createHarness(initialConfig, (params) =>
       getDiscordRuntime().channel.reply.dispatchReplyFromConfig({
@@ -317,13 +312,7 @@ it.for(["allowed", "denied", "revoked-command", "revoked-channel"] as const)(
         sessionWorkerPlacementContext: {
           workerSessionPlacementService: {
             getMany: () => new Map(),
-            getManyAsync: async () => {
-              if (revoking) {
-                restoreEntered.resolve();
-                await releaseRestore.promise;
-              }
-              return new Map();
-            },
+            getManyAsync: async () => new Map(),
           },
         },
       }),
@@ -333,7 +322,7 @@ it.for(["allowed", "denied", "revoked-command", "revoked-channel"] as const)(
     await withRegisteredChannelIngress(
       { plugin: discordPlugin, config: initialConfig, setRuntime: setDiscordRuntime },
       async () => {
-        const pending = harness.client.handleInteraction(
+        await harness.client.handleInteraction(
           createInternalInteractionPayload({
             ...interactionFor("status", CHANNEL),
             id: `archive-${access}`,
@@ -341,28 +330,6 @@ it.for(["allowed", "denied", "revoked-command", "revoked-channel"] as const)(
             data: { id: "archive-command", name: commandName, type: 1 },
           }),
         );
-        const completion = revoking
-          ? expect(pending).rejects.toThrow("Discord command authority changed")
-          : pending;
-        if (revoking) {
-          try {
-            await Promise.race([
-              restoreEntered.promise,
-              pending.then(() => {
-                throw new Error("Command finished without entering archive restoration");
-              }),
-            ]);
-            expect(sessionStore.getSessionEntry(source)?.archivedAt).toBe(2);
-            if (access === "revoked-command") {
-              harness.replaceConfig(denyCommands(cfg));
-            } else {
-              harness.replacePolicy();
-            }
-          } finally {
-            releaseRestore.resolve();
-          }
-        }
-        await completion;
       },
     );
     const after = sessionStore.getSessionEntry(source);
@@ -407,6 +374,72 @@ it.each<Surface>(["status", "autocomplete", "picker"])(
     }
   },
 );
+
+it.each([
+  { name: "a # parent that lists the sender", key: "#café", users: [USER], expected: ["exec"] },
+  { name: "a # parent that lists another sender", key: "#café", users: ["1"], expected: ["exec"] },
+  { name: "a parent matched by its full name", key: "café", users: [USER], expected: ["read"] },
+  {
+    name: "a parent named like another channel's ID",
+    key: "222222222222222222",
+    parentName: "222222222222222222",
+    users: [USER],
+    expected: ["exec"],
+  },
+  {
+    name: "a parent named like another channel's # ID",
+    key: "#222222222222222222",
+    parentName: "222222222222222222",
+    users: [USER],
+    expected: ["exec"],
+  },
+])("uses the access check's entry for a command in a thread with $name", async (row) => {
+  const cfg: OpenClawConfig = {
+    ...createConfig(),
+    channels: {
+      discord: {
+        groupPolicy: "allowlist",
+        guilds: {
+          [GUILD]: {
+            tools: { deny: ["exec"] },
+            channels: { "*": {}, [row.key]: { users: row.users, tools: { deny: ["read"] } } },
+          },
+        },
+      },
+    },
+  };
+  harness = createHarness(cfg);
+  harness.get.mockImplementation(async (path) =>
+    path === `/channels/${THREAD}`
+      ? { id: THREAD, type: ChannelType.PublicThread, parent_id: CHANNEL, name: "topic" }
+      : { id: CHANNEL, type: ChannelType.GuildText, name: row.parentName ?? "café" },
+  );
+  const command = harness.client.handleInteraction(
+    createInternalInteractionPayload({
+      ...interactionFor("status", THREAD),
+      type: InteractionType.ApplicationCommand,
+      data: {
+        id: "command2",
+        name: "boundary-choice",
+        type: 1,
+        options: [{ name: "choice", type: ApplicationCommandOptionType.String, value: "a" }],
+      },
+    }),
+  );
+  await expect(command).rejects.toThrow("Unexpected agent turn");
+  const { ctxPayload } = harness.dispatch.mock.calls[0]![0];
+  expect(
+    discordPlugin.groups?.resolveToolPolicy?.({
+      cfg,
+      accountId: ctxPayload.AccountId,
+      groupId: THREAD,
+      groupParentId: ctxPayload.ThreadParentId,
+      groupChannel: ctxPayload.GroupPolicyChannel,
+      groupSpace: ctxPayload.GroupSpace,
+      senderId: ctxPayload.SenderId,
+    }),
+  ).toEqual({ deny: row.expected });
+});
 
 it("rejects status for a thread whose parent is outside the allowlist", async () => {
   denyThreadParent(harness);

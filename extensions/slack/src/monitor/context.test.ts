@@ -262,7 +262,6 @@ describe("Slack monitor context", () => {
     for (let index = 0; index < 2047; index += 1) {
       await ctx.resolveUserName(`U${index}`);
     }
-    // Refresh recency before the insertion that evicts the oldest entry.
     await ctx.resolveUserName("U0KEEP");
     await ctx.resolveUserName("U_NEW");
     const before = usersInfo.mock.calls.length;

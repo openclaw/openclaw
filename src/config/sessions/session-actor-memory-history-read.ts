@@ -24,7 +24,6 @@ import {
 import { readSessionActorMemoryVisibleDelta } from "./session-actor-memory-visible-delta.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 
-/** Runs synchronously in the actor's owner-wide FIFO. The facade detaches its result. */
 export function readSessionActorMemoryHistoryQuery(
   state: SessionActorMemoryState,
   query: SessionActorMemoryHistoryQuery,
@@ -64,8 +63,12 @@ export function readSessionActorMemoryHistoryQuery(
     : scope;
   switch (query.type) {
     case "session.history.replay-groups":
-      // Resolve the full active path before clipping by admission; clipping first can revive a branch.
-      return readSessionActorMemoryReplayGroups(selected, query.input.selection, admission?.rawSeq);
+      return readSessionActorMemoryReplayGroups(
+        selected,
+        query.input.selection,
+        admission?.rawSeq,
+        admission?.entryId,
+      );
     case "session.history.hydrate": {
       const max = query.input.maxEventBytes;
       if (!query.input.limits && max !== undefined && Number.isFinite(max) && max >= 0) {
@@ -82,7 +85,7 @@ export function readSessionActorMemoryHistoryQuery(
       return readSessionActorMemoryHistory(window, query.input.limits);
     }
     case "session.history.context-messages":
-      return readSessionActorMemoryContextMessages(window);
+      return readSessionActorMemoryContextMessages(window, query.input.seed);
     case "session.history.context":
       return readSessionActorMemoryContext(window, scope, query.input.through, query.input.limits);
     case "session.history.raw-delta":
@@ -108,6 +111,11 @@ export function readSessionActorMemoryHistoryQuery(
     case "session.history.around-id":
       return readSessionActorMemoryProjection(window, readScope, {
         kind: "around-id",
+        ...query.input,
+      });
+    case "session.history.by-ids":
+      return readSessionActorMemoryProjection(window, readScope, {
+        kind: "by-ids",
         ...query.input,
       });
     case "session.history.by-id":

@@ -8,10 +8,10 @@ import {
   PeriodicExportingMetricReader,
 } from "@opentelemetry/sdk-metrics";
 import {
-  BasicTracerProvider,
+  TracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+} from "@opentelemetry/sdk-trace";
 import { resetDiagnosticEventsForTest } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { afterEach, beforeEach, expect, onTestFinished } from "vitest";
 import {
@@ -37,14 +37,13 @@ const ENDPOINT_ENV_KEYS = [
 ] as const;
 const OTEL_GLOBAL_LOGS_KEY = Symbol.for("io.opentelemetry.js.api.logs");
 
-// Real-SDK suites share one owner for global registrations, providers, and environment cleanup.
 export function installRealOtelSdkTestHarness({
   env = [],
   owned = false,
   replaceTraceProvider = false,
 }: { env?: readonly string[]; owned?: boolean; replaceTraceProvider?: boolean } = {}) {
   let exporter: InMemorySpanExporter;
-  let provider: BasicTracerProvider;
+  let provider: TracerProvider;
   let restoreEnv: () => void;
   let originalOtelGlobals: NonNullable<ReturnType<typeof registeredOtelGlobals>>;
   let originalLogsProvider: ReturnType<typeof logs.getLoggerProvider> | undefined;
@@ -60,7 +59,7 @@ export function installRealOtelSdkTestHarness({
       : undefined;
     process.env[PRELOAD_ENV] = "1";
     exporter = new InMemorySpanExporter();
-    provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
     if (replaceTraceProvider) {
       trace.disable();
     }

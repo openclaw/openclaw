@@ -158,7 +158,6 @@ async function createSettlementFixture(state: OpenClawTestState) {
           },
           onCommitted: session.recordCommittedCompactionSuccessor,
         });
-        // Unchanged acceptance has no commit callback; the runtime retains its validated row.
         if (!accepted.previousSessionId) {
           session.recordCommittedCompactionSuccessor(accepted);
         }

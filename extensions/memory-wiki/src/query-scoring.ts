@@ -1,5 +1,3 @@
-// Query scoring for live wiki pages and compiled digest entries: pure functions
-// over page and digest data, shared by the host prefilter and the reader worker.
 import type { MemoryReference, MemoryCitation } from "openclaw/plugin-sdk/memory-host-search";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -15,7 +13,6 @@ import type {
 import type { ParsedWikiMarkdown, WikiClaim, WikiPageSummary } from "./markdown.js";
 import { isPersonLikePage } from "./person-page.js";
 
-/** A wiki page as read for queries: its summary plus raw text and parsed markdown. */
 export type QueryableWikiPage = WikiPageSummary & {
   raw: string;
   parsed: ParsedWikiMarkdown;
@@ -34,7 +31,7 @@ export type WikiSearchMode = (typeof WIKI_SEARCH_MODES)[number];
 const WIKI_SNIPPET_MAX_CHARS = 700;
 const RELATED_BLOCK_PATTERN =
   /<!-- openclaw:wiki:related:start -->[\s\S]*?<!-- openclaw:wiki:related:end -->/g;
-const MARKDOWN_FRONTMATTER_PATTERN = /^\s*---\r?\n[\s\S]*?\r?\n---\r?\n?/;
+const MARKDOWN_FRONTMATTER_PATTERN = /^\s*---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 const STRUCTURAL_MARKER_LINE_PATTERN = /^\s*<!--\s*openclaw:(?:wiki|human):[^>]*-->\s*$/;
 const ROUTE_QUESTION_STOP_WORDS = new Set([
   "a",
@@ -119,7 +116,6 @@ export type WikiSearchResult = WikiResultMetadata & {
   evidenceSourceIds?: string[];
 } & WikiResultSource;
 
-// Wiki pages and legacy memory read by path; native provider records use opaque lookups.
 export type WikiResultSource =
   | { corpus: "wiki"; path: string }
   | { corpus: "memory"; path: string; reference?: never; lookup?: never }
@@ -134,15 +130,14 @@ export function sortWikiSearchResults(results: WikiSearchResult[]): WikiSearchRe
   });
 }
 
-// Normalize comparisons only; preserve the original page text, snippets, and paths.
 function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function buildSnippet(raw: string, query: string): string {
+function buildSnippet(page: QueryableWikiPage, query: string): string {
   const queryLower = normalizeWikiSearchText(query);
   const queryTokens = buildQueryTokens(queryLower);
-  const searchable = buildSearchableBody(raw);
+  const searchable = buildSearchableBody(page);
   const lines = searchable.split(/\r?\n/).filter((line) => line.trim().length > 0);
   let matchingLine = lines.find((line) =>
     lineMatchesQuery(normalizeWikiSearchText(line), queryLower, queryTokens),
@@ -225,11 +220,13 @@ function buildPageSearchText(page: QueryableWikiPage): string {
     .join("\n");
 }
 
-function buildSearchableBody(raw: string): string {
-  return raw
+function buildSearchableBody(page: QueryableWikiPage): string {
+  const body = page.parsed.hasFrontmatter
+    ? page.parsed.body
+    : page.raw.replace(MARKDOWN_FRONTMATTER_PATTERN, "");
+  return body
     .replace(RELATED_BLOCK_PATTERN, "")
-    .replace(MARKDOWN_FRONTMATTER_PATTERN, "")
-    .split(/\r?\n/)
+    .split(/\r\n?|\n/)
     .filter((line) => !STRUCTURAL_MARKER_LINE_PATTERN.test(line))
     .join("\n");
 }
@@ -239,7 +236,6 @@ function buildQueryTokens(queryLower: string): string[] {
     ...new Set(
       queryLower
         .split(/[^\p{L}\p{N}\p{M}@._-]+/u)
-        // Dots inside a term (`config.yaml`) are kept; a sentence-final period is not part of it.
         .map((token) => token.replace(/\.+$/u, ""))
         .filter((token) => token.length >= 2),
     ),
@@ -496,7 +492,6 @@ function scorePage(params: {
       if (hasRouteQuestionMatch(buildRouteQuestionFields(page), queryLower)) {
         modeScore += 32;
       }
-      // Digests retain only top relationships; ranking still uses the full count.
       const relationshipCount =
         "relationships" in page ? page.relationships.length : (page.relationshipCount ?? 0);
       score += modeScore + Math.min(8, relationshipCount * 2);
@@ -535,13 +530,11 @@ function scorePage(params: {
       score += matchingClaims.length > 0 ? 42 : 0;
       break;
   }
-  // Digest candidates admit phrase and distributed token matches in metadata.
-  // Live pages also match and score their body text.
   if (!("raw" in page)) {
     return score;
   }
   const metadataLower = normalizeWikiSearchText(buildPageSearchText(page));
-  const rawLower = normalizeWikiSearchText(buildSearchableBody(page.raw));
+  const rawLower = normalizeWikiSearchText(buildSearchableBody(page));
   const fields = [titleLower, pathLower, idLower, metadataLower, rawLower];
   const combinedLower = fields.join("\n");
   if (
@@ -623,7 +616,7 @@ export function toWikiSearchResult(
     kind: page.kind,
     score: scorePage({ page, claims: page.claims, matchingClaims, queryLower, queryTokens, mode }),
     snippet: truncateUtf16Safe(
-      matchingClaim?.text ?? buildSnippet(page.raw, query),
+      matchingClaim?.text ?? buildSnippet(page, query),
       WIKI_SNIPPET_MAX_CHARS,
     ),
     searchMode: mode,

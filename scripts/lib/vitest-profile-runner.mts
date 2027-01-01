@@ -12,8 +12,6 @@ export default class ProfiledRunner extends BaseRunner {
     if (typeof this.onCleanupWorkerContext !== "function") {
       throw new Error("Runner profiling requires a custom runner extending Vitest TestRunner.");
     }
-    // Vitest awaits this hook before acknowledging teardown, then may kill a fork
-    // after 500 ms. Native exit-time profiling is too late for that boundary.
     this.onCleanupWorkerContext(finishVitestWorkerProfile);
   }
 }

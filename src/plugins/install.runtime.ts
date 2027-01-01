@@ -1,5 +1,8 @@
-/** Lazy runtime barrel for plugin installation helpers used by install flows. */
-export { resolveArchiveKind } from "../infra/archive.js";
+export {
+  resolveArchiveKind,
+  resolvePackedRootDir,
+  resolveWrapperBesideMacOSMetadata,
+} from "../infra/archive.js";
 export { pathExists as fileExists, root } from "../infra/fs-safe.js";
 export { resolveExistingInstallPath, withExtractedArchiveRoot } from "../infra/install-flow.js";
 export {
@@ -26,5 +29,4 @@ export {
   loadPluginManifest,
   resolvePackageExtensionEntries,
 } from "./manifest.js";
-export { checkMinHostVersion } from "./min-host-version.js";
 export { isPathInside } from "./path-safety.js";

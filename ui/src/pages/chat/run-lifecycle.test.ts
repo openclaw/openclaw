@@ -1,7 +1,6 @@
 // @vitest-environment node
-// Control UI tests cover run lifecycle behavior.
 import { describe, expect, it, vi } from "vitest";
-import type { SessionsListResult } from "../../api/types.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import {
   createGatewayHarness,
@@ -10,6 +9,8 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
+  canRetryChatRun,
+  chatFailureRunId,
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
   reconcileChatRunLifecycle,
@@ -20,22 +21,34 @@ import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 const CHAT_RUN_STATUS_TOAST_DURATION_MS = 5_000;
 
 type ReconcileHost = Parameters<typeof reconcileChatRunFromCurrentSessionRow>[0];
-type TestRow = {
-  key: string;
-  hasActiveRun?: boolean;
-  hasActiveSubagentRun?: boolean;
-  activeRunIds?: string[];
-  status?: string;
-  lastRunId?: string;
-  lastRunError?: string;
-  startedAt?: number;
-};
 
-function makeSessionsResult(rows: TestRow[]): SessionsListResult {
-  return { sessions: rows } as unknown as SessionsListResult;
+function sessionRow(overrides: Partial<GatewaySessionRow>) {
+  return sessionsResult([{ key: "s1", kind: "direct", updatedAt: 1, ...overrides }]);
 }
 
-function makeHost(over: Partial<ReconcileHost> = {}): ReconcileHost {
+it("retires and retries the latest failed turn even when its input is outside the page", () => {
+  const runId = "turn";
+  const card = { openclawRunError: { runId, summary: "Interrupted" } };
+  const session = sessionRow({ status: "failed", lastRunId: runId }).sessions[0];
+  expect(chatFailureRunId(null, session, [card])).toBe(runId);
+  expect(canRetryChatRun([card], runId)).toBe(true);
+  const input = { role: "user", __openclaw: { runId } };
+  const injected = { role: "assistant", provider: "openclaw", model: "gateway-injected" };
+  const messages = [input, card, injected];
+  expect(chatFailureRunId(null, sessionRow({ status: "failed" }).sessions[0], messages)).toBe(
+    runId,
+  );
+  expect(canRetryChatRun(messages, runId)).toBe(true);
+  expect(
+    canRetryChatRun([...messages, { role: "user", __openclaw: { runId: "new" } }], runId),
+  ).toBe(false);
+});
+
+function activeSession(overrides: Partial<GatewaySessionRow> = {}) {
+  return sessionRow({ hasActiveRun: true, status: "running", ...overrides });
+}
+
+function makeHost(over: Partial<ReconcileHost>): ReconcileHost {
   return {
     sessionKey: "s1",
     chatRunId: null,
@@ -44,9 +57,7 @@ function makeHost(over: Partial<ReconcileHost> = {}): ReconcileHost {
     chatToolMessages: [],
     toolStreamById: new Map(),
     toolStreamOrder: [],
-    sessionsResult: makeSessionsResult([
-      { key: "s1", hasActiveRun: true, activeRunIds: ["r1"], status: "running" },
-    ]),
+    sessionsResult: activeSession({ activeRunIds: ["r1"] }),
     ...over,
   };
 }
@@ -70,7 +81,8 @@ function rowActive(host: ReconcileHost): boolean {
   return Boolean(row && isSessionRunStateActive(row));
 }
 
-function completeLocalRun(host: ReconcileHost, publishRunStatus = true) {
+function completeLocalRun() {
+  const host = makeHost({ chatRunId: "r1", chatStream: "partial..." });
   reconcileChatRunLifecycle(host, {
     outcome: "done",
     sessionStatus: "done",
@@ -78,14 +90,94 @@ function completeLocalRun(host: ReconcileHost, publishRunStatus = true) {
     sessionKey: "s1",
     clearLocalRun: true,
     armLocalTerminalReconcile: true,
-    publishRunStatus,
+    publishRunStatus: true,
   });
   if (!host.lastLocalTerminalReconcile) {
     throw new Error("Expected local terminal reconciliation to be armed");
   }
+  return host;
 }
 
+it("resolves the selected global agent once per scan, including after a switch", () => {
+  const reconcileRunTerminal = vi.fn(() => false);
+  let selected = "main";
+  let reads = 0;
+  const host = {
+    ...makeHost({
+      sessionKey: "global",
+      chatRunId: "run",
+      agentsList: { defaultId: "main", scope: "global" },
+      sessions: { reconcileRunTerminal },
+      sessionsResult: sessionsResult([
+        { key: "agent:other:main", kind: "direct", updatedAt: 1 },
+        { key: "agent:work:main", kind: "direct", updatedAt: 1 },
+        { key: "agent:main:main", kind: "direct", updatedAt: 1 },
+      ]),
+    }),
+    get assistantAgentId() {
+      reads += 1;
+      return selected;
+    },
+  };
+
+  expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
+  expect(reads).toBe(1);
+
+  selected = "work";
+  reads = 0;
+  reconcileChatRunLifecycle(host, { yielded: true, agentId: selected });
+  expect(reads).toBe(1);
+  expect(reconcileRunTerminal).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionKeys: ["global", "agent:work:main"] }),
+  );
+});
+
 describe("reconcileChatRunFromSessionRow transient projections", () => {
+  it.each(["done", "interrupted"] as const)(
+    "retires only the terminal run's live tail while retaining captured partials (%s)",
+    (outcome) => {
+      const host = makeHost({ chatRunId: "r1" });
+      for (const runId of ["r1", "r2"]) {
+        const liveOutput = { text: `latest ${runId}`, omittedChars: 12_000 };
+        const identity = buildToolStreamIdentity(runId, "command");
+        const message = {
+          content: [{ type: "toolresult", name: "exec", text: "older captured output" }],
+          __openclawToolStreamLiveOutput: liveOutput,
+        };
+        host.toolStreamById.set(identity, {
+          toolCallId: "command",
+          runId,
+          name: "exec",
+          startedAt: 1,
+          receivedAt: 1,
+          output: "captured beginning",
+          liveOutput,
+          message,
+          messageDirty: runId === "r1",
+        });
+        host.toolStreamOrder.push(identity);
+      }
+      const siblingMessage = host.toolStreamById.get(
+        buildToolStreamIdentity("r2", "command"),
+      )?.message;
+      reconcileChatRunLifecycle(host, { outcome, runId: "r1", clearLocalRun: true });
+      const terminal = host.toolStreamById.get(buildToolStreamIdentity("r1", "command"));
+      expect(terminal?.liveOutput).toBeUndefined();
+      expect(host.chatToolMessages[0]?.content).toContainEqual({
+        type: "toolresult",
+        name: "exec",
+        text: "captured beginning",
+      });
+      expect(host.chatToolMessages[0]).not.toHaveProperty("__openclawToolStreamLiveOutput");
+      expect(terminal?.output).toBe("captured beginning");
+      expect(host.chatToolMessages[1]).toBe(siblingMessage);
+      expect(host.chatToolMessages[1]?.["__openclawToolStreamLiveOutput"]).toEqual({
+        text: "latest r2",
+        omittedChars: 12_000,
+      });
+    },
+  );
+
   it("clears only the terminal run's tool stream", () => {
     const runId = "r1";
     const siblingRunId = "r2";
@@ -180,16 +272,8 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
 
   it("honors an explicit inactive run when the status is stale", () => {
     const host = makeHost({
-      chatRunId: "run-before-terminal-event",
+      chatRunId: "r1",
       chatStream: "final answer",
-      sessionsResult: makeSessionsResult([
-        {
-          key: "s1",
-          hasActiveRun: true,
-          activeRunIds: ["run-before-terminal-event"],
-          status: "running",
-        },
-      ]),
     });
 
     expect(
@@ -210,14 +294,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     const host = makeHost({
       sessionKey: "main",
       agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender" },
-      sessionsResult: makeSessionsResult([
-        {
-          key: "agent:main:main",
-          hasActiveRun: true,
-          activeRunIds: ["r1"],
-          status: "running",
-        },
-      ]),
+      sessionsResult: activeSession({ key: "agent:main:main", activeRunIds: ["r1"] }),
       lastLocalTerminalReconcile: makeLocalTerminalReconcile({ sessionKey: "main" }),
     });
 
@@ -234,9 +311,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     expect(reconcileChatRunFromCurrentSessionRow(host)).toBe(false);
     expect(host.lastLocalTerminalReconcile?.runId).toBe("r1");
 
-    host.sessionsResult = makeSessionsResult([
-      { key: "s1", hasActiveRun: true, activeRunIds: ["r1"], status: "running" },
-    ]);
+    host.sessionsResult = activeSession({ activeRunIds: ["r1"] });
     expect(reconcileChatRunFromCurrentSessionRow(host)).toBe(true);
     expect(rowActive(host)).toBe(false);
   });
@@ -259,7 +334,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
   it("does not suppress when the recent completion was for a different session", () => {
     const host = makeHost({
       sessionKey: "s2",
-      sessionsResult: makeSessionsResult([{ key: "s2", hasActiveRun: true, status: "running" }]),
+      sessionsResult: activeSession({ key: "s2" }),
       lastLocalTerminalReconcile: makeLocalTerminalReconcile(),
     });
     expect(reconcileChatRunFromCurrentSessionRow(host)).toBe(false);
@@ -268,7 +343,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
 
   it("retains completed run identity across a terminal row projection", () => {
     const host = makeHost({
-      sessionsResult: makeSessionsResult([{ key: "s1", hasActiveRun: false, status: "done" }]),
+      sessionsResult: sessionRow({ hasActiveRun: false, status: "done" }),
       lastLocalTerminalReconcile: makeLocalTerminalReconcile(),
     });
     expect(reconcileChatRunFromCurrentSessionRow(host)).toBe(false);
@@ -277,7 +352,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
 
   it("does not clear an unidentified active row from an unowned terminal event", () => {
     const host = makeHost({
-      sessionsResult: makeSessionsResult([{ key: "s1", hasActiveRun: true, status: "running" }]),
+      sessionsResult: activeSession(),
     });
 
     reconcileChatRunLifecycle(host, {
@@ -293,7 +368,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
 
   it("does not suppress an active row without run identity", () => {
     const host = makeHost({
-      sessionsResult: makeSessionsResult([{ key: "s1", hasActiveRun: true, status: "running" }]),
+      sessionsResult: activeSession(),
       lastLocalTerminalReconcile: makeLocalTerminalReconcile(),
     });
 
@@ -330,9 +405,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
       sessionKey: "agent:work:global",
       chatRunId: "run-global",
       chatStream: "streaming",
-      sessionsResult: makeSessionsResult([
-        { key: "agent:work:global", hasActiveRun: true, status: "running" },
-      ]),
+      sessionsResult: activeSession({ key: "agent:work:global" }),
     });
 
     const reconciled = reconcileChatRunFromSessionRow(
@@ -449,11 +522,8 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
   it("reconciles a stale active row when the terminal toast expires", () => {
     vi.useFakeTimers();
     try {
-      const host = makeHost({ chatRunId: "r1", chatStream: "partial..." });
-      completeLocalRun(host);
-      host.sessionsResult = makeSessionsResult([
-        { key: "s1", hasActiveRun: true, activeRunIds: ["r1"], status: "running" },
-      ]);
+      const host = completeLocalRun();
+      host.sessionsResult = activeSession({ activeRunIds: ["r1"] });
 
       vi.advanceTimersByTime(CHAT_RUN_STATUS_TOAST_DURATION_MS);
 
@@ -469,17 +539,8 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
   it("preserves a newer run id even when the Gateway clock trails the browser", () => {
     vi.useFakeTimers();
     try {
-      const host = makeHost({ chatRunId: "r1", chatStream: "partial..." });
-      completeLocalRun(host);
-      host.sessionsResult = makeSessionsResult([
-        {
-          key: "s1",
-          hasActiveRun: true,
-          activeRunIds: ["r2"],
-          status: "running",
-          startedAt: Date.now() - 60_000,
-        },
-      ]);
+      const host = completeLocalRun();
+      host.sessionsResult = activeSession({ activeRunIds: ["r2"], startedAt: Date.now() - 60_000 });
 
       vi.advanceTimersByTime(CHAT_RUN_STATUS_TOAST_DURATION_MS);
 
@@ -494,8 +555,7 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
   it("does not clear a follow-up run adopted before the previous toast expires", () => {
     vi.useFakeTimers();
     try {
-      const host = makeHost({ chatRunId: "r1", chatStream: "first reply" });
-      completeLocalRun(host);
+      const host = completeLocalRun();
       host.chatRunId = "r2";
       host.chatStream = "follow-up reply";
 
@@ -509,69 +569,48 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     }
   });
 
-  it("recovers a missed terminal event from the exact settled session row", () => {
-    const host = makeHost({
+  function liveRunWithSettledRow(row: Partial<GatewaySessionRow>) {
+    return makeHost({
       chatRunId: "r1",
-      chatStream: "complete reply",
-      sessionsResult: makeSessionsResult([
-        { key: "s1", hasActiveRun: false, lastRunId: "r1", status: "done" },
-      ]),
+      chatStream: "still running",
+      sessionsResult: sessionRow({ hasActiveRun: false, lastRunId: "r1", ...row }),
     });
+  }
+
+  it("recovers a missed terminal event from the exact settled session row", () => {
+    const host = liveRunWithSettledRow({ status: "done" });
 
     expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
     expect(host.chatRunId).toBeNull();
     expect(host.chatStream).toBeNull();
   });
 
-  it("redacts a recovered session failure before showing it", () => {
-    const host = makeHost({
-      chatRunId: "r1",
-      chatStream: "working",
-      sessionsResult: makeSessionsResult([
-        {
-          key: "s1",
-          hasActiveRun: false,
-          lastRunId: "r1",
-          status: "failed",
-          lastRunError: "Provider failed: password=synthetic-secret",
-        },
-      ]),
+  it("shows and redacts a recovered rejection as plain text before the receipt arrives", () => {
+    const host = liveRunWithSettledRow({
+      status: "failed",
+      lastRunError: String.raw`LLM request rejected: example\/model\-2\: password\=synthetic\-secret`,
     });
     expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
     expect(host.chatRunError).toEqual({
       runId: "r1",
-      summary: "Provider failed: password=[redacted]",
+      summary: "LLM request rejected: example/model-2: password=[redacted]",
     });
   });
 
   it("preserves an existing full same-run diagnostic and recovery kind", () => {
-    const diagnostic = { runId: "r1", summary: "Full diagnostic", kind: "auth_refresh" as const };
-    const host = makeHost({
-      chatRunId: "r1",
-      chatStream: "working",
-      chatRunError: diagnostic,
-      sessionsResult: makeSessionsResult([
-        {
-          key: "s1",
-          hasActiveRun: false,
-          lastRunId: "r1",
-          status: "failed",
-          lastRunError: "Short",
-        },
-      ]),
-    });
+    const diagnostic = {
+      runId: "r1",
+      summary: "Full diagnostic",
+      kind: "auth_refresh" as const,
+    };
+    const host = liveRunWithSettledRow({ status: "failed", lastRunError: "Short" });
+    host.chatRunError = diagnostic;
     expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
     expect(host.chatRunError).toBe(diagnostic);
   });
 
   it("does not settle a live run from an older terminal row identity", () => {
-    const host = makeHost({
-      chatRunId: "r1",
-      chatStream: "still running",
-      sessionsResult: makeSessionsResult([
-        { key: "s1", hasActiveRun: false, lastRunId: "older-run", status: "done" },
-      ]),
-    });
+    const host = liveRunWithSettledRow({ status: "done", lastRunId: "older-run" });
 
     expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
     expect(host.chatRunId).toBe("r1");

@@ -3,10 +3,6 @@ import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/markd
 
 const MAX_MARKDOWN_DETAILS_DEPTH = 32;
 const DISCLOSURE_TAG_RE = /<\/?(?:details|summary)(?=[\s>])[^>]*>/gi;
-const DETAILS_OPEN_RE = /^<details( open)?>$/i;
-const DETAILS_CLOSE_RE = /^<\/details>$/i;
-const SUMMARY_OPEN_RE = /^<summary>$/i;
-const SUMMARY_CLOSE_RE = /^<\/summary>$/i;
 const DETAILS_STACK = Symbol("markdownDetailsStack");
 
 export type MarkdownDetailsFrame = { hasSummary: boolean };
@@ -19,16 +15,9 @@ type MarkdownRawHtmlState = { context: string | null };
 
 type MarkdownDisclosureTag = {
   end: number;
-  raw: string;
+  kind: string;
   start: number;
 };
-
-type MarkdownDisclosureTagKind =
-  | "details_open"
-  | "details_open_expanded"
-  | "details_close"
-  | "summary_open"
-  | "summary_close";
 
 function isEscapedMarkdownCharacter(text: string, index: number): boolean {
   let backslashes = 0;
@@ -45,21 +34,6 @@ function isInsideMarkdownCode(
   return codeSpans.some(([start, end]) => index >= start && index < end);
 }
 
-function markdownDisclosureTagKind(raw: string): MarkdownDisclosureTagKind | null {
-  const detailsOpen = DETAILS_OPEN_RE.exec(raw);
-  if (detailsOpen) {
-    return detailsOpen[1] ? "details_open_expanded" : "details_open";
-  }
-  if (DETAILS_CLOSE_RE.test(raw)) {
-    return "details_close";
-  }
-  if (SUMMARY_OPEN_RE.test(raw)) {
-    return "summary_open";
-  }
-  return SUMMARY_CLOSE_RE.test(raw) ? "summary_close" : null;
-}
-
-/** Disclosure markup is structural only when it starts the current Markdown block line. */
 export function scanMarkdownDisclosureLine(
   line: string,
   codeSpans?: ReadonlyArray<readonly [number, number]>,
@@ -79,7 +53,7 @@ export function scanMarkdownDisclosureLine(
     ) {
       continue;
     }
-    tags.push({ end: start + match[0].length, raw: match[0], start });
+    tags.push({ end: start + match[0].length, kind: match[0].toLowerCase(), start });
   }
   return tags.length > 0 ? tags : null;
 }
@@ -103,7 +77,6 @@ function pushInlineBlock(
   state.push(`${kind}_close`, tag, -1);
 }
 
-/** Share nesting decisions between rendered blocks and streaming-tail repair. */
 export function walkMarkdownDisclosureTags(
   tags: readonly MarkdownDisclosureTag[],
   stack: MarkdownDetailsFrame[],
@@ -114,41 +87,33 @@ export function walkMarkdownDisclosureTags(
     onSummary?: (open: MarkdownDisclosureTag, close: MarkdownDisclosureTag) => void;
   } = {},
 ): boolean {
-  const kinds = tags.map((tag) => markdownDisclosureTagKind(tag.raw));
-  const nextSummaryClose = Array.from({ length: tags.length }, () => -1);
-  let nearestSummaryClose = -1;
-  for (let index = tags.length - 1; index >= 0; index -= 1) {
-    nextSummaryClose[index] = nearestSummaryClose;
-    if (kinds[index] === "summary_close") {
-      nearestSummaryClose = index;
-    }
-  }
+  let summaryClose = 0;
   for (let index = 0; index < tags.length; index += 1) {
-    const tag = tags[index];
-    if (!tag) {
-      continue;
-    }
-    const kind = kinds[index];
+    const tag = tags[index]!;
+    const { kind } = tag;
     if (
-      (kind === "details_open" || kind === "details_open_expanded") &&
+      (kind === "<details>" || kind === "<details open>") &&
       stack.length < MAX_MARKDOWN_DETAILS_DEPTH
     ) {
-      options.onOpen?.(tag, kind === "details_open_expanded");
+      options.onOpen?.(tag, kind === "<details open>");
       stack.push({ hasSummary: false });
-    } else if (kind === "details_close" && stack.length > 0) {
+    } else if (kind === "</details>" && stack.length > 0) {
       options.onClose?.(tag);
       stack.pop();
-    } else if (kind === "summary_open") {
+    } else if (kind === "<summary>") {
       const frame = stack.at(-1);
       if (!frame || frame.hasSummary) {
         continue;
       }
-      const closeIndex = nextSummaryClose[index] ?? -1;
-      const close = closeIndex >= 0 ? tags[closeIndex] : undefined;
+      summaryClose = Math.max(summaryClose, index + 1);
+      while (summaryClose < tags.length && tags[summaryClose]!.kind !== "</summary>") {
+        summaryClose += 1;
+      }
+      const close = tags[summaryClose];
       if (close) {
         options.onSummary?.(tag, close);
         frame.hasSummary = true;
-        index = closeIndex;
+        index = summaryClose;
       } else if (options.allowPendingSummary) {
         return true;
       }
@@ -166,7 +131,6 @@ function pushDisclosureLine(
 ): void {
   let cursor = 0;
   const flushText = (tag: MarkdownDisclosureTag, end = tag.end) => {
-    // Unaccepted tags stay in the literal span between structural events.
     pushInlineBlock(state, line.slice(cursor, tag.start), lineNumber);
     cursor = end;
   };
@@ -252,7 +216,6 @@ export function consumeMarkdownRawHtmlLine(
   return true;
 }
 
-/** Raw ownership ends at the native HTML token, including its enclosing container. */
 export function findMarkdownRawHtmlRanges(
   markdown: string,
   markdownParser: MarkdownIt,
@@ -292,9 +255,6 @@ export function installMarkdownDetails(markdownParser: MarkdownIt): void {
     alt: ["paragraph", "reference", "blockquote"],
   });
 
-  // CommonMark type-6/7 HTML blocks can absorb a later disclosure closer until
-  // the next blank line. Continue scanning those blocks while a disclosure is
-  // open, but leave raw HTML block types 1-5 entirely literal.
   markdownParser.core.ruler.after("block", "details_balance", (state) => {
     const output: DetailsToken[] = [];
     const stack: MarkdownDetailsFrame[] = [];
@@ -351,7 +311,6 @@ export function installMarkdownDetails(markdownParser: MarkdownIt): void {
       flushHtml();
     }
 
-    // Streaming can end with open details; balance only our structured tokens at EOF.
     while (stack.length > 0) {
       const token = new state.Token("details_close", "details", -1);
       token.block = true;
@@ -369,6 +328,43 @@ export function installMarkdownDetails(markdownParser: MarkdownIt): void {
       }
     }
     state.tokens = output;
+  });
+
+  markdownParser.core.ruler.after("inline", "summary_formatting", (state) => {
+    for (const [index, token] of state.tokens.entries()) {
+      if (token.type !== "inline" || state.tokens[index - 1]?.type !== "summary_open") {
+        continue;
+      }
+      const pending: DetailsToken[] = [];
+      for (const child of token.children ?? []) {
+        if (child.nesting === -1) {
+          while (pending.length && pending.at(-1)!.level > child.level) {
+            pending.pop();
+          }
+        }
+        const match =
+          child.type === "html_inline" && /^<(\/?)(strong|b|em|i|code)>$/i.exec(child.content);
+        if (!match) {
+          continue;
+        }
+        const name = match[2]!.toLowerCase();
+        if (!match[1]) {
+          pending.push(child);
+          continue;
+        }
+        const open = pending.at(-1);
+        if (!open || open.level !== child.level || open.content.toLowerCase() !== `<${name}>`) {
+          continue;
+        }
+        pending.pop();
+        const tag = name === "b" ? "strong" : name === "i" ? "em" : name;
+        open.type = tag + "_open";
+        open.tag = child.tag = tag;
+        open.nesting = 1;
+        child.type = tag + "_close";
+        child.nesting = -1;
+      }
+    }
   });
 
   markdownParser.renderer.rules.details_open = (tokens, index) =>

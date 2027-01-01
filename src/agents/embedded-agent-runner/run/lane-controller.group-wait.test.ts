@@ -1,4 +1,3 @@
-// Group-blocked lanes look idle locally but must suspend the cron setup watchdog.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { formatAdmissionDiagnostics } from "../../../process/command-lane-diagnostics.js";
@@ -43,13 +42,10 @@ afterEach(() => {
 
 describe("group-blocked lane waits are reported", () => {
   test("8th cron run blocked by the hook's reserve reports a wait", async () => {
-    // 7 cron active; the 8th slot is the hook's hard reservation.
     const gates = Array.from({ length: 7 }, () => createDeferred());
     const runs = gates.map((g) => enqueueCommandInLane(CRON, async () => await g.promise));
 
     const snapshot = getCommandLaneSnapshot(CRON);
-    // This is the state that defeats a lane-local predicate: under its own
-    // maxConcurrent, nothing queued, yet unable to start.
     expect(snapshot.activeCount).toBe(7);
     expect(snapshot.maxConcurrent).toBe(8);
     expect(snapshot.queuedCount).toBe(0);

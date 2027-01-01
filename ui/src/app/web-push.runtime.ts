@@ -4,7 +4,9 @@ import type {
   WebPushNotificationPreferences,
 } from "../../../packages/gateway-protocol/src/schema/push.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { readErrorDisplayOverride, UserFacingError } from "../lib/connection-error.ts";
 import { t } from "../lib/local-error-catalog.ts";
+import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { openClawIdDocumentConfig } from "./openclaw-id-document.ts";
@@ -28,18 +30,23 @@ export type WebPushPreferencesResult = {
   effective: WebPushNotificationPreferences & { enabled: boolean; label: string };
 };
 
+export type WebPushAgentSelection = { state: "pending" | "failed"; agentIds?: string[] };
+type PreferenceScope = "user" | "device";
+
 export type WebPushCapabilityAction =
-  | { kind: "enable" | "disable" | "test" }
+  | { kind: "enable"; origin?: "composer" }
+  | { kind: "disable" | "test" }
   | {
       kind: "set";
-      scope: "user" | "device";
+      scope: PreferenceScope;
+      field?: "agentIds";
       preferences: WebPushNotificationPreferences | WebPushDevicePreferences;
     };
 
 export type WebPushCapabilityPatch = Partial<WebPushAccess> & {
+  agentSelections?: Partial<Record<PreferenceScope, WebPushAgentSelection>>;
   error?: string | null;
   read?: Promise<unknown>;
-  command?: Promise<void>;
   permission?: NotificationPermission | "unsupported";
   supported?: boolean;
   subscription?: WebPushSubscriptionState;
@@ -57,7 +64,11 @@ type WebPushClient = Pick<GatewayBrowserClient, "request"> & {
   assertCanManage: () => void;
 };
 
-function webPushClient(gateway: ApplicationGateway, client: GatewayBrowserClient): WebPushClient {
+function webPushClient(
+  gateway: ApplicationGateway,
+  client: GatewayBrowserClient,
+  onWrite?: () => void,
+): WebPushClient {
   const profileId = gateway.snapshot.selfUser?.id;
   const access = () => {
     if (
@@ -65,13 +76,13 @@ function webPushClient(gateway: ApplicationGateway, client: GatewayBrowserClient
       gateway.snapshot.client !== client ||
       gateway.snapshot.selfUser?.id !== profileId
     ) {
-      throw new Error(t("notificationErrors.gatewayChanged"));
+      throw new UserFacingError(t("notificationErrors.gatewayChanged"));
     }
     return readWebPushAccess(gateway.snapshot);
   };
   const assertCanManage = () => {
     if (!access().canManage) {
-      throw new Error(t("notificationErrors.manageDenied"));
+      throw new UserFacingError(t("notificationErrors.manageDenied"));
     }
   };
   return {
@@ -81,10 +92,17 @@ function webPushClient(gateway: ApplicationGateway, client: GatewayBrowserClient
       const [method] = args;
       if (method === "push.web.preferences.get") {
         if (!access().canReadPreferences) {
-          throw new Error(t("notificationErrors.readDenied"));
+          throw new UserFacingError(t("notificationErrors.readDenied"));
         }
       } else {
         assertCanManage();
+      }
+      if (
+        method === "push.web.subscribe" ||
+        method === "push.web.unsubscribe" ||
+        method === "push.web.preferences.set"
+      ) {
+        onWrite?.();
       }
       return client.request(...args);
     },
@@ -92,7 +110,6 @@ function webPushClient(gateway: ApplicationGateway, client: GatewayBrowserClient
 }
 
 export async function getExistingSubscription(): Promise<PushSubscription | null> {
-  // Passive reads must settle even when no worker is installed or activation is blocked.
   const registration = await navigator.serviceWorker.getRegistration();
   return (await registration?.pushManager?.getSubscription()) ?? null;
 }
@@ -105,7 +122,7 @@ async function resolveGatewayVapidPublicKey(
     {},
   );
   if (!vapidPublicKey) {
-    throw new Error(t("notificationErrors.vapidKey"));
+    throw new UserFacingError(t("notificationErrors.vapidKey"));
   }
   const padding = "=".repeat((4 - (vapidPublicKey.length % 4)) % 4);
   const base64 = (vapidPublicKey + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -124,8 +141,6 @@ async function registerPushSubscription(
     currentKey.length !== vapidPublicKey.length ||
     !currentKey.every((value, index) => value === vapidPublicKey[index])
   ) {
-    // Keep the browser subscription for its owning Gateway until the operator
-    // explicitly resets it; only this Gateway's unusable row is removed here.
     await client
       .request("push.web.unsubscribe", { endpoint: subscription.endpoint })
       .catch(() => undefined);
@@ -161,7 +176,6 @@ async function reconcileWebPushCapability(
   canManage: boolean,
   publish: (patch: WebPushCapabilityPatch) => void,
 ): Promise<WebPushCapabilityPatch> {
-  // WebKit can suspend enabled ID pages on a passive PushManager read before permission.
   const subscription =
     openClawIdDocumentConfig() && Notification.permission !== "granted"
       ? null
@@ -198,6 +212,7 @@ export function createWebPushCapabilityRuntime(params: {
   let disposed = false;
   let pendingRead: PromiseWithResolvers<void> | undefined;
   let scope = Promise.withResolvers<void>();
+  let agentSelections: WebPushCapabilityPatch["agentSelections"];
   const retire = () => {
     pendingRead?.resolve();
     pendingRead = undefined;
@@ -211,7 +226,6 @@ export function createWebPushCapabilityRuntime(params: {
         params.publish(patch);
       }
     };
-    // Bootstrap completion absorbs task errors; the task settles its own read receipt.
     const run = () => {
       if (!current()) {
         return Promise.resolve();
@@ -224,7 +238,6 @@ export function createWebPushCapabilityRuntime(params: {
         .then(publish)
         .then(completion.resolve, completion.reject);
     };
-    // The receipt describes admitted work even while the bootstrap queue holds it.
     void completion.promise.catch(() => {});
     publish({ read: completion.promise });
     void (queued && params.connectionBootstrap
@@ -249,18 +262,18 @@ export function createWebPushCapabilityRuntime(params: {
     scope.resolve();
     scope = Promise.withResolvers<void>();
     retire();
+    agentSelections = undefined;
     params.publish({
+      agentSelections,
       subscription: "unknown",
       preferences: null,
       error: null,
       read: undefined,
-      command: undefined,
     });
     if (client) {
       reconcile(client, clientChanged);
     }
   };
-  // Connection receipts invalidate prior registration work before reconciling the new client.
   const stopGateway = params.gateway.subscribe(handleGateway);
   const stopEvents = params.gateway.subscribeEvents((event) => {
     const payload = event.payload;
@@ -292,20 +305,45 @@ export function createWebPushCapabilityRuntime(params: {
       }
       const admitted = scope;
       const isCurrent = () => !disposed && admitted === scope;
-      // This command's readback supersedes any earlier passive reconciliation.
+      const selection =
+        action.kind === "set" && action.field === "agentIds"
+          ? {
+              scope: action.scope,
+              attempt: { state: "pending" as const, agentIds: action.preferences.agentIds },
+            }
+          : undefined;
+      if (selection) {
+        agentSelections = { ...agentSelections, [selection.scope]: selection.attempt };
+      }
+      const settleSelection = (state: "accepted" | "failed") => {
+        if (selection && agentSelections?.[selection.scope] === selection.attempt) {
+          agentSelections = {
+            ...agentSelections,
+            [selection.scope]: state === "failed" ? { ...selection.attempt, state } : undefined,
+          };
+        }
+      };
       retire();
+      let writeAttempted = false;
+      const noteWrite = () => {
+        writeAttempted = true;
+      };
       const next = (operation?.catch(() => {}) ?? Promise.resolve())
         .then(async () => {
           if (!isCurrent()) {
             return;
           }
-          params.publish({ command: undefined });
           const patch = await runWebPushCapabilityAction(
-            webPushClient(params.gateway, client),
+            webPushClient(params.gateway, client, noteWrite),
             action,
+            noteWrite,
           );
           if (isCurrent()) {
-            params.publish(patch);
+            settleSelection("accepted");
+            if (action.kind === "disable") {
+              agentSelections = undefined;
+            }
+            params.publish({ ...patch, agentSelections });
           }
         })
         .finally(() => {
@@ -317,12 +355,28 @@ export function createWebPushCapabilityRuntime(params: {
           }
         });
       operation = next;
-      params.publish({ command: undefined, read: undefined, error: null });
+      params.publish({ read: undefined, error: null, agentSelections });
       const completion = Promise.race([next, admitted.promise]);
-      void completion.catch(() => {
-        if (isCurrent()) {
-          params.publish({ command: completion });
+      void completion.catch((error: unknown) => {
+        if (!isCurrent() || (action.kind === "enable" && action.origin === "composer")) {
+          return;
         }
+        if (selection) {
+          settleSelection("failed");
+          params.publish({ agentSelections });
+        }
+        const fallback = t(
+          writeAttempted
+            ? "notificationErrors.changeUnconfirmed"
+            : action.kind === "test"
+              ? "notificationErrors.testFailed"
+              : "notificationErrors.changeFailed",
+        );
+        const message =
+          !writeAttempted && error instanceof UserFacingError
+            ? (readErrorDisplayOverride(error, fallback) ?? fallback)
+            : fallback;
+        showToast({ severity: "error", message });
       });
       return completion;
     },
@@ -339,31 +393,36 @@ export function createWebPushCapabilityRuntime(params: {
 export async function subscribeToWebPush(
   client: Pick<GatewayBrowserClient, "request">,
   assertCanManage: () => void,
+  onWrite?: () => void,
 ): Promise<WebPushReconcileResult> {
   assertCanManage();
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
-    throw new Error(t("notificationErrors.permission", { permission }));
+    throw new UserFacingError(
+      permission === "denied"
+        ? t("notificationErrors.permissionDenied")
+        : t("notificationErrors.permission", { permission }),
+    );
   }
 
   const registration = await raceWithTimeout(
     () => navigator.serviceWorker.ready,
     SW_READY_TIMEOUT,
     () => {
-      throw new Error(t("notificationErrors.serviceWorkerTimeout"));
+      throw new UserFacingError(t("notificationErrors.serviceWorkerTimeout"));
     },
   );
   const pushManager = registration.pushManager;
   if (!pushManager) {
-    throw new Error(t("notificationErrors.unavailable"));
+    throw new UserFacingError(t("notificationErrors.unavailable"));
   }
   const vapidPublicKey = await resolveGatewayVapidPublicKey(client);
   const existingSubscription = await pushManager.getSubscription();
   if (existingSubscription) {
     return await registerPushSubscription(client, existingSubscription, vapidPublicKey);
   }
-  // This browser API creates a push subscription; it does not observe rendering state.
   assertCanManage();
+  onWrite?.();
   const pushSubscription = await pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: vapidPublicKey.buffer as ArrayBuffer,
@@ -374,9 +433,7 @@ export async function subscribeToWebPush(
   } catch (error) {
     try {
       await pushSubscription.unsubscribe();
-    } catch {
-      // The Gateway error remains the actionable failure.
-    }
+    } catch {}
     throw error;
   }
 }
@@ -392,9 +449,7 @@ export async function unsubscribeFromWebPush(
     await client.request("push.web.unsubscribe", {
       endpoint: subscription.endpoint,
     });
-  } catch {
-    // Local unsubscribe still prevents a stale browser subscription.
-  }
+  } catch {}
   await subscription.unsubscribe();
 }
 
@@ -410,12 +465,13 @@ function getWebPushPreferences(
 async function runWebPushCapabilityAction(
   client: WebPushClient,
   action: WebPushCapabilityAction,
+  onWrite: () => void,
 ): Promise<WebPushCapabilityPatch> {
   switch (action.kind) {
     case "enable":
       return await resolveWebPushCapabilityPatch(
         client,
-        await subscribeToWebPush(client, client.assertCanManage),
+        await subscribeToWebPush(client, client.assertCanManage, onWrite),
       );
     case "disable":
       await unsubscribeFromWebPush(client);
@@ -427,7 +483,7 @@ async function runWebPushCapabilityAction(
       client.assertCanManage();
       const subscription = await getExistingSubscription();
       if (!subscription) {
-        throw new Error(t("notificationErrors.enableFirst"));
+        throw new UserFacingError(t("notificationErrors.enableFirst"));
       }
       await client.request("push.web.preferences.set", {
         endpoint: subscription.endpoint,

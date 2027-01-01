@@ -11,15 +11,15 @@ publication scope and authority in the [handoff record](release-handoff-template
 Read current branches, tags, registry selectors, and any existing owner record
 before changing state. Reconcile disagreement rather than guessing from a date.
 
-**Patch** means hotfixes only, not a fresh main cut. **Feature** means advancing
+**Patch** means backports only, not a fresh main cut. **Feature** means advancing
 the channel's baseline, not a SemVer major/minor promise or permission to add
 unrelated features during stabilization.
 
-| Channel         | Patch baseline                                               | Feature baseline                                                                                        |
-| --------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| Beta            | Current selected beta train plus approved hotfixes           | One pinned `origin/main` cut for a new beta train                                                       |
-| Stable          | Selected previous stable release line plus approved hotfixes | Selected beta candidate plus approved hotfixes, then stable/full qualification                          |
-| Extended-stable | Active maintenance line plus approved hotfixes               | Approved completed-month stable base plus approved hotfixes, establishing the eligible maintenance line |
+| Channel         | Patch baseline                                                | Feature baseline                                                                                         |
+| --------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Beta            | Current selected beta train plus approved backports           | One pinned `origin/main` cut for a new beta train                                                        |
+| Stable          | Selected previous stable release line plus approved backports | Selected beta candidate plus approved backports, then stable/full qualification                          |
+| Extended-stable | Active maintenance line plus approved backports               | Approved completed-month stable base plus approved backports, establishing the eligible maintenance line |
 
 Extended-stable “feature” is a baseline refresh, never weekly ingestion of main
 or features into an existing maintenance line. Its month, retirement, bootstrap,
@@ -37,7 +37,7 @@ the operator already delegated version selection. Ask only for unresolved
 consequential choices, and continue inventory or other read-only preparation.
 
 Do not reset an existing release branch, reuse a consumed version, or replace a
-final tag. A handoff adopts the existing base and candidate. New cuts follow
+published tag. A handoff adopts the existing base and candidate. New cuts follow
 [preparation](preparation.md); re-cuts retain the skill's explicit approval rule.
 
 ## Resolve authority
@@ -71,18 +71,37 @@ a new approval gate; an operator instruction alone cannot bypass enforced gates.
 
 Before requesting stable/extended-stable approval, finish authorized preparation
 and present the exact version, candidate/Release SHA, qualifying run, selected
-surfaces, included/deferred changes, and remaining risks. Approval is the final
+surfaces, included/not-selected changes, and remaining risks. Approval is the final
 human step for that prepared result, not a reason to stop early. A request to
 prepare only ends with this reviewable handoff, not a claim of publication.
 
-## Prepare and admit hotfixes
+## Isolate diagnostic edits
+
+Before editing to test a hypothesis, use a detached worktree, not the shipping
+branch. From the candidate checkout, set `candidate_sha` to the recorded full
+Release SHA and `probe_dir` to a new absolute path outside that checkout:
+
+```bash
+test "$(git rev-parse --verify HEAD)" = "${candidate_sha:?}" &&
+  git worktree add --detach "${probe_dir:?}" "$candidate_sha"
+```
+
+Stop on failure. Run probes only in `probe_dir`; keep temporary instrumentation
+and notes out of signed commits, release refs and ledger destinations. Probe
+results are not qualification evidence. If a fix is needed, recheck the current
+candidate and admit only the reviewed repair through the normal intake and
+qualification rules below. Never promote the probe tree. If a probe already
+advanced a release ref, stop and report the old and new SHAs. Rollback needs explicit
+authorization for that ref and exact transition, and a lease on the observed tip.
+
+## Prepare and admit backports
 
 Use [backport discovery](backport-discovery.md) for the bounded full-history
 inventory and selected-contract closure. Assess applicable critical fixes even
 when they conflict; be selective with lower-priority fixes requiring substantial
 adaptation. Labels and titles are clues, never the whole inventory. Check fixes
 shipped on sibling channels as well as main; prove equivalence on this baseline.
-Major model launches are optional feature additions, not automatic hotfixes.
+Major model launches are optional feature additions, not automatic backports.
 Extended-stable keeps its stricter SDK/config and maintenance-risk decisions.
 
 Also make a bounded readiness pass over recent open issues and open PRs for
@@ -92,11 +111,11 @@ the merged-commit backport set. An open report is not automatically a blocker
 or an approved backport. Route a confirmed missing fix to one main repair owner;
 track its resolution or explicit deferral without repeatedly sweeping the backlog.
 
-Record proposed, approved, included, deferred, not-affected, and blocked changes
-in the [hotfix ledger](hotfix-ledger-management.md) when available, with
+Record proposed, approved, included, not-selected, and not-affected changes
+in the [backport ledger](backport-ledger.md) when available, with
 assessments for this release and links to the existing selection/proof evidence.
 Use local evidence if access is unavailable; ledger synchronization does not
-hold up the release. A hotfix opportunity is not inclusion approval. Follow
+hold up the release. A backport opportunity is not inclusion approval. Follow
 the approved selection scope; obtain the categorized-set approval required by
 backport discovery unless that decision was already explicitly delegated.
 Follow [backports and new fixes](../SKILL.md#backports-and-new-fixes) on every
@@ -111,9 +130,12 @@ Make intake explicit:
   audit lanes. Serialize changes to the canonical branch and record source and
   destination commits plus focused proof before taking the next group. Finish
   the complete inventory and resolve the final selection before freezing C/Q.
-  If the operator requests early diagnostic validation while more backports arrive,
-  record that it is provisional; it qualifies publication only if the final
-  candidate and all required inputs remain exactly unchanged and eligible.
+  If the operator requests an early run during intake, record it as provisional
+  and still dispatch a normal `validation_purpose=publish` request with the
+  intended publication selection. If that C becomes the frozen candidate, the
+  green run is its publication evidence; otherwise later candidates reuse what
+  the evidence rules allow. Follow the [evidence reuse rules](../../../../contributing/reference/full-release-validation/evidence.md)
+  for eligible prior work.
 - **Frozen/validating:** new opportunities normally queue for the next release;
   only confirmed blockers enter under the shared release boundaries. An explicit
   operator instruction may reopen intake for named backports. Record which
@@ -122,8 +144,8 @@ Make intake explicit:
   a flake or publisher retry does not satisfy it.
 - **Qualified/publishing:** preserve the candidate and exact artifacts. A new
   product change returns to preparation and qualification before publication;
-  after a final tag or published version, it needs a new version. Never smuggle
-  changes into a publisher retry.
+  after publication, it needs a new version. Never smuggle changes into a
+  publisher retry.
 
 A manager notification alone does not reopen intake. Acknowledge the disposition
 and reason so the manager can route the fix without polling or duplicate work.
@@ -152,10 +174,12 @@ non-blocking update with a recommended reversible default while independent
 work continues. If the question remains unanswered, send one notification;
 do not re-arm a watcher that has no new transition or work.
 
-Apply the existing blocker/flake policy: diagnose first, repair the owner,
+Apply the existing blocker/flake policy: diagnose first in an
+[isolated worktree](#isolate-diagnostic-edits) if edits are needed, repair the owner,
 retry the affected surface within its budget, and retain successful exact-input
 evidence where allowed. P-only, credential, or infrastructure recovery does not
-change C/Q. A qualification-harness repair does. Do not scan moving main for
+change C/Q. A qualification-only repair may preserve C and newly admit an
+explicit reviewed exact Q; it requires a new request and successful parent. Do not scan moving main for
 opportunistic additions or let unrelated red main CI become the release queue.
 
 Keep the progress card compact: current validation/publication run link,
@@ -169,7 +193,7 @@ authority, skip checks, or claim that dispatch completed the release.
 Once qualified and authorized, use the owning publication/recovery reference.
 Verify the signed final tag before publication. Recover partial publication by
 reconciling actual registry, workflow, and artifact state before retrying. Never
-replace final tags or rebuild immutable published versions.
+replace published release tags or rebuild immutable published versions.
 
 Track every selected surface independently in the handoff table. A successful
 parent does not prove detached ClawHub or native-app completion. Preserve the
@@ -179,16 +203,18 @@ starts at its existing dispatch point and runs independently thereafter; its
 authorization, failures, and recovery never block core or the closeout and
 retrospective PRs. Pending work still needs an owner and an accurate status.
 
-Finish the [hotfix ledger integrity check](hotfix-ledger-management.md#final-closeout-integrity-check),
+Finish the [backport ledger integrity check](backport-ledger.md#final-closeout-integrity-check),
 `$verify-release`, required platform work, applicable
 [main closeout](stable-main-closeout.md), and
 [retrospective](retrospective.md), including its shared issue ledger. Keep
 findings and operator corrections from the start, not only the final context
 window. Resolve release-created repair PRs and cleanup under the shared release
 boundaries; the retrospective PR is the explicitly required open deliverable.
-Report verified artifacts, included/deferred fixes, evidence gaps, retrospective
+Report verified artifacts, included/not-selected fixes, evidence gaps, retrospective
 PR, and any explicitly handed-off work. Do not call a pending handoff or
 publication approval wait “released.”
+
+Track ledger repairs in the [per-agent tracker](retrospective.md#track-in-flight-fixes-per-agent).
 
 ## Resume or hand off
 

@@ -175,6 +175,7 @@ function readProjectionRows(
       "preparation_key",
       "preparation_purpose",
       "provision_operation_id",
+      "provision_source_json",
       "resource_receipt_json",
       "node_setup_id",
       "node_device_id",
@@ -213,8 +214,6 @@ function readProjectionRows(
         .where("environment_id", "is not", null),
     )
     .$assertType<Selectable<StateDatabase["worker_environments"]>>();
-  // Each recovery table contributes independently, including local and terminal placements.
-  // The native sync executor returns JSON text without Kysely's result plugins.
   return executeSqliteQuerySync(
     db,
     query.selectNoFrom((eb) => [
@@ -329,7 +328,6 @@ export function readWorkerSessionPlacementProjectionInDatabase(
     for (const binding of conflictBindings) {
       const record = placements.get(binding.placement.sessionId);
       const pending = pendingResults.get(binding.placement.sessionId);
-      // Host-only conflict payloads belong to the captured placement or its retained result claim.
       if (
         record &&
         record.environmentId === binding.placement.environmentId &&
@@ -342,7 +340,6 @@ export function readWorkerSessionPlacementProjectionInDatabase(
     }
     return { projection, conflictSessionIds };
   };
-  // One SELECT has its own snapshot; multiple batches must retain the same read transaction.
   return sessionIds.length <= PROJECTION_BATCH_SIZE ? read() : runSqliteReadSnapshotSync(db, read);
 }
 
