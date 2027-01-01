@@ -1622,23 +1622,55 @@ it.each([
   },
   { reasoning: true, saved: "xhigh", offered: levels(["low", "xhigh"]), named: "xhigh" },
   { reasoning: true, saved: "high", offered: levels(["low", "xhigh"]), sent: "high" },
-])("checks a saved $saved over an older roster, reasoning $reasoning, $offered", async (row) => {
-  const model = { ...recoveredSol, reasoning: row.reasoning, thinkingLevels: row.offered };
+])("checks a saved $saved over an older roster, reasoning $reasoning, $offered", (row) => {
+  const models = [{ ...recoveredSol, reasoning: row.reasoning, thinkingLevels: row.offered }];
   for (const pendingProviders of [[], ["other"], ["openai"]]) {
-    for (const [name, expected] of [
-      [undefined, row.sent],
-      ["openai/gpt-5.6-sol", row.named],
-    ]) {
-      const draft = openCreate(
-        { models: [model], pendingProviders },
-        { model: name, thinkingLevel: row.saved },
-        confirmedRoster,
-      );
-      await draft.settle();
-      expect(draft.stops()).toEqual(["low", "high"]);
-      expect(draft.sent()).toBe(expected);
+    for (const model of ["", "openai/gpt-5.6-sol"]) {
+      const { thinkingLevel } = modelTarget.reconcileDraftModelSelection({
+        model,
+        thinkingLevel: row.saved,
+        agent: confirmedRoster,
+        catalog: models,
+        pendingProviders,
+        recoverEffortLevels: true,
+      });
+      const { thinkingDefaults, thinkingSession } = modelTarget.resolveDraftModelControls({
+        model,
+        selection: { contextWindow: "", thinkingLevel },
+        metadata: {
+          ...modelTarget.createEmptyDraftModelMetadata(),
+          hasSnapshot: true,
+          catalog: models,
+          pendingProviders,
+        },
+        agent: confirmedRoster,
+        recoverEffortLevels: true,
+      });
+      const { options } = resolveChatThinkingSelectState({
+        catalog: models,
+        defaults: thinkingDefaults,
+        session: thinkingSession,
+        sessionKey: "",
+        sessionsResult: null,
+      });
+      expect(options.map(({ value }) => value)).toEqual(["low", "high"]);
+      expect(thinkingLevel).toBe((model ? row.named : row.sent) ?? "");
     }
   }
+});
+
+it.each([
+  { model: undefined, saved: "high", offered: ["high", "ultra"], expected: "high" },
+  { model: "openai/gpt-5.6-sol", saved: "xhigh", offered: ["low", "xhigh"], expected: undefined },
+])("sends $expected for a saved $saved over an older roster", async (row) => {
+  const draft = openCreate(
+    { models: [{ ...recoveredSol, reasoning: false, thinkingLevels: levels(row.offered) }] },
+    { model: row.model, thinkingLevel: row.saved },
+    confirmedRoster,
+  );
+  await draft.settle();
+  expect(draft.stops()).toEqual(["low", "high"]);
+  expect(draft.sent()).toBe(row.expected);
 });
 
 it.each([
