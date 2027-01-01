@@ -1,6 +1,7 @@
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page, WebSocketRoute } from "playwright";
 import { expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
@@ -410,10 +411,8 @@ suite.define(() => {
                 scenario === "reconnect" || scenario === "storage" || scenario === "saving";
               if (scenario === "interrupt") {
                 const current = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
-                const messages = safeParseJsonRecord(
-                  safeParseJsonRecord(current?.config)?.messages,
-                );
-                const mode = safeParseJsonRecord(messages?.queue)?.mode ?? null;
+                const messages = asOptionalRecord(asOptionalRecord(current?.config)?.messages);
+                const mode = asOptionalRecord(messages?.queue)?.mode ?? null;
                 test.onTestFinished(async () => {
                   const latest = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
                   await callGateway(instance, "config.patch", {
@@ -480,6 +479,9 @@ suite.define(() => {
               releaseCreate();
               await page.waitForURL((url) => url.pathname !== source);
               await gate.history;
+              await expect
+                .poll(() => pane.evaluate((element: ChatPaneElement) => element.sessionKey))
+                .toBe(gate.target());
               try {
                 if (scenario === "saving") {
                   gate.release();
