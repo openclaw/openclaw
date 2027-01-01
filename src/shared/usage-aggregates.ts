@@ -30,26 +30,39 @@ type CreatorAccumulator = Omit<CreatorUsage, "daily" | "sessionActivity"> & {
   sessionActivity: Map<string, CreatorUsage["sessionActivity"][number]>;
 };
 
-const modelIdentities = new Map<string, Map<string, string>>();
+const modelIdentities = new Map<string | undefined, Map<string | undefined, string>>();
 
 export function usageModelIdentity(provider?: string, model?: string): string {
-  const providerKey = provider ?? "unknown";
-  const modelKey = model ?? "unknown";
-  let models = modelIdentities.get(providerKey);
+  if (provider === undefined && model === undefined) {
+    return usageModelIdentity("unknown", "unknown");
+  }
+  let models = modelIdentities.get(provider);
   if (!models) {
     models = new Map();
-    modelIdentities.set(providerKey, models);
+    modelIdentities.set(provider, models);
   }
-  let identity = models.get(modelKey);
+  let identity = models.get(model);
   if (identity === undefined) {
-    identity = JSON.stringify([providerKey, modelKey]);
-    models.set(modelKey, identity);
+    identity = JSON.stringify([provider, model]);
+    models.set(model, identity);
   }
   return identity;
 }
 
 export function usageDailyModelIdentity(date: string, provider?: string, model?: string): string {
   return `[${JSON.stringify(date)},${usageModelIdentity(provider, model).slice(1)}`;
+}
+
+export function usageModelGroup(provider = "unknown", model = "unknown"): string {
+  return usageModelIdentity(provider, model);
+}
+
+export function usageDailyModelGroup(
+  date: string,
+  provider = "unknown",
+  model = "unknown",
+): string {
+  return usageDailyModelIdentity(date, provider, model);
 }
 
 function sessionActivityDates(usage: NonNullable<SessionUsageEntry["usage"]>): string[] {
@@ -109,11 +122,32 @@ function summarizeLatency(value: LatencyAccumulator): Omit<SessionLatencyStats, 
   };
 }
 
+export function mergeUsageModelMetadata(
+  target: Pick<SessionModelUsage, "provider" | "model">,
+  source: Pick<SessionModelUsage, "provider" | "model">,
+  preferNamedModel = false,
+) {
+  const fields = (row: typeof target) =>
+    Number(row.provider !== undefined) + Number(row.model !== undefined);
+  const difference = fields(source) - fields(target);
+  if (
+    difference > 0 ||
+    (preferNamedModel &&
+      difference === 0 &&
+      target.model === undefined &&
+      source.model !== undefined)
+  ) {
+    target.provider = source.provider;
+    target.model = source.model;
+  }
+}
+
 function mergeModelUsage(
   map: Map<string, SessionModelUsage>,
   key: string,
   entry: SessionModelUsage,
   model: SessionModelUsage["model"],
+  labels: "first" | "grouped" = "grouped",
 ): void {
   const existing = map.get(key) ?? {
     provider: entry.provider,
@@ -121,6 +155,9 @@ function mergeModelUsage(
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
+  if (labels === "grouped") {
+    mergeUsageModelMetadata(existing, { provider: entry.provider, model });
+  }
   existing.count += entry.count;
   addCostUsageTotals(existing.totals, entry.totals);
   map.set(key, existing);
@@ -146,7 +183,29 @@ function compareModelUsage(left: SessionModelUsage, right: SessionModelUsage): n
   );
 }
 
-export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string>) {
+export function groupSessionModelUsage(entries: SessionModelUsage[], labels: "first" | "grouped") {
+  if (entries.length < 2 || !entries.some((entry) => !entry.provider || !entry.model)) {
+    return entries;
+  }
+  const models = new Map<string, SessionModelUsage>();
+  for (const entry of entries) {
+    mergeModelUsage(
+      models,
+      usageModelGroup(entry.provider, entry.model),
+      entry,
+      entry.model,
+      labels,
+    );
+  }
+  return models.size === entries.length
+    ? entries
+    : Array.from(models.values()).toSorted(compareModelUsage);
+}
+
+export function createUsageAggregateAccumulator(
+  messageDays?: ReadonlySet<string>,
+  modelRows: "recorded" | "grouped" = "recorded",
+) {
   const totals = createEmptyCostUsageTotals();
   const messages = { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0, errors: 0 };
   const tools = new Map<string, number>();
@@ -176,7 +235,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     usage: Pick<NonNullable<SessionUsageEntry["usage"]>, "dailyModelUsage"> | null,
   ) {
     for (const day of usage?.dailyModelUsage ?? []) {
-      const key = usageDailyModelIdentity(day.date, day.provider, day.model);
+      const key = usageDailyModelGroup(day.date, day.provider, day.model);
       const existing: SessionDailyModelUsage = dailyModels.get(key) ?? {
         date: day.date,
         provider: day.provider,
@@ -236,8 +295,17 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     for (const tool of usage.toolUsage?.tools ?? []) {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
-    for (const entry of usage.modelUsage ?? []) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
+    const entries = usage.modelUsage ?? [];
+    for (const entry of modelRows === "recorded"
+      ? entries
+      : groupSessionModelUsage(entries, modelRows)) {
+      mergeModelUsage(
+        models,
+        usageModelGroup(entry.provider, entry.model),
+        entry,
+        entry.model,
+        "first",
+      );
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }
     if (usage.latency && usage.latency.count > 0) {
@@ -320,7 +388,13 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of aggregates.byModel) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
+      mergeModelUsage(
+        models,
+        usageModelGroup(entry.provider, entry.model),
+        entry,
+        entry.model,
+        "first",
+      );
     }
     for (const entry of aggregates.byProvider) {
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);

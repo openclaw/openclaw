@@ -29,9 +29,11 @@ import {
   parseUsageCostTranscriptRecord,
   readLargeUsageCostTranscriptRecord,
 } from "./session-cost-usage-pricing.js";
+import { matchesUsageCostSqliteGeneration } from "./session-cost-usage-refresh-inputs.worker.js";
 import {
   USAGE_COST_ROLLUP_VERSION,
   type UsageCostRollupEntry,
+  type UsageCostSqliteCheckpoint,
 } from "./session-cost-usage-rollup-codec.js";
 import { createUsageRollupScan, type UsageCostTail } from "./session-cost-usage-rollup-scan.js";
 import {
@@ -494,6 +496,7 @@ async function scanJsonlRange(params: {
 
 type RollupScanInput = {
   file: UsageCostTranscriptFile;
+  verifyPrefix?: UsageCostSqliteCheckpoint;
   previous?: UsageCostRollupEntry;
   tail?: UsageCostTail;
   pricingFingerprint: string;
@@ -617,7 +620,11 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
   const uncachedReplay = params.file.size === undefined;
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "sqlite" ? params.previous.checkpoint : undefined;
+  const verify = params.verifyPrefix;
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (verify && !matchesUsageCostSqliteGeneration(verify, generation)) {
+      throw new Error("SQLite usage checkpoint generation changed");
+    }
     const appendCandidate = Boolean(
       !isCold &&
       params.previous &&
@@ -650,7 +657,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
                 selection.append(seq, event, usage);
                 scannedEvents += 1;
                 scannedRawBytes += size;
-                if (seq === maxSeq) {
+                if (seq === maxSeq || seq === verify?.maxSeq) {
                   anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
                 }
               },
@@ -671,7 +678,15 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
           }
           return true;
         };
-        if (!(await readRange(afterSeq, maxSeq))) {
+        if (verify) {
+          if (!(await readRange(afterSeq, verify.maxSeq))) {
+            return { retry: true };
+          }
+          if (anchorHash !== verify.anchorHash) {
+            throw new Error("SQLite usage checkpoint changed");
+          }
+        }
+        if (!(await readRange(verify?.maxSeq ?? afterSeq, maxSeq))) {
           return { retry: true };
         }
         const continuation = appendCandidate

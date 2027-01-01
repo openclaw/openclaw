@@ -3,6 +3,7 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { createAgentUpdateRevision } from "../shared/agent-update-revision.js";
 import { resolveGlobalSet, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 
@@ -120,11 +121,12 @@ const INTERNAL_SESSION_TRANSCRIPT_LISTENERS = resolveGlobalSet<InternalSessionTr
 
 const SESSION_TRANSCRIPT_UPDATE_STATE = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionTranscriptUpdateState"),
-  () => ({ version: 0 }),
+  createAgentUpdateRevision,
+  (state) => state.reset(),
 );
 
-export function readSessionTranscriptUpdateVersion(): number {
-  return SESSION_TRANSCRIPT_UPDATE_STATE.version;
+export function readSessionTranscriptUpdateVersion(agentId?: string): number {
+  return SESSION_TRANSCRIPT_UPDATE_STATE.read(agentId);
 }
 
 export function onSessionTranscriptUpdate(listener: SessionTranscriptListener): () => void {
@@ -137,8 +139,8 @@ export function onInternalSessionTranscriptUpdate(
   return registerListener(INTERNAL_SESSION_TRANSCRIPT_LISTENERS, listener);
 }
 
-export function advanceSessionTranscriptUpdateVersion(): void {
-  SESSION_TRANSCRIPT_UPDATE_STATE.version += 1;
+export function advanceSessionTranscriptUpdateVersion(agentId?: string): void {
+  SESSION_TRANSCRIPT_UPDATE_STATE.advance(agentId);
 }
 
 export function emitSessionTranscriptUpdate(update: InternalSessionTranscriptUpdate): void {
@@ -146,7 +148,7 @@ export function emitSessionTranscriptUpdate(update: InternalSessionTranscriptUpd
   if (!nextUpdate) {
     return;
   }
-  advanceSessionTranscriptUpdateVersion();
+  advanceSessionTranscriptUpdateVersion(nextUpdate.target?.agentId);
   const publicUpdate = projectPublicSessionTranscriptUpdate(nextUpdate);
   if (publicUpdate) {
     notifyListeners(SESSION_TRANSCRIPT_LISTENERS, publicUpdate);

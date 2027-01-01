@@ -34,6 +34,64 @@ const changedExportMessage =
 const sortedKeys = (labels: string[]) =>
   labels.map((label) => `agent:main:${label}`).toSorted((a, b) => a.localeCompare(b));
 
+it.each([false, true])(
+  "downloads unchanged JSON for grouped unknown names (complementary: %s)",
+  async (complementary) => {
+    const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+    const provider = complementary ? undefined : "cloud";
+    const combined = { provider, model: "unknown", count: 2, totals: usageTotals(100, 2) };
+    const measured = {
+      key: "agent:main:measured",
+      usage: { ...combined.totals, modelUsage: [combined] },
+    };
+    const { page } = await loadUsagePage(
+      async (method: string, params?: { projection?: string }) => {
+        if (method !== "sessions.usage") {
+          return { providers: [] };
+        }
+        const modelUsage =
+          params?.projection === "overview"
+            ? [
+                {
+                  provider,
+                  model: complementary ? "unknown" : undefined,
+                  count: 1,
+                  totals: usageTotals(80, 1),
+                },
+                {
+                  provider: complementary ? "unknown" : "cloud",
+                  model: complementary ? undefined : "unknown",
+                  count: 1,
+                  totals: usageTotals(20, 1),
+                },
+              ]
+            : [combined];
+        const report = buildUsageOverview({
+          rows: [{ ...measured, usage: { ...measured.usage, modelUsage } }],
+          options: {},
+          dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        });
+        return {
+          ...report,
+          sessions: [measured],
+          updatedAt: 1,
+          startDate: "2026-12-01",
+          endDate: "2026-12-01",
+        };
+      },
+    );
+    await selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+    const json = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
+    expect(json).toMatchObject({
+      aggregates: { byModel: [{ model: "unknown", count: 2, totals: combined.totals }] },
+      totals: { totalTokens: 100 },
+    });
+    expect(json.aggregates.byProvider[0]?.provider).toBe(provider);
+    expect(json.aggregates.byModel[0]?.provider).toBe(provider);
+  },
+);
+
 it.each<
   [string, string[], string, string[], number, "sessions-csv" | "json" | "daily-csv", boolean?]
 >([
@@ -362,6 +420,51 @@ it.each([false, true])("exports unchanged cohorts (tied agents: %s)", async (tie
     totalTokens: rows.length,
     totalCost: tiedAgents ? 0.12 : 0.06,
   });
+});
+
+it("exports the first equally complete identity across interleaved model cohorts", async () => {
+  const { result } = cacheSnapshot("fresh");
+  const rows = ["atlas", "nova", "atlas"].map((model, i) => {
+    const entry =
+      i === 0
+        ? { provider: "cloud", model }
+        : i === 1
+          ? { provider: undefined, model: "unknown" }
+          : { provider: "unknown", model: undefined };
+    const totals = usageTotals(10, 1);
+    return {
+      key: "agent:main:interleaved-" + i,
+      model,
+      usage: {
+        ...totals,
+        modelUsage: [{ ...entry, totals, count: 1 }],
+        dailyModelUsage: [{ ...entry, date: result.startDate, tokens: 10, cost: 1, count: 1 }],
+      },
+    };
+  });
+  const options = { query: "model:atlas model:nova" };
+  const dayBucket = { mode: "utc-offset", utcOffsetMinutes: 0 } as const;
+  const selection = selectUsageModelCohorts(prepareUsageModelCohorts(rows, dayBucket), options)!;
+  expect(selection.cohorts.map((c) => c.indices)).toEqual([[0, 2], [1]]);
+  const overview = buildUsageModelCohortReport(
+    selection,
+    options,
+    dayBucket,
+    rows.map((row) => compactUsageOverviewSession(row, new Set())),
+  );
+  const details = buildUsageOverview({ rows, options, dayBucket, compact: false });
+  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const { page } = await loadUsagePage(async (method: string, params?: { projection?: string }) =>
+    method === "sessions.usage"
+      ? { ...result, ...(params?.projection === "overview" ? overview : details) }
+      : { providers: [] },
+  );
+  await queryUsagePage(page, options.query);
+  await selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+  expect(overview.aggregates.byModel).toEqual(details.aggregates.byModel);
+  expect(overview.aggregates.modelDaily).toEqual(details.aggregates.modelDaily);
+  expect(JSON.parse(download.mock.calls[0]![1])).toMatchObject({ totals: { totalTokens: 30 } });
 });
 
 it("exports the detailed latency percentile after refreshing the overview", async () => {

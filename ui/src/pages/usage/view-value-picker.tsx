@@ -35,7 +35,7 @@ export type UsageValuePickerConfig = {
   multiple: boolean;
   searchLabel: () => string;
   onToggle: (value: string) => void;
-  onClear: () => void;
+  onClear?: () => void;
   onSelectAll?: (values: string[]) => void;
   controls?: MenuControls;
 };
@@ -125,7 +125,7 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
           onKeyUp={clearCompositionEnd}
         />
         <Show
-          when={selectedCount() > 0}
+          when={selectedCount() > 0 && config.onClear}
           fallback={
             <Show when={config.onSelectAll && rows().all.length > 0}>
               <button
@@ -145,7 +145,7 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
             type="button"
             class="usage-value-picker__action"
             data-form-control=""
-            onClick={() => config.onClear()}
+            onClick={() => config.onClear?.()}
           >
             {t("usage.filters.clear")}
           </button>
@@ -226,6 +226,7 @@ export function UsageValuePicker(
     class?: string;
     placement?: OverlayPlacement;
     ref?: (open: () => void) => void;
+    triggerRef?: (button: HTMLElement) => void;
   },
 ) {
   let menu: MenuHandle | undefined;
@@ -245,6 +246,9 @@ export function UsageValuePicker(
       onSelect={(item) => void picker.select(item)}
       ref={(handle) => {
         menu = handle;
+        if (handle.overlay.trigger) {
+          props.triggerRef?.(handle.overlay.trigger);
+        }
         props.ref?.(() => handle.open());
       }}
       trigger={props.trigger}

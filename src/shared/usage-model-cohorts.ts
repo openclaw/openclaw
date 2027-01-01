@@ -3,10 +3,16 @@ import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import {
   createUsageAggregateAccumulator,
   UNKNOWN_USAGE_CREATOR_KEY,
-  usageDailyModelIdentity,
-  usageModelIdentity,
+  usageDailyModelGroup,
+  usageModelGroup,
 } from "./usage-aggregates.js";
-import { buildUsageOverview, getSessionModels, USAGE_FILTER_KEYS } from "./usage-overview.js";
+import {
+  buildUsageOverview,
+  getSessionModels,
+  USAGE_FILTER_KEYS,
+  usageSearchAxis,
+  usageSearchChecks,
+} from "./usage-overview.js";
 import { extractQueryTerms } from "./usage-query.js";
 import type {
   SessionUsageEntry,
@@ -27,6 +33,7 @@ type Cohort = {
 };
 
 export type UsageModelCohorts = {
+  uncertainModelNames?: boolean;
   sessionCount: number;
   cohorts: Cohort[];
   filterOptions: SessionsUsageOverview["filterOptions"];
@@ -46,8 +53,10 @@ export function prepareUsageModelCohorts(
   dayBucket: UsageDailyBucket,
 ): UsageModelCohorts {
   const groups = new Map<string, Omit<Cohort, "report">>();
+  let uncertainModelNames = false;
   let position = 0;
   for (const [index, row] of rows.entries()) {
+    uncertainModelNames ||= usageSearchChecks(row).some((check) => check.axis === "model");
     const models = [...new Set(getSessionModels(row))].toSorted();
     const key = JSON.stringify(models);
     const group: Omit<Cohort, "report"> = groups.get(key) ?? {
@@ -64,7 +73,7 @@ export function prepareUsageModelCohorts(
       position++;
     };
     for (const model of row.usage?.modelUsage ?? []) {
-      rank(`model:${usageModelIdentity(model.provider, model.model)}`);
+      rank(`model:${usageModelGroup(model.provider, model.model)}`);
       rank(`provider:${model.provider ?? "unknown"}`);
     }
     if (row.usage && row.agentId) {
@@ -80,7 +89,7 @@ export function prepareUsageModelCohorts(
       rank(`tool:${tool.name}`);
     }
     for (const day of row.usage?.dailyModelUsage ?? []) {
-      rank(`day:${usageDailyModelIdentity(day.date, day.provider, day.model)}`);
+      rank(`day:${usageDailyModelGroup(day.date, day.provider, day.model)}`);
     }
   }
   const cohorts = [...groups.values()].map(({ models, indices, order }): Cohort => ({
@@ -89,6 +98,7 @@ export function prepareUsageModelCohorts(
     order,
     report: buildUsageOverview({
       rows: indices.map((index) => rows[index]!),
+      modelRows: "recorded",
       options: { limit: 0 },
       dayBucket,
     }),
@@ -122,6 +132,7 @@ export function prepareUsageModelCohorts(
     filterOptionCounts[key] = Object.fromEntries(counts);
   }
   return {
+    ...(uncertainModelNames ? { uncertainModelNames } : {}),
     sessionCount: rows.length,
     cohorts,
     filterOptions,
@@ -134,6 +145,8 @@ export function selectUsageModelCohorts(
   options: UsageOverviewOptions,
 ): (UsageModelCohortQuery & { indices: number[] }) | undefined {
   if (
+    options.verifiedNames ||
+    options.creatorModel ||
     options.selectedDays?.length ||
     options.selectedHours?.length ||
     options.selectedSessions?.length ||
@@ -143,6 +156,7 @@ export function selectUsageModelCohorts(
   }
   const terms = extractQueryTerms(options.query ?? "");
   if (
+    (prepared.uncertainModelNames && terms.some((term) => usageSearchAxis(term) === "model")) ||
     terms.some(
       (term) =>
         normalizeLowercaseStringOrEmpty(term.key) !== "model" ||
@@ -176,28 +190,21 @@ export function selectUsageModelCohorts(
 
 function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageModelCohortQuery) {
   const models = new Map(
-    aggregates.byModel.map((row) => [usageModelIdentity(row.provider, row.model), row]),
+    aggregates.byModel.map((row) => [usageModelGroup(row.provider, row.model), row]),
   );
-  const providers = new Map(aggregates.byProvider.map((row) => [row.provider ?? "unknown", row]));
   const creators = new Map((aggregates.byCreator ?? []).map((row) => [row.key, row]));
   const days = new Map(
     (aggregates.modelDaily ?? []).map((row) => [
-      usageDailyModelIdentity(row.date, row.provider, row.model),
+      usageDailyModelGroup(row.date, row.provider, row.model),
       row,
     ]),
   );
   for (const cohort of query.cohorts) {
     const first = (key: string) => cohort.order.get(key) === query.order.get(key);
     for (const row of cohort.report.aggregates.byModel) {
-      const key = usageModelIdentity(row.provider, row.model);
+      const key = usageModelGroup(row.provider, row.model);
       if (first(`model:${key}`)) {
         Object.assign(models.get(key)!, { provider: row.provider, model: row.model });
-      }
-    }
-    for (const row of cohort.report.aggregates.byProvider) {
-      const key = row.provider ?? "unknown";
-      if (first(`provider:${key}`)) {
-        providers.get(key)!.provider = row.provider;
       }
     }
     for (const row of cohort.report.aggregates.byCreator ?? []) {
@@ -212,7 +219,7 @@ function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageM
       }
     }
     for (const row of cohort.report.aggregates.modelDaily ?? []) {
-      const key = usageDailyModelIdentity(row.date, row.provider, row.model);
+      const key = usageDailyModelGroup(row.date, row.provider, row.model);
       if (first(`day:${key}`)) {
         Object.assign(days.get(key)!, { provider: row.provider, model: row.model });
       }
@@ -254,8 +261,8 @@ export function buildUsageModelCohortReport(
   aggregates.byModel.sort(
     (a, b) =>
       modelMetric(a, b) ||
-      rank(`model:${usageModelIdentity(a.provider, a.model)}`) -
-        rank(`model:${usageModelIdentity(b.provider, b.model)}`),
+      rank(`model:${usageModelGroup(a.provider, a.model)}`) -
+        rank(`model:${usageModelGroup(b.provider, b.model)}`),
   );
   aggregates.byProvider.sort(
     (a, b) =>
@@ -279,8 +286,8 @@ export function buildUsageModelCohortReport(
     (a, b) =>
       a.date.localeCompare(b.date) ||
       b.cost - a.cost ||
-      rank(`day:${usageDailyModelIdentity(a.date, a.provider, a.model)}`) -
-        rank(`day:${usageDailyModelIdentity(b.date, b.provider, b.model)}`),
+      rank(`day:${usageDailyModelGroup(a.date, a.provider, a.model)}`) -
+        rank(`day:${usageDailyModelGroup(b.date, b.provider, b.model)}`),
   );
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
   overview.unfilteredSessionCount = query.unfilteredSessionCount;

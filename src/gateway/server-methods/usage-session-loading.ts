@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import type { UsageOverviewLoad } from "../../infra/session-cost-usage-overview-load.js";
 import { createSessionCostSummaryAccumulator } from "../../infra/session-cost-usage-rollup.js";
 import {
@@ -22,8 +23,17 @@ import {
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
-import { usageOverviewRowKey } from "../../shared/usage-overview.js";
-import type { SessionUsageEntry } from "../../shared/usage-types.js";
+import {
+  countCreatorModelTokens,
+  type UsageCreatorModelVerification,
+} from "../../shared/usage-creator-model.js";
+import { usageOverviewRowKey, type UsageSearchCheck } from "../../shared/usage-overview.js";
+import type {
+  SessionUsageEntry,
+  SessionsUsageOverview,
+  UsageCreatorModelCheck,
+  UsageOverviewOptions,
+} from "../../shared/usage-types.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -106,6 +116,7 @@ export function mergeUsageCacheStatus(
 
 export async function loadUsageSessionSummaries(params: {
   entries: UsageSessionSummaryTarget[];
+  verifyCreatorModel?: UsageCreatorModelVerification;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
   config: OpenClawConfig;
   startMs: number;
@@ -164,6 +175,10 @@ export async function loadUsageSessionSummaries(params: {
               dayBucket,
               maxPublicationWaitMs: Math.max(0, publicationDeadline - monotonicNow()),
               reportBudgetBytes,
+              modelMode: "search",
+              ...(params.verifyCreatorModel
+                ? { verifyCreatorModel: params.verifyCreatorModel, requestRefresh: false }
+                : {}),
             }),
           () => ({
             summaries: batch.map(() => null),
@@ -193,7 +208,10 @@ export async function loadUsageSessionSummaries(params: {
               usageByEntryIndex[session.entryIndex] = { ...summary, ...identity };
               continue;
             }
-            usage ??= createSessionCostSummaryAccumulator(identity);
+            usage ??= createSessionCostSummaryAccumulator(
+              identity,
+              params.verifyCreatorModel ? "exact" : "search",
+            );
             usage.add(summary);
           }
           if (usage && agentSessions[offset + index + 1]?.entryIndex !== session.entryIndex) {
@@ -207,6 +225,168 @@ export async function loadUsageSessionSummaries(params: {
   );
 
   return { summaries: usageByEntryIndex, computing, cacheStatus };
+}
+
+type VerificationParams = Omit<
+  Parameters<typeof loadUsageSessionSummaries>[0],
+  "entries" | "verifyCreatorModel"
+>;
+
+function verifiedModelCount(
+  loaded: Awaited<ReturnType<typeof loadUsageSessionSummaries>>,
+  index: number,
+  check: Pick<UsageCreatorModelCheck, "calls" | "possibleTokens">,
+  pair: UsageCreatorModelVerification,
+  days?: ReadonlySet<string>,
+) {
+  const summary = loaded.summaries[index];
+  if (!summary || loaded.computing[index] || summary.staleSince !== undefined) {
+    return undefined;
+  }
+  const count = countCreatorModelTokens(
+    (days?.size ? summary.dailyModelUsage : summary.modelUsage) ?? [],
+    pair,
+    days,
+  );
+  return count.possibleTokens === check.possibleTokens && count.calls === check.calls
+    ? count
+    : undefined;
+}
+
+type UsageSearchVerification = VerificationParams & {
+  rows: SessionUsageEntry[];
+  checks: UsageSearchCheck[];
+  source: (row: SessionUsageEntry) => UsageSessionSummaryTarget | undefined;
+};
+
+export async function verifyUsageFilterNames(
+  params: UsageSearchVerification & { overview: SessionsUsageOverview },
+) {
+  const options: UsageOverviewOptions = {};
+  const unresolved = await verifyUsageSearch({ ...params, options }).catch((error: unknown) => {
+    getAsyncWorkSignal()?.throwIfAborted();
+    if (isAbortError(error)) {
+      throw error;
+    }
+    return true;
+  });
+  const { filterOptions, filterOptionCounts, queryWarnings } = params.overview;
+  if (unresolved) {
+    queryWarnings.push(
+      "Some model or provider filter options could not be verified against session history.",
+    );
+  }
+  for (const axis of ["model", "provider"] as const) {
+    const confirmed = options.verifiedNames?.[axis]?.size;
+    if (!confirmed) {
+      continue;
+    }
+    if (!filterOptions[axis].includes("unknown")) {
+      filterOptions[axis] = [...filterOptions[axis], "unknown"].toSorted();
+    }
+    if (filterOptionCounts) {
+      const counts = filterOptionCounts[axis];
+      counts.unknown = (counts.unknown ?? 0) + confirmed;
+    }
+  }
+}
+
+export async function verifyUsageSearch(
+  params: UsageSearchVerification & { options: UsageOverviewOptions },
+): Promise<UsageCacheStatus["partial"]> {
+  const visible = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
+  let partial: UsageCacheStatus["partial"];
+  for (const axis of ["provider", "model"] as const) {
+    const targets = params.checks.flatMap((check) => {
+      if (check.axis !== axis) {
+        return [];
+      }
+      const row = visible.get(check.key);
+      const entry = row && params.source(row);
+      return entry ? [{ check, entry }] : [];
+    });
+    if (!targets.length) {
+      continue;
+    }
+    const pair = { [axis]: "unknown" };
+    const loaded = await loadUsageSessionSummaries({
+      ...params,
+      entries: targets.map((target) => target.entry),
+      verifyCreatorModel: pair,
+    });
+    for (const [index, { check }] of targets.entries()) {
+      const count = verifiedModelCount(loaded, index, check, pair);
+      if (!count) {
+        partial ??= loaded.cacheStatus?.partial ?? {
+          reason: "aggregate-boundary",
+          message:
+            "Some model or provider names could not be checked against session history. Search results may be incomplete.",
+        };
+      } else if (count.tokens !== undefined) {
+        const verified = (params.options.verifiedNames ??= {});
+        (verified[axis] ??= new Set()).add(check.key);
+      }
+    }
+  }
+  return partial;
+}
+
+export async function verifyUsageCreatorModel(
+  params: VerificationParams & {
+    usage: NonNullable<SessionsUsageOverview["creatorModelUsage"]>;
+    checks: UsageCreatorModelCheck[];
+    source: (agentId: string, key: string) => UsageSessionSummaryTarget | undefined;
+    selectedDays?: string[];
+  },
+): Promise<{
+  usage?: SessionsUsageOverview["creatorModelUsage"];
+  partial?: UsageCacheStatus["partial"];
+}> {
+  const entries: UsageSessionSummaryTarget[] = [];
+  for (const check of params.checks) {
+    const entry =
+      check.agentId &&
+      (check.key !== undefined
+        ? params.source(check.agentId, check.key)
+        : check.sessionFile
+          ? {
+              agentId: check.agentId,
+              sessionFile: check.sessionFile,
+              sessionId: check.sessionId ?? "",
+              instances: [{ sessionFile: check.sessionFile, sessionId: check.sessionId ?? "" }],
+            }
+          : undefined);
+    if (!entry) {
+      return {};
+    }
+    entries.push(entry);
+  }
+  const loaded = await loadUsageSessionSummaries({
+    ...params,
+    entries,
+    verifyCreatorModel: {
+      provider: params.usage.provider,
+      model: params.usage.model,
+      selectedDays: params.selectedDays,
+    },
+  });
+  if (loaded.cacheStatus?.partial) {
+    return { partial: loaded.cacheStatus.partial };
+  }
+  const days = new Set(params.selectedDays);
+  const byCreator = new Map(params.usage.rows.map(({ key, tokens }) => [key, tokens]));
+  for (const [i, check] of params.checks.entries()) {
+    const count = verifiedModelCount(loaded, i, check, params.usage, days);
+    if (!count) {
+      return {};
+    }
+    if (count.tokens !== undefined) {
+      byCreator.set(check.creatorKey, (byCreator.get(check.creatorKey) ?? 0) + count.tokens);
+    }
+  }
+  return {
+    usage: { ...params.usage, rows: Array.from(byCreator, ([key, tokens]) => ({ key, tokens })) },
+  };
 }
 
 export async function loadUsageOverviewSummaries(params: {

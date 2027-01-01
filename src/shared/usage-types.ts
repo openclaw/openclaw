@@ -28,7 +28,10 @@ type UsageLocalHours = {
   precise: boolean;
 };
 
-export type UsageOverviewSessionSummary = SessionCostSummary & { localHours?: UsageLocalHours };
+export type UsageOverviewSessionSummary = SessionCostSummary & {
+  localHours?: UsageLocalHours;
+  uncertainModels?: ReadonlySet<SessionModelUsage | SessionDailyModelUsage>;
+};
 
 export type SessionUsageEntry = {
   key: string;
@@ -98,6 +101,7 @@ export type SessionsUsageAggregates = {
 
 export type SessionsUsageResult = {
   updatedAt: number;
+  comparisonRevision?: string;
   startDate: string;
   endDate: string;
   sessions: SessionUsageEntry[];
@@ -106,7 +110,10 @@ export type SessionsUsageResult = {
   creatorOptions?: SessionUsageCreator[];
   cacheStatus?: CostUsageSummary["cacheStatus"];
   overview?: SessionsUsageOverview;
-  partial?: { reason: "time-budget" | "aggregate-boundary" | "summarizing"; message: string };
+  partial?: {
+    reason: "time-budget" | "aggregate-boundary" | "summarizing" | "replay-budget";
+    message: string;
+  };
 };
 
 export type ActivityUsageResult = Pick<
@@ -114,7 +121,13 @@ export type ActivityUsageResult = Pick<
   "updatedAt" | "startDate" | "endDate" | "cacheStatus" | "partial"
 > & { aggregates: Pick<SessionsUsageAggregates, "byCreator"> };
 
+export type UsageCreatorModel = { provider?: string | null; model?: string | null };
+
+export type UsageSearchAxis = "provider" | "model";
+
 export type UsageOverviewOptions = {
+  verifiedNames?: Partial<Record<UsageSearchAxis, Set<string>>>;
+  creatorModel?: UsageCreatorModel;
   limit?: number;
   offset?: number;
   query?: string;
@@ -127,6 +140,7 @@ export type UsageOverviewOptions = {
 };
 
 export type SessionsUsageOverview = {
+  creatorModelUsage?: UsageCreatorModel & { rows: Array<{ key: string; tokens: number }> };
   total: number;
   unfilteredSessionCount: number;
   selectedSessionCount: number;
@@ -158,6 +172,17 @@ export type UsageFilterOptionCounts = Record<
   Record<string, number>
 >;
 
+export type UsageCreatorModelCheck = {
+  creatorKey: string;
+  agentId?: string;
+  key?: string;
+  sessionId?: string;
+  sessionFile?: string;
+  possibleTokens: number;
+  calls: number;
+};
+
 export type UsageOverviewSlice = Pick<SessionsUsageResult, "sessions" | "totals" | "aggregates"> & {
   overview: SessionsUsageOverview;
+  creatorModelChecks?: UsageCreatorModelCheck[];
 };

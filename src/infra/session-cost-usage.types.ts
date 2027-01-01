@@ -71,12 +71,14 @@ export type CostUsageSummary = {
     pendingFiles: number;
     staleFiles: number;
     refreshedAt?: number;
-    partial?: { reason: "aggregate-boundary"; message: string };
+    partial?: { reason: "aggregate-boundary" | "replay-budget"; message: string };
   };
   partial?: { reason: "time-budget"; message: string };
 };
 
 export type UsageCacheStatus = NonNullable<CostUsageSummary["cacheStatus"]>;
+
+export type UsageModelMode = "grouped" | "monthly" | "search" | "exact";
 
 export type UsageCivilDays = { from: string; through: string };
 
@@ -177,6 +179,7 @@ export type SessionCostSummary = CostUsageTotals & {
   messageCounts?: SessionMessageCounts;
   toolUsage?: SessionToolUsage;
   modelUsage?: SessionModelUsage[];
+  confirmedUnknownNames?: { model?: true; provider?: true };
   latency?: SessionLatencyStats;
 };
 

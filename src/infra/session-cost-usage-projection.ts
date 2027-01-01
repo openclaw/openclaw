@@ -1,3 +1,4 @@
+import type { UsageCreatorModelVerification } from "../shared/usage-creator-model.js";
 import { createTimeZoneDayKeyFormatter } from "./format-time/format-datetime.js";
 import type {
   SessionCostUsageDeferredMetadata,
@@ -22,6 +23,7 @@ import type {
   UsageCacheStatus,
   UsageDailyBucket,
   UsageCostTranscriptFile,
+  UsageModelMode,
 } from "./session-cost-usage.types.js";
 
 const formatUtcDayKey = (date: Date): string =>
@@ -289,9 +291,12 @@ export function finishUsageCostSummary(params: {
 
 export async function projectSessionCostSummaries(
   params: UsageCostRollupRowSource & {
+    verifyCreatorModel?: UsageCreatorModelVerification;
+    modelMode?: UsageModelMode;
     sessions: ReadonlyArray<{ sessionId?: string; sessionFile: string }>;
     files: ReadonlyArray<UsageCostTranscriptFile | undefined>;
     sqliteMutationTimes?: ReadonlyMap<string, number>;
+    appendFreshness?: ReadonlyMap<string, boolean>;
     pricingFingerprint: string;
     startMs?: number;
     endMs?: number;
@@ -329,16 +334,19 @@ export async function projectSessionCostSummaries(
   const formatDay = createUsageDayKeyFormatter(params.dayBucket);
   let cachedFiles = 0;
   const deferredIndexes = new Set<number>();
+  let comparisonDeferred = false;
   const reader = createRollupProjectionReader(params);
   const isFresh = (
     checkpoint: Parameters<typeof isUsageCostRollupFresh>[0]["checkpoint"],
     file: UsageCostTranscriptFile,
   ) =>
-    isUsageCostRollupFresh({ checkpoint, file }) &&
-    (params.sqliteMutationTimes?.get(file.filePath) ?? file.mtimeMs) <= file.mtimeMs;
+    params.appendFreshness?.get(file.filePath) ??
+    (isUsageCostRollupFresh({ checkpoint, file }) &&
+      (params.sqliteMutationTimes?.get(file.filePath) ?? file.mtimeMs) <= file.mtimeMs);
   for (const [filePath, requests] of requestsByPath) {
     const { entry, checkpoint, requests: usableRequests } = await reader.read(filePath, requests);
     if (entry === null) {
+      comparisonDeferred ||= Boolean(params.verifyCreatorModel);
       for (const { index, file } of requests) {
         if (isFresh(checkpoint, file)) {
           deferredIndexes.add(index);
@@ -353,6 +361,7 @@ export async function projectSessionCostSummaries(
       const fresh = isFresh(entry.checkpoint, file);
       summaries[index] = {
         ...buildSessionCostSummaryFromRollup({
+          modelMode: params.verifyCreatorModel ? "exact" : params.modelMode,
           rollup: entry.rollup,
           civilDays: params.dayBucket?.civilDays,
           sessionId: session.sessionId,
@@ -393,6 +402,15 @@ export async function projectSessionCostSummaries(
       cachedFiles,
       pendingFiles: staleSessionFiles.size + deferredIndexes.size,
       staleFiles: staleSessionFiles.size,
+      ...(comparisonDeferred
+        ? {
+            partial: {
+              reason: "replay-budget" as const,
+              message:
+                "This comparison reached the history read limit. Narrow the date range to check fewer sessions. A single large session may still exceed the limit.",
+            },
+          }
+        : {}),
       refreshedAt: reader.refreshedAt(),
     },
     staleSessionFiles: [...staleSessionFiles],

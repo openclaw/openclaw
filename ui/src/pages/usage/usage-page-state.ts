@@ -13,6 +13,7 @@ import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-erro
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import type { SessionUsageQuery } from "../../lib/sessions/usage.ts";
 import { isUsageCacheIncomplete, resolveUsagePublication } from "./cache-status.ts";
+import { createCreatorModelScope, type CreatorModel } from "./creator-model.ts";
 import { createUsageExportRequest } from "./export.ts";
 import {
   createDefaultUsageDateRange,
@@ -116,8 +117,12 @@ export function createUsagePage(context: ApplicationContext) {
         return;
       }
       refreshPolicy.interrupt();
+      if (creatorModels.selected) {
+        refreshPolicy.markLoadDeferred();
+      }
       manualRefreshQuery = null;
       usageRequest.reset();
+      creatorModels.cancel();
       providerUsage.cancel();
       details.cancel();
     },
@@ -133,6 +138,38 @@ export function createUsagePage(context: ApplicationContext) {
     }
     notify();
   });
+
+  const creatorModels = createCreatorModelScope(
+    notify,
+    () => (gateway.connected && canReadUsage() ? gateway.client : null),
+    currentQuery,
+    (query) => isCurrentQuery(query, "filterOptions"),
+    usageLoading,
+    () => usageSnapshot?.result?.comparisonRevision,
+    (query, result) => {
+      if (usageLoading() || !isCurrentQuery(query) || !result.overview) {
+        return false;
+      }
+      const { creatorModelUsage: _comparison, ...overview } = result.overview;
+      publishUsage(query, { ...result, overview });
+      return true;
+    },
+  );
+
+  function publishUsage(
+    query: SessionUsageQuery,
+    result: SessionsUsageResult,
+    refreshSessionKey?: string,
+  ) {
+    const refreshSummary = usageSnapshot?.result?.updatedAt !== result.updatedAt;
+    usageSnapshot = { query, result };
+    usageError = null;
+    const sessionKey = usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
+    if (sessionKey) {
+      selectedSession = result.overview?.selectedRows[0] ?? selectedSession;
+      details.load(sessionKey, refreshSessionKey === sessionKey, refreshSummary);
+    }
+  }
 
   const usageRequest = createPageRequest(notify, {
     task: async (
@@ -159,18 +196,9 @@ export function createUsagePage(context: ApplicationContext) {
       const current = isCurrentQuery(value.query);
       if (current && snapshot.ok) {
         const result = snapshot.value;
-        const refreshSummary = usageSnapshot?.result?.updatedAt !== result.updatedAt;
-        usageSnapshot = {
-          query: value.query,
-          result,
-        };
-        usageError = null;
-        const sessionKey =
-          usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
-        if (sessionKey) {
-          selectedSession = result.overview?.selectedRows[0] ?? selectedSession;
-          details.load(sessionKey, value.refreshSessionKey === sessionKey, refreshSummary);
-        }
+        const previous = usageSnapshot;
+        publishUsage(value.query, result, value.refreshSessionKey);
+        creatorModels.resume(previous?.result, result);
       } else if (current && !snapshot.ok) {
         applyUsageError(snapshot.error.cause);
       }
@@ -269,6 +297,7 @@ export function createUsagePage(context: ApplicationContext) {
       routeDataEnabled = false;
     }
     usageSnapshot = null;
+    creatorModels.select(undefined);
     providerUsage.cancel();
     resetProviderUsage();
     usageError = null;
@@ -368,12 +397,14 @@ export function createUsagePage(context: ApplicationContext) {
   }
 
   function applyUsageError(error: unknown) {
+    creatorModels.cancel();
     const missingScope = isMissingOperatorReadScopeError(error);
     usageError = missingScope
       ? formatMissingOperatorReadScopeMessage("usage")
       : formatUiError(error, "request failed");
     if (missingScope) {
       usageSnapshot = null;
+      creatorModels.select(undefined);
     }
   }
 
@@ -437,11 +468,13 @@ export function createUsagePage(context: ApplicationContext) {
       !usageCacheIncomplete()
     ) {
       usageRequest.reset();
+      creatorModels.resume();
       return Promise.resolve();
     }
     routeDataEnabled = false;
     usageError = null;
     latestUsageRead = { query, querySubmission };
+    creatorModels.beginOverview(Boolean(refresh));
     return usageRequest.run({ client, query, refreshSessionKey });
   }
 
@@ -595,6 +628,7 @@ export function createUsagePage(context: ApplicationContext) {
         sessions: usageRosterResult()?.sessions ?? [],
         sessionPage: usageRosterResult()?.overview,
         creatorOptions: usageCreatorOptions(),
+        creatorModelScope: creatorModels.read(),
         filterOptions:
           usageSnapshot && isCurrentQuery(usageSnapshot.query, "filterOptions")
             ? usageSnapshot.result?.overview?.filterOptions
@@ -686,6 +720,7 @@ export function createUsagePage(context: ApplicationContext) {
           },
         },
         display: {
+          onCreatorModelChange: (model: CreatorModel | undefined) => creatorModels.select(model),
           onExportJson: () => void usageExportRequest.run("json"),
           onExportCsv: (format: "sessions-csv" | "daily-csv") =>
             void usageExportRequest.run(format),
@@ -755,6 +790,7 @@ export function createUsagePage(context: ApplicationContext) {
     clearDebounce("dateDebounceTimer");
     clearDebounce("queryDebounceTimer");
     refreshPolicy.dispose();
+    creatorModels.cancel();
     usageRequest.reset();
     providerUsage.cancel();
     details.cancel();

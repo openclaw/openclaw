@@ -4,7 +4,12 @@ import {
   type UsageModelCohortQuery,
   type UsageModelCohorts,
 } from "../shared/usage-model-cohorts.js";
-import { buildUsageOverview, compactUsageOverviewSession } from "../shared/usage-overview.js";
+import {
+  buildUsageOverview,
+  compactUsageOverviewSession,
+  usageSearchCandidates,
+  type UsageSearchCheck,
+} from "../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
   UsageOverviewOptions,
@@ -36,7 +41,7 @@ export type UsageOverviewTask =
     };
 
 export type UsageOverviewTaskResult =
-  | { kind: "report"; value: UsageOverviewSlice }
+  | { kind: "report"; value: UsageOverviewSlice; checks?: UsageSearchCheck[] }
   | { kind: "prepared"; value: UsageModelCohorts };
 
 function expandUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageEntry[] {
@@ -80,9 +85,13 @@ export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionU
   return rows.map((row) => compactUsageOverviewSession(row, days));
 }
 
-export function buildUsageOverviewReport(input: UsageOverviewReportInput): UsageOverviewSlice {
+export function buildUsageOverviewReport(
+  input: UsageOverviewReportInput,
+  rows = expandUsageOverviewRows(input),
+): UsageOverviewSlice {
   return buildUsageOverview({
-    rows: expandUsageOverviewRows(input),
+    rows,
+    modelRows: "recorded",
     options: input.options,
     dayBucket: input.dayBucket,
     compact: true,
@@ -96,11 +105,17 @@ export function runUsageOverviewTask(task: UsageOverviewTask): UsageOverviewTask
       value: prepareUsageModelCohorts(expandUsageOverviewRows(task.input), task.input.dayBucket),
     };
   }
+  if (task.kind === "cohorts") {
+    return {
+      kind: "report",
+      value: buildUsageModelCohortReport(task.input, task.options, task.dayBucket, task.input.rows),
+    };
+  }
+  const rows = expandUsageOverviewRows(task.input);
+  const checks = usageSearchCandidates(rows, task.input.options, task.input.dayBucket);
   return {
     kind: "report",
-    value:
-      task.kind === "cohorts"
-        ? buildUsageModelCohortReport(task.input, task.options, task.dayBucket, task.input.rows)
-        : buildUsageOverviewReport(task.input),
+    value: buildUsageOverviewReport(task.input, rows),
+    ...(checks.length ? { checks } : {}),
   };
 }

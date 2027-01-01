@@ -1,8 +1,54 @@
 import { expect, it } from "vitest";
 import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import { buildUsageOverview } from "../../shared/usage-overview.js";
-import type { SessionUsageEntry } from "../../shared/usage-types.js";
-import { withVisibleUsageOverviewRows } from "./usage-overview-report.js";
+import type { SessionUsageEntry, UsageOverviewOptions } from "../../shared/usage-types.js";
+import {
+  createUsageOverviewReporter,
+  withVisibleUsageOverviewRows,
+} from "./usage-overview-report.js";
+
+it.each([false, true])(
+  "keeps confirmed search matches when history uses the remaining budget (exhausted: %s)",
+  async (exhausted) => {
+    const options: UsageOverviewOptions = { query: "model:unknown" };
+    const rows = ["confirmed", "ambiguous"].map((key, index) => {
+      const totals = { ...createEmptyCostUsageTotals(), totalTokens: index ? 100 : 7 };
+      return {
+        key,
+        agentId: "main",
+        usage: {
+          ...totals,
+          modelUsage: [
+            {
+              provider: "cloud",
+              model: index ? undefined : "unknown",
+              count: index ? 2 : 1,
+              totals,
+            },
+          ],
+        },
+      };
+    });
+    let verified = false;
+    const reporter = createUsageOverviewReporter({
+      options,
+      usage: { packed: [], refs: new Map() },
+      dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+      async verifySearch(_rows, checks) {
+        expect(checks).toHaveLength(1);
+        options.verifiedNames = { model: new Set(checks.map((check) => check.key)) };
+        verified = true;
+      },
+      read: async (load, partial) => (verified && exhausted ? partial() : load()),
+    });
+    const result = await reporter!.run(rows);
+    expect(verified).toBe(true);
+    expect(result.totals.totalTokens).toBe(exhausted ? 7 : 107);
+    expect(result.sessions.map((row) => row.key).toSorted()).toEqual(
+      exhausted ? ["confirmed"] : ["ambiguous", "confirmed"],
+    );
+  },
+);
 
 it("restores page and selected metadata by agent, keeping the last duplicate and report usage", () => {
   const totals = { ...createEmptyCostUsageTotals(), totalTokens: 30 };

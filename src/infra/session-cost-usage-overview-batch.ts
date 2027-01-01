@@ -37,9 +37,11 @@ export const ROW = {
   DAY_WIDTH: 1 + TOTALS_WIDTH + 6 + LATENCY_WIDTH,
   DAY_MESSAGES: 1 + TOTALS_WIDTH,
   DAY_LATENCY: 1 + TOTALS_WIDTH + 6,
-  MODEL_WIDTH: 3 + TOTALS_WIDTH,
+  MODEL_WIDTH: 4 + TOTALS_WIDTH,
+  UNCERTAIN_NAME: 1,
+  MIXED_NAME: 2,
   TOOL_WIDTH: 2,
-  DAY_MODEL_WIDTH: 6,
+  DAY_MODEL_WIDTH: 7,
   HOUR_VALUES: 79,
 } as const;
 const {
@@ -289,6 +291,8 @@ export function readUsageOverviewBatch(
       cursor += DAY_WIDTH;
     }
     const modelUsage: SessionModelUsage[] = [];
+    const uncertainModels = new Set<SessionModelUsage | SessionDailyModelUsage>();
+    let confirmedUnknownNames: UsageOverviewSessionSummary["confirmedUnknownNames"];
     for (let model = 0; model < modelCount; model += 1) {
       const provider = name(values[cursor]!);
       const modelName = name(values[cursor + 1]!);
@@ -298,6 +302,19 @@ export function readUsageOverviewBatch(
         count: values[cursor + 2]!,
         totals: withMissing(readTotals(values, cursor + 3), row, "m", model),
       });
+      const evidence = values[cursor + MODEL_WIDTH - 1];
+      if (evidence === ROW.UNCERTAIN_NAME || evidence === ROW.MIXED_NAME) {
+        uncertainModels.add(modelUsage.at(-1)!);
+      }
+      if (evidence === ROW.MIXED_NAME) {
+        confirmedUnknownNames ??= {};
+        if (provider === "unknown") {
+          confirmedUnknownNames.provider = true;
+        }
+        if (modelName === "unknown") {
+          confirmedUnknownNames.model = true;
+        }
+      }
       cursor += MODEL_WIDTH;
     }
     const tools: Array<{ name: string; count: number }> = [];
@@ -320,6 +337,9 @@ export function readUsageOverviewBatch(
         cost: values[cursor + 4]!,
         count: values[cursor + 5]!,
       });
+      if (values[cursor + 6] === 1) {
+        uncertainModels.add(dailyModelUsage.at(-1)!);
+      }
       cursor += DAY_MODEL_WIDTH;
     }
     const hours = values[base + HOURS]!;
@@ -352,6 +372,8 @@ export function readUsageOverviewBatch(
       },
       toolUsage: tools.length ? { totalCalls, uniqueTools: tools.length, tools } : undefined,
       modelUsage: modelUsage.length ? modelUsage : undefined,
+      uncertainModels,
+      ...(confirmedUnknownNames ? { confirmedUnknownNames } : {}),
       latency: latencyCount > 0 ? latency(base + LATENCY) : undefined,
       ...(hours > 0
         ? {

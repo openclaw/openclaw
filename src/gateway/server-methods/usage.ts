@@ -28,6 +28,8 @@ import {
   buildUsageOverview,
   selectUsageOverviewPage,
   usageOverviewRowKey,
+  usageSearchCandidates,
+  type UsageSearchCheck,
 } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import type {
@@ -84,13 +86,20 @@ import {
   resolveUsageDateRangeOrRespond,
   usageCostHandler,
 } from "./usage-request.js";
-import { loadSessionsUsageSnapshotCached } from "./usage-result-cache.js";
+import {
+  captureUsageSnapshotRevision,
+  loadSessionsUsageSnapshotCached,
+  usageComparisonRevision,
+} from "./usage-result-cache.js";
 import { withUsageRowAttribution } from "./usage-row-attribution.js";
 import {
   loadUsageOverviewSummaries,
   loadUsageSessionSummaries,
   runUsageAgentTasks,
   withUsageRequestBudget,
+  verifyUsageCreatorModel,
+  verifyUsageFilterNames,
+  verifyUsageSearch,
 } from "./usage-session-loading.js";
 import {
   loadUsageSessionContext,
@@ -150,6 +159,14 @@ export const usageHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    if (params.creatorModel !== undefined && params.projection !== "overview") {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "creatorModel requires the overview projection",
+      );
+      return;
+    }
     const activity = params.projection === "activity";
     const creatorKey = normalizeOptionalString(params.creatorKey);
     if (activity && !creatorKey) {
@@ -237,6 +254,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           query: p.query,
           selectedDays: p.selectedDays,
           selectedHours: p.selectedHours,
+          creatorModel: p.creatorModel,
           selectedSessions: p.selectedSessions,
           recentKeys: p.recentKeys,
           sort: p.sort,
@@ -289,6 +307,9 @@ export const usageHandlers: GatewayRequestHandlers = {
       p.recentKeys === undefined
         ? {
             ...(activity ? { creatorsOnly: true } : {}),
+            ...(p.creatorModel && !p.selectedSessions?.length
+              ? { creatorModel: p.creatorModel }
+              : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
             ...(effectiveAgentId ? { hydrate: { offset: Math.max(0, p.offset ?? 0), limit } } : {}),
             sort: p.sort ?? "recent",
@@ -321,7 +342,15 @@ export const usageHandlers: GatewayRequestHandlers = {
           : {}),
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
         shareRead: sessionCap === undefined || visibilityIdentity !== undefined,
-        load: async (sharedBudget, beginStoreRead) => {
+        load: async (
+          sharedBudget,
+          beginStoreRead,
+          sourceRevision = captureUsageSnapshotRevision(
+            config,
+            visibilityIdentity,
+            effectiveAgentId,
+          ),
+        ) => {
           const readBudget = sharedBudget ?? budget;
           const now = Date.now();
           const loadedSessionRevision = readSessionRowChangeRevision();
@@ -520,6 +549,7 @@ export const usageHandlers: GatewayRequestHandlers = {
 
           return {
             updatedAt: now,
+            sourceRevision,
             sessions,
             cacheStatus: readBudget.exhausted()
               ? {
@@ -684,7 +714,32 @@ export const usageHandlers: GatewayRequestHandlers = {
       const selectRows = (rows: SessionUsageEntry[]) =>
         rows.filter((row) => !creatorKey || row.creatorKey === creatorKey);
       const reportDayBucket = resolveUsageCostWorkerDayBucket(dayBucket);
+      const searchInputs = {
+        config,
+        startMs,
+        endMs,
+        dayBucket: reportDayBucket,
+        includeUntimestamped,
+        read: budget.read,
+        source: sourceFor,
+      };
+      let searchPartial: UsageCacheStatus["partial"];
+      let filterChecks: UsageSearchCheck[] = [];
+      const verifySearch = async (rows: SessionUsageEntry[], checks: UsageSearchCheck[]) => {
+        filterChecks = checks.filter((check) => check.filterOnly);
+        const required = checks.filter((check) => !check.filterOnly);
+        if (overviewOptions && required.length) {
+          searchPartial = await verifyUsageSearch({
+            ...searchInputs,
+            options: overviewOptions,
+            rows,
+            checks: required,
+          });
+        }
+      };
       const reportFor = createUsageOverviewReporter({
+        read: budget.read,
+        verifySearch,
         usage: overviewOptions && result.overviewUsage,
         options: overviewOptions,
         dayBucket: reportDayBucket,
@@ -697,6 +752,12 @@ export const usageHandlers: GatewayRequestHandlers = {
         await budget.read(prepareUnavailableSources, () => undefined);
         visible = readVisibleRows();
         const selected = selectRows(visible);
+        if (!reportFor && overviewOptions?.query) {
+          await verifySearch(
+            selected,
+            usageSearchCandidates(selected, overviewOptions, reportDayBucket),
+          );
+        }
         settledReport = reportFor ? await reportFor.run(selected) : undefined;
         const page = settledReport
           ? settledReport.sessions
@@ -771,6 +832,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         slice = overviewOptions
           ? buildUsageOverview({
               rows: selected,
+              modelRows: "recorded",
               options: overviewOptions,
               dayBucket: reportDayBucket,
               compact: p.projection === "overview",
@@ -780,6 +842,30 @@ export const usageHandlers: GatewayRequestHandlers = {
               totals: accumulator.totals,
               aggregates: accumulator.finish(),
             };
+      }
+      let comparisonPartial: UsageCacheStatus["partial"];
+      if ("overview" in slice && slice.overview.creatorModelUsage) {
+        const checks = slice.creatorModelChecks ?? result.summed?.creatorModelChecks;
+        if (checks?.length) {
+          const verification = await verifyUsageCreatorModel({
+            config,
+            startMs,
+            endMs,
+            dayBucket,
+            includeUntimestamped,
+            read: budget.read,
+            usage: slice.overview.creatorModelUsage,
+            checks,
+            selectedDays: p.selectedDays,
+            source: (agentId, key) => sourcesByAgent.get(agentId)?.get(key),
+          });
+          comparisonPartial = verification.partial;
+          const { creatorModelChecks: _checks, ...verified } = slice;
+          slice = {
+            ...verified,
+            overview: { ...verified.overview, creatorModelUsage: verification.usage },
+          };
+        }
       }
       const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
       const explicit =
@@ -905,24 +991,42 @@ export const usageHandlers: GatewayRequestHandlers = {
       }
       const partial = budget.exhausted()
         ? { reason: "time-budget" as const, message: budget.hint }
-        : (result.partial ?? result.cacheStatus?.partial);
+        : (searchPartial ?? comparisonPartial ?? result.partial ?? result.cacheStatus?.partial);
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }
+      const attributionOptions = {
+        preserveRecordedUsage: p.projection === "overview" && p.creatorModel === undefined,
+      };
       if ("overview" in slice) {
-        slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
+        if (filterChecks.length) {
+          await verifyUsageFilterNames({
+            ...searchInputs,
+            rows: selected,
+            checks: filterChecks,
+            overview: slice.overview,
+          });
+        }
+        slice.overview.selectedRows = slice.overview.selectedRows.map((row) =>
+          withUsageRowAttribution(row, attributionOptions),
+        );
       }
       getAsyncWorkSignal()?.throwIfAborted();
+      const comparisonRevision =
+        p.projection === "overview" && !activity
+          ? usageComparisonRevision(config, result, slice.totals.totalTokens, visibilityIdentity)
+          : undefined;
       const report = {
         ...slice,
         sessions: slice.sessions.map((session) => {
-          const row = withUsageRowAttribution(session);
+          const row = withUsageRowAttribution(session, attributionOptions);
           const source = sourceFor(row);
           return result.summed || (source && hydratedSources.has(source))
             ? row
             : Object.assign({}, row, { hasContextWeight: false, contextWeight: undefined });
         }),
         updatedAt: result.updatedAt,
+        ...(comparisonRevision ? { comparisonRevision } : {}),
         startDate: formatDateLabel(startMs, dateInterpretation),
         endDate: formatDateLabel(endMs, dateInterpretation),
         creatorOptions: [...creatorOptions.values()],

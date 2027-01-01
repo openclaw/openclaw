@@ -16,7 +16,9 @@ import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { usageCreatorKey } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar, type UsageCalendar } from "../shared/usage-calendar.js";
+import { ambiguousUsageId } from "../shared/usage-creator-model.js";
 import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
+import type { UsageCreatorModel, UsageCreatorModelCheck } from "../shared/usage-types.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
@@ -90,6 +92,7 @@ export type UsageOverviewSqlFile = {
   sessionId?: string;
   mtimeMs: number;
   observed?: UsageCostTranscriptFile;
+  recordedArchive?: true;
 };
 
 export type UsageOverviewSqlViewer = {
@@ -115,6 +118,11 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
 
 type UsageOverviewSqlReport = {
   creatorScoped?: boolean;
+  creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number }>;
+  creatorModelChecks?: Array<
+    UsageOverviewSqlCreator &
+      Pick<UsageCreatorModelCheck, "sessionFile" | "sessionId" | "possibleTokens" | "calls">
+  >;
   population: number;
   instances: number;
   pending: number;
@@ -969,7 +977,54 @@ UNION ALL SELECT ${columns({
         num: sql`rdays.day`,
         totals: totals("rdays"),
       })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} AND rdays.day IS NOT NULL GROUP BY ${byPrefix}${creator}, rdays.day`;
-  const attributionGroups = sql`${creatorTotals}
+  const pair = params.page.creatorModel;
+  const verifyPair = pair && (ambiguousUsageId(pair.provider) || ambiguousUsageId(pair.model));
+  const pairMatches = (legacy: boolean) =>
+    sql.join(
+      (["provider", "model"] as const).map((key) => {
+        const selected = pair?.[key];
+        const column = key === "provider" ? sql`m.provider` : sql`m.model`;
+        return selected === undefined
+          ? sql`1`
+          : legacy && ambiguousUsageId(selected)
+            ? sql`${column} IN ('', 'unknown')`
+            : sql`${column} = ${selected ?? ""}`;
+      }),
+      sql` AND `,
+    );
+  const needsCheck = sql`max(m.calls) > 1 AND s.rollup_facts IS NOT NULL`;
+  const modelSources =
+    pair && !restricted && !matched
+      ? sql`(
+    SELECT r.source_id, p.row_id, p.session_id, p.file_idx, p.mtime_ms, 0 AS state
+    FROM range_sources r LEFT JOIN pop p ON p.source_id = r.source_id AND p.state < 2
+    WHERE r.counted
+  )`
+      : sql`pop`;
+  const modelCreator = pair ? sql`coalesce(ps.creator_id, ${creatorFor(undefined)})` : creator;
+  const modelGroup = pair
+    ? sql`
+UNION ALL SELECT ${columns(
+        verifyPair
+          ? {
+              kind: sql`CASE WHEN ${needsCheck} THEN 'creator-model-check' ELSE 'creator-model' END`,
+              k1: modelCreator,
+              k2: sql`pop.session_id`,
+              k3: sql`pop.file_idx`,
+              k4: sql`CASE WHEN pop.mtime_ms IS NOT NULL THEN 'live' END`,
+              num: sql`CASE WHEN ${needsCheck} THEN sum(m.total_tokens) ELSE sum(CASE WHEN ${pairMatches(false)} THEN m.total_tokens END) END`,
+              rest: sql`sum(m.calls) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+            }
+          : { kind: "creator-model", k1: modelCreator, num: sql`sum(m.total_tokens)` },
+      )}
+  FROM ${modelSources} pop LEFT JOIN ps ON ps.row_id = pop.row_id
+  CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
+  ${verifyPair ? sql`JOIN session_usage_sources s ON s.source_id = pop.source_id` : sql``}
+  WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)} AND ${pairMatches(Boolean(verifyPair))}
+    ${matched ? sql`AND (${matched}) AND ${timedDay(sql`m.quarter_time`)} IN ${selectedDays}` : sql``}
+  GROUP BY ps.creator_id${verifyPair ? sql`, pop.source_id` : sql``}`
+    : sql``;
+  const attributionGroups = sql`${creatorTotals}${modelGroup}
 UNION ALL SELECT ${columns({
     kind: prefixed("creator-activity"),
     k1: creator,
@@ -1041,7 +1096,7 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
       : sql`
 session_usage_sources AS (${noRows(["source_id", "session_id", "rollup_key", "rollup_facts", "rollup_updated_at", "facts_updated_at", "pricing_fingerprint", "checkpoint_generation", "applied_seq", "timed", "scanned_at"])}),
 session_usage_quarters AS (${noRows(["source_id", "quarter_time", "messages_total", "errors", "first_offset_ms", "last_offset_ms", "missing_cost_entries", ...TOTAL_COLUMNS])}),
-session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "missing_cost_entries"])}),
+session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "calls", "total_tokens", "missing_cost_entries"])}),
 session_usage_tools AS (${noRows(["source_id", "quarter_time", "tool", "calls"])}),`
   }
 rowattr AS MATERIALIZED (
@@ -1226,6 +1281,11 @@ tq AS MATERIALIZED (
 SELECT ${columns({
     kind: "summary",
     k1: activityCreators ? sql`CASE WHEN ${scoped} THEN 'creator' END` : undefined,
+    k2: pair
+      ? matched
+        ? sql`max(CASE WHEN ps.state > 0 AND (${matched}) THEN 'stale' END)`
+        : sql`CASE WHEN ${scoped} THEN 'stale' END`
+      : undefined,
     num: ownedPopulation
       ? sql`CASE WHEN ${scoped} THEN (SELECT count(*) FROM pop WHERE row_id IN (${ownedPopulation})) ELSE (SELECT count(*) FROM pop) END`
       : sql`(SELECT count(*) FROM pop)`,
@@ -1363,6 +1423,16 @@ UNION ALL SELECT ${columns({
   });
   const selSummary = of("sel-summary")[0];
   const selDays = of("sel-days")[0];
+  const archived =
+    verifyPair && of("creator-model-check").length
+      ? new Map(
+          coveredFiles.flatMap((file) =>
+            file.recordedArchive && file.sessionId
+              ? [[file.sessionId, file.sessionFile] as const]
+              : [],
+          ),
+        )
+      : undefined;
   const report: UsageOverviewSqlReport = {
     ...(summary?.k1 === "creator" ? { creatorScoped: true } : {}),
     population: summary?.sessions ?? 0,
@@ -1379,6 +1449,34 @@ UNION ALL SELECT ${columns({
       errors: summary?.errors ?? 0,
     },
     ...groupsOf(""),
+    ...(pair && summary?.k2 !== "stale"
+      ? {
+          creatorModelTokens: of("creator-model").flatMap((row) =>
+            row.num === null
+              ? []
+              : [Object.assign({}, creatorOf(row), { tokens: Number(row.num) })],
+          ),
+          ...(verifyPair
+            ? {
+                creatorModelChecks: of("creator-model-check").map((row) => {
+                  const file = row.k3 === null ? undefined : files[Number(row.k3)];
+                  return Object.assign({}, creatorOf(row), {
+                    sessionId: file?.sessionId ?? row.k2 ?? undefined,
+                    sessionFile:
+                      file?.sessionFile ??
+                      (row.k2
+                        ? row.k4
+                          ? params.sessionFileOf(row.k2)
+                          : archived?.get(row.k2)
+                        : undefined),
+                    possibleTokens: Number(row.num),
+                    calls: row.sessions,
+                  });
+                }),
+              }
+            : {}),
+        }
+      : {}),
     creatorOptions,
     ...(summedMatch
       ? {
@@ -1600,6 +1698,7 @@ function readUsageOverviewPageEntriesInDatabase(
 }
 
 export type UsageOverviewSqlPageOrder = {
+  creatorModel?: UsageCreatorModel;
   creatorsOnly?: boolean;
   size: number;
   sort: "recent" | "tokens" | "cost" | "messages" | "errors";

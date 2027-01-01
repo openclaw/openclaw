@@ -695,6 +695,8 @@ export function readSessionUsageSourceMissingCostInDatabase(
 export type SessionUsageSourceRowsEntry = {
   rollupKey: string;
   updatedAt: number;
+  appliedSeq: number | null;
+  checkpointGeneration: string | null;
   facts: UsageCostRollupFacts;
   rows: SessionUsageRows;
 };
@@ -703,6 +705,7 @@ export function readSessionUsageSourceRowsInDatabase(
   db: EngineConnection,
   params: {
     rollupKeys: readonly string[];
+    includeAppliedSequence?: boolean;
     pricingFingerprint: string;
     startMs?: number;
     endMs?: number;
@@ -748,6 +751,10 @@ export function readSessionUsageSourceRowsInDatabase(
   };
   const kysely = getTranscriptKysely<UsageTablesDatabase>(db);
   const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
+  const includeAppliedSequence =
+    params.includeAppliedSequence === true &&
+    tableHasColumn(db, "session_usage_sources", "applied_seq") &&
+    tableHasColumn(db, "session_usage_sources", "checkpoint_generation");
   for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
     throwIfCancelled?.();
     const sources = executeSqliteQuerySync(
@@ -755,6 +762,9 @@ export function readSessionUsageSourceRowsInDatabase(
       kysely
         .selectFrom("session_usage_sources")
         .select(["source_id", "rollup_key", "rollup_updated_at", "rollup_facts"])
+        .$if(includeAppliedSequence, (query) =>
+          query.select(["applied_seq", "checkpoint_generation"]),
+        )
         .where("rollup_key", "in", keys)
         .where("pricing_fingerprint", "in", [
           params.pricingFingerprint,
@@ -781,6 +791,8 @@ export function readSessionUsageSourceRowsInDatabase(
       const entry: SessionUsageSourceRowsEntry = {
         rollupKey: source.rollup_key,
         updatedAt: source.rollup_updated_at,
+        appliedSeq: source.applied_seq ?? null,
+        checkpointGeneration: source.checkpoint_generation ?? null,
         facts,
         rows: { quarters: [], models: [], tools: [] },
       };
@@ -824,8 +836,48 @@ export function readSessionUsageSourceRowsInDatabase(
     }
     return entry;
   };
-  for (const ids of chunkItems([...bySourceId.keys()], 200)) {
+  const quarterBytes = 256;
+  const modelBytes = 192;
+  const maxQuarters =
+    quarterFloor !== undefined && hasEnd
+      ? Math.ceil((params.endMs! - quarterFloor + 1) / QUARTER_MS) +
+        Number(params.includeUntimestamped === true)
+      : Infinity;
+  for (const batch of chunkItems([...bySourceId.keys()], 200)) {
     throwIfCancelled?.();
+    let ids = batch;
+    if (budget && maxQuarters * (quarterBytes + modelBytes) > budget.remainingBytes) {
+      const minimumBytes = new Map<number, number>();
+      for (const [table, bytes] of [
+        ["session_usage_quarters", quarterBytes],
+        ["session_usage_models", modelBytes],
+      ] as const) {
+        const counts = kysely
+          .selectFrom(table)
+          .select((eb) => ["source_id", eb.fn.countAll<number>().as("entries")])
+          .where("source_id", "in", batch)
+          .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!))
+          .groupBy("source_id");
+        for (const row of executeSqliteQuerySync(db, counts).rows) {
+          minimumBytes.set(
+            row.source_id,
+            (minimumBytes.get(row.source_id) ?? 0) + bytes * row.entries,
+          );
+        }
+        throwIfCancelled?.();
+      }
+      ids = batch.filter((id) => {
+        if ((minimumBytes.get(id) ?? 0) <= budget.remainingBytes) {
+          return true;
+        }
+        const entry = bySourceId.get(id)!;
+        deferSource(id, entry.rollupKey, entry.facts);
+        return false;
+      });
+      if (!ids.length) {
+        continue;
+      }
+    }
     const quartersQuery = kysely
       .selectFrom("session_usage_quarters")
       .selectAll()
@@ -833,7 +885,7 @@ export function readSessionUsageSourceRowsInDatabase(
       .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, quartersQuery)) {
       throwIfCancelled?.();
-      chargeRow(source_id, 256)?.rows.quarters.push(row);
+      chargeRow(source_id, quarterBytes)?.rows.quarters.push(row);
     }
     const liveAfterQuarters = ids.filter((id) => bySourceId.has(id));
     if (liveAfterQuarters.length === 0) {
@@ -846,7 +898,7 @@ export function readSessionUsageSourceRowsInDatabase(
       .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, modelsQuery)) {
       throwIfCancelled?.();
-      const bytes = 192 + 2 * ((row.provider?.length ?? 0) + (row.model?.length ?? 0));
+      const bytes = modelBytes + 2 * ((row.provider?.length ?? 0) + (row.model?.length ?? 0));
       chargeRow(source_id, bytes)?.rows.models.push(row);
     }
     const liveAfterModels = liveAfterQuarters.filter((id) => bySourceId.has(id));

@@ -1,0 +1,3337 @@
+[
+  {
+    "name": "single",
+    "rows": [
+      {
+        "key": "agent:main:dashboard:single-0",
+        "sessionId": "single-0",
+        "scope": "instance",
+        "agentId": "main",
+        "creatorKey": "[\"unknown\"]",
+        "modelProvider": "cloud",
+        "model": "unknown",
+        "usage": {
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0,
+          "sessionId": "single-0",
+          "firstActivity": 1798632000000,
+          "lastActivity": 1798632900000,
+          "durationMs": 900000,
+          "messageCounts": {
+            "total": 2,
+            "user": 0,
+            "assistant": 2,
+            "toolCalls": 0,
+            "toolResults": 0,
+            "errors": 0
+          },
+          "modelUsage": [
+            {
+              "provider": "cloud",
+              "model": "unknown",
+              "count": 1,
+              "totals": {
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            },
+            {
+              "provider": "cloud",
+              "count": 1,
+              "totals": {
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            }
+          ]
+        },
+        "hasContextWeight": false
+      }
+    ],
+    "viewAggregates": {
+      "sessionCount": 1,
+      "longestSessionDurationMs": 900000,
+      "messages": {
+        "total": 2,
+        "user": 0,
+        "assistant": 2,
+        "toolCalls": 0,
+        "toolResults": 0,
+        "errors": 0
+      },
+      "tools": {
+        "totalCalls": 0,
+        "uniqueTools": 0,
+        "tools": []
+      },
+      "byModel": [
+        {
+          "provider": "cloud",
+          "model": "unknown",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byProvider": [
+        {
+          "provider": "cloud",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "agentId": "main",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byChannel": [],
+      "byCreator": [
+        {
+          "key": "[\"unknown\"]",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "sessionCount": 1,
+          "daily": [
+            {
+              "date": "2026-12-30",
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          ],
+          "sessionActivity": [
+            {
+              "dates": [
+                "2026-12-30"
+              ],
+              "sessionCount": 1
+            }
+          ]
+        }
+      ],
+      "costDaily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ],
+      "dailyLatency": [],
+      "modelDaily": [
+        {
+          "date": "2026-12-30",
+          "provider": "cloud",
+          "tokens": 100,
+          "cost": 0.02,
+          "count": 2
+        }
+      ],
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "tokens": 100,
+          "cost": 0.02,
+          "messages": 2,
+          "toolCalls": 0,
+          "errors": 0
+        }
+      ]
+    },
+    "json": {
+      "sessions": [
+        {
+          "key": "agent:main:dashboard:single-0",
+          "sessionId": "single-0",
+          "scope": "instance",
+          "agentId": "main",
+          "creatorKey": "[\"unknown\"]",
+          "modelProvider": "cloud",
+          "usage": {
+            "sessionId": "single-0",
+            "firstActivity": 1798632000000,
+            "lastActivity": 1798632900000,
+            "durationMs": 900000,
+            "activityDates": [
+              "2026-12-30"
+            ],
+            "dailyBreakdown": [
+              {
+                "date": "2026-12-30",
+                "tokens": 100,
+                "cost": 0.02,
+                "input": 100,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 100,
+                "totalCost": 0.02,
+                "inputCost": 0.02,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "dailyMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "total": 2,
+                "user": 0,
+                "assistant": 2,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 49,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourTokenUsage": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 49,
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01
+              }
+            ],
+            "dailyModelUsage": [
+              {
+                "date": "2026-12-30",
+                "provider": "cloud",
+                "tokens": 100,
+                "cost": 0.02,
+                "count": 2
+              }
+            ],
+            "messageCounts": {
+              "total": 2,
+              "user": 0,
+              "assistant": 2,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "errors": 0
+            },
+            "modelUsage": [
+              {
+                "provider": "cloud",
+                "count": 2,
+                "totals": {
+                  "input": 100,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 100,
+                  "totalCost": 0.02,
+                  "inputCost": 0.02,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              }
+            ],
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "hasContextWeight": false,
+          "contextWeight": null
+        }
+      ],
+      "totals": {
+        "input": 100,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 100,
+        "totalCost": 0.02,
+        "inputCost": 0.02,
+        "outputCost": 0,
+        "cacheReadCost": 0,
+        "cacheWriteCost": 0,
+        "missingCostEntries": 0,
+        "cacheUnmeasuredInput": 0
+      },
+      "aggregates": {
+        "sessionCount": 1,
+        "longestSessionDurationMs": 900000,
+        "messages": {
+          "total": 2,
+          "user": 0,
+          "assistant": 2,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "errors": 0
+        },
+        "tools": {
+          "totalCalls": 0,
+          "uniqueTools": 0,
+          "tools": []
+        },
+        "byModel": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byProvider": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byAgent": [
+          {
+            "agentId": "main",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byChannel": [],
+        "byCreator": [
+          {
+            "key": "[\"unknown\"]",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            },
+            "sessionCount": 1,
+            "daily": [
+              {
+                "date": "2026-12-30",
+                "input": 100,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 100,
+                "totalCost": 0.02,
+                "inputCost": 0.02,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "sessionActivity": [
+              {
+                "dates": [
+                  "2026-12-30"
+                ],
+                "sessionCount": 1
+              }
+            ]
+          }
+        ],
+        "costDaily": [
+          {
+            "date": "2026-12-30",
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        ],
+        "dailyLatency": [],
+        "modelDaily": [
+          {
+            "date": "2026-12-30",
+            "provider": "cloud",
+            "tokens": 100,
+            "cost": 0.02,
+            "count": 2
+          }
+        ],
+        "daily": [
+          {
+            "date": "2026-12-30",
+            "tokens": 100,
+            "cost": 0.02,
+            "messages": 2,
+            "toolCalls": 0,
+            "errors": 0
+          }
+        ]
+      },
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "two",
+    "rows": [
+      {
+        "key": "agent:main:dashboard:two-1",
+        "sessionId": "two-1",
+        "scope": "instance",
+        "agentId": "main",
+        "creatorKey": "[\"unknown\"]",
+        "modelProvider": "cloud",
+        "model": "unknown",
+        "usage": {
+          "input": 80,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 80,
+          "totalCost": 0.01,
+          "inputCost": 0.01,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0,
+          "sessionId": "two-1",
+          "firstActivity": 1798632000000,
+          "lastActivity": 1798632000000,
+          "durationMs": 0,
+          "messageCounts": {
+            "total": 1,
+            "user": 0,
+            "assistant": 1,
+            "toolCalls": 0,
+            "toolResults": 0,
+            "errors": 0
+          },
+          "modelUsage": [
+            {
+              "provider": "cloud",
+              "model": "unknown",
+              "count": 1,
+              "totals": {
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            }
+          ]
+        },
+        "hasContextWeight": false
+      },
+      {
+        "key": "agent:main:dashboard:two-0",
+        "sessionId": "two-0",
+        "scope": "instance",
+        "agentId": "main",
+        "creatorKey": "[\"unknown\"]",
+        "modelProvider": "cloud",
+        "usage": {
+          "input": 20,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 20,
+          "totalCost": 0.01,
+          "inputCost": 0.01,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0,
+          "sessionId": "two-0",
+          "firstActivity": 1798632000000,
+          "lastActivity": 1798632000000,
+          "durationMs": 0,
+          "messageCounts": {
+            "total": 1,
+            "user": 0,
+            "assistant": 1,
+            "toolCalls": 0,
+            "toolResults": 0,
+            "errors": 0
+          },
+          "modelUsage": [
+            {
+              "provider": "cloud",
+              "count": 1,
+              "totals": {
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            }
+          ]
+        },
+        "hasContextWeight": false
+      }
+    ],
+    "viewAggregates": {
+      "sessionCount": 2,
+      "messages": {
+        "total": 2,
+        "user": 0,
+        "assistant": 2,
+        "toolCalls": 0,
+        "toolResults": 0,
+        "errors": 0
+      },
+      "tools": {
+        "totalCalls": 0,
+        "uniqueTools": 0,
+        "tools": []
+      },
+      "byModel": [
+        {
+          "provider": "cloud",
+          "model": "unknown",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byProvider": [
+        {
+          "provider": "cloud",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "agentId": "main",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byChannel": [],
+      "byCreator": [
+        {
+          "key": "[\"unknown\"]",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "sessionCount": 2,
+          "daily": [
+            {
+              "date": "2026-12-30",
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          ],
+          "sessionActivity": [
+            {
+              "dates": [
+                "2026-12-30"
+              ],
+              "sessionCount": 2
+            }
+          ]
+        }
+      ],
+      "costDaily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ],
+      "dailyLatency": [],
+      "modelDaily": [
+        {
+          "date": "2026-12-30",
+          "provider": "cloud",
+          "tokens": 100,
+          "cost": 0.02,
+          "count": 2
+        }
+      ],
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "tokens": 100,
+          "cost": 0.02,
+          "messages": 2,
+          "toolCalls": 0,
+          "errors": 0
+        }
+      ]
+    },
+    "json": {
+      "sessions": [
+        {
+          "key": "agent:main:dashboard:two-1",
+          "sessionId": "two-1",
+          "scope": "instance",
+          "agentId": "main",
+          "creatorKey": "[\"unknown\"]",
+          "modelProvider": "cloud",
+          "model": "unknown",
+          "usage": {
+            "sessionId": "two-1",
+            "firstActivity": 1798632000000,
+            "lastActivity": 1798632000000,
+            "durationMs": 0,
+            "activityDates": [
+              "2026-12-30"
+            ],
+            "dailyBreakdown": [
+              {
+                "date": "2026-12-30",
+                "tokens": 80,
+                "cost": 0.01,
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "dailyMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourTokenUsage": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01
+              }
+            ],
+            "dailyModelUsage": [
+              {
+                "date": "2026-12-30",
+                "provider": "cloud",
+                "model": "unknown",
+                "tokens": 80,
+                "cost": 0.01,
+                "count": 1
+              }
+            ],
+            "messageCounts": {
+              "total": 1,
+              "user": 0,
+              "assistant": 1,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "errors": 0
+            },
+            "modelUsage": [
+              {
+                "provider": "cloud",
+                "model": "unknown",
+                "count": 1,
+                "totals": {
+                  "input": 80,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 80,
+                  "totalCost": 0.01,
+                  "inputCost": 0.01,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              }
+            ],
+            "input": 80,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 80,
+            "totalCost": 0.01,
+            "inputCost": 0.01,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "hasContextWeight": false,
+          "contextWeight": null
+        },
+        {
+          "key": "agent:main:dashboard:two-0",
+          "sessionId": "two-0",
+          "scope": "instance",
+          "agentId": "main",
+          "creatorKey": "[\"unknown\"]",
+          "modelProvider": "cloud",
+          "usage": {
+            "sessionId": "two-0",
+            "firstActivity": 1798632000000,
+            "lastActivity": 1798632000000,
+            "durationMs": 0,
+            "activityDates": [
+              "2026-12-30"
+            ],
+            "dailyBreakdown": [
+              {
+                "date": "2026-12-30",
+                "tokens": 20,
+                "cost": 0.01,
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "dailyMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourTokenUsage": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01
+              }
+            ],
+            "dailyModelUsage": [
+              {
+                "date": "2026-12-30",
+                "provider": "cloud",
+                "tokens": 20,
+                "cost": 0.01,
+                "count": 1
+              }
+            ],
+            "messageCounts": {
+              "total": 1,
+              "user": 0,
+              "assistant": 1,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "errors": 0
+            },
+            "modelUsage": [
+              {
+                "provider": "cloud",
+                "count": 1,
+                "totals": {
+                  "input": 20,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 20,
+                  "totalCost": 0.01,
+                  "inputCost": 0.01,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              }
+            ],
+            "input": 20,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 20,
+            "totalCost": 0.01,
+            "inputCost": 0.01,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "hasContextWeight": false,
+          "contextWeight": null
+        }
+      ],
+      "totals": {
+        "input": 100,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 100,
+        "totalCost": 0.02,
+        "inputCost": 0.02,
+        "outputCost": 0,
+        "cacheReadCost": 0,
+        "cacheWriteCost": 0,
+        "missingCostEntries": 0,
+        "cacheUnmeasuredInput": 0
+      },
+      "aggregates": {
+        "sessionCount": 2,
+        "messages": {
+          "total": 2,
+          "user": 0,
+          "assistant": 2,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "errors": 0
+        },
+        "tools": {
+          "totalCalls": 0,
+          "uniqueTools": 0,
+          "tools": []
+        },
+        "byModel": [
+          {
+            "provider": "cloud",
+            "model": "unknown",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byProvider": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byAgent": [
+          {
+            "agentId": "main",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byChannel": [],
+        "byCreator": [
+          {
+            "key": "[\"unknown\"]",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            },
+            "sessionCount": 2,
+            "daily": [
+              {
+                "date": "2026-12-30",
+                "input": 100,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 100,
+                "totalCost": 0.02,
+                "inputCost": 0.02,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "sessionActivity": [
+              {
+                "dates": [
+                  "2026-12-30"
+                ],
+                "sessionCount": 2
+              }
+            ]
+          }
+        ],
+        "costDaily": [
+          {
+            "date": "2026-12-30",
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        ],
+        "dailyLatency": [],
+        "modelDaily": [
+          {
+            "date": "2026-12-30",
+            "provider": "cloud",
+            "model": "unknown",
+            "tokens": 100,
+            "cost": 0.02,
+            "count": 2
+          }
+        ],
+        "daily": [
+          {
+            "date": "2026-12-30",
+            "tokens": 100,
+            "cost": 0.02,
+            "messages": 2,
+            "toolCalls": 0,
+            "errors": 0
+          }
+        ]
+      },
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "dominant",
+    "rows": [
+      {
+        "key": "agent:main:dashboard:dominant-0",
+        "sessionId": "dominant-0",
+        "scope": "instance",
+        "agentId": "main",
+        "creatorKey": "[\"unknown\"]",
+        "modelProvider": "local",
+        "model": "Atlas",
+        "usage": {
+          "input": 190,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 190,
+          "totalCost": 0.03,
+          "inputCost": 0.03,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0,
+          "sessionId": "dominant-0",
+          "firstActivity": 1798632000000,
+          "lastActivity": 1798633800000,
+          "durationMs": 1800000,
+          "messageCounts": {
+            "total": 3,
+            "user": 0,
+            "assistant": 3,
+            "toolCalls": 0,
+            "toolResults": 0,
+            "errors": 0
+          },
+          "modelUsage": [
+            {
+              "provider": "local",
+              "model": "Atlas",
+              "count": 1,
+              "totals": {
+                "input": 90,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 90,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            },
+            {
+              "provider": "cloud",
+              "model": "unknown",
+              "count": 1,
+              "totals": {
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            },
+            {
+              "provider": "cloud",
+              "count": 1,
+              "totals": {
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            }
+          ]
+        },
+        "hasContextWeight": false
+      }
+    ],
+    "viewAggregates": {
+      "sessionCount": 1,
+      "longestSessionDurationMs": 1800000,
+      "messages": {
+        "total": 3,
+        "user": 0,
+        "assistant": 3,
+        "toolCalls": 0,
+        "toolResults": 0,
+        "errors": 0
+      },
+      "tools": {
+        "totalCalls": 0,
+        "uniqueTools": 0,
+        "tools": []
+      },
+      "byModel": [
+        {
+          "provider": "cloud",
+          "model": "unknown",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        },
+        {
+          "provider": "local",
+          "model": "Atlas",
+          "count": 1,
+          "totals": {
+            "input": 90,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 90,
+            "totalCost": 0.01,
+            "inputCost": 0.01,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byProvider": [
+        {
+          "provider": "cloud",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        },
+        {
+          "provider": "local",
+          "count": 1,
+          "totals": {
+            "input": 90,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 90,
+            "totalCost": 0.01,
+            "inputCost": 0.01,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "agentId": "main",
+          "totals": {
+            "input": 190,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 190,
+            "totalCost": 0.03,
+            "inputCost": 0.03,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byChannel": [],
+      "byCreator": [
+        {
+          "key": "[\"unknown\"]",
+          "totals": {
+            "input": 190,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 190,
+            "totalCost": 0.03,
+            "inputCost": 0.03,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "sessionCount": 1,
+          "daily": [
+            {
+              "date": "2026-12-30",
+              "input": 190,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 190,
+              "totalCost": 0.03,
+              "inputCost": 0.03,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          ],
+          "sessionActivity": [
+            {
+              "dates": [
+                "2026-12-30"
+              ],
+              "sessionCount": 1
+            }
+          ]
+        }
+      ],
+      "costDaily": [
+        {
+          "date": "2026-12-30",
+          "input": 190,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 190,
+          "totalCost": 0.03,
+          "inputCost": 0.03,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ],
+      "dailyLatency": [],
+      "modelDaily": [
+        {
+          "date": "2026-12-30",
+          "provider": "cloud",
+          "model": "unknown",
+          "tokens": 100,
+          "cost": 0.02,
+          "count": 2
+        },
+        {
+          "date": "2026-12-30",
+          "provider": "local",
+          "model": "Atlas",
+          "tokens": 90,
+          "cost": 0.01,
+          "count": 1
+        }
+      ],
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "tokens": 190,
+          "cost": 0.03,
+          "messages": 3,
+          "toolCalls": 0,
+          "errors": 0
+        }
+      ]
+    },
+    "json": {
+      "sessions": [
+        {
+          "key": "agent:main:dashboard:dominant-0",
+          "sessionId": "dominant-0",
+          "scope": "instance",
+          "agentId": "main",
+          "creatorKey": "[\"unknown\"]",
+          "modelProvider": "cloud",
+          "model": "unknown",
+          "usage": {
+            "sessionId": "dominant-0",
+            "firstActivity": 1798632000000,
+            "lastActivity": 1798633800000,
+            "durationMs": 1800000,
+            "activityDates": [
+              "2026-12-30"
+            ],
+            "dailyBreakdown": [
+              {
+                "date": "2026-12-30",
+                "tokens": 190,
+                "cost": 0.03,
+                "input": 190,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 190,
+                "totalCost": 0.03,
+                "inputCost": 0.03,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "dailyMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "total": 3,
+                "user": 0,
+                "assistant": 3,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 49,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 50,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourTokenUsage": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 49,
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 50,
+                "input": 90,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 90,
+                "totalCost": 0.01
+              }
+            ],
+            "dailyModelUsage": [
+              {
+                "date": "2026-12-30",
+                "provider": "cloud",
+                "model": "unknown",
+                "tokens": 100,
+                "cost": 0.02,
+                "count": 2
+              },
+              {
+                "date": "2026-12-30",
+                "provider": "local",
+                "model": "Atlas",
+                "tokens": 90,
+                "cost": 0.01,
+                "count": 1
+              }
+            ],
+            "messageCounts": {
+              "total": 3,
+              "user": 0,
+              "assistant": 3,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "errors": 0
+            },
+            "modelUsage": [
+              {
+                "provider": "cloud",
+                "model": "unknown",
+                "count": 2,
+                "totals": {
+                  "input": 100,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 100,
+                  "totalCost": 0.02,
+                  "inputCost": 0.02,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              },
+              {
+                "provider": "local",
+                "model": "Atlas",
+                "count": 1,
+                "totals": {
+                  "input": 90,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 90,
+                  "totalCost": 0.01,
+                  "inputCost": 0.01,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              }
+            ],
+            "input": 190,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 190,
+            "totalCost": 0.03,
+            "inputCost": 0.03,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "hasContextWeight": false,
+          "contextWeight": null
+        }
+      ],
+      "totals": {
+        "input": 190,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 190,
+        "totalCost": 0.03,
+        "inputCost": 0.03,
+        "outputCost": 0,
+        "cacheReadCost": 0,
+        "cacheWriteCost": 0,
+        "missingCostEntries": 0,
+        "cacheUnmeasuredInput": 0
+      },
+      "aggregates": {
+        "sessionCount": 1,
+        "longestSessionDurationMs": 1800000,
+        "messages": {
+          "total": 3,
+          "user": 0,
+          "assistant": 3,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "errors": 0
+        },
+        "tools": {
+          "totalCalls": 0,
+          "uniqueTools": 0,
+          "tools": []
+        },
+        "byModel": [
+          {
+            "provider": "cloud",
+            "model": "unknown",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          },
+          {
+            "provider": "local",
+            "model": "Atlas",
+            "count": 1,
+            "totals": {
+              "input": 90,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 90,
+              "totalCost": 0.01,
+              "inputCost": 0.01,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byProvider": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          },
+          {
+            "provider": "local",
+            "count": 1,
+            "totals": {
+              "input": 90,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 90,
+              "totalCost": 0.01,
+              "inputCost": 0.01,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byAgent": [
+          {
+            "agentId": "main",
+            "totals": {
+              "input": 190,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 190,
+              "totalCost": 0.03,
+              "inputCost": 0.03,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byChannel": [],
+        "byCreator": [
+          {
+            "key": "[\"unknown\"]",
+            "totals": {
+              "input": 190,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 190,
+              "totalCost": 0.03,
+              "inputCost": 0.03,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            },
+            "sessionCount": 1,
+            "daily": [
+              {
+                "date": "2026-12-30",
+                "input": 190,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 190,
+                "totalCost": 0.03,
+                "inputCost": 0.03,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "sessionActivity": [
+              {
+                "dates": [
+                  "2026-12-30"
+                ],
+                "sessionCount": 1
+              }
+            ]
+          }
+        ],
+        "costDaily": [
+          {
+            "date": "2026-12-30",
+            "input": 190,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 190,
+            "totalCost": 0.03,
+            "inputCost": 0.03,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        ],
+        "dailyLatency": [],
+        "modelDaily": [
+          {
+            "date": "2026-12-30",
+            "provider": "cloud",
+            "model": "unknown",
+            "tokens": 100,
+            "cost": 0.02,
+            "count": 2
+          },
+          {
+            "date": "2026-12-30",
+            "provider": "local",
+            "model": "Atlas",
+            "tokens": 90,
+            "cost": 0.01,
+            "count": 1
+          }
+        ],
+        "daily": [
+          {
+            "date": "2026-12-30",
+            "tokens": 190,
+            "cost": 0.03,
+            "messages": 3,
+            "toolCalls": 0,
+            "errors": 0
+          }
+        ]
+      },
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "input": 190,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 190,
+          "totalCost": 0.03,
+          "inputCost": 0.03,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "stored",
+    "rows": [
+      {
+        "key": "agent:main:dashboard:stored-0",
+        "sessionId": "stored-0",
+        "scope": "instance",
+        "agentId": "main",
+        "creatorKey": "[\"unknown\"]",
+        "modelProvider": "cloud",
+        "model": "unknown",
+        "usage": {
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0,
+          "sessionId": "stored-0",
+          "firstActivity": 1798632000000,
+          "lastActivity": 1798632900000,
+          "durationMs": 900000,
+          "messageCounts": {
+            "total": 2,
+            "user": 0,
+            "assistant": 2,
+            "toolCalls": 0,
+            "toolResults": 0,
+            "errors": 0
+          },
+          "modelUsage": [
+            {
+              "provider": "cloud",
+              "model": "unknown",
+              "count": 1,
+              "totals": {
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            },
+            {
+              "provider": "cloud",
+              "count": 1,
+              "totals": {
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            }
+          ]
+        },
+        "hasContextWeight": false
+      }
+    ],
+    "viewAggregates": {
+      "sessionCount": 1,
+      "longestSessionDurationMs": 900000,
+      "messages": {
+        "total": 2,
+        "user": 0,
+        "assistant": 2,
+        "toolCalls": 0,
+        "toolResults": 0,
+        "errors": 0
+      },
+      "tools": {
+        "totalCalls": 0,
+        "uniqueTools": 0,
+        "tools": []
+      },
+      "byModel": [
+        {
+          "provider": "cloud",
+          "model": "unknown",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byProvider": [
+        {
+          "provider": "cloud",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "agentId": "main",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byChannel": [],
+      "byCreator": [
+        {
+          "key": "[\"unknown\"]",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "sessionCount": 1,
+          "daily": [
+            {
+              "date": "2026-12-30",
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          ],
+          "sessionActivity": [
+            {
+              "dates": [
+                "2026-12-30"
+              ],
+              "sessionCount": 1
+            }
+          ]
+        }
+      ],
+      "costDaily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ],
+      "dailyLatency": [],
+      "modelDaily": [
+        {
+          "date": "2026-12-30",
+          "provider": "cloud",
+          "tokens": 100,
+          "cost": 0.02,
+          "count": 2
+        }
+      ],
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "tokens": 100,
+          "cost": 0.02,
+          "messages": 2,
+          "toolCalls": 0,
+          "errors": 0
+        }
+      ]
+    },
+    "json": {
+      "sessions": [
+        {
+          "key": "agent:main:dashboard:stored-0",
+          "sessionId": "stored-0",
+          "scope": "instance",
+          "agentId": "main",
+          "creatorKey": "[\"unknown\"]",
+          "model": "unknown",
+          "usage": {
+            "sessionId": "stored-0",
+            "firstActivity": 1798632000000,
+            "lastActivity": 1798632900000,
+            "durationMs": 900000,
+            "activityDates": [
+              "2026-12-30"
+            ],
+            "dailyBreakdown": [
+              {
+                "date": "2026-12-30",
+                "tokens": 100,
+                "cost": 0.02,
+                "input": 100,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 100,
+                "totalCost": 0.02,
+                "inputCost": 0.02,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "dailyMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "total": 2,
+                "user": 0,
+                "assistant": 2,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 49,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourTokenUsage": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01
+              },
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 49,
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01
+              }
+            ],
+            "dailyModelUsage": [
+              {
+                "date": "2026-12-30",
+                "provider": "cloud",
+                "tokens": 100,
+                "cost": 0.02,
+                "count": 2
+              }
+            ],
+            "messageCounts": {
+              "total": 2,
+              "user": 0,
+              "assistant": 2,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "errors": 0
+            },
+            "modelUsage": [
+              {
+                "provider": "cloud",
+                "count": 2,
+                "totals": {
+                  "input": 100,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 100,
+                  "totalCost": 0.02,
+                  "inputCost": 0.02,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              }
+            ],
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "hasContextWeight": false,
+          "contextWeight": null
+        }
+      ],
+      "totals": {
+        "input": 100,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 100,
+        "totalCost": 0.02,
+        "inputCost": 0.02,
+        "outputCost": 0,
+        "cacheReadCost": 0,
+        "cacheWriteCost": 0,
+        "missingCostEntries": 0,
+        "cacheUnmeasuredInput": 0
+      },
+      "aggregates": {
+        "sessionCount": 1,
+        "longestSessionDurationMs": 900000,
+        "messages": {
+          "total": 2,
+          "user": 0,
+          "assistant": 2,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "errors": 0
+        },
+        "tools": {
+          "totalCalls": 0,
+          "uniqueTools": 0,
+          "tools": []
+        },
+        "byModel": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byProvider": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byAgent": [
+          {
+            "agentId": "main",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byChannel": [],
+        "byCreator": [
+          {
+            "key": "[\"unknown\"]",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            },
+            "sessionCount": 1,
+            "daily": [
+              {
+                "date": "2026-12-30",
+                "input": 100,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 100,
+                "totalCost": 0.02,
+                "inputCost": 0.02,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "sessionActivity": [
+              {
+                "dates": [
+                  "2026-12-30"
+                ],
+                "sessionCount": 1
+              }
+            ]
+          }
+        ],
+        "costDaily": [
+          {
+            "date": "2026-12-30",
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        ],
+        "dailyLatency": [],
+        "modelDaily": [
+          {
+            "date": "2026-12-30",
+            "provider": "cloud",
+            "tokens": 100,
+            "cost": 0.02,
+            "count": 2
+          }
+        ],
+        "daily": [
+          {
+            "date": "2026-12-30",
+            "tokens": 100,
+            "cost": 0.02,
+            "messages": 2,
+            "toolCalls": 0,
+            "errors": 0
+          }
+        ]
+      },
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "reversed",
+    "rows": [
+      {
+        "key": "agent:main:dashboard:reversed-1",
+        "sessionId": "reversed-1",
+        "scope": "instance",
+        "agentId": "main",
+        "creatorKey": "[\"unknown\"]",
+        "modelProvider": "cloud",
+        "usage": {
+          "input": 20,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 20,
+          "totalCost": 0.01,
+          "inputCost": 0.01,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0,
+          "sessionId": "reversed-1",
+          "firstActivity": 1798632000000,
+          "lastActivity": 1798632000000,
+          "durationMs": 0,
+          "messageCounts": {
+            "total": 1,
+            "user": 0,
+            "assistant": 1,
+            "toolCalls": 0,
+            "toolResults": 0,
+            "errors": 0
+          },
+          "modelUsage": [
+            {
+              "provider": "cloud",
+              "count": 1,
+              "totals": {
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            }
+          ]
+        },
+        "hasContextWeight": false
+      },
+      {
+        "key": "agent:main:dashboard:reversed-0",
+        "sessionId": "reversed-0",
+        "scope": "instance",
+        "agentId": "main",
+        "creatorKey": "[\"unknown\"]",
+        "modelProvider": "cloud",
+        "model": "unknown",
+        "usage": {
+          "input": 80,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 80,
+          "totalCost": 0.01,
+          "inputCost": 0.01,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0,
+          "sessionId": "reversed-0",
+          "firstActivity": 1798632000000,
+          "lastActivity": 1798632000000,
+          "durationMs": 0,
+          "messageCounts": {
+            "total": 1,
+            "user": 0,
+            "assistant": 1,
+            "toolCalls": 0,
+            "toolResults": 0,
+            "errors": 0
+          },
+          "modelUsage": [
+            {
+              "provider": "cloud",
+              "model": "unknown",
+              "count": 1,
+              "totals": {
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            }
+          ]
+        },
+        "hasContextWeight": false
+      }
+    ],
+    "viewAggregates": {
+      "sessionCount": 2,
+      "messages": {
+        "total": 2,
+        "user": 0,
+        "assistant": 2,
+        "toolCalls": 0,
+        "toolResults": 0,
+        "errors": 0
+      },
+      "tools": {
+        "totalCalls": 0,
+        "uniqueTools": 0,
+        "tools": []
+      },
+      "byModel": [
+        {
+          "provider": "cloud",
+          "model": "unknown",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byProvider": [
+        {
+          "provider": "cloud",
+          "count": 2,
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byAgent": [
+        {
+          "agentId": "main",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        }
+      ],
+      "byChannel": [],
+      "byCreator": [
+        {
+          "key": "[\"unknown\"]",
+          "totals": {
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "sessionCount": 2,
+          "daily": [
+            {
+              "date": "2026-12-30",
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          ],
+          "sessionActivity": [
+            {
+              "dates": [
+                "2026-12-30"
+              ],
+              "sessionCount": 2
+            }
+          ]
+        }
+      ],
+      "costDaily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ],
+      "dailyLatency": [],
+      "modelDaily": [
+        {
+          "date": "2026-12-30",
+          "provider": "cloud",
+          "tokens": 100,
+          "cost": 0.02,
+          "count": 2
+        }
+      ],
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "tokens": 100,
+          "cost": 0.02,
+          "messages": 2,
+          "toolCalls": 0,
+          "errors": 0
+        }
+      ]
+    },
+    "json": {
+      "sessions": [
+        {
+          "key": "agent:main:dashboard:reversed-1",
+          "sessionId": "reversed-1",
+          "scope": "instance",
+          "agentId": "main",
+          "creatorKey": "[\"unknown\"]",
+          "modelProvider": "cloud",
+          "usage": {
+            "sessionId": "reversed-1",
+            "firstActivity": 1798632000000,
+            "lastActivity": 1798632000000,
+            "durationMs": 0,
+            "activityDates": [
+              "2026-12-30"
+            ],
+            "dailyBreakdown": [
+              {
+                "date": "2026-12-30",
+                "tokens": 20,
+                "cost": 0.01,
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "dailyMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourTokenUsage": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "input": 20,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 20,
+                "totalCost": 0.01
+              }
+            ],
+            "dailyModelUsage": [
+              {
+                "date": "2026-12-30",
+                "provider": "cloud",
+                "tokens": 20,
+                "cost": 0.01,
+                "count": 1
+              }
+            ],
+            "messageCounts": {
+              "total": 1,
+              "user": 0,
+              "assistant": 1,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "errors": 0
+            },
+            "modelUsage": [
+              {
+                "provider": "cloud",
+                "count": 1,
+                "totals": {
+                  "input": 20,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 20,
+                  "totalCost": 0.01,
+                  "inputCost": 0.01,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              }
+            ],
+            "input": 20,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 20,
+            "totalCost": 0.01,
+            "inputCost": 0.01,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "hasContextWeight": false,
+          "contextWeight": null
+        },
+        {
+          "key": "agent:main:dashboard:reversed-0",
+          "sessionId": "reversed-0",
+          "scope": "instance",
+          "agentId": "main",
+          "creatorKey": "[\"unknown\"]",
+          "modelProvider": "cloud",
+          "model": "unknown",
+          "usage": {
+            "sessionId": "reversed-0",
+            "firstActivity": 1798632000000,
+            "lastActivity": 1798632000000,
+            "durationMs": 0,
+            "activityDates": [
+              "2026-12-30"
+            ],
+            "dailyBreakdown": [
+              {
+                "date": "2026-12-30",
+                "tokens": 80,
+                "cost": 0.01,
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01,
+                "inputCost": 0.01,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "dailyMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourMessageCounts": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "total": 1,
+                "user": 0,
+                "assistant": 1,
+                "toolCalls": 0,
+                "toolResults": 0,
+                "errors": 0
+              }
+            ],
+            "utcQuarterHourTokenUsage": [
+              {
+                "date": "2026-12-30",
+                "quarterIndex": 48,
+                "input": 80,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cacheUnmeasuredInput": 0,
+                "totalTokens": 80,
+                "totalCost": 0.01
+              }
+            ],
+            "dailyModelUsage": [
+              {
+                "date": "2026-12-30",
+                "provider": "cloud",
+                "model": "unknown",
+                "tokens": 80,
+                "cost": 0.01,
+                "count": 1
+              }
+            ],
+            "messageCounts": {
+              "total": 1,
+              "user": 0,
+              "assistant": 1,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "errors": 0
+            },
+            "modelUsage": [
+              {
+                "provider": "cloud",
+                "model": "unknown",
+                "count": 1,
+                "totals": {
+                  "input": 80,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 80,
+                  "totalCost": 0.01,
+                  "inputCost": 0.01,
+                  "outputCost": 0,
+                  "cacheReadCost": 0,
+                  "cacheWriteCost": 0,
+                  "missingCostEntries": 0,
+                  "cacheUnmeasuredInput": 0
+                }
+              }
+            ],
+            "input": 80,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 80,
+            "totalCost": 0.01,
+            "inputCost": 0.01,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          },
+          "hasContextWeight": false,
+          "contextWeight": null
+        }
+      ],
+      "totals": {
+        "input": 100,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 100,
+        "totalCost": 0.02,
+        "inputCost": 0.02,
+        "outputCost": 0,
+        "cacheReadCost": 0,
+        "cacheWriteCost": 0,
+        "missingCostEntries": 0,
+        "cacheUnmeasuredInput": 0
+      },
+      "aggregates": {
+        "sessionCount": 2,
+        "messages": {
+          "total": 2,
+          "user": 0,
+          "assistant": 2,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "errors": 0
+        },
+        "tools": {
+          "totalCalls": 0,
+          "uniqueTools": 0,
+          "tools": []
+        },
+        "byModel": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byProvider": [
+          {
+            "provider": "cloud",
+            "count": 2,
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byAgent": [
+          {
+            "agentId": "main",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            }
+          }
+        ],
+        "byChannel": [],
+        "byCreator": [
+          {
+            "key": "[\"unknown\"]",
+            "totals": {
+              "input": 100,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 100,
+              "totalCost": 0.02,
+              "inputCost": 0.02,
+              "outputCost": 0,
+              "cacheReadCost": 0,
+              "cacheWriteCost": 0,
+              "missingCostEntries": 0,
+              "cacheUnmeasuredInput": 0
+            },
+            "sessionCount": 2,
+            "daily": [
+              {
+                "date": "2026-12-30",
+                "input": 100,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 100,
+                "totalCost": 0.02,
+                "inputCost": 0.02,
+                "outputCost": 0,
+                "cacheReadCost": 0,
+                "cacheWriteCost": 0,
+                "missingCostEntries": 0,
+                "cacheUnmeasuredInput": 0
+              }
+            ],
+            "sessionActivity": [
+              {
+                "dates": [
+                  "2026-12-30"
+                ],
+                "sessionCount": 2
+              }
+            ]
+          }
+        ],
+        "costDaily": [
+          {
+            "date": "2026-12-30",
+            "input": 100,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 100,
+            "totalCost": 0.02,
+            "inputCost": 0.02,
+            "outputCost": 0,
+            "cacheReadCost": 0,
+            "cacheWriteCost": 0,
+            "missingCostEntries": 0,
+            "cacheUnmeasuredInput": 0
+          }
+        ],
+        "dailyLatency": [],
+        "modelDaily": [
+          {
+            "date": "2026-12-30",
+            "provider": "cloud",
+            "tokens": 100,
+            "cost": 0.02,
+            "count": 2
+          }
+        ],
+        "daily": [
+          {
+            "date": "2026-12-30",
+            "tokens": 100,
+            "cost": 0.02,
+            "messages": 2,
+            "toolCalls": 0,
+            "errors": 0
+          }
+        ]
+      },
+      "daily": [
+        {
+          "date": "2026-12-30",
+          "input": 100,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 100,
+          "totalCost": 0.02,
+          "inputCost": 0.02,
+          "outputCost": 0,
+          "cacheReadCost": 0,
+          "cacheWriteCost": 0,
+          "missingCostEntries": 0,
+          "cacheUnmeasuredInput": 0
+        }
+      ]
+    }
+  }
+]

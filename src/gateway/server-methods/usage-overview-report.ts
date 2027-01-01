@@ -16,7 +16,7 @@ import {
   selectUsageModelCohorts,
   type UsageModelCohorts,
 } from "../../shared/usage-model-cohorts.js";
-import { usageOverviewRowKey } from "../../shared/usage-overview.js";
+import { usageOverviewRowKey, type UsageSearchCheck } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import { usageOverviewPage } from "../../shared/usage-table-page.js";
 import type {
@@ -121,6 +121,8 @@ export function createUsageOverviewReporter(params: {
   usage: UsageOverviewUsage | undefined;
   options: UsageOverviewOptions | undefined;
   dayBucket: UsageDailyBucket;
+  verifySearch: (rows: SessionUsageEntry[], checks: UsageSearchCheck[]) => Promise<void>;
+  read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
 }): UsageOverviewReporter | undefined {
   const { usage, options, dayBucket } = params;
   if (!usage || !options) {
@@ -173,19 +175,30 @@ export function createUsageOverviewReporter(params: {
             input: usageOverviewReportInput({ rows, usage, options, dayBucket }),
           };
         }
+        const run = async () => {
+          const result = await pool.run(task, {
+            signal: getAsyncWorkSignal(),
+            inputBytes: usageOverviewInputBytes(usage, rows.length),
+          });
+          if (result.kind !== "report") {
+            throw new Error("Expected Usage report");
+          }
+          return result;
+        };
         report = {
           members,
-          slice: pool
-            .run(task, {
-              signal: getAsyncWorkSignal(),
-              inputBytes: usageOverviewInputBytes(usage, rows.length),
-            })
-            .then((result) => {
-              if (result.kind !== "report") {
-                throw new Error("Expected Usage report");
-              }
-              return result.value;
-            }),
+          slice: run().then(async ({ value, checks }) => {
+            if (!checks?.length) {
+              return value;
+            }
+            await params.verifySearch(rows, checks);
+            return options.verifiedNames
+              ? params.read(
+                  async () => (await run()).value,
+                  () => value,
+                )
+              : value;
+          }),
         };
       }
       return report.slice;
@@ -213,6 +226,7 @@ export function withVisibleUsageOverviewRows(
   const restore = (row: SessionUsageEntry): SessionUsageEntry =>
     withUsageRowAttribution(
       Object.assign({}, byKey.get(usageOverviewRowKey(row)) ?? row, { usage: row.usage }),
+      { preserveRecordedUsage: true },
     );
   slice.sessions = slice.sessions.map(restore);
   slice.overview.selectedRows = slice.overview.selectedRows.map(restore);

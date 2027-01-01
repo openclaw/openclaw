@@ -3,9 +3,10 @@ import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
 } from "../infra/session-cost-usage-totals.js";
-import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
-import { createUsageAggregateAccumulator } from "./usage-aggregates.js";
+import type { SessionModelUsage, UsageDailyBucket } from "../infra/session-cost-usage.types.js";
+import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
+import { countCreatorModelTokens } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
 import {
   sessionRowTotals,
@@ -16,9 +17,12 @@ import type {
   SessionUsageEntry,
   SessionsUsageAggregates,
   SessionsUsageOverview,
+  UsageCreatorModel,
+  UsageCreatorModelCheck,
   UsageFilterOptionCounts,
   UsageOverviewOptions,
   UsageOverviewSlice,
+  UsageSearchAxis,
 } from "./usage-types.js";
 
 export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
@@ -86,19 +90,28 @@ const normalizeQueryValues = (items: Array<string | undefined>): string[] =>
     .filter((item): item is string => Boolean(item))
     .map((item) => normalizeLowercaseStringOrEmpty(item));
 
+function recordedName(session: SessionUsageEntry, entry: SessionModelUsage, axis: UsageSearchAxis) {
+  return entry[axis] === "unknown" &&
+    !session.usage?.confirmedUnknownNames?.[axis] &&
+    (session.usage?.uncertainModels?.has(entry) ?? entry.count > 1)
+    ? undefined
+    : entry[axis];
+}
+
+function recordedNames(session: SessionUsageEntry, axis: UsageSearchAxis) {
+  return (session.usage?.modelUsage ?? []).map((entry) => recordedName(session, entry, axis));
+}
+
 const getSessionProviders = (session: SessionUsageEntry): string[] =>
   normalizeQueryValues([
     session.modelProvider,
     session.providerOverride,
     session.origin?.provider,
-    ...(session.usage?.modelUsage ?? []).map((entry) => entry.provider),
+    ...recordedNames(session, "provider"),
   ]);
 
 export const getSessionModels = (session: SessionUsageEntry): string[] =>
-  normalizeQueryValues([
-    session.model,
-    ...(session.usage?.modelUsage ?? []).map((entry) => entry.model),
-  ]);
+  normalizeQueryValues([session.model, ...recordedNames(session, "model")]);
 
 const getSessionTools = (session: SessionUsageEntry): string[] =>
   (session.usage?.toolUsage?.tools ?? []).map((tool) => normalizeLowercaseStringOrEmpty(tool.name));
@@ -226,18 +239,70 @@ const prepareUsageQuery = (
   return (session) => matches(getValue(session), threshold);
 };
 
-const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => {
-  const terms = extractQueryTerms(query);
+export function usageSearchAxis(
+  term: ReturnType<typeof extractQueryTerms>[number],
+): UsageSearchAxis | undefined {
+  const key = normalizeLowercaseStringOrEmpty(term.key);
+  const value = normalizeLowercaseStringOrEmpty(term.value);
+  const axis = key === "has" ? value : value && "unknown".includes(value) ? key : undefined;
+  return axis === "model" || axis === "provider" ? axis : undefined;
+}
+
+export function usageSearchChecks(row: SessionUsageEntry) {
+  const entries = row.usage?.modelUsage;
+  const uncertain = row.usage?.uncertainModels;
+  if (
+    !entries ||
+    uncertain?.size === 0 ||
+    !entries.some(
+      (entry) =>
+        !entry.model ||
+        !entry.provider ||
+        entry.model === "unknown" ||
+        entry.provider === "unknown",
+    )
+  ) {
+    return [];
+  }
+  return (["model", "provider"] as const).flatMap((axis) => {
+    const count = countCreatorModelTokens(entries, { [axis]: "unknown" }, undefined, uncertain);
+    if (!count.needsCheck) {
+      return [];
+    }
+    const names = axis === "model" ? getSessionModels(row) : getSessionProviders(row);
+    return [
+      {
+        axis,
+        key: usageOverviewRowKey(row),
+        names,
+        calls: count.calls,
+        possibleTokens: count.possibleTokens,
+      },
+    ];
+  });
+}
+
+const filterSessionsByQuery = (sessions: SessionUsageEntry[], options: UsageOverviewOptions) => {
+  const terms = extractQueryTerms(options.query ?? "");
   if (terms.length === 0) {
     return { sessions, warnings: [] };
   }
 
   const warnings: string[] = [];
+  const searchAxes = new Set<UsageSearchAxis>();
   const categoricalTerms = new Map<string, UsageQueryPredicate[]>();
   const predicates: UsageQueryPredicate[] = [];
   for (const term of terms) {
     const key = normalizeLowercaseStringOrEmpty(term.key ?? "");
-    const predicate = prepareUsageQuery(term, key, warnings);
+    const matchesQuery = prepareUsageQuery(term, key, warnings);
+    const axis = usageSearchAxis(term);
+    if (axis) {
+      searchAxes.add(axis);
+    }
+    const verified = axis && options.verifiedNames?.[axis];
+    const predicate: UsageQueryPredicate = verified
+      ? (session) => matchesQuery(session) || verified.has(usageOverviewRowKey(session))
+      : matchesQuery;
     if (!MULTI_VALUE_QUERY_KEYS.has(key)) {
       predicates.push(predicate);
       continue;
@@ -256,7 +321,7 @@ const filterSessionsByQuery = (sessions: SessionUsageEntry[], query: string) => 
   }
 
   const filtered = sessions.filter((session) => predicates.every((match) => match(session)));
-  return { sessions: filtered, warnings };
+  return { sessions: filtered, warnings, searchAxes };
 };
 
 function visitHours(
@@ -420,7 +485,7 @@ function selectUsageOverviewSessions(
   const hours = new Set(options.selectedHours);
   const queried = filterSessionsByQuery(
     sessions.filter((session) => touchesHours(session, hours, calendar)),
-    options.query ?? "",
+    options,
   );
   const matched = queried.sessions.filter(
     (session) =>
@@ -434,6 +499,97 @@ function selectUsageOverviewSessions(
   const recent = options.recentKeys === undefined ? undefined : new Set(options.recentKeys);
   const roster = recent ? matched.filter((session) => recent.has(session.key)) : matched;
   return { days, queried, matched, selected, scoped, roster };
+}
+
+function creatorModelUsage(
+  rows: readonly SessionUsageEntry[],
+  pair: UsageCreatorModel,
+  days: ReadonlySet<string>,
+  checks: UsageCreatorModelCheck[],
+): NonNullable<SessionsUsageOverview["creatorModelUsage"]> {
+  const tokensByCreator = new Map<string, number>();
+  for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, agentId, key, computing } of rows) {
+    const entries = days.size ? usage?.dailyModelUsage : usage?.modelUsage;
+    const count = countCreatorModelTokens(entries ?? [], pair, days, usage?.uncertainModels);
+    if (count.needsCheck || usage?.staleSince !== undefined || computing) {
+      checks.push({
+        creatorKey,
+        agentId,
+        key,
+        possibleTokens: count.possibleTokens,
+        calls: count.calls,
+      });
+      continue;
+    }
+    if (count.tokens !== undefined) {
+      tokensByCreator.set(creatorKey, (tokensByCreator.get(creatorKey) ?? 0) + count.tokens);
+    }
+  }
+  return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
+}
+
+export type UsageSearchCheck = Omit<ReturnType<typeof usageSearchChecks>[number], "names"> & {
+  filterOnly?: boolean;
+};
+
+export function usageSearchCandidates(
+  rows: SessionUsageEntry[],
+  options: UsageOverviewOptions,
+  dayBucket: UsageDailyBucket,
+) {
+  if (!options.query || options.verifiedNames) {
+    return [];
+  }
+  const terms = extractQueryTerms(options.query);
+  const axes = new Set(terms.map(usageSearchAxis).filter((axis) => axis !== undefined));
+  if (!axes.size) {
+    return [];
+  }
+  const alternatives = new Map(
+    [...axes].map((axis) => [
+      axis,
+      terms
+        .filter((term) => normalizeLowercaseStringOrEmpty(term.key) === axis && term.value)
+        .map((term) => normalizeLowercaseStringOrEmpty(term.value)),
+    ]),
+  );
+  const possible: NonNullable<UsageOverviewOptions["verifiedNames"]> = {};
+  const checks: UsageSearchCheck[] = [];
+  const candidates: SessionUsageEntry[] = [];
+  for (const row of rows) {
+    const start = checks.length;
+    for (const { names, ...check } of usageSearchChecks(row)) {
+      const values = alternatives.get(check.axis);
+      if (!values || names.includes("unknown")) {
+        continue;
+      }
+      const filterOnly = names.some(
+        (name) => !values.length || values.some((value) => name.includes(value)),
+      );
+      (possible[check.axis] ??= new Set()).add(check.key);
+      checks.push({ ...check, filterOnly });
+    }
+    if (checks.length !== start) {
+      candidates.push(row);
+    }
+  }
+  if (!checks.length) {
+    return checks;
+  }
+  const { queried, matched, days, selected } = selectUsageOverviewSessions(
+    candidates,
+    { ...options, verifiedNames: possible },
+    createUsageCalendar(dayBucket),
+  );
+  const visible = new Set(matched.map(usageOverviewRowKey));
+  if (days.size) {
+    for (const row of queried.sessions) {
+      if (!selected.size || selected.has(row.key)) {
+        visible.add(usageOverviewRowKey(row));
+      }
+    }
+  }
+  return checks.filter((check) => visible.has(check.key));
 }
 
 export function selectUsageOverviewPage(params: {
@@ -454,9 +610,15 @@ export function buildUsageOverview(params: {
   options: UsageOverviewOptions;
   dayBucket: UsageDailyBucket;
   compact?: boolean;
+  modelRows?: "recorded" | "grouped";
 }): UsageOverviewSlice {
   const { options, rows: sessions } = params;
   const calendar = createUsageCalendar(params.dayBucket);
+  const { days, queried, matched, selected, scoped, roster } = selectUsageOverviewSessions(
+    sessions,
+    options,
+    calendar,
+  );
   const filters = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
@@ -490,12 +652,16 @@ export function buildUsageOverview(params: {
     if (session.model) {
       values.model.add(session.model);
     }
-    for (const model of session.usage?.modelUsage ?? []) {
-      if (model.provider) {
-        values.provider.add(model.provider);
+    for (const axis of ["model", "provider"] as const) {
+      if (options.verifiedNames?.[axis]?.has(usageOverviewRowKey(session))) {
+        values[axis].add("unknown");
       }
-      if (model.model) {
-        values.model.add(model.model);
+      const check = queried.searchAxes?.has(axis);
+      for (const entry of session.usage?.modelUsage ?? []) {
+        const name = check ? recordedName(session, entry, axis) : entry[axis];
+        if (name) {
+          values[axis].add(name);
+        }
       }
     }
     for (const tool of session.usage?.toolUsage?.tools ?? []) {
@@ -507,11 +673,7 @@ export function buildUsageOverview(params: {
       }
     }
   }
-  const { days, queried, matched, selected, scoped, roster } = selectUsageOverviewSessions(
-    sessions,
-    options,
-    calendar,
-  );
+
   const selectedSources = new Map(
     sessions
       .filter((session) => selected.has(session.key))
@@ -532,8 +694,19 @@ export function buildUsageOverview(params: {
   );
   const toRow = (session: SessionUsageEntry) =>
     params.compact === false ? session : compactUsageOverviewSession(session, days);
-  const accumulator = createUsageAggregateAccumulator(days);
+  const accumulator = createUsageAggregateAccumulator(days, params.modelRows ?? "grouped");
+  const creatorModelChecks: UsageCreatorModelCheck[] = [];
   const overview: SessionsUsageOverview = {
+    ...(options.creatorModel
+      ? {
+          creatorModelUsage: creatorModelUsage(
+            scoped,
+            options.creatorModel,
+            days,
+            creatorModelChecks,
+          ),
+        }
+      : {}),
     total: roster.length,
     unfilteredSessionCount: sessions.length,
     selectedSessionCount: 0,
@@ -582,8 +755,8 @@ export function buildUsageOverview(params: {
     overview.tableTotals.errors += session.usage?.messageCounts?.errors ?? 0;
   }
   for (const session of scoped) {
-    accumulator.add(session);
     const usage = session.usage;
+    accumulator.add(session);
     if (!usage) {
       continue;
     }
@@ -619,6 +792,7 @@ export function buildUsageOverview(params: {
     }
   }
   return {
+    ...(creatorModelChecks.length ? { creatorModelChecks } : {}),
     sessions: usageOverviewPage(roster, options).map(toRow),
     totals,
     aggregates,
@@ -669,6 +843,7 @@ function addOverviewHours(
 }
 
 export function buildSummedUsageOverview(params: {
+  creatorModelUsage?: SessionsUsageOverview["creatorModelUsage"];
   usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
   attribution: SessionsUsageAggregates;
   population: number;
@@ -694,6 +869,7 @@ export function buildSummedUsageOverview(params: {
   const counts = params.filterOptionCounts;
   const sortedKeys = (record: Record<string, number>) => Object.keys(record).toSorted();
   const overview: SessionsUsageOverview = {
+    ...(params.creatorModelUsage ? { creatorModelUsage: params.creatorModelUsage } : {}),
     total: params.population,
     unfilteredSessionCount: params.population,
     selectedSessionCount: 0,
@@ -783,7 +959,12 @@ export function buildSummedUsageOverview(params: {
     };
   }
   if (options.selectedDays?.length) {
-    const matched = buildUsageOverview({ rows: params.rows, options, dayBucket: params.dayBucket });
+    const matched = buildUsageOverview({
+      rows: params.rows,
+      options,
+      dayBucket: params.dayBucket,
+      modelRows: "recorded",
+    });
     return {
       ...matched,
       aggregates: options.selectedSessions?.length
@@ -813,15 +994,20 @@ export function buildSummedUsageOverview(params: {
   }
   const scoped = buildUsageOverview({
     rows: params.rows.filter((row) => selected.has(row.key)),
+    modelRows: "recorded",
     options,
     dayBucket: params.dayBucket,
   });
   return {
     sessions,
+    ...(scoped.creatorModelChecks ? { creatorModelChecks: scoped.creatorModelChecks } : {}),
     totals: scoped.totals,
     aggregates: scoped.aggregates,
     overview: {
       ...overview,
+      ...(scoped.overview.creatorModelUsage
+        ? { creatorModelUsage: scoped.overview.creatorModelUsage }
+        : {}),
       selectedSessionCount: scoped.overview.selectedSessionCount,
       selectedRowCount: scoped.overview.selectedRowCount,
       selectedUsageComplete: scoped.overview.selectedUsageComplete,

@@ -11,6 +11,7 @@ import {
   hasSqlitePostCommitScope,
   stageSqliteTransactionState,
 } from "../../infra/sqlite-post-commit.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   sessionChanges,
   sessionRowChangeSource,
@@ -141,7 +142,12 @@ function receiptChanges(
         scope: "transcript" as const,
         facts: { kind: "unchanged" as const },
       },
-      fact.kind === "unchanged" ? undefined : advanceSessionTranscriptUpdateVersion,
+      fact.kind === "unchanged"
+        ? undefined
+        : () =>
+            advanceSessionTranscriptUpdateVersion(
+              parseAgentSessionKey(sessionKey)?.agentId ?? agentId,
+            ),
     );
     prepared.set(change, { fact, publication });
     preparedSharingChanges.changes.set(change, {

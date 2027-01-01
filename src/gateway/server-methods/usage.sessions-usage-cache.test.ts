@@ -10,6 +10,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { publishSessionCostUsageUpdated } from "../../infra/session-cost-usage-events.js";
 import { compactUsageOverviewFamilies } from "../../infra/session-cost-usage-overview-load.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
@@ -113,11 +114,15 @@ describe("sessions.usage result cache and owner attribution", () => {
     );
 
     expect((await query()).sessions.map(({ sessionId }) => sessionId)).toEqual(["recent"]);
+    sessionChanges.emit({ all: true, scope: { agentId: "opus", topology: true } });
     const page = await query({ sort: "tokens", sortDirection: "asc", offset: 1 });
     expect(page.sessions.map(({ sessionId }) => sessionId)).toEqual(["heavy"]);
     expect(page.totals.totalTokens).toBe(10);
     expect(page.overview?.total).toBe(2);
     expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(1);
+    sessionChanges.emit({ all: true, scope: { agentId: "main", topology: true } });
+    await query();
+    expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(2);
   });
 
   it.each(["detail", "overview"] as const)(

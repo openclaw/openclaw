@@ -43,6 +43,8 @@ it("builds collision-free model identities with legacy unknown grouping", () => 
     usageModelIdentity("fixture", "bedrock\0arn"),
   );
   expect(usageModelIdentity()).toBe(usageModelIdentity("unknown", "unknown"));
+  expect(usageModelIdentity("cloud")).not.toBe(usageModelIdentity("cloud", "unknown"));
+  expect(usageModelIdentity(undefined, "shared")).not.toBe(usageModelIdentity("unknown", "shared"));
 });
 
 it("accounts for every supplied row without conflating matching session IDs or mutating usage", () => {
@@ -218,6 +220,72 @@ it("aggregates all supplied rows before selecting the page", () => {
   });
 });
 
+it("counts the recorded model and provider for each creator before paging", () => {
+  const day1 = "2026-02-01";
+  const day2 = "2026-02-02";
+  function session(key: string, ...entries: Array<[string, string, string, number]>) {
+    return {
+      key,
+      creatorKey: key,
+      updatedAt: 1,
+      usage: usage({
+        totalTokens: entries.reduce((sum, entry) => sum + entry[3], 0),
+        activityDates: entries.map(([date]) => date),
+        modelUsage: entries.map(([, model, provider, tokens]) => ({
+          model,
+          provider,
+          count: 1,
+          totals: usage({ totalTokens: tokens }),
+        })),
+        dailyModelUsage: entries.map(([date, model, provider, tokens]) => ({
+          date,
+          model,
+          provider,
+          tokens,
+          cost: 0,
+          count: 1,
+        })),
+      }),
+    };
+  }
+  const rows = [
+    session("A", [day1, "Alpha", "P", 10], [day2, "Beta", "Q", 90]),
+    session("B", [day2, "Alpha", "Q", 20]),
+    session("C", [day1, "Beta", "Q", 30]),
+    ...Array.from({ length: 50 }, (_, i) => ({
+      key: `pending-${i}`,
+      modelProvider: "Q",
+      model: "Alpha",
+      updatedAt: 2,
+      usage: null,
+    })),
+  ];
+  const creatorModel = { provider: "Q", model: "Alpha" };
+  const result = overview(rows, { creatorModel, query: "model:Alpha provider:Q" });
+  expect(result.sessions).toHaveLength(50);
+  expect(result.sessions.some((row) => row.key === "B")).toBe(false);
+  expect(result.totals.totalTokens).toBe(120);
+  expect(result.overview.creatorModelUsage).toEqual({
+    ...creatorModel,
+    rows: [{ key: "B", tokens: 20 }],
+  });
+  const scopedRows = (options: UsageOverviewOptions) =>
+    overview(rows, options).overview.creatorModelUsage?.rows;
+  expect(scopedRows({ creatorModel, selectedSessions: ["A"] })).toEqual([]);
+  expect(scopedRows({ creatorModel: { model: "Alpha" } })).toEqual([
+    { key: "A", tokens: 10 },
+    { key: "B", tokens: 20 },
+  ]);
+  expect(scopedRows({ creatorModel: { provider: "Q" } })).toEqual([
+    { key: "A", tokens: 90 },
+    { key: "B", tokens: 20 },
+    { key: "C", tokens: 30 },
+  ]);
+  expect(scopedRows({ creatorModel: { provider: "Q" }, selectedDays: [day1] })).toEqual([
+    { key: "C", tokens: 30 },
+  ]);
+});
+
 it("keeps excluded days' costs and providers in the calendar while summaries follow selection", () => {
   const result = overview(sources("2026-02-03"), {
     selectedDays: ["2026-02-01"],
@@ -290,6 +358,110 @@ function aggregate(...summaries: Partial<SessionCostSummary>[]) {
   }
   return accumulator.finish();
 }
+
+it("keeps legacy report grouping while creator selection counts exact model identities", () => {
+  const rows = [undefined, "unknown"].map((model, index) => {
+    const tokens = index ? 80 : 20;
+    const entry = { model, provider: "cloud", count: 1 };
+    return {
+      key: String(index),
+      creatorKey: "A",
+      usage: usage({
+        totalTokens: tokens,
+        modelUsage: [{ ...entry, totals: usage({ totalTokens: tokens }) }],
+        dailyModelUsage: [{ ...entry, date: "2026-03-12", tokens, cost: 0 }],
+      }),
+    };
+  });
+  const original = overview(rows);
+  expect(original.aggregates.byModel).toMatchObject([{ count: 2, totals: { totalTokens: 100 } }]);
+  expect(original.aggregates.modelDaily).toMatchObject([{ count: 2, tokens: 100 }]);
+  for (const [model, tokens] of [
+    [null, 20],
+    ["unknown", 80],
+  ] as const) {
+    const selected = overview(rows, { creatorModel: { model, provider: "cloud" } });
+    expect(selected.aggregates).toEqual(original.aggregates);
+    expect(selected.overview.creatorModelUsage?.rows).toEqual([{ key: "A", tokens }]);
+  }
+});
+
+it.each([false, true])(
+  "keeps complementary missing fields tied to one recorded identity (reversed: %s)",
+  (reversed) => {
+    const records = [
+      { provider: undefined, model: "unknown", count: 1, totals: usage({ totalTokens: 80 }) },
+      { provider: "unknown", model: undefined, count: 1, totals: usage({ totalTokens: 20 }) },
+    ];
+    const modelUsage = reversed ? records.toReversed() : records;
+    const dailyModelUsage = modelUsage.map(({ provider, model, count, totals }) => ({
+      date: "2026-03-12",
+      provider,
+      model,
+      count,
+      tokens: totals.totalTokens,
+      cost: 0,
+    }));
+    const measured = usage({ modelUsage, dailyModelUsage, totalTokens: 100 });
+    const family = createSessionCostSummaryAccumulator({
+      sessionId: "example",
+      sessionFile: "example.jsonl",
+    });
+    family.add(measured);
+    const summary = family.finish();
+    const ordinary = overview([{ key: "example", creatorKey: "A", usage: measured }]);
+    for (const group of [
+      summary.modelUsage,
+      summary.dailyModelUsage,
+      ordinary.aggregates.byModel,
+      ordinary.aggregates.modelDaily,
+    ]) {
+      expect(group).toHaveLength(1);
+      const entry = group?.[0];
+      expect([entry?.provider, entry?.model]).toEqual([
+        modelUsage[0]!.provider,
+        modelUsage[0]!.model,
+      ]);
+    }
+    for (const row of records) {
+      const result = overview([{ key: "example", creatorKey: "A", usage: measured }], {
+        creatorModel: { provider: row.provider ?? null, model: row.model ?? null },
+      });
+      expect(result.overview.creatorModelUsage?.rows).toEqual([
+        { key: "A", tokens: row.totals.totalTokens },
+      ]);
+    }
+  },
+);
+
+it("keeps conclusive filtered counts and queues only ambiguous sessions for verification", () => {
+  const rows = Array.from({ length: 2001 }, (_, index) => ({
+    key: String(index),
+    agentId: "main",
+    creatorKey: "A",
+    usage: usage({
+      modelUsage: [
+        {
+          provider: "cloud",
+          model: "unknown",
+          count: index === 2000 ? 2 : 1,
+          totals: usage({ totalTokens: 10 }),
+        },
+      ],
+    }),
+  }));
+  const result = overview(rows, {
+    query: "provider:cloud",
+    creatorModel: { provider: "cloud", model: "unknown" },
+  });
+  expect(result.creatorModelChecks).toHaveLength(1);
+  expect(result.creatorModelChecks?.[0]).toMatchObject({
+    key: "2000",
+    calls: 2,
+    possibleTokens: 10,
+  });
+  expect(result.overview.creatorModelUsage?.rows).toEqual([{ key: "A", tokens: 20000 }]);
+});
 
 it("merges models and providers by identity and ranks equal costs by token usage", () => {
   const rows = [

@@ -6,6 +6,7 @@ import {
   onSessionTranscriptUpdate,
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
+  readSessionTranscriptUpdateVersion,
   resolveTerminalAssistantTranscriptRunId,
 } from "./transcript-events.js";
 
@@ -66,6 +67,18 @@ it("does not assign output run ownership to user rows", () => {
   const message = { role: "user", content: "prompt" };
 
   expect(attachSessionTranscriptRunId(message, "run-owned")).toBe(message);
+});
+
+it("invalidates all transcript readers on unscoped writes and only the target on known writes", () => {
+  const all = readSessionTranscriptUpdateVersion();
+  const other = readSessionTranscriptUpdateVersion("other");
+  emitSessionTranscriptUpdate({ target });
+  expect(readSessionTranscriptUpdateVersion()).toBeGreaterThan(all);
+  expect(readSessionTranscriptUpdateVersion("main")).toBe(readSessionTranscriptUpdateVersion());
+  expect(readSessionTranscriptUpdateVersion("other")).toBe(other);
+  emitSessionTranscriptUpdate({ sessionFile: "archive.jsonl" });
+  expect(readSessionTranscriptUpdateVersion("other")).toBeGreaterThan(other);
+  expect(readSessionTranscriptUpdateVersion("main")).toBe(readSessionTranscriptUpdateVersion());
 });
 
 it("does not expose file-only archive updates to public listeners", () => {

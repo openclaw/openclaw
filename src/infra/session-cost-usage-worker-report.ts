@@ -1,5 +1,9 @@
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
+import {
+  countCreatorModelTokens,
+  type UsageCreatorModelVerification,
+} from "../shared/usage-creator-model.js";
 import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { sha256Hex } from "./crypto-digest.js";
 import {
@@ -21,7 +25,10 @@ import {
   readSessionUsageSourceRowsInDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import { projectSessionCostSummaries } from "./session-cost-usage-projection.js";
-import type { createUsageCostCollectionAccess } from "./session-cost-usage-refresh-inputs.worker.js";
+import {
+  matchesUsageCostSqliteGeneration,
+  type createUsageCostCollectionAccess,
+} from "./session-cost-usage-refresh-inputs.worker.js";
 import {
   decodeUsageCostRollup,
   decodeUsageCostRollupEnvelope,
@@ -36,6 +43,7 @@ import { sessionUsageRollupFromRows } from "./session-cost-usage-rows.js";
 import {
   scanUsageCostRollupInWorker,
   USAGE_REPLAY_BYTES,
+  UsageReplayBudgetDeferredError,
 } from "./session-cost-usage-worker-refresh.js";
 import type {
   UsageCostWorkerOperation,
@@ -49,8 +57,10 @@ import { WorkerTaskError } from "./worker-task-pool.js";
 
 type RollupScan = Omit<
   Parameters<typeof scanUsageCostRollupInWorker>[0],
-  "file" | "previous" | "sqliteRollup"
+  "file" | "previous" | "sqliteRollup" | "verifyPrefix"
 >;
+
+type TableEntry = UsageCostRollupEntry & { appliedSeq?: number };
 
 export function prepareUsageCostReportEntry(params: {
   row: SessionCostUsageRollupRow;
@@ -114,7 +124,7 @@ function areRollupBucketsAlignedToRange(params: {
 }
 
 export async function replayUsageCostReportEntry(params: {
-  cached: UsageCostRollupEntry;
+  cached: TableEntry;
   file: UsageCostTranscriptFile | undefined;
   startMs?: number;
   endMs?: number;
@@ -129,8 +139,15 @@ export async function replayUsageCostReportEntry(params: {
   const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
   const checkpoint = cached.checkpoint;
-  const snapshotFile =
-    checkpoint.kind === "sqlite"
+  const prefix =
+    checkpoint.kind === "sqlite" &&
+    cached.appliedSeq !== undefined &&
+    cached.appliedSeq > checkpoint.maxSeq
+      ? checkpoint
+      : undefined;
+  const snapshotFile = prefix
+    ? { ...file, maxSeq: cached.appliedSeq, size: prefix.size }
+    : checkpoint.kind === "sqlite"
       ? {
           ...file,
           maxSeq: checkpoint.maxSeq,
@@ -153,6 +170,15 @@ export async function replayUsageCostReportEntry(params: {
   };
   const canonical = await scanUsageCostRollupInWorker({
     ...scan,
+    ...(prefix
+      ? {
+          verifyPrefix: prefix,
+          replayBudget: {
+            remainingBytes: budget.remainingBytes + snapshotFile.size,
+            allowOversize: false,
+          },
+        }
+      : {}),
     file: snapshotFile,
     sqliteRollup: { kind: "exact", startMs, endMs },
     checkProgress,
@@ -164,7 +190,10 @@ export async function replayUsageCostReportEntry(params: {
     },
   }).catch((error: unknown) => {
     params.throwIfCancelled();
-    if (error === exhausted) {
+    if (error === exhausted || error instanceof UsageReplayBudgetDeferredError) {
+      if (prefix) {
+        budget.remainingBytes = 0;
+      }
       return null;
     }
     if (error instanceof WorkerTaskError) {
@@ -176,10 +205,51 @@ export async function replayUsageCostReportEntry(params: {
   if (canonical === null) {
     return null;
   }
-  if (!canonical || canonical.checkpoint.anchorHash !== checkpoint.anchorHash) {
+  if (!canonical) {
+    return undefined;
+  }
+  if (prefix) {
+    const verified = canonical.checkpoint;
+    if (verified.kind !== "sqlite" || verified.maxSeq !== cached.appliedSeq) {
+      return undefined;
+    }
+    budget.remainingBytes -= Math.max(0, verified.size - snapshotFile.size);
+    if (budget.remainingBytes < 0) {
+      return null;
+    }
+    file.maxSeq = verified.maxSeq;
+    file.eventCount = verified.eventCount;
+    file.size = verified.size;
+  } else if (canonical.checkpoint.anchorHash !== checkpoint.anchorHash) {
     return undefined;
   }
   return { ...canonical, scannedAt: cached.scannedAt };
+}
+
+function needsModelReplay(
+  rollup: SessionUsageRollupData,
+  params: {
+    verifyCreatorModel?: UsageCreatorModelVerification;
+    includeUntimestamped?: boolean;
+    dayBucket: UsageDailyBucket;
+  },
+) {
+  const pair = params.verifyCreatorModel;
+  if (!pair) {
+    return false;
+  }
+  const days = pair.selectedDays?.length ? new Set(pair.selectedDays) : undefined;
+  const calendar = days && createUsageCalendar(params.dayBucket);
+  return (
+    (!days &&
+      params.includeUntimestamped &&
+      countCreatorModelTokens(rollup.untimestamped.models, pair).needsCheck) ||
+    Object.values(rollup.buckets).some(
+      (bucket) =>
+        (!days || days.has(calendar!.at(bucket.firstTimestampMs ?? bucket.timestampMs).date)) &&
+        countCreatorModelTokens(bucket.models, pair).needsCheck,
+    )
+  );
 }
 
 export async function readUsageCostReportEntry(params: {
@@ -192,6 +262,8 @@ export async function readUsageCostReportEntry(params: {
   throwIfCancelled: () => void;
   replayBudget: { remainingBytes: number; deadline: number };
   cacheBudget: { remainingBytes: number };
+  includeUntimestamped?: boolean;
+  verifyCreatorModel?: UsageCreatorModelVerification;
 }): Promise<UsageCostRollupEntry | null | undefined> {
   const { file, scan } = params;
   params.throwIfCancelled();
@@ -203,7 +275,7 @@ export async function readUsageCostReportEntry(params: {
     params.cacheBudget,
   );
   params.throwIfCancelled();
-  if (!cached || !envelope?.projection) {
+  if (!cached || (!envelope?.projection && !needsModelReplay(cached.rollup, params))) {
     return cached;
   }
   if (!file) {
@@ -211,7 +283,7 @@ export async function readUsageCostReportEntry(params: {
   }
   const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
-  if (selected) {
+  if (selected && envelope?.projection) {
     const startMonth = Number.isFinite(startMs)
       ? `${new Date(startMs).toISOString().slice(0, 7)}-01`
       : "";
@@ -250,7 +322,9 @@ export async function readUsageCostReportEntry(params: {
         dayBucket: params.dayBucket,
       })
     ) {
-      return { ...cached, rollup };
+      if (!needsModelReplay(rollup, params)) {
+        return { ...cached, rollup };
+      }
     }
   }
   return replayUsageCostReportEntry({
@@ -287,7 +361,7 @@ export async function projectUsageCostSessionsInWorker(params: {
   const project = async (
     rows: SessionCostUsageRollupRow[],
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>,
-    tableEntries: Map<string, UsageCostRollupEntry> = new Map(),
+    tableEntries: Map<string, TableEntry> = new Map(),
   ): Promise<UsageCostWorkerResult> => {
     const byPath = new Map(rows.map((row) => [row.key, row]));
     const selected = operation.sessions.flatMap((session, index) =>
@@ -309,6 +383,7 @@ export async function projectUsageCostSessionsInWorker(params: {
           session,
           marker,
           filePath,
+          appliedSeq: tableEntry?.appliedSeq,
           checkpoint,
           generation:
             tableEntry?.checkpoint.kind === "sqlite"
@@ -323,8 +398,12 @@ export async function projectUsageCostSessionsInWorker(params: {
       }
     }
     const mutations = sqliteSnapshots.length
-      ? await params.readFreshness(sqliteSnapshots.map(({ marker }) => marker))
+      ? await params.readFreshness(
+          sqliteSnapshots.map(({ marker }) => marker),
+          sqliteSnapshots.some(({ appliedSeq }) => appliedSeq !== undefined),
+        )
       : [];
+    const appendFreshness = new Map<string, boolean>();
     const sqliteMutationTimes = new Map<string, number>();
     const snapshots: UsageCostTranscriptFile[] = [];
     for (const [index, snapshot] of sqliteSnapshots.entries()) {
@@ -338,13 +417,16 @@ export async function projectUsageCostSessionsInWorker(params: {
       ) {
         continue;
       }
+      if (snapshot.appliedSeq !== undefined) {
+        appendFreshness.set(filePath, snapshot.appliedSeq === mutation.lastSeq);
+      }
       sqliteMutationTimes.set(filePath, mutation.mtimeMs);
       snapshots.push({
         kind: "sqlite",
         filePath,
         sourcePath: session.sessionFile,
         sessionId: session.sessionId,
-        mtimeMs: checkpoint.mtimeMs,
+        mtimeMs: snapshot.appliedSeq !== undefined ? mutation.mtimeMs : checkpoint.mtimeMs,
         size: checkpoint.size,
         maxSeq: checkpoint.maxSeq,
         eventCount: checkpoint.eventCount,
@@ -376,6 +458,7 @@ export async function projectUsageCostSessionsInWorker(params: {
         const fromTables = tableEntries.get(row.key);
         if (fromTables) {
           if (
+            !needsModelReplay(fromTables.rollup, operation) &&
             areRollupBucketsAlignedToRange({
               buckets: fromTables.rollup.buckets,
               startMs,
@@ -404,6 +487,8 @@ export async function projectUsageCostSessionsInWorker(params: {
           replayBudget,
           cacheBudget,
           scan,
+          verifyCreatorModel: operation.verifyCreatorModel,
+          includeUntimestamped: operation.includeUntimestamped,
           prepared: entries.get(row.key)!,
           file: filesByPath.get(row.key),
         });
@@ -427,8 +512,11 @@ export async function projectUsageCostSessionsInWorker(params: {
       ...(await projectSessionCostSummaries({
         ...source,
         ...operation,
+        modelMode:
+          entries.size > 0 && operation.modelMode === "search" ? "monthly" : operation.modelMode,
         files: sessionPaths.map((filePath) => filesByPath.get(filePath ?? "")),
         sqliteMutationTimes,
+        appendFreshness,
       })),
       remainingReportBytes: Math.max(0, cacheBudget.remainingBytes),
     };
@@ -438,7 +526,7 @@ export async function projectUsageCostSessionsInWorker(params: {
   const empty = (): {
     rows: SessionCostUsageRollupRow[];
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>;
-    tableEntries: Map<string, UsageCostRollupEntry>;
+    tableEntries: Map<string, TableEntry>;
   } => ({ rows: [], entries: new Map(), tableEntries: new Map() });
   try {
     const snapshot = await params.readCache(
@@ -447,6 +535,7 @@ export async function projectUsageCostSessionsInWorker(params: {
           if (hasSessionUsageTables(db)) {
             const loaded = readSessionUsageSourceRowsInDatabase(db, {
               rollupKeys: selectedPaths,
+              includeAppliedSequence: Boolean(operation.verifyCreatorModel),
               pricingFingerprint: operation.pricingFingerprint,
               startMs: operation.startMs,
               endMs: operation.endMs,
@@ -455,10 +544,26 @@ export async function projectUsageCostSessionsInWorker(params: {
               throwIfCancelled,
             });
             const rows: SessionCostUsageRollupRow[] = [];
-            const tableEntries = new Map<string, UsageCostRollupEntry>();
+            const tableEntries = new Map<string, TableEntry>();
             for (const [key, sourceEntry] of loaded) {
+              const { checkpoint } = sourceEntry.facts;
+              const appliedSeq =
+                operation.verifyCreatorModel &&
+                checkpoint.kind === "sqlite" &&
+                sourceEntry.appliedSeq !== null &&
+                sourceEntry.appliedSeq > checkpoint.maxSeq
+                  ? sourceEntry.appliedSeq
+                  : undefined;
+              if (
+                appliedSeq !== undefined &&
+                checkpoint.kind === "sqlite" &&
+                !matchesUsageCostSqliteGeneration(checkpoint, sourceEntry.checkpointGeneration)
+              ) {
+                continue;
+              }
               rows.push({ key, updatedAt: sourceEntry.updatedAt, valueJson: "" });
               tableEntries.set(key, {
+                appliedSeq,
                 version: USAGE_COST_ROLLUP_VERSION,
                 pricingFingerprint: sourceEntry.facts.pricingFingerprint,
                 scannedAt: sourceEntry.facts.scannedAt,

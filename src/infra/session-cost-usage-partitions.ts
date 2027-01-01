@@ -12,6 +12,7 @@ import {
 import {
   createSessionUsageRollupData,
   mergeSessionUsageRollupBucket,
+  storedUsageModels,
   type SessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
 import {
@@ -163,12 +164,16 @@ export function partitionUsageCostRollup(
       month.buckets[String(quarter)] = quarterUsageBucket(bucket);
     }
   }
+  const untimestamped = {
+    ...entry.rollup.untimestamped,
+    models: storedUsageModels(entry.rollup.untimestamped.models),
+  };
   const checkpoint = {
     ...entry,
     rollup: {
       ...createSessionUsageRollupData(),
       lastUserTimestamp: entry.rollup.lastUserTimestamp,
-      untimestamped: entry.rollup.untimestamped,
+      untimestamped,
     },
   };
   checkProgress?.();
@@ -180,11 +185,14 @@ export function partitionUsageCostRollup(
     blob: encoded.blob,
     partitions: [...months].map(([date, rollup]) => {
       checkProgress?.();
+      for (const bucket of Object.values(rollup.buckets)) {
+        bucket.models = storedUsageModels(bucket.models);
+      }
       return Object.assign(encodeUsageCostPartition(date, rollup), {
         quarters: encodeUsageCostQuarters(date, rollup),
         rows: sessionUsageRowsFromMonth(rollup),
       });
     }),
-    untimestampedRows: sessionUsageRowsFromUntimestamped(entry.rollup.untimestamped),
+    untimestampedRows: sessionUsageRowsFromUntimestamped(untimestamped),
   };
 }

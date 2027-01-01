@@ -1,5 +1,6 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import type { UserTurnTranscriptAdmissionReceipt } from "../sessions/user-turn-transcript.types.js";
+import type { UsageCreatorModelVerification } from "../shared/usage-creator-model.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import type { UsageTimeFilter } from "./session-cost-usage-details.js";
@@ -22,6 +23,7 @@ import type {
   UsageCacheStatus,
   UsageCostTranscriptFile,
   UsageDailyBucket,
+  UsageModelMode,
 } from "./session-cost-usage.types.js";
 import type { DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 import type { WorkerTaskOptions } from "./worker-task-pool.types.js";
@@ -93,6 +95,8 @@ export type UsageCostWorkerOperation =
       endMs?: number;
       includeUntimestamped?: boolean;
       reportBudgetBytes?: number;
+      modelMode?: UsageModelMode;
+      verifyCreatorModel?: UsageCreatorModelVerification;
       dayBucket: UsageDailyBucket;
     }
   | ({
