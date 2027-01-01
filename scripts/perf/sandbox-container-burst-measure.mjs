@@ -63,7 +63,7 @@ function parseOptions(args) {
   const source = values["skills-source"];
   assert(source !== "", "Invalid --skills-source");
   return {
-    root: realpathSync(positionals[0]),
+    root: realpathSync.native(positionals[0]),
     mode: values.mode,
     image: values.image,
     sessions: positive(values.sessions),
@@ -72,7 +72,7 @@ function parseOptions(args) {
     scope: values.scope,
     interruptGrace,
     manager,
-    skills: source === undefined ? undefined : realpathSync(source),
+    skills: source === undefined ? undefined : realpathSync.native(source),
   };
 }
 

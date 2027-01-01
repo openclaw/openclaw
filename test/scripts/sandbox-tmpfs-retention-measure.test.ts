@@ -89,8 +89,8 @@ const rootless = process.platform === "linux" && process.getuid?.() !== 0;
 
 function fixture() {
   const root = dirs.make("tmpfs-retention-");
-  const source = path.join(root, "source");
   const physical = path.join(root, "physical");
+  const source = path.join(physical, "source");
   const target = path.join(physical, "target");
   mkdirSync(target, { recursive: true });
   symlinkSync(target, path.join(root, "current"));
@@ -99,6 +99,7 @@ function fixture() {
   const command = (name: string, body: string) =>
     writeFileSync(path.join(root, name), "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
   mkdirSync(source);
+  mkdirSync(path.join(root, "source"));
   const bytes = Buffer.alloc(512 * 1024 + 17, 13);
   bytes[bytes.length - 1] = 7;
   writeFileSync(path.join(source, "dependency.tgz"), bytes);
@@ -114,7 +115,7 @@ function fixture() {
   command("findmnt", "echo btrfs");
   command(
     "cp",
-    `[ "$1 $2 $3" = "-a --reflink=always $ROOT/source" ]
+    `[ "$1 $2 $3" = "-a --reflink=always $ROOT/physical/source" ]
 /bin/mkdir -p "$4/node_modules/fixture-dependency"
 echo setup > "$4/setup-runs"
 echo dependency > "$4/node_modules/fixture-dependency/data-0"
@@ -174,7 +175,7 @@ esac`,
         "fixture",
         "--persistent",
         "--source",
-        source,
+        path.join(root, "current") + "/../source",
         ...args,
       ],
       { encoding: "utf8", env: { HOME: root, PATH: root, ROOT: root } },

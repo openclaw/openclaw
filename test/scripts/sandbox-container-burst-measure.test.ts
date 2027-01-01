@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -182,6 +183,9 @@ exec "$@"
     { mode: 0o700 },
   );
   writeFileSync(path.join(root, "SKILL.md"), "skill\n");
+  const workspace = path.join(root, "workspace");
+  symlinkSync(workspace, path.join(workspace, "current"));
+  const input = path.join(workspace, "current") + "/..";
   if (!bun) {
     throw new Error("Bun unavailable");
   }
@@ -191,7 +195,7 @@ exec "$@"
     args: [
       "--no-install",
       script,
-      root,
+      input,
       "--sessions",
       "2",
       "--samples",
@@ -199,7 +203,7 @@ exec "$@"
       "--limits",
       "2",
       "1",
-      ...args.map((value) => (value === "@root" ? root : value)),
+      ...args.map((value) => (value === "@root" ? input : value)),
     ],
     env: { PATH: root, HOME: root, ROOT: root, FAIL: fail },
   };

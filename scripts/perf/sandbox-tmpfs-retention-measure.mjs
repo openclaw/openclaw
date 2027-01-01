@@ -8,7 +8,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -189,7 +188,7 @@ async function main() {
   const cpu = { user: 0, system: 0 };
   const engine = (...argv) => tools.run(argv, cpu);
   const save = (name, value) => writeFileSync(join(root, name + ".json"), stringify(value, 2));
-  const source = prior ? realpathSync(prior) : join(root, "source");
+  const source = prior ? resolveFixturePath(prior) : join(root, "source");
   mkdirSync(root, { mode: 0o700 });
   assert.equal((await tools.host("findmnt", "-n", "-o", "FSTYPE", "-T", root)).trim(), "btrfs");
   if (!prior) {
