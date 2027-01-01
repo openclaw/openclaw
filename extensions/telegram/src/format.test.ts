@@ -18,6 +18,27 @@ const expectBounded = (chunks: string[], limit: number) => {
 };
 
 describe("Telegram formatting", () => {
+  it("flattens nested Markdown quotes without joining separate quotes", () => {
+    const source = "> a *b*\n>\n> > inner\n>\n> tail\n\n> separate";
+    const expected =
+      "<blockquote>a <i>b</i>\n\ninner\n\ntail</blockquote>\n\n<blockquote>separate</blockquote>";
+    expect(markdownToTelegramHtml(source)).toBe(expected);
+    expect(chunkHtml(source)).toEqual([expected]);
+  });
+
+  it("keeps a single quote level in chunks wholly inside a nested quote", () => {
+    const inner = "x".repeat(9000);
+    const chunks = markdownToTelegramChunks(`> a *b*\n>\n> > ${inner}`, 4096);
+    expectBounded(
+      chunks.map(({ html }) => html),
+      4096,
+    );
+    expect(chunks.map(({ text }) => text).join("")).toBe(`a b\n\n${inner}`);
+    for (const { html, text } of chunks) {
+      expect(html).toBe(`<blockquote>${text.replace("a b", "a <i>b</i>")}</blockquote>`);
+    }
+  });
+
   it("encodes a provider recovery blockquote with a clickable fallback link", () => {
     const url =
       "https://gateway.example/control/settings/model-providers#agents.defaults.model.fallbacks";

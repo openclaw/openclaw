@@ -200,7 +200,6 @@ function mergeOwnedStyleSpans(
     }
     prior = span;
   }
-  // Sorted spans with a gap between each pair need no decoration index.
   if (disjoint) {
     return spans;
   }
