@@ -54,7 +54,6 @@ export type CommandPaletteItem = {
   action: string;
   session?: GatewaySessionRow;
   messageHit?: SessionsSearchHit;
-  messageRecovered?: boolean;
   search?: string;
   hash?: string;
   agentId?: string;

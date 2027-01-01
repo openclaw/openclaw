@@ -11,7 +11,6 @@ import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
-import { visibleSnippetText } from "./command-palette-snippet.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
@@ -49,10 +48,7 @@ export function listCommandPaletteSessions(
   };
 }
 
-type TranscriptPage = SessionsSearchResult & {
-  sessions: readonly GatewaySessionRow[];
-  recovered?: boolean;
-};
+type TranscriptPage = SessionsSearchResult & { sessions: readonly GatewaySessionRow[] };
 
 function matchesWord(word: string, term: string) {
   if (word.startsWith(term)) {
@@ -73,15 +69,6 @@ function matchesWord(word: string, term: string) {
   return (
     word.slice(i + 1) === term.slice(i + 1) ||
     (word[i] === term[i + 1] && word[i + 1] === term[i] && word.slice(i + 2) === term.slice(i + 2))
-  );
-}
-
-export function findRecoveredWords(text: string, term: string) {
-  return Array.from(text.matchAll(/[^\p{P}\s]+/gu), ({ index, 0: word }) => ({
-    start: index,
-    end: index + word.length,
-  })).filter(({ start, end }) =>
-    matchesWord(normalizeSessionSearchText(text.slice(start, end)), term),
   );
 }
 
@@ -110,7 +97,10 @@ export async function searchPaletteWords(
   }
   const listed = await titleSearch;
   const pages = responses.filter((page) => page !== null);
-  const matches = (text: string, term: string) => findRecoveredWords(text, term).length > 0;
+  const matches = (text: string, term: string) =>
+    normalizeSessionSearchText(text)
+      .split(" ")
+      .some((word) => matchesWord(word, term));
   const visibleRows =
     listed?.sessions.filter((row) =>
       terms.every((term) => matches(resolveSessionDisplayName(row.key, row), term)),
@@ -121,16 +111,7 @@ export async function searchPaletteWords(
   );
   const results = [...hits.values()].flatMap((group) => {
     const clues = terms.map((term) => group.find((hit) => matches(hit.snippet, term)));
-    if (clues.includes(undefined)) {
-      return [];
-    }
-    const explained = (hit: TranscriptPage["results"][number]) => {
-      const text = visibleSnippetText(hit.snippet);
-      return terms.filter((term) => matches(text, term)).length;
-    };
-    return [
-      group.reduce((best, hit) => (explained(hit) > explained(best) ? hit : best), clues[0]!),
-    ];
+    return clues.every((hit) => hit !== undefined) ? [clues[0]!] : [];
   });
   const keys = new Set(results.map((hit) => hit.sessionKey));
   return {
@@ -140,7 +121,6 @@ export async function searchPaletteWords(
       sessions: pages.flatMap((page) => page.sessions ?? []).filter((row) => keys.has(row.key)),
       indexing: pages.some((page) => page.indexing),
       truncated: results.length > 0 && pages.some((page) => page.truncated),
-      recovered: true,
     },
   };
 }
@@ -154,7 +134,6 @@ function sessionItem(
   session: GatewaySessionRow,
   category: "chats" | "archived" | "messages",
   messageHit?: SessionItem["messageHit"],
-  messageRecovered?: boolean,
 ): SessionItem {
   return {
     id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
@@ -162,7 +141,6 @@ function sessionItem(
     icon: "messageSquare",
     category,
     messageHit,
-    messageRecovered,
     action: `${SESSION_ACTION_PREFIX}${session.key}`,
     session,
     description: messageHit
@@ -254,7 +232,7 @@ function rankMessages(
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ row, hit }) => sessionItem(row, "messages", hit, page.recovered));
+    .map(({ row, hit }) => sessionItem(row, "messages", hit));
 }
 
 export function buildCommandPaletteSessionItems(params: {

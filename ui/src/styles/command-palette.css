@@ -87,7 +87,6 @@
   min-height: 0;
   max-height: min(440px, 50dvh);
   overflow-y: auto;
-  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   padding: 2px 8px 14px;
   mask-image: linear-gradient(to bottom, black calc(100% - 14px), transparent);
@@ -196,7 +195,6 @@
 }
 
 .cmd-palette__item-copy {
-  position: relative;
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -249,12 +247,6 @@
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-}
-
-.cmd-palette__item-desc--measured {
-  position: absolute;
-  inset: 0 0 auto;
-  visibility: hidden;
 }
 
 .cmd-palette__item--session .cmd-palette__item-desc {

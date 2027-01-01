@@ -188,10 +188,28 @@ describe("actor-owned transcript search", () => {
     expect(snippet).toMatch(/^ … /u);
     expect(snippet).toMatch(/ … $/u);
     expect(snippet.split(/\s+/u).filter((token) => token !== "…" && token)).toHaveLength(48);
+    expect(snippet.indexOf("saffron")).toBeGreaterThan(100);
+    const appSnippet = (await search("saffron", { sessionId: "snippet", match: "prefix" })).hits[0]!
+      .snippet;
+    expect(appSnippet.startsWith("… ")).toBe(true);
+    expect(appSnippet.indexOf("saffron")).toBeLessThanOrEqual(26);
+    const withLines = (
+      await search("saffron", {
+        sessionId: "snippet",
+        match: "prefix",
+        includeMatchLines: true,
+      })
+    ).hits[0]!;
+    expect(withLines.snippet.indexOf("saffron")).toBeLessThanOrEqual(26);
+    expect(withLines.matchLines).toEqual([0]);
     await create("huge", [message("huge", `saffron ${"𐐀".repeat(400)}`)]);
     const huge = (await search("saffron", { sessionId: "huge" })).hits[0]!.snippet;
     expect(huge.length).toBeLessThanOrEqual(501);
     expect(huge.isWellFormed()).toBe(true);
+    await create("cjk-snippet", [message("cjk-snippet", `${"あ".repeat(60)} 青森県完了`)]);
+    const cjkApp = (await search("青森", { sessionId: "cjk-snippet", match: "prefix" })).hits[0]!;
+    expect(cjkApp.snippet.indexOf("青森")).toBeGreaterThanOrEqual(0);
+    expect(cjkApp.snippet.indexOf("青森")).toBeLessThanOrEqual(12);
   });
 
   it("reads append, rewind, reset and deletion from the committed owner without stale indexes", async () => {

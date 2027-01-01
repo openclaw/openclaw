@@ -1,48 +1,6 @@
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
-import {
-  buildCommandPaletteSessionItems,
-  searchPaletteWords,
-} from "./command-palette-session-search.ts";
-
-it.each([
-  [
-    "prefers the message that explains every recovered word",
-    "Rotation notes: telemetrized upload.",
-  ],
-  [
-    "prefers a message that explains every recovered word with a link address",
-    "Rotation [notes](https://example.com/telemetrized)",
-  ],
-  [
-    "keeps the visible clue when the other message hides its words in a link title",
-    '[Guide](https://example.com/docs "rotation telemetrized")',
-    "first",
-  ],
-  [
-    "keeps the visible clue when the other message hides its words in a cut link title",
-    '[Guide](https://example.com/docs "rotation telemetrized up…',
-    "first",
-  ],
-])("%s", async (_name, snippet, expected = "other") => {
-  const hit = (messageId: string, text: string) => ({
-    sessionId: "current",
-    sessionKey: "agent:main:rotation",
-    messageId,
-    role: "user" as const,
-    score: 1,
-    snippet: text,
-    timestamp: 1,
-  });
-  const first = hit("first", "Rotation starts tomorrow.");
-  const other = hit("other", snippet);
-  const found = await searchPaletteWords(
-    "rotation telemetrizde",
-    () => Promise.reject(new Error("unused")),
-    async (prefix) => ({ results: prefix === "rota" ? [first, other] : [other], sessions: [] }),
-  );
-  expect(found?.transcriptResult.results.map(({ messageId }) => messageId)).toEqual([expected]);
-});
+import { buildCommandPaletteSessionItems } from "./command-palette-session-search.ts";
 
 it("fills a missing title without replacing the listed session or borrowing an older title", () => {
   const row: GatewaySessionRow = {

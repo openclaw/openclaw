@@ -4,6 +4,7 @@ import type { SessionActorMemoryStorageContext } from "./session-actor-memory-st
 import { extractTranscriptIndexEntry } from "./session-transcript-projection-append.js";
 import {
   boundSessionTranscriptSearchSnippet,
+  SESSION_SEARCH_APP_SNIPPET_LEAD,
   SESSION_SEARCH_SNIPPET_TOKENS,
   sessionTranscriptSearchLimit,
   transcriptLineAt,
@@ -54,7 +55,12 @@ function lowerBound(offsets: readonly number[], target: number, from = 0): numbe
   return low;
 }
 
-function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean | undefined) {
+function snippet(
+  row: SearchRow,
+  phrases: Phrase[],
+  includeMatchLines: boolean | undefined,
+  lead: number | undefined,
+) {
   const { text, tokens } = row;
   const maxStart = Math.max(0, tokens.length - SESSION_SEARCH_SNIPPET_TOKENS);
   let bestStart = 0;
@@ -90,7 +96,7 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
     prefix +
     text.slice(startChar, end < tokens.length ? tokens[end - 1]!.end : undefined) +
     (end < tokens.length ? " … " : "");
-  if (!includeMatchLines) {
+  if (!includeMatchLines && lead === undefined) {
     return boundSessionTranscriptSearchSnippet(excerpt);
   }
   const ends = new Map<number, number>();
@@ -112,7 +118,9 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
   return boundSessionTranscriptSearchSnippet(
     excerpt,
     { ranges },
-    transcriptLineAt(text, startChar),
+    includeMatchLines ? transcriptLineAt(text, startChar) : undefined,
+    undefined,
+    lead,
   );
 }
 
@@ -173,9 +181,10 @@ export function readSessionActorMemorySearch(
         (left.messageId < right.messageId ? -1 : left.messageId > right.messageId ? 1 : 0),
   );
   const limit = sessionTranscriptSearchLimit(input.limit);
+  const lead = input.match === "prefix" ? SESSION_SEARCH_APP_SNIPPET_LEAD : undefined;
   const hits = selected.slice(0, limit).map((row) => {
     context.get(row.sessionKey);
-    return Object.assign(snippet(row, phrases, input.includeMatchLines), {
+    return Object.assign(snippet(row, phrases, input.includeMatchLines, lead), {
       sessionKey: row.sessionKey,
       sessionId: row.sessionId,
       messageId: row.messageId,

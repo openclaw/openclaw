@@ -223,6 +223,118 @@ describe("searchSessionTranscripts", () => {
     expect(hits[0]!.snippet.length).toBeLessThanOrEqual(501);
   });
 
+  it("starts app-search excerpts shortly before the match while preserving the agent lead", async () => {
+    const filler = "review the backup schedule notes carefully and then confirm every step. ";
+    await appendUserMessage("restic", "agent:main:restic", `${filler.repeat(4)}restic backup`);
+    await appendUserMessage("accent", "agent:main:accent", `${filler.repeat(4)}café opens noon`);
+    await appendUserMessage(
+      "decoy",
+      "agent:main:decoy",
+      `${"route routes ".repeat(20)}router ready`,
+    );
+    await appendUserMessage("cjk", "agent:main:cjk", `${"あ".repeat(60)}青森県完了`);
+    await appendUserMessage(
+      "mixed-cjk",
+      "agent:main:mixed-cjk",
+      `${"checklist ".repeat(20)}前置き青森県完了`,
+    );
+    await appendUserMessage("early", "agent:main:early", `see restic backup ${filler.repeat(4)}`);
+    await appendUserMessage(
+      "sentinel",
+      "agent:main:sentinel",
+      `${filler.repeat(4)}\uFDD0\u0001restic\uFDD1\u0001 kept`,
+    );
+    await appendUserMessage(
+      "long-agent",
+      "agent:main:long-agent",
+      `${"context ".repeat(70)}restic tail`,
+    );
+
+    const prefixHit = (query: string, sessionId: string, includeMatchLines = false) =>
+      searchSessionTranscripts({
+        agentId: "main",
+        env: env(),
+        query,
+        match: "prefix",
+        sessionId,
+        includeMatchLines,
+      }).hits[0]!;
+
+    for (const [query, sessionId, needle, maxOffset] of [
+      ["restic", "restic", "restic", 26],
+      ["rest", "restic", "restic", 26],
+      ["cafe", "accent", "café", 26],
+      ["router", "decoy", "router", 26],
+      ["青森", "cjk", "青森", 12],
+      ["青森", "mixed-cjk", "青森", 12],
+    ] as const) {
+      const hit = prefixHit(query, sessionId);
+      const offset = hit.snippet.indexOf(needle);
+      expect(offset, `${sessionId}: ${hit.snippet}`).toBeGreaterThanOrEqual(0);
+      expect(offset, `${sessionId}: ${hit.snippet}`).toBeLessThanOrEqual(maxOffset);
+      expect(hit.snippet.startsWith("… "), `${sessionId}: ${hit.snippet}`).toBe(true);
+    }
+
+    const early = prefixHit("restic", "early");
+    expect(early.snippet.startsWith("see restic backup")).toBe(true);
+
+    const sentinel = prefixHit("restic", "sentinel", true);
+    expect(sentinel.snippet).toContain("\uFDD0\u0001restic\uFDD1\u0001 kept");
+    expect(sentinel.matchLines).toEqual([0]);
+
+    const prepare = DatabaseSync.prototype.prepare;
+    const queries: Array<{
+      db: DatabaseSync;
+      query: string;
+      bindings: Parameters<StatementSync["all"]>;
+    }> = [];
+    const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+      this: DatabaseSync,
+      query,
+    ) {
+      const statement = prepare.call(this, query);
+      if (query.includes("snippet(")) {
+        for (const method of ["all", "iterate"] as const) {
+          const execute = statement[method].bind(statement);
+          vi.spyOn(statement, method).mockImplementation(
+            new Proxy(execute, {
+              apply: (target, receiver, bindings: Parameters<StatementSync["all"]>) => {
+                queries.push({ db: this, query, bindings });
+                return Reflect.apply(target, receiver, bindings);
+              },
+            }),
+          );
+        }
+      }
+      return statement;
+    });
+    try {
+      const withLines = prefixHit("restic", "restic", true);
+      expect(withLines.matchLines).toEqual([0]);
+      expect(withLines.snippet.indexOf("restic")).toBeLessThanOrEqual(26);
+      expect(queries).toHaveLength(1);
+      const { db, query, bindings } = queries[0]!;
+      let snippetCalls = 0;
+      db.function("count_app_snippet", (value) => {
+        snippetCalls++;
+        return value;
+      });
+      const counted = query.replace(/(snippet\([^)]*\))/gu, "count_app_snippet($1)");
+      expect(prepare.call(db, counted).all(...bindings)).toHaveLength(1);
+      expect(snippetCalls).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const agent = searchSessionTranscripts({
+      agentId: "main",
+      env: env(),
+      query: "restic",
+      sessionId: "long-agent",
+    }).hits[0]!;
+    expect(agent.snippet.indexOf("restic")).toBeGreaterThan(74);
+  });
+
   it("keeps the CJK match when its leading context boundary falls inside an emoji", async () => {
     const tail = `${"路".repeat(159)}青森站`;
     await appendUserMessage("rail", "agent:main:main", `${"İ".repeat(190)}🚉${tail}`);

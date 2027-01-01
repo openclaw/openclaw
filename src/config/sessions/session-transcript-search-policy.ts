@@ -7,7 +7,13 @@ import type {
 
 export const SESSION_SEARCH_SNIPPET_TOKENS = 48;
 export const SESSION_SEARCH_MATCH_MARKERS = { start: "\u0001", end: "A" } as const;
+export const SESSION_SEARCH_EXCERPT_MARKERS = {
+  start: "\uFDD0\u0001",
+  end: "\uFDD1\u0001",
+} as const;
 export const SESSION_SEARCH_SNIPPET_MAX_CHARS = 500;
+export const SESSION_SEARCH_APP_SNIPPET_LEAD = 24;
+const SESSION_SEARCH_APP_CJK_SNIPPET_LEAD = 10;
 export const SESSION_SEARCH_COLD_FILTER_BATCH_SIZE = 1_024;
 export const SESSION_SEARCH_SCAN_WINDOW = 2_000;
 export const SESSION_SEARCH_OTHER_FORKS_MAX = 50;
@@ -94,16 +100,77 @@ export function transcriptLineAt(text: string, offset: number): number {
   return line;
 }
 
+/** PostgreSQL returns match offsets in code points, relative to the snippet. */
+export type LocatedSnippet = {
+  snippet: string;
+  matchStart: number | null;
+  matchEnd: number | null;
+  firstLine?: number | null;
+  lines?: number[];
+};
+
+export function stripMarkedSnippet(marked: string): { text: string; ranges: MatchRange[] } {
+  let text = "";
+  const ranges: MatchRange[] = [];
+  for (let cursor = 0; cursor < marked.length;) {
+    const start = marked.indexOf(SESSION_SEARCH_EXCERPT_MARKERS.start, cursor);
+    const contentStart = start + SESSION_SEARCH_EXCERPT_MARKERS.start.length;
+    const end = start < 0 ? -1 : marked.indexOf(SESSION_SEARCH_EXCERPT_MARKERS.end, contentStart);
+    if (end < 0) {
+      text += marked.slice(cursor);
+      break;
+    }
+    text += marked.slice(cursor, start);
+    const rangeStart = text.length;
+    text += marked.slice(contentStart, end);
+    if (text.length > rangeStart) {
+      ranges.push({ start: rangeStart, end: text.length });
+    }
+    cursor = end + SESSION_SEARCH_EXCERPT_MARKERS.end.length;
+  }
+  return { text, ranges };
+}
+
+function appSnippetLead(text: string, start: number, end: number, lead: number): number {
+  return isTranscriptSearchSubstringTerm(text.slice(Math.max(0, start - lead), end))
+    ? Math.min(lead, SESSION_SEARCH_APP_CJK_SNIPPET_LEAD)
+    : lead;
+}
+
+function leadStart(text: string, match: number, lead: number): number {
+  const from = match - lead;
+  if (from > 0 && /\s/u.test(text[from - 1]!)) {
+    return from;
+  }
+  const space = text.slice(from, match).search(/\s\S/u);
+  return space < 0 ? from : from + space + 1;
+}
+
+function scalarOffset(text: string, count: number): number {
+  let units = 0;
+  let index = 0;
+  for (const value of text) {
+    if (index++ >= count) {
+      break;
+    }
+    units += value.length;
+  }
+  return units;
+}
+
 export function boundSessionTranscriptSearchSnippet(
   text: string,
   focus?:
     | { scalarPosition: number; term: string }
     | { markedSnippet: string }
-    | { ranges: MatchRange[] },
+    | { ranges: MatchRange[] }
+    | LocatedSnippet,
   firstLine?: number,
   maxChars = SESSION_SEARCH_SNIPPET_MAX_CHARS,
+  lead?: number,
 ): Pick<SessionTranscriptSearchResult["hits"][number], "snippet" | "matchLines"> {
   const scalar = focus && "scalarPosition" in focus ? focus : undefined;
+  const located = focus && "matchStart" in focus ? focus : undefined;
   let ranges: MatchRange[] = [];
   if (scalar) {
     let start = 0;
@@ -115,25 +182,49 @@ export function boundSessionTranscriptSearchSnippet(
       start += value.length;
     }
     ranges = [{ start, end: start + scalar.term.toLowerCase().length }];
+  } else if (located && located.matchStart !== null && located.matchEnd !== null) {
+    ranges = [
+      { start: scalarOffset(text, located.matchStart), end: scalarOffset(text, located.matchEnd) },
+    ];
   } else if (
     focus &&
     "markedSnippet" in focus &&
-    (firstLine !== undefined || text.length > maxChars)
+    (firstLine !== undefined || lead !== undefined || text.length > maxChars)
   ) {
     ranges = sqliteMatchRanges(text, focus.markedSnippet, firstLine !== undefined);
   } else if (focus && "ranges" in focus) {
     ranges = focus.ranges;
   }
   const first = ranges[0];
+  const matchLead =
+    first && lead !== undefined ? appSnippetLead(text, first.start, first.end, lead) : undefined;
   const prefix = first && first.end - first.start <= maxChars - 2 ? "… " : "";
   const start =
-    first && (scalar || first.end > maxChars)
-      ? Math.min(first.start, Math.max(0, first.start - 160, first.end - maxChars + prefix.length))
-      : 0;
+    first && matchLead !== undefined && first.start > matchLead
+      ? Math.min(
+          first.start,
+          Math.max(leadStart(text, first.start, matchLead), first.end - maxChars + prefix.length),
+        )
+      : first && (scalar || first.end > maxChars)
+        ? Math.min(
+            first.start,
+            Math.max(0, first.start - 160, first.end - maxChars + prefix.length),
+          )
+        : 0;
   const source = start > 0 ? sliceUtf16Safe(text, start) : text;
   const displayed = start > 0 ? prefix + source : source;
   const visible = truncateUtf16Safe(displayed, maxChars);
   const snippet = visible.length < displayed.length ? visible + "…" : visible;
+  const from = text.length - source.length;
+  const until = from + visible.length - (displayed.length - source.length);
+  if (firstLine !== undefined && located?.lines) {
+    const top = transcriptLineAt(text, from);
+    const bottom = transcriptLineAt(text, until - 1);
+    const matchLines = located.lines
+      .filter((line) => line >= top && line <= bottom)
+      .map((line) => firstLine + line);
+    return matchLines.length ? { snippet, matchLines } : { snippet };
+  }
   if (
     firstLine === undefined ||
     !first ||
@@ -141,8 +232,6 @@ export function boundSessionTranscriptSearchSnippet(
   ) {
     return { snippet };
   }
-  const from = text.length - source.length;
-  const until = from + visible.length - (displayed.length - source.length);
   let cursor = 0;
   let line = firstLine;
   const lines = new Set<number>();

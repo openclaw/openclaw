@@ -45,151 +45,6 @@ const targetMessage =
 const untitledKey = "agent:fifth:search-without-stored-title";
 const untitledFirstMessage = "Plan the observatory opening";
 const untitledMatch = "The starlamp arrives on Friday.";
-const visibleClue = "Gardening starts tomorrow.";
-const excerptFixtures = [
-  {
-    key: "agent:fifth:excerpt-a",
-    label: "Photo backup script",
-    text: "… 3. **Monthly restore test.** Pick ten random photos and open them from the copy.\n\n## The nightly job\n\n```bash\n#!/usr/bin/env bash\nset -euo pipefail\nsrc=/volume1/photos\ndst=/volume2/backup/photos\nrestic -r backup --tag nightly …",
-  },
-  {
-    key: "agent:fifth:excerpt-b",
-    label: "Nightly backup checklist",
-    text: "Review the backup checklist and confirm each step runs cleanly every night before we rotate old snapshots with restic backup.",
-  },
-  {
-    key: "agent:fifth:excerpt-c",
-    label: "Wide letter line test",
-    text: `${"W".repeat(32)} restic backup.`,
-  },
-  {
-    key: "agent:fifth:excerpt-d",
-    label: "Nonadjacent term order",
-    text: `Photos index. ${"checklist ".repeat(20)}restic protects photos.`,
-  },
-  {
-    key: "agent:fifth:excerpt-e",
-    label: "Interior CJK match",
-    text: `${"checklist ".repeat(20)}前置き青森県完了`,
-  },
-  {
-    key: "agent:fifth:excerpt-f",
-    label: "Recovered typo note",
-    text: `Rotation schedule. ${"checklist ".repeat(20)}telemetrized rotation check`,
-  },
-  {
-    key: "agent:fifth:excerpt-g",
-    label: "Markdown link preview",
-    text: `${"checklist ".repeat(25)}[Read these short notes about safely restoring backups using mdlinkword](https://example.com/run(restore)/guide?${"track=1&".repeat(15)})`,
-  },
-  {
-    key: "agent:fifth:excerpt-i",
-    label: "Hyphenated term order",
-    text: `Harbor lanterns light the pier. ${"checklist ".repeat(20)}lantern-harbor opens the pier`,
-  },
-  {
-    key: "agent:fifth:excerpt-j",
-    label: "Opening already fits",
-    text: `kestrel protects our meadow. ${"checklist ".repeat(20)}kestrel meadow`,
-  },
-  {
-    key: "agent:fifth:excerpt-k",
-    label: "Distant term order",
-    text: `${"checklist ".repeat(10)}sparrow ${"checklist ".repeat(18)}orchard notes`,
-  },
-  {
-    key: "agent:fifth:excerpt-l",
-    label: "Image address preview",
-    text: `${"checklist ".repeat(25)}![diagram](https://example.com/mdimageword.png)`,
-  },
-  {
-    key: "agent:fifth:excerpt-m",
-    label: "Word beside a link",
-    text: `${"checklist ".repeat(25)}walnuts [guide](https://example.com/pecanpie)`,
-  },
-  {
-    key: "agent:fifth:excerpt-n",
-    label: "Decomposed accent note",
-    text: `${"checklist ".repeat(20)}Mu\u0308nchen ${"timetable ".repeat(4)}railcard`,
-  },
-  {
-    key: "agent:fifth:excerpt-o",
-    label: "Words split by dots",
-    text: `${"checklist ".repeat(20)}tulip${".".repeat(180)}harvest`,
-  },
-  {
-    key: "agent:fifth:excerpt-p",
-    label: "Two links in a row",
-    text: `${"checklist ".repeat(20)}apricots [album](https://example.com/apricots) [guide](https://example.com/bluebell)`,
-  },
-  {
-    key: "agent:fifth:excerpt-q",
-    label: "Word outside the snippet",
-    text: `falcon ${"checklist ".repeat(30)}glacier ${"timetable ".repeat(80)}lantern`,
-  },
-  {
-    key: "agent:fifth:excerpt-r",
-    label: "Wide word before the match",
-    text: `${"checklist ".repeat(20)}${"W".repeat(23)} ${"W".repeat(30)}`,
-  },
-  {
-    key: "agent:fifth:excerpt-t",
-    label: "Right to left note",
-    text: "راجع قائمة النسخ الاحتياطي وتأكد من أن كل خطوة تعمل كل ليلة قبل أن نحذف اللقطات القديمة باستخدام الأداة المناسبة ثم أغلق النافذة وارجع إلى القائمة وراجع السجل في الصباح",
-  },
-  {
-    key: "agent:fifth:excerpt-s",
-    label: "Two long narrow words",
-    text: `${"notes ".repeat(30)}${"i".repeat(80)} ${"l".repeat(80)}`,
-  },
-  {
-    key: "agent:fifth:excerpt-u",
-    label: "Links that touch other words",
-    text: `${"checklist ".repeat(20)}[album](https://example.com/a)[gladiolus](https://example.com/b)marigold`,
-  },
-  {
-    key: "agent:fifth:excerpt-v",
-    label: "Code that touches a letter",
-    text: "Config sample: x:`snapdragon`x is valid.",
-  },
-  {
-    key: "agent:fifth:excerpt-w",
-    label: "Written line breaks",
-    text: `${"a&#10;".repeat(14)}then the evening walk beside the river showed us one peregrine over the old bridge`,
-  },
-  {
-    key: "agent:fifth:excerpt-x",
-    label: "Word cut at the edge",
-    text: `marsh ${"i".repeat(147)} herontools later heron`,
-  },
-  {
-    key: "agent:fifth:excerpt-y",
-    label: "Label repeated with its address",
-    text: `[osprey](https://example.com/teal "osprey nest") nest ${"checklist ".repeat(20)}meadow-osprey stays open beside the meadow`,
-  },
-  {
-    key: "agent:fifth:excerpt-z",
-    label: "Wide word before more text",
-    text: `${"checklist ".repeat(20)}${"W".repeat(30)} followed by more text that wraps onto a third line`,
-  },
-  {
-    key: "agent:fifth:excerpt-link-cut",
-    label: "Link cut after its address",
-    text: `${"checklist ".repeat(11)}see [guide](<https://example.com/go/numbat-notes>) before the next step`,
-  },
-  {
-    key: "agent:fifth:excerpt-clue",
-    label: "Clue beside a hidden title",
-    text: visibleClue,
-    laterText: '[Guide](https://example.com/docs "gardening fertilized")',
-  },
-  {
-    key: "agent:fifth:excerpt-h",
-    label: "Archived backup note",
-    text: `${"checklist ".repeat(25)}archivelate backup note`,
-    archived: true,
-  },
-] as const;
 const scope = {
   includeGlobal: false,
   includeUnknown: false,
@@ -249,17 +104,7 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
       label: undefined,
       updatedAt: now - 8 * 86_400_000,
       text: untitledFirstMessage,
-      laterText: untitledMatch,
     },
-    ...excerptFixtures.map((fixture, index) => ({
-      agentId: "fifth",
-      key: fixture.key,
-      label: fixture.label,
-      updatedAt: now - (9 + index) * 86_400_000,
-      text: fixture.text,
-      laterText: "laterText" in fixture ? fixture.laterText : undefined,
-      archived: "archived" in fixture,
-    })),
   ];
   const fixturesByAgent = fixtures.toSorted(
     (left, right) => agentIds.indexOf(left.agentId) - agentIds.indexOf(right.agentId),
@@ -276,7 +121,6 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
           updatedAt: fixture.updatedAt,
           label: fixture.label,
           visibility: "shared",
-          ...("archived" in fixture && fixture.archived ? { archivedAt: fixture.updatedAt } : {}),
           ...(fixture.key === targetKey
             ? {
                 category: "HOME ASSISTANT",
@@ -298,16 +142,15 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
     );
     expect(created.ok, "canonical fixture session creation").toBe(true);
     if (fixture.text) {
-      const texts = [fixture.text];
-      if ("laterText" in fixture && fixture.laterText) {
-        texts.push(fixture.laterText);
-      }
       const appended = await appendTranscriptMessages(
         { ...target, sessionId },
         {
           config,
           cwd: owner.state.workspaceDir,
-          messages: texts.map((text, index) => ({
+          messages: (fixture.key === untitledKey
+            ? [fixture.text, untitledMatch]
+            : [fixture.text]
+          ).map((text, index) => ({
             message: {
               role: "user",
               content: [{ type: "text", text }],
@@ -317,7 +160,7 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
           })),
         },
       );
-      expect(appended).toHaveLength(texts.length);
+      expect(appended).toHaveLength(fixture.key === untitledKey ? 2 : 1);
     }
   }
 }
@@ -967,227 +810,5 @@ suite.define(() => {
         ),
       );
     }
-  });
-
-  it("keeps matched words visible inside command palette excerpts across desktop, 390 px, and 320 px", async () => {
-    if (!instance) {
-      throw new Error("Gateway fixture is not running");
-    }
-    const owner = instance;
-    const handoff = await owner.cli(["dashboard", "--json"]);
-    const result = requireRecord(JSON.parse(handoff.stdout));
-    const browserUrl = result.browserUrl;
-    if (typeof browserUrl !== "string") {
-      throw new Error("Dashboard did not return a browser handoff");
-    }
-    const url = new URL("/chat/main", suite.server.baseUrl);
-    url.hash = new URL(browserUrl).hash;
-    await suite.withPage(
-      {
-        serviceWorkers: "block",
-        locale: "en-US",
-        viewport: { width: 1280, height: 900 },
-      },
-      async ({ page }) => {
-        expect((await page.goto(url.href))?.status()).toBe(404);
-        await enterControlUiSession(page);
-        await waitForControlUiGatewayReady(page);
-        await page.locator(".shell").waitFor({ state: "visible" });
-        await expect
-          .poll(async () => {
-            const probe = await client.request<SessionsSearchResult>("sessions.search", {
-              query: "archivelate",
-              limit: 1,
-              scope: { ...scope, archived: true },
-            });
-            return !probe.indexing && probe.results.length === 1;
-          })
-          .toBe(true);
-        await page.keyboard.press("ControlOrMeta+K");
-        const palette = page.locator(".cmd-palette");
-        const input = palette.getByRole("textbox", { name: "Search…", exact: true });
-        const results = palette.locator(".cmd-palette__results");
-        await input.waitFor();
-        const searchFor = async (query: string) => {
-          await input.fill(query);
-          await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
-        };
-        const matchVisible = async (title: string, ...words: string[]) => {
-          const option = results.getByRole("option").filter({ hasText: title });
-          await option.scrollIntoViewIfNeeded();
-          const shown = option.locator(".cmd-palette__item-desc:visible");
-          await expect
-            .poll(() =>
-              shown.evaluate((element, needles) => {
-                const box = element.getBoundingClientRect();
-                const rtl = getComputedStyle(element).direction === "rtl";
-                const text = element.textContent.toLowerCase();
-                const nodes: { node: Node; start: number }[] = [];
-                const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-                let length = 0;
-                while (walker.nextNode()) {
-                  nodes.push({ node: walker.currentNode, start: length });
-                  length += walker.currentNode.nodeValue!.length;
-                }
-                return needles.every((needle) => {
-                  const start = text.indexOf(needle.toLowerCase());
-                  const entry = nodes.findLast((candidate) => candidate.start <= start);
-                  if (start < 0 || !entry) {
-                    return false;
-                  }
-                  const range = document.createRange();
-                  range.setStart(entry.node, start - entry.start);
-                  range.setEnd(entry.node, start - entry.start + needle.length);
-                  return [...range.getClientRects()].every(
-                    ({ bottom, left, right }) =>
-                      bottom <= box.bottom + 1 &&
-                      (element.scrollHeight <= element.clientHeight ||
-                        bottom < box.bottom - 2 ||
-                        (rtl ? left >= box.left + 12 : right <= box.right - 12)),
-                  );
-                });
-              }, words),
-            )
-            .toBe(true);
-          return (await shown.textContent())!;
-        };
-        const capture = async (name: string) => {
-          if (captureEnabled) {
-            await palette.screenshot({
-              animations: "disabled",
-              path: path.join(suite.artifactDir, `excerpt-${name}.png`),
-            });
-          }
-        };
-
-        await searchFor("restic");
-        for (const width of [1280, 390, 320]) {
-          await page.setViewportSize({ width, height: 844 });
-          const opening = await matchVisible("Nightly backup checklist", "restic");
-          const wide = await matchVisible("Wide letter line test", "restic");
-          expect(opening.startsWith("Review the backup checklist")).toBe(width === 1280);
-          expect(wide.startsWith("W")).toBe(width !== 320);
-          await capture(`restic-${width}`);
-          await matchVisible("Photo backup script", "restic");
-          await capture(`restic-${width}-end`);
-        }
-        await page.setViewportSize({ width: 1280, height: 844 });
-        await expect
-          .poll(() => matchVisible("Nightly backup checklist", "restic"))
-          .toContain("Review the backup checklist");
-
-        for (const [name, query, title, ...words] of [
-          ["nonadjacent", "restic photos", "Nonadjacent term order", "restic", "photos"],
-          ["phrase", "lantern-harbor pier", "Hyphenated term order", "lantern-harbor", "pier"],
-          ["cjk", "青森", "Interior CJK match", "青森"],
-          ["typo", "rotation telemetrizde", "Recovered typo note", "telemetrized", "rotation"],
-          ["archived", "archivelate", "Archived backup note", "archivelate"],
-          ["distant", "sparrow orchard", "Distant term order", "sparrow", "orchard"],
-          ["address", "walnuts pecanpie", "Word beside a link", "walnuts", "pecanpie"],
-          ["accent", "München railcard", "Decomposed accent note", "Mu\u0308nchen", "railcard"],
-          ["punctuation", "tulip-harvest", "Words split by dots", "tulip", "harvest"],
-          ["partial", "falcon glacier lantern", "Word outside the snippet", "falcon", "glacier"],
-          ["image", "mdimageword", "Image address preview", "mdimageword"],
-        ] as const) {
-          await searchFor(query);
-          for (const width of [320, 1280]) {
-            await page.setViewportSize({ width, height: 844 });
-            await matchVisible(title, ...words);
-          }
-          await capture(name);
-        }
-
-        await searchFor("W".repeat(30));
-        for (const width of [1280, 320]) {
-          await page.setViewportSize({ width, height: 844 });
-          const shown = () => matchVisible("Wide word before the match", "W".repeat(30));
-          await expect.poll(shown).toMatch(width === 320 ? /^W{30}$/u : /^… W{23} W{30}$/u);
-          await matchVisible("Wide word before more text", "W".repeat(30));
-          await capture(`wide-word-${width}`);
-        }
-        await page.setViewportSize({ width: 1280, height: 844 });
-
-        await input.fill(`${"i".repeat(80)} ${"l".repeat(80)}`);
-        await page.getByRole("tab", { name: "Search", exact: true }).click();
-        await matchVisible("Two long narrow words", "i".repeat(80), "l".repeat(80));
-        await capture("narrow-words");
-
-        await searchFor("kestrel meadow");
-        expect(await matchVisible("Opening already fits", "kestrel", "meadow")).toMatch(
-          /^kestrel protects our meadow/u,
-        );
-        await searchFor("apricots bluebell");
-        expect(await matchVisible("Two links in a row", "apricots", "bluebell")).toMatch(
-          /checklist apricots … bluebell\)$/u,
-        );
-        await capture("two-links");
-        await searchFor("gladiolus marigold");
-        expect(await matchVisible("Links that touch other words", "gladiolus", "marigold")).toMatch(
-          /checklist album gladiolus marigold$/u,
-        );
-        await searchFor("snapdragon valid");
-        expect(await matchVisible("Code that touches a letter", "snapdragon", "valid")).toBe(
-          "Config sample: x:snapdragonx is valid.",
-        );
-        await searchFor("heron marsh");
-        expect(await matchVisible("Word cut at the edge", "marsh", "heron")).toBe("marsh … heron");
-        await searchFor("osprey-nest meadow-osprey teal");
-        expect(
-          await matchVisible(
-            "Label repeated with its address",
-            "osprey nest",
-            "meadow-osprey",
-            "teal",
-          ),
-        ).toMatch(/^osprey nest … meadow-osprey … teal\)$/u);
-        await searchFor("peregrine");
-        for (let width = 320; width <= 420; width += 10) {
-          await page.setViewportSize({ width, height: 844 });
-          await matchVisible("Written line breaks", "peregrine");
-        }
-        await page.setViewportSize({ width: 1280, height: 844 });
-        await searchFor("mdlinkword");
-        expect(await matchVisible("Markdown link preview", "mdlinkword")).toMatch(
-          /backups using mdlinkword$/u,
-        );
-        await capture("markdown-link");
-
-        await searchFor("numbat");
-        expect(await matchVisible("Link cut after its address", "numbat")).toMatch(
-          /checklist see guide \(https:\/\/example\.com\/go\/numbat-notes\)$/u,
-        );
-        await capture("cut-link");
-
-        await searchFor("gardening fertilizde");
-        expect(await matchVisible("Clue beside a hidden title", "gardening")).toBe(visibleClue);
-        await capture("typo-clue");
-        const { results: clueHits } = await client.request<SessionsSearchResult>(
-          "sessions.search",
-          { query: "gardening", limit: 5, scope },
-        );
-        const clue = clueHits.find((hit) => hit.snippet === visibleClue);
-        expect.assert(clue);
-        expect(
-          await results.getByRole("option").filter({ hasText: visibleClue }).getAttribute("href"),
-        ).toContain(clue.messageId);
-
-        await page.evaluate(() => {
-          document.documentElement.dir = "rtl";
-        });
-        for (const word of ["نحذف", "اللقطات", "القديمة"]) {
-          await searchFor(word);
-          for (let width = 320; width <= 420; width += 10) {
-            await page.setViewportSize({ width, height: 844 });
-            await matchVisible("Right to left note", word);
-          }
-        }
-        await capture("rtl");
-        await searchFor("restic");
-        for (const width of [320, 390, 1280]) {
-          await page.setViewportSize({ width, height: 844 });
-          await matchVisible("Nightly backup checklist", "restic");
-        }
-      },
-    );
   });
 });

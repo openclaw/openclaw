@@ -388,6 +388,43 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(lookups.some((sql) => perRowExpansion.test(sql))).toBe(false);
   });
 
+  it("starts app-search excerpts shortly before the match while preserving the agent lead", async () => {
+    const filler = "review the backup schedule notes carefully before each step. ";
+    await append("late-app", "late-app-hit", `${filler.repeat(4)}restic backup`);
+    await append(
+      "long-app",
+      "long-app-hit",
+      `${"abcdefghijklmnopqrstuvwxy ".repeat(30)}restic backup`,
+    );
+    await append("early-app", "early-app-hit", `see restic backup ${filler.repeat(4)}`);
+    await append("multiline-app", "multiline-app-hit", `${"word ".repeat(20)}\nrestic on line one`);
+    await append("late-cjk", "late-cjk-hit", `${"あ".repeat(60)}青森県完了`);
+    await append("late-cjk-fts", "late-cjk-fts-hit", `${filler.repeat(4)}前置き 青森 完了`);
+    const app = await search("restic", { sessionId: "late-app", match: "prefix" });
+    expect(app.hits[0]!.snippet.indexOf("restic")).toBeGreaterThanOrEqual(0);
+    expect(app.hits[0]!.snippet.indexOf("restic")).toBeLessThanOrEqual(26);
+    expect(app.hits[0]!.snippet.startsWith("… ")).toBe(true);
+    const longApp = await search("restic", { sessionId: "long-app", match: "prefix" });
+    expect(longApp.hits[0]!.snippet.indexOf("restic")).toBeGreaterThanOrEqual(0);
+    expect(longApp.hits[0]!.snippet.indexOf("restic")).toBeLessThanOrEqual(26);
+    const early = await search("restic", { sessionId: "early-app", match: "prefix" });
+    expect(early.hits[0]!.snippet.startsWith("restic backup")).toBe(true);
+    const multi = await search("restic", {
+      sessionId: "multiline-app",
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(multi.hits[0]!.matchLines).toEqual([1]);
+    expect(multi.hits[0]!.snippet.indexOf("restic")).toBeLessThanOrEqual(26);
+    const agent = await search("restic", { sessionId: "late-app" });
+    expect(agent.hits[0]!.snippet.indexOf("restic")).toBeGreaterThan(26);
+    for (const sessionId of ["late-cjk", "late-cjk-fts"]) {
+      const cjk = await search("青森", { sessionId, match: "prefix" });
+      expect(cjk.hits[0]!.snippet.indexOf("青森"), sessionId).toBeGreaterThanOrEqual(0);
+      expect(cjk.hits[0]!.snippet.indexOf("青森"), sessionId).toBeLessThanOrEqual(12);
+    }
+  });
+
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {
     await append("accent", "accent-hit", "I sent the résumé yesterday.");
     expect(await hitIds("résumé".normalize("NFD"))).toEqual(["accent-hit"]);
