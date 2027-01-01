@@ -417,6 +417,37 @@ describe("CI check failure collection", () => {
     expect(result.status, result.stderr).toBe(1);
     expect(result.stdout.trim()).toBe(`CHECK node ${script} --base ${base} --no-merge-base`);
   });
+  it("collects profile failures after failed baseline checks only with a prepared base", () => {
+    const job = "checks-baseline-ratchets";
+    const step = "Run baseline ratchets";
+    const output = path.join(temporary.make("ratchet-outputs-"), "output");
+    const result = runChecks(job, step, {
+      GITHUB_OUTPUT: output,
+      RATCHET_BASE_REF: "base",
+      RATCHET_PR_HEAD_SHA: "",
+      FAIL_COMMAND: "check:lint-disables",
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain("lint-disables failed");
+    expect(readFileSync(output, "utf8").trim()).toBe("prepared=true");
+    expect(ciStep(job, step).id).toBe("ratchets");
+    const condition = ciStep(job, "Check model profile debt").if;
+    const admitted = {
+      ...failedContext,
+      preflightOutputs: { run_node: "true" },
+      steps: { ratchets: { outputs: { prepared: "true" }, outcome: "failure" as const } },
+    };
+    expectAdmission(condition, admitted, [
+      { ...admitted, steps: { ratchets: { outputs: {}, outcome: "failure" } } },
+      { ...admitted, preflightOutputs: { run_node: "false" } },
+      { ...admitted, eventName: "workflow_dispatch" },
+    ]);
+    expectAdmission(condition, {
+      ...admitted,
+      eventName: "workflow_dispatch",
+      fileHashes: { "scripts/check-model-profiles-lint.mts": "present" },
+    });
+  });
   it("uses the preflight ratchet ref when no release-gate override is set", () => {
     const result = runChecks("checks-baseline-ratchets", "Check model profile debt", {
       RATCHET_BASE_REF: "",

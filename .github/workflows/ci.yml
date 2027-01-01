@@ -2628,7 +2628,7 @@ jobs:
       - *linux_node_setup_step
 
       - name: Verify native app i18n source
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' }}
+        if: &node_setup_ready ${{ !cancelled() && steps.node_setup.outcome == 'success' }}
         run: |
           source .ci-harness/scripts/ci-collect-checks.sh
           if node -e 'const scripts = require("./package.json").scripts ?? {}; process.exit(scripts["native:i18n:verify"] ? 0 : 1)'; then
@@ -3024,7 +3024,7 @@ jobs:
 
       - name: Build runtime and Control UI artifacts for real-Gateway tests
         id: real_gateway_build
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' }}
+        if: *node_setup_ready
         env:
           OPENCLAW_BUILD_PRIVATE_QA: "1"
           # Only build-artifacts owns SDK declarations.
@@ -3237,11 +3237,11 @@ jobs:
           dependency-cache: *trusted_dependency_cache
 
       - name: Verify Control UI i18n source
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' }}
+        if: *node_setup_ready
         run: *control_ui_i18n_source_run
 
       - name: Check Control UI locale parity
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' }}
+        if: *node_setup_ready
         continue-on-error: ${{ needs.preflight.outputs.strict_control_ui_i18n != 'true' }}
         run: *control_ui_i18n_parity_run
 
@@ -3315,6 +3315,7 @@ jobs:
         uses: *ci_setup_ripgrep
 
       - name: Run baseline ratchets
+        id: ratchets
         timeout-minutes: 12
         env:
           RATCHET_RUN_NODE: ${{ needs.preflight.outputs.run_node }}
@@ -3369,10 +3370,11 @@ jobs:
             run_check config-docs pnpm config:docs:check
             run_check plugin-inventory pnpm plugins:inventory:check
           fi
+          if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo 'prepared=true' >> "$GITHUB_OUTPUT"; fi
           finish_checks
 
       - name: Check model profile debt
-        if: ${{ (github.event_name != 'pull_request' || needs.preflight.outputs.run_node != 'false') && (github.event_name != 'workflow_dispatch' || hashFiles('scripts/check-model-profiles-lint.mts') != '') }}
+        if: ${{ !cancelled() && steps.ratchets.outputs.prepared == 'true' && (github.event_name != 'pull_request' || needs.preflight.outputs.run_node != 'false') && (github.event_name != 'workflow_dispatch' || hashFiles('scripts/check-model-profiles-lint.mts') != '') }}
         run: node scripts/check-model-profiles-lint.mts --base "${RATCHET_BASE_REF:-refs/remotes/origin/ci-ratchet-base}" --no-merge-base
 
   checks-fast-core:
@@ -5072,7 +5074,7 @@ jobs:
         run: pnpm format:check
 
       - name: Check AGENTS.md bootstrap size
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' }}
+        if: *node_setup_ready
         run: |
           # Historical release targets predate this guard.
           if node -e 'process.exit(require("./package.json").scripts?.["check:agents-md-size"] ? 0 : 1)'; then

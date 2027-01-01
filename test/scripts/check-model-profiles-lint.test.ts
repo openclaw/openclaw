@@ -164,6 +164,29 @@ it("checks both comparison operands across assertion imports without excusing li
   expect(check(1)).toContain("comparison-model-profile.test.ts: 3 > 0");
 });
 
+it("traces both operands through chained matchers without losing static mirrors", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/chained-model-profile.test.ts";
+  write(
+    file,
+    `import { select } from './model-profile-selection.js';
+    it('checks precedence', () => {
+      const authored = parseYaml(input).spec.level;
+      expect(authored).not.toBe(select({ override: 'low' }).level);
+    });
+    it('checks resolved output', async () => {
+      const authored = parseYaml(input).spec.level;
+      await expect(Promise.resolve(authored)).resolves.not.toEqual(select().level);
+    });`,
+  );
+  check(0);
+  write(
+    file,
+    `it('asserts a literal', () => expect(parseYaml(input).spec.level).not.toBe('low'));`,
+  );
+  expect(check(1)).toContain("chained-model-profile.test.ts: 1 > 0");
+});
+
 it("follows namespace imports through a local profile selector", () => {
   const { write, check } = repo();
   write(

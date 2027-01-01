@@ -369,10 +369,15 @@ function mirrorTests(file: string, source: string) {
       imported.name === "expect" &&
       node.callee.type === "Identifier"
     ) {
-      const matcher = parentPath.parentPath;
+      let matcher: NodePath = parentPath;
+      while (matcher.isMemberExpression() || matcher.isOptionalMemberExpression()) {
+        matcher = matcher.parentPath;
+      }
       return [
         ...node.arguments.slice(0, 1),
-        ...(matcher?.isCallExpression() ? matcher.node.arguments : []),
+        ...(matcher.isCallExpression() || matcher.isOptionalCallExpression()
+          ? matcher.node.arguments
+          : []),
       ];
     }
     return undefined;
