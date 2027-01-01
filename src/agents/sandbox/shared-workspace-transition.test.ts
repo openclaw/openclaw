@@ -21,7 +21,11 @@ import {
 
 const state = useSandboxRegistryState("openclaw-shared-upgrade-");
 
-async function original(kind: "docker" | "browser" | "podman", savedRoot = "sandboxes") {
+async function original(
+  kind: "docker" | "browser" | "podman",
+  savedRoot = "sandboxes",
+  workspaceAccess: "none" | "ro" = "none",
+) {
   const root = await fs.realpath(state.root);
   const workspaceRoot = path.join(root, "sandboxes");
   const workspaceDir = path.join(root, "agent");
@@ -36,7 +40,7 @@ async function original(kind: "docker" | "browser" | "podman", savedRoot = "sand
         sandbox: {
           mode: "all",
           scope: "shared",
-          workspaceAccess: "none",
+          workspaceAccess,
           workspaceRoot,
         },
       },
@@ -82,7 +86,14 @@ async function original(kind: "docker" | "browser" | "podman", savedRoot = "sand
     State: { Running: true, Paused: false, Pid: 12, Restarting: false },
     AutoRemove: false,
     RestartPolicy: { Name: "no" },
-    Mounts: [{ Type: "bind", Source: workspaceRoot, Destination: "/workspace", RW: true }],
+    Mounts: [
+      {
+        Type: "bind",
+        Source: workspaceRoot,
+        Destination: "/workspace",
+        RW: workspaceAccess !== "ro",
+      },
+    ],
     Labels: {
       "openclaw.sandbox": "1",
       "openclaw.sessionKey": "shared",
@@ -131,10 +142,17 @@ async function original(kind: "docker" | "browser" | "podman", savedRoot = "sand
   };
 }
 
-it.each(["docker", "browser", "podman"] as const)(
-  "retains the original %s and opens Files only after a verified stop",
-  async (kind) => {
-    const fixture = await original(kind);
+it.each([
+  ["docker", "none"],
+  ["browser", "none"],
+  ["podman", "none"],
+  ["docker", "ro"],
+  ["browser", "ro"],
+  ["podman", "ro"],
+] as const)(
+  "retains the original %s with %s access and opens Files only after a verified stop",
+  async (kind, access) => {
+    const fixture = await original(kind, "sandboxes", access);
     const { effects, id, live, team } = fixture;
     expect(await fixture.read()).toBeTruthy();
     expect(effects).toEqual([]);
@@ -142,6 +160,7 @@ it.each(["docker", "browser", "podman"] as const)(
     expect(await fixture.read()).toBeUndefined();
     expect((await fixture.prepare()).workspaceDir).toBe(team);
     expect(effects).toEqual([["stop", id]]);
+    expect(live.Mounts[0]?.RW).toBe(access !== "ro");
     expect((await readSharedSandboxMounts())[0]?.entry).toMatchObject({
       containerName: "original-shared",
       instanceId: id,

@@ -26,7 +26,7 @@ export type SandboxBackendManager = {
 
 type SharedSandboxWorkspaceV1 = {
   bind(runtimeId: string, identity: string): { registered: boolean; instanceId?: string };
-  provision(create: () => Promise<string | undefined>): Promise<void>;
+  provision(create: () => Promise<string | undefined>, pendingInstanceId?: string): Promise<void>;
 };
 
 export type CreateSandboxBackendParams = {

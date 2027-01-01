@@ -156,19 +156,22 @@ async function createSshSandboxBackendInternal(
     throw new Error('Sandbox backend "ssh" requires agents.defaults.sandbox.ssh.target.');
   }
   let prepared = params;
+  let pendingClaim: string | undefined;
   if (params.scopeKey === "shared" && params.sharedWorkspaceV1 && !preprovisionedWorkdir) {
     const name = resolveSshRuntimePaths(params.cfg.ssh.workspaceRoot, params.scopeKey).runtimeId;
-    const { registered: verified } = params.sharedWorkspaceV1.bind(
+    const { registered: verified, instanceId } = params.sharedWorkspaceV1.bind(
       name,
       await sharedSshIdentity(params),
     );
     if (!verified) {
       prepared = { ...params, registeredRuntimeIds: [] };
+      pendingClaim = instanceId;
     }
   }
   return createRemoteShellSandboxBackend(prepared, {
     backendId: "ssh",
     configLabel: target,
+    pendingClaim,
     configLabelKind: "Target",
     preprovisionedWorkdir,
     prepareCurrent: guard?.prepareHost,

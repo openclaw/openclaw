@@ -387,13 +387,14 @@ async function prepareSandboxBackend(
                     " workspace. Restore the original destination, workspace and access settings before retrying. Back up remote files before making changes.",
                 );
               }
-              binding = { runtimeId, identity, previous: row, instanceId: row?.instanceId };
+              const instanceId = row?.configHash ? row.instanceId : undefined;
+              binding = { runtimeId, identity, previous: row, instanceId };
               return {
                 registered: Boolean(row?.configHash) && row?.runtimeState !== "pending",
-                instanceId: row?.instanceId,
+                instanceId,
               };
             },
-            async provision(create) {
+            async provision(create, pendingInstanceId) {
               assertSelected();
               const owner = binding;
               if (!owner || owner.provisioned) {
@@ -401,11 +402,13 @@ async function prepareSandboxBackend(
               }
               const previous = owner.previous;
               if (!prepared) {
-                owner.instanceId = await create();
-                if (params.cfg.backend === "openshell" && owner.instanceId) {
+                const target =
+                  factory === createSshSandboxBackend ? params.cfg.ssh.target : undefined;
+                owner.instanceId = target ? pendingInstanceId : await create();
+                if (owner.instanceId) {
                   assertSelected();
                   const now = Date.now();
-                  const created = {
+                  const created: SandboxRegistryEntry = {
                     containerName: owner.runtimeId,
                     sessionKey: params.scopeKey,
                     backendId: params.cfg.backend,
@@ -414,11 +417,16 @@ async function prepareSandboxBackend(
                     configHash: owner.identity,
                     createdAtMs: now,
                     lastUsedAtMs: now,
-                    image: params.cfg.backend,
-                    configLabelKind: "Backend",
+                    image: target ?? params.cfg.backend,
+                    configLabelKind: target ? "Target" : "Backend",
+                    runtimeState: target ? "pending" : undefined,
                   };
                   await updateRegistry(created, publication, previous ?? null);
                   owner.previous = created;
+                }
+                if (target) {
+                  assertSelected();
+                  await create();
                 }
                 owner.provisioned = true;
                 return;
@@ -428,7 +436,11 @@ async function prepareSandboxBackend(
               }
               await withSandboxRegistryEntryLock(previous, async () => {
                 assertSelected();
-                const pending = { ...previous, runtimeState: "pending" as const };
+                const pending = {
+                  ...previous,
+                  instanceId: pendingInstanceId ?? previous.instanceId,
+                  runtimeState: "pending" as const,
+                };
                 await updateRegistry(pending, publication, previous);
                 assertSelected();
                 const instanceId = await create();

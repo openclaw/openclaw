@@ -891,6 +891,56 @@ describe("durable sandbox runtime generations", () => {
     expect((await readRegistry()).entries).toHaveLength(1);
   });
 
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "recovers only the shared SSH publication whose reply was lost",
+    async () => {
+      const root = await fs.realpath(state.root);
+      const command = path.join(root, "ssh");
+      await fs.writeFile(
+        command,
+        `#!/bin/sh
+for cmd do :; done
+/bin/sh -c "$cmd" || exit $?
+case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
+`,
+        { mode: 0o700 },
+      );
+      const sandbox = config.agents!.defaults!.sandbox!;
+      sandbox.backend = "ssh";
+      sandbox.scope = "shared";
+      sandbox.workspaceAccess = "none";
+      const workspaceRoot = path.join(root, "remote");
+      sandbox.ssh = { target: "user@fixture.invalid", workspaceRoot, command };
+      const { resolveSshRuntimePaths } = await import("./ssh-backend.js");
+      const { runtimeRootDir, remoteWorkspaceDir, runtimeId } = resolveSshRuntimePaths(
+        workspaceRoot,
+        "shared",
+      );
+      await expect(resolve()).rejects.toMatchObject({ code: "sandbox_provisioning" });
+      const file = path.join(remoteWorkspaceDir, "saved.txt");
+      await fs.writeFile(file, "remote edit");
+      await closeStateDatabaseForTest();
+      const pending = await readRegistryEntry(runtimeId);
+      expect(pending?.runtimeState).toBe("pending");
+      const claim = pending?.instanceId;
+      assert.isDefined(claim);
+      const saved = path.join(root, "saved");
+      await fs.rename(runtimeRootDir, saved);
+      await fs.mkdir(remoteWorkspaceDir, { recursive: true });
+      await fs.symlink(path.join(saved, claim), path.join(runtimeRootDir, claim));
+      await expect(resolve()).rejects.toThrow(/Cannot verify the shared SSH workspace/);
+      expect(await fs.readdir(remoteWorkspaceDir)).toEqual([]);
+      await fs.rename(runtimeRootDir, path.join(root, "other"));
+      await fs.rename(saved, runtimeRootDir);
+      using peer = disposeContext(await resolve("agent:another:peer"));
+      expect(peer.context?.runtimeId).toBe(runtimeId);
+      const registered = await readRegistryEntry(runtimeId);
+      expect(registered?.instanceId).toBe(claim);
+      expect(registered?.runtimeState).not.toBe("pending");
+      expect(await fs.readFile(file, "utf8")).toBe("remote edit");
+    },
+  );
+
   it("recovers a verified OpenShell instance after the first upload is interrupted", async () => {
     await fs.mkdir(workspaceDir);
     const sandbox = config.agents!.defaults!.sandbox!;

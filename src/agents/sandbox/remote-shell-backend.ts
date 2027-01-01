@@ -58,16 +58,18 @@ export type RemoteShellSandboxBackendOptions = {
   configLabel?: string;
   configLabelKind?: string;
   preprovisionedWorkdir?: PreprovisionedRemoteWorkdir;
+  pendingClaim?: string;
 };
 
 async function createClaimedWorkspaceStage(
   session: RemoteShellSandboxSession,
   root: string,
   signal?: AbortSignal,
+  claimName = ".claim-" + randomUUID(),
 ) {
   signal?.throwIfAborted();
   const directory = `${root}.bootstrap-${randomUUID()}`;
-  const claim = path.posix.join(directory, ".claim-" + randomUUID());
+  const claim = path.posix.join(directory, claimName);
   const command = (script: string) =>
     buildRemoteCommand(["/bin/sh", "-c", script, "openclaw-sandbox-stage", directory, claim]);
   const stageNotCreated = 73;
@@ -322,6 +324,10 @@ class RemoteShellSandboxBackendImpl {
     try {
       signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
+      const claim = requireFresh ? this.params.pendingClaim : undefined;
+      if (claim && !/^\.claim-[0-9a-f-]{36}$/.test(claim)) {
+        throw new Error("Invalid pending shared SSH workspace registration.");
+      }
       const exists = await session.runCommand({
         signal,
         remoteCommand: buildRemoteCommand([
@@ -329,9 +335,13 @@ class RemoteShellSandboxBackendImpl {
           "-c",
           ADMIT_REMOTE_WORKSPACE_ROOT,
           this.params.runtimePaths.runtimeRootDir,
+          ...(claim ? [claim] : []),
         ]),
       });
       const presence = exists.stdout.toString("utf8").trim();
+      if (claim && presence === "claimed") {
+        return;
+      }
       if (requireFresh && presence !== "0") {
         throw new Error(
           `Cannot verify the shared SSH workspace at ${this.params.runtimePaths.runtimeRootDir}. Save remote files and move the existing runtime directory aside before retrying.`,
@@ -345,6 +355,7 @@ class RemoteShellSandboxBackendImpl {
         session,
         this.params.runtimePaths.runtimeRootDir,
         signal,
+        claim,
       );
       stagingRoot = stage.directory;
       signal?.throwIfAborted();
@@ -371,6 +382,7 @@ class RemoteShellSandboxBackendImpl {
         signal?.throwIfAborted();
       }
       const shared = this.params.createParams.sharedWorkspaceV1;
+      const sshClaim = shared ? path.posix.basename(stage.claim) : undefined;
       const publish = async () => {
         this.params.createParams.assertRuntimeCurrent?.();
         await session.runCommand({
@@ -378,7 +390,9 @@ class RemoteShellSandboxBackendImpl {
           remoteCommand: buildRemoteCommand([
             "/bin/sh",
             "-c",
-            'rmdir -- "$1" && shift && exec "$@"',
+            shared
+              ? 'test -d "$1" && test ! -L "$1" && shift && exec "$@"'
+              : 'rmdir -- "$1" && shift && exec "$@"',
             "openclaw-sandbox-publish",
             stage.claim,
             "python3",
@@ -390,10 +404,10 @@ class RemoteShellSandboxBackendImpl {
           ]),
         });
         stagingRoot = undefined;
-        return undefined;
+        return sshClaim;
       };
       if (shared) {
-        await shared.provision(publish);
+        await shared.provision(publish, sshClaim);
       } else {
         await publish();
       }

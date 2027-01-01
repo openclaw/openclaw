@@ -58,16 +58,11 @@ export async function inspectSharedParent(
         containerPath: "/workspace",
         allowedRoots: [dir],
         mounts: namespace,
-        readOnly: false,
+        readOnly: true,
         shadowedTargets: [],
       })[0]?.hostPath
     : dir;
-  if (
-    !source ||
-    !state.mounts.some(
-      (mount) => mount.type === "bind" && mount.writable && mount.source === source,
-    )
-  ) {
+  if (!source || !state.mounts.some((mount) => mount.type === "bind" && mount.source === source)) {
     throw new Error("The shared runtime no longer mounts the recorded workspace root.");
   }
   await verify();

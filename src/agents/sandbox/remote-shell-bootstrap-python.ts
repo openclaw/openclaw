@@ -59,6 +59,14 @@ export const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "        continue",
   "    admit_directory(path, entry, len(pending))",
   "    current = path",
+  "if len(sys.argv) > 2:",
+  "    try:",
+  "        claim = os.lstat(os.path.join(current, sys.argv[2]))",
+  "        if stat.S_ISDIR(claim.st_mode) and claim.st_uid == uid and not claim.st_mode & 0o077:",
+  "            print('claimed')",
+  "            sys.exit(0)",
+  "    except FileNotFoundError:",
+  "        pass",
   "print('1')",
 ].join("\n");
 

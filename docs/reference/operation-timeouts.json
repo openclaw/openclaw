@@ -281,7 +281,7 @@
     {"surface":"operation","key":"gateway.session-file-stat-probe","unit":"ms","fallback":2000,"locations":["src/gateway/server-methods/sessions-files-stat.ts:87"]},
     {"surface":"operation","key":"infra.native-broker-idle","unit":"ms","fallback":60000,"locations":["src/infra/worker-native-lifecycle.ts:394"]},
     {"surface":"operation","key":"projects.project-checkout-wait","unit":"ms","fallback":30000,"locations":["src/projects/project-checkout.ts:35"]},
-    {"surface":"operation","key":"sandbox.idle-stop","unit":"ms","fallback":30000,"locations":["src/agents/sandbox/docker-backend.ts:626","src/agents/sandbox/shared-workspace-transition.ts:132"]},
+    {"surface":"operation","key":"sandbox.idle-stop","unit":"ms","fallback":30000,"locations":["src/agents/sandbox/docker-backend.ts:626","src/agents/sandbox/shared-workspace-transition.ts:127"]},
     {"surface":"operation","key":"sandbox.inspect","unit":"ms","fallback":30000,"locations":["src/agents/sandbox/docker-persistent-target.ts:81"]},
     {"surface":"operation","key":"sandbox.mount-inspect","unit":"ms","fallback":5000,"locations":["src/agents/sandbox/mount-plan.ts:91"]},
     {"surface":"operation","key":"sandbox.remote-stage-control","unit":"ms","fallback":5000,"locations":["src/agents/sandbox/remote-shell-backend.ts:42"]},
