@@ -1,20 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync, realpathSync, statSync, writeFile } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-
-const supervise = `
-read -r self name state parent group session rest </proc/self/stat || exit 125
-[ "$self" = "$$" ] && [ "$group" = "$$" ] && [ "$session" = "$$" ] || exit 125
-trap 'trap "" TERM; kill -TERM 0; /bin/sleep 0.5; kill -KILL 0' TERM
-"$@" </dev/null &
-command=$!
-exec 1>&- 2>&-
-wait "$command"
-status=$?
-read -r release || :
-exit "$status"
-`;
+import { createPodmanMeasurement, measurementFailed } from "./sandbox-podman-measure.mjs";
 
 function parseOptions(args) {
   let limits = [20, 4, 8];
@@ -72,11 +60,10 @@ function parseOptions(args) {
   }
   assert(values.image && !values.image.startsWith("-"), "Invalid --image");
   const interruptGrace = positive(values["interrupt-grace-ms"]);
-  assert(5 * interruptGrace + 1000 <= 2147483647, "Invalid --interrupt-grace-ms");
   const source = values["skills-source"];
   assert(source !== "", "Invalid --skills-source");
   return {
-    root: realpathSync(positionals[0]),
+    root: realpathSync.native(positionals[0]),
     mode: values.mode,
     image: values.image,
     sessions: positive(values.sessions),
@@ -85,7 +72,7 @@ function parseOptions(args) {
     scope: values.scope,
     interruptGrace,
     manager,
-    skills: source === undefined ? undefined : realpathSync(source),
+    skills: source === undefined ? undefined : realpathSync.native(source),
   };
 }
 
@@ -152,114 +139,9 @@ async function measure() {
     ];
   }
 
-  const stop = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-    process.on(signal, () => stop.abort(new Error(`Received ${signal}`)));
-  }
-
-  async function writeSample(line) {
-    stop.signal.throwIfAborted();
-    await new Promise((resolve) => {
-      const done = () => resolve();
-      stop.signal.addEventListener("abort", done, { once: true });
-      writeFile(1, line, (error) => {
-        stop.signal.removeEventListener("abort", done);
-        if (error) {
-          stop.abort(error);
-        }
-        done();
-      });
-    });
-    stop.signal.throwIfAborted();
-  }
-
-  const captured = new Set();
-  const containerId = /^[a-f0-9]{64}$/;
-  async function drain(child, verb) {
-    const cleanup = verb === "rm";
-    let printed = "";
-    async function readCreatedId() {
-      for await (const chunk of child.stdout) {
-        printed += Buffer.from(chunk).toString("latin1");
-      }
-      return printed;
-    }
-    const deadline = Promise.withResolvers();
-    const timers = [];
-    function interrupt() {
-      const grace = cleanup ? 5 * interruptGrace : interruptGrace;
-      timers.push(
-        setTimeout(() => {
-          try {
-            child.kill("SIGTERM");
-          } catch (error) {
-            deadline.reject(error);
-          }
-        }, grace),
-        setTimeout(
-          () => deadline.reject(new Error("Podman did not drain after interruption")),
-          grace + 1000,
-        ),
-      );
-    }
-    if (stop.signal.aborted) {
-      interrupt();
-    } else {
-      stop.signal.addEventListener("abort", interrupt, { once: true });
-    }
-    try {
-      const stdoutText = verb === "create" ? readCreatedId() : child.stdout.text();
-      const output = Promise.all([stdoutText, child.stderr.text()]).finally(() =>
-        child.stdin.end(),
-      );
-      const [status, [stdout, stderr]] = await Promise.race([
-        Promise.all([child.exited, output]),
-        deadline.promise,
-      ]);
-      if (verb === "create" && status === 0) {
-        assert.match(stdout.trim(), containerId);
-      }
-      return [status, stdout, stderr];
-    } finally {
-      stop.signal.removeEventListener("abort", interrupt);
-      for (const timer of timers) {
-        clearTimeout(timer);
-      }
-      const id = printed.trim();
-      if (containerId.test(id)) {
-        assert(!captured.has(id), "Reused container ID");
-        captured.add(id);
-      }
-    }
-  }
-
-  let maxRssKiB = 0;
-  async function run(argv, cpu) {
-    const cleanup = argv[0] === "rm";
-    if (!cleanup) {
-      stop.signal.throwIfAborted();
-    }
-    const child = Bun.spawn(["/bin/sh", "-c", supervise, "sandbox-burst", ...engine, ...argv], {
-      detached: true,
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [status, stdout, stderr] = await drain(child, argv[0]);
-    if (status !== 0) {
-      if (!cleanup) {
-        stop.signal.throwIfAborted();
-      }
-      throw new Error(`${argv[0]} failed (${status}): ${stderr.trim()}`);
-    }
-    const usage = child.resourceUsage();
-    maxRssKiB = Math.max(maxRssKiB, usage.maxRSS / 1024);
-    if (cpu) {
-      cpu.user += Number(usage.cpuTime.user);
-      cpu.system += Number(usage.cpuTime.system);
-    }
-    return stdout.trim();
-  }
+  const tools = createPodmanMeasurement(engine, interruptGrace);
+  const { stop, writeSample, captured, removeCaptured } = tools;
+  const run = async (argv, cpu) => (await tools.run(argv, cpu)).trim();
 
   async function verify(ids) {
     assert.equal(ids.length, sessions);
@@ -286,21 +168,6 @@ async function measure() {
         );
       }
       assert.equal(readFileSync(skillFile, "utf8"), skillBytes);
-    }
-  }
-
-  async function removeCaptured() {
-    const errors = [];
-    for (const id of captured) {
-      captured.delete(id);
-      try {
-        await run(["rm", "-f", id]);
-      } catch (error) {
-        errors.push(`${id}: ${error.message}`);
-      }
-    }
-    if (errors.length) {
-      throw new Error("Container cleanup failed for " + errors.join(", "));
     }
   }
 
@@ -375,7 +242,7 @@ async function measure() {
       return result.value;
     });
     stop.signal.throwIfAborted();
-    const nativeCumulativeMaxRssKiB = maxRssKiB;
+    const nativeCumulativeMaxRssKiB = tools.maxRssKiB;
     const ids = [...captured];
     await verify(ids);
     const ready = rows.map((row) => row.readyMs).toSorted((a, b) => a - b);
@@ -433,12 +300,5 @@ async function measure() {
 try {
   await measure();
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  const exit = () => process.exit(1);
-  setTimeout(exit, 500);
-  writeFile(
-    2,
-    `[sandbox-container-burst-measure] ${message}\n[sandbox-container-burst-measure] FAILED (exit 1)\n`,
-    exit,
-  );
+  measurementFailed("sandbox-container-burst-measure", error);
 }
