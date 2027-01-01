@@ -1153,6 +1153,103 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each([
+    { tool: "actionlint", language: "system", extras: false, filenames: true },
+    { tool: "actionlint", language: "1.27.4", extras: true, filenames: false },
+    { tool: "zizmor", language: "python3.14", extras: true, filenames: true },
+  ] as const)(
+    "keeps the completed $tool hook environment ($language, extras=$extras)",
+    ({ tool, language, extras, filenames }) => {
+      const { temp, configPath, config } = workflowFixture();
+      const settings = parse(config) as {
+        repos: { repo: string; rev: string; hooks: { id: string }[] }[];
+      };
+      const repo = settings.repos.find((row) => row.hooks.some((item) => item.id === tool))!;
+      const hook = repo.hooks.find((item) => item.id === tool)!;
+      const go = tool === "actionlint";
+      const caller = path.join(temp, "caller");
+      const home = path.join(temp, "hooks");
+      const checkout = path.join(home, "repo");
+      const dir = path.join(checkout, (go ? "golangenv-" : "py_env-") + language);
+      const bin = path.join(dir, "bin");
+      const helperBin = go && language !== "system" ? path.join(dir, ".go/bin") : bin;
+      const marker = path.join(temp, "results");
+      for (const folder of [caller, bin, helperBin, path.join(checkout, ".git")]) {
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+      }
+      writeFileSync(path.join(checkout, ".git/HEAD"), repo.rev + "\n");
+      writeFileSync(path.join(dir, ".install_state_v2"), "");
+      const db = new DatabaseSync(path.join(home, "db.db"));
+      try {
+        db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
+        db.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(
+          repo.repo + (extras ? ":first,second" : ""),
+          repo.rev,
+          checkout,
+        );
+      } finally {
+        db.close();
+      }
+      const version = go ? "v1.7.13-0.20260419144658-011a6d15e749" : "zizmor 1.31.1";
+      const probe = `if [ "$1" = --version ]; then echo "${version}"; exit 0; fi`;
+      writeCommand(caller, "git", [`echo ${repo.rev}`]);
+      writeCommand(caller, "node", ['printf "post:%s\\n" "$PATH" >> "$MARKER"']);
+      if (extras) {
+        writeCommand(caller, tool, [probe, 'echo standalone >> "$MARKER"']);
+      }
+      writeCommand(helperBin, "custom-check", ['echo checked >> "$MARKER"']);
+      writeCommand(bin, tool, [
+        probe,
+        'printf "%s\\n" "$*" >> "$MARKER"',
+        'printf "%s\\n" "$GOROOT|$GOTOOLCHAIN|$VIRTUAL_ENV|$PYTHONHOME|$PIP_DISABLE_PIP_VERSION_CHECK" >> "$MARKER"',
+        "custom-check",
+      ]);
+      const run = (dependencies: string[]) => {
+        Object.assign(hook, {
+          pass_filenames: filenames,
+          language_version: language,
+          additional_dependencies: dependencies,
+          args: go ? ["-shellcheck", "custom-check"] : ["--no-progress"],
+        });
+        writeFileSync(configPath, stringify(settings));
+        writeFileSync(marker, "");
+        return spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: {
+            HOME: temp,
+            PRE_COMMIT_HOME: home,
+            XDG_CACHE_HOME: temp,
+            PATH: caller,
+            PYTHONHOME: "parent",
+            MARKER: marker,
+            SKIP: go ? "zizmor" : "actionlint",
+          },
+        });
+      };
+      if (!go) {
+        const missing = run(["second", "first"]);
+        expect(missing.status, missing.stderr).toBe(1);
+        expect(missing.stderr).toContain("zizmor additional_dependencies");
+        expect(readFileSync(marker, "utf8")).toBe("");
+      }
+      const result = run(extras ? ["first", "second"] : []);
+      expect(result.status, result.stderr).toBe(0);
+      const location = realpathSync(dir);
+      expect(readFileSync(marker, "utf8").trimEnd().split("\n")).toEqual([
+        (go ? "-shellcheck custom-check" : "--no-progress") +
+          (filenames ? " .github/workflows/a.yaml" : ""),
+        !go
+          ? "||" + location + "||1"
+          : language === "system"
+            ? "|||parent|"
+            : path.join(location, ".go") + "|local||parent|",
+        "checked",
+        ...Array.from({ length: 3 }, () => "post:" + caller),
+      ]);
+    },
+  );
+
   it.each(["staged", "protected", "findings"])(
     "runs the first usable completed zizmor hook once (%s)",
     (mode) => {
@@ -1181,7 +1278,9 @@ describe("check-workflows", () => {
       } else {
         expect(run()).toBe(true);
       }
-      expect(lint.mock.calls).toEqual([[mode === "protected" ? "second" : "private"]]);
+      expect(lint.mock.calls).toEqual(
+        mode === "protected" ? [["second", undefined]] : [["private"]],
+      );
     },
   );
 
@@ -1393,6 +1492,23 @@ describe("check-workflows", () => {
             expect(prepare()).toEqual(first);
           }
         }
+        for (const folder of [bin, external]) {
+          const custom = path.join(folder, "custom-check");
+          writeFileSync(custom, "fixture");
+          chmodSync(custom, 0o775);
+          expect(prepare()).toEqual(first);
+          for (const args of [
+            ["-shellcheck", "custom-check"],
+            ["--pyflakes=custom-check"],
+            ["-pyflakes", "'custom-check' --lint"],
+          ]) {
+            expect(preparePrekConfig("one", { ...pin, args })).toEqual(other);
+          }
+          chmodSync(custom, 0o755);
+          expect(preparePrekConfig("one", { ...pin, args: ["--shellcheck=custom-check"] })).toEqual(
+            first,
+          );
+        }
         const savedGo = path.dirname(external) + "//./bin/go";
         record(env, savedGo);
         expect(prepare()).toEqual(first);
@@ -1522,7 +1638,13 @@ describe("check-workflows", () => {
       const exe = path.join(bin, process.platform === "win32" ? tool + ".exe" : tool);
       writeFileSync(exe, "synthetic hook");
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
-      const expected = { command: realpathSync(exe), hookPath: realpathSync(exe) };
+      const expected = {
+        command: realpathSync(exe),
+        hookPath: realpathSync(exe),
+        env: expect.objectContaining(
+          tool === "zizmor" ? { VIRTUAL_ENV: realpathSync(hookDir) } : {},
+        ),
+      };
       const state = path.join(hookDir, ".install_state_v1");
       writeFileSync(state, '{"additional_dependencies":');
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
@@ -1541,6 +1663,26 @@ describe("check-workflows", () => {
         expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
         writeFileSync(path.join(hookDir, ".install_state_v2"), "");
         expect(resolveCachedHook(dependent, () => true)).toEqual(expected);
+        if (process.platform !== "win32") {
+          const file = tool === "zizmor" ? exe : path.join(bin, "custom-check");
+          if (file !== exe) {
+            writeFileSync(file, "fixture");
+          }
+          const mode = statSync(file).mode & 0o777;
+          const probe = vi.fn(() => true);
+          try {
+            chmodSync(file, 0o775);
+            const cached = resolveCachedHook(
+              { ...dependent, args: ["--pyflakes=custom-check"] },
+              probe,
+            );
+            expect(cached?.command).toBeUndefined();
+            expect(cached?.runPinnedZizmor).toBeUndefined();
+            expect(probe).not.toHaveBeenCalled();
+          } finally {
+            chmodSync(file, mode);
+          }
+        }
         expect(
           resolveCachedHook({ ...hook, dependencies: ["first", "second"] }, () => true),
         ).toBeUndefined();

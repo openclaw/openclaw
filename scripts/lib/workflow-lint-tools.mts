@@ -749,19 +749,21 @@ type HookCache = {
   tool: "actionlint" | "zizmor";
   languageVersion?: string;
   dependencies?: readonly string[];
+  args?: readonly string[];
   home?: string;
 };
 
 type HookSelection = {
   hookPath: string;
   command?: string;
+  env?: NodeJS.ProcessEnv;
   runPinnedZizmor?: (lint: (command: string) => void) => boolean;
 };
 type CheckHook = (file: string, verifiedCheckout?: string) => boolean;
 
 export function runCachedHook(
   selection: HookSelection | undefined,
-  lint: (command: string) => void,
+  lint: (command: string, env?: NodeJS.ProcessEnv) => void,
 ) {
   if (selection?.runPinnedZizmor?.(lint)) {
     return true;
@@ -769,7 +771,7 @@ export function runCachedHook(
   if (!selection?.command) {
     return false;
   }
-  lint(selection.command);
+  lint(selection.command, selection.env && { ...process.env, ...selection.env });
   return true;
 }
 
@@ -818,7 +820,7 @@ function privateZizmor(file: string, bytes: Buffer) {
   };
 }
 
-type GoHook = Pick<HookCache, "repo" | "revision" | "dependencies">;
+type GoHook = Pick<HookCache, "repo" | "revision" | "dependencies" | "args">;
 
 function protectedGoDirectory(dir: string) {
   let parent = nearestCacheParent(dir);
@@ -861,14 +863,36 @@ export function windowsGoCommandSuffixes(pathExt?: string) {
   return suffixes;
 }
 
-function protectedGoCommands(dir: string) {
+function protectedGoCommands(dir: string, { args = [] }: GoHook) {
+  if (dir.includes(delimiter)) {
+    return false;
+  }
   const suffixes =
     process.platform === "win32" ? windowsGoCommandSuffixes(process.env.PATHEXT) : [""];
   if (!suffixes) {
     return false;
   }
+  const names = new Set(["actionlint", "shellcheck", "pyflakes"]);
+  for (const [i, arg] of args.entries()) {
+    const flag = /^--?(?:shellcheck|pyflakes)(?:=([\s\S]*))?$/u.exec(arg);
+    if (!flag) {
+      continue;
+    }
+    const helper = flag[1] ?? args[i + 1];
+    if (!helper) {
+      continue;
+    }
+    if (!/^[\w.+-]+$/u.test(helper)) {
+      // actionlint tries both the literal and a shellwords command. Check every candidate for compound values.
+      return (
+        !lstatSync(dir, { throwIfNoEntry: false }) ||
+        readdirSync(dir).every((name) => protectedCacheEntry(join(dir, name)))
+      );
+    }
+    names.add(helper);
+  }
   for (const ext of suffixes) {
-    for (const name of ["actionlint", "shellcheck", "pyflakes"]) {
+    for (const name of names) {
       if (!protectedCacheEntry(join(dir, name + ext))) {
         return false;
       }
@@ -916,7 +940,7 @@ function protectedGoHook(dir: string, hook: GoHook) {
       isAbsolute(toolchain) &&
       resolve(toolchain) === toolchain &&
       protectedGoDirectory(dirname(toolchain)) &&
-      protectedGoCommands(dirname(toolchain))
+      protectedGoCommands(dirname(toolchain), hook)
     );
   } catch (error) {
     return error instanceof SyntaxError;
@@ -979,7 +1003,7 @@ function protectedPrekHome(dir: string, hook: GoHook) {
         !protectedCacheEntry(child) ||
         (entry.isDirectory() &&
           (!protectedCacheEntry(join(child, "bin")) ||
-            !protectedGoCommands(join(child, "bin")) ||
+            !protectedGoCommands(join(child, "bin"), hook) ||
             !protectedGoHook(child, hook)))
       ) {
         return undefined;
@@ -1136,11 +1160,40 @@ function hookEnvironments(checkout: string, { tool, languageVersion }: HookCache
   );
 }
 
+function cachedEnvironment(bin: string, hook: HookCache) {
+  const env: NodeJS.ProcessEnv = {};
+  const key = process.platform === "win32" ? resolvePathEnvKey(process.env) : "PATH";
+  const dir = dirname(bin);
+  const paths = [bin];
+  if (hook.tool === "actionlint") {
+    if (basename(dir) !== "golangenv-system") {
+      env.GOROOT = join(dir, ".go");
+      env.GOTOOLCHAIN = "local";
+      paths.push(join(env.GOROOT, "bin"));
+    }
+    if (paths.some((path) => !protectedGoDirectory(path) || !protectedGoCommands(path, hook))) {
+      return undefined;
+    }
+  } else {
+    if (bin.includes(delimiter)) {
+      return undefined;
+    }
+    env.PIP_DISABLE_PIP_VERSION_CHECK = "1";
+    env.PYTHONHOME = undefined;
+    env.VIRTUAL_ENV = dir;
+  }
+  if (process.env[key]) {
+    paths.push(process.env[key]);
+  }
+  env[key] = paths.join(delimiter);
+  return env;
+}
+
 function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
   const { repo, revision, tool, dependencies } = hook;
   const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
   const index = join(root, "db.db");
-  const mode = tool === "zizmor" ? "pinned-input" : "execute";
+  const mode = tool === "zizmor" && !dependencies?.length ? "pinned-input" : "execute";
   if (!cachePathAllowed(index, root, mode) || !lstatSync(index).isFile()) {
     return undefined;
   }
@@ -1170,7 +1223,7 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
       return undefined;
     }
   } else {
-    if (tool !== "zizmor") {
+    if (mode !== "pinned-input") {
       return undefined;
     }
     const head = join(checkout, ".git", "HEAD");
@@ -1205,10 +1258,11 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
         cachePathAllowed(exe, root) &&
         completedHook(dir, root, "execute", dependencies)
       ) {
-        if (usable(exe, checkout)) {
-          return { command: exe, hookPath, runPinnedZizmor };
+        const env = cachedEnvironment(dirname(exe), hook);
+        if (env && usable(exe, checkout)) {
+          return { command: exe, hookPath, runPinnedZizmor, env };
         }
-      } else if (tool === "zizmor") {
+      } else if (mode === "pinned-input") {
         runPinnedZizmor ??= privateZizmorFromPinnedBytes(exe);
       }
     } catch (error) {

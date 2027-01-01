@@ -56,8 +56,10 @@ function runChecked(
   command: string,
   args: readonly string[],
   deferEmpty?: (stderr: Buffer) => void,
+  env?: NodeJS.ProcessEnv,
 ) {
   const result = spawnSync(command, args, {
+    env,
     stdio: deferEmpty ? ["inherit", "inherit", "pipe"] : "inherit",
     maxBuffer: Infinity,
   });
@@ -278,7 +280,6 @@ function selectPinnedHooks(
     return [
       {
         failFast: config.fail_fast || hook.fail_fast,
-        args: hook.args,
         passFilenames: hook.pass_filenames,
         selected,
         filenames: hook.pass_filenames ? selected : [],
@@ -288,6 +289,7 @@ function selectPinnedHooks(
           tool: id,
           languageVersion,
           dependencies: hook.additional_dependencies,
+          args: hook.args,
         },
       },
     ];
@@ -316,13 +318,13 @@ async function runHooks(
   }
 }
 
-function zizmorGroupLimit() {
+function zizmorGroupLimit(env = process.env) {
   if (process.platform === "win32") {
     return 30 * 1024;
   }
   const cap = 128 * 1024;
   let available = hostArgumentLimit() - 2048;
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(env)) {
     available -= Buffer.byteLength(key) + Buffer.byteLength(value ?? "") + 10;
   }
   return Math.max(4096, Math.min(cap, available));
@@ -350,9 +352,10 @@ function runHookBatches(
   command: string,
   args: string[],
   groups: string[][],
+  env?: NodeJS.ProcessEnv,
 ) {
   if (!groups.length || !groups[0]?.length) {
-    return runChecked(command, args);
+    return runChecked(command, args, undefined, env);
   }
   const prefix = [command, ...args];
   let highestStatus = 0;
@@ -368,7 +371,7 @@ function runHookBatches(
           }
         : undefined;
     for (const batch of batches) {
-      const failure = runChecked(command, [...args, ...batch], deferEmpty);
+      const failure = runChecked(command, [...args, ...batch], deferEmpty, env);
       const code = failure?.status ?? 0;
       if (tool === "zizmor" && code === ZIZMOR_NO_INPUTS) {
         continue;
@@ -397,20 +400,22 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
 }
 
 function runActionlint(hook: SelectedHook) {
-  const { args: hookArgs, filenames, cache } = hook;
-  const lint = (command: string) =>
-    runHookBatches("actionlint", command, hookArgs ?? [], [filenames]);
-  const direct = hasPinnedActionlint()
-    ? lint("actionlint")
-    : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
-  if (direct !== undefined) {
-    if (direct) {
-      throw new WorkflowFailure(direct);
+  const { filenames, cache } = hook;
+  const lint = (command: string, env?: NodeJS.ProcessEnv) =>
+    runHookBatches("actionlint", command, cache.args ?? [], [filenames], env);
+  if (!cache.dependencies?.length) {
+    const direct = hasPinnedActionlint()
+      ? lint("actionlint")
+      : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint, lint);
+    if (direct !== undefined) {
+      if (direct) {
+        throw new WorkflowFailure(direct);
+      }
+      return;
     }
-    return;
   }
   const cached = resolveCachedHook(cache, hasPinnedActionlint);
-  if (runCachedHook(cached, (command) => hookExit(lint(command)))) {
+  if (runCachedHook(cached, (command, env) => hookExit(lint(command, env)))) {
     return;
   }
   const config = {
@@ -425,7 +430,7 @@ function runActionlint(hook: SelectedHook) {
             types: [],
             always_run: true,
             pass_filenames: hook.passFilenames,
-            args: hookArgs,
+            args: cache.args,
             language_version: cache.languageVersion,
             additional_dependencies: cache.dependencies,
           },
@@ -494,10 +499,10 @@ function downloadTimeoutMs() {
 }
 
 async function runZizmor(hook: SelectedHook) {
-  const { args: hookArgs, filenames, cache } = hook;
-  const args = hookArgs ?? ["--no-progress"];
+  const { filenames, cache } = hook;
+  const args = cache.args ?? ["--no-progress"];
   const version = `zizmor ${ZIZMOR_VERSION}`;
-  const direct = matchesVersion("zizmor", version);
+  const direct = !cache.dependencies?.length && matchesVersion("zizmor", version);
   const limit = filenames.length ? zizmorGroupLimit() : 128 * 1024;
   const cached =
     direct &&
@@ -508,16 +513,22 @@ async function runZizmor(hook: SelectedHook) {
   const groups = chunkFormatFilesForCommand(
     filenames,
     [cached?.hookPath ?? "zizmor", ...args],
-    limit,
+    cached?.env && filenames.length ? zizmorGroupLimit({ ...process.env, ...cached.env }) : limit,
     (arg) => (process.platform === "win32" ? arg.length : Buffer.byteLength(arg)) + 1,
   );
-  const lint = (command: string) => hookExit(runHookBatches("zizmor", command, args, groups));
+  const lint = (command: string, env?: NodeJS.ProcessEnv) =>
+    hookExit(runHookBatches("zizmor", command, args, groups, env));
   if (direct) {
     lint("zizmor");
     return;
   }
   if (runCachedHook(cached, lint)) {
     return;
+  }
+  if (cache.dependencies?.length) {
+    throw new Error(
+      "zizmor additional_dependencies require a completed matching hook. Restore a protected PRE_COMMIT_HOME with these dependencies.",
+    );
   }
   const platform = zizmorWheel();
   const executable = platform

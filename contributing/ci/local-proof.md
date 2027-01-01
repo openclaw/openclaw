@@ -374,9 +374,12 @@ toolchain and module cache used for rebuilds. A cached Go hook matching the repo
 revision and dependencies must point back to its own installation, either
 directly or through a protected store alias. If you uninstall Go, the checker can still use
 the hook offline when other users cannot recreate the toolchain directory.
-Prek adds the hook and toolchain bin directories to PATH. The checker also
-verifies any ShellCheck or Pyflakes executable in those directories because
-actionlint can launch both by default.
+Both prek and completed Go hooks put the hook's bin directory first on PATH,
+then the managed toolchain if present. The checker verifies the default
+ShellCheck and Pyflakes commands and any names set by the hook arguments.
+For compound commands, it checks every entry in the added directories.
+An actionlint hook with `additional_dependencies` uses a completed matching
+environment or asks prek to prepare one.
 A moved cache with stale paths falls back to a private store. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
 files. If a check fails or prek cannot write its log, locks or config
@@ -389,8 +392,13 @@ as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 can then use the package's Node entry point directly. A lint failure stops
 the command.
 
-For zizmor, the command uses version 1.31.1 from PATH or a completed hook
-environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
+For zizmor hooks with `additional_dependencies`, restore a protected
+`PRE_COMMIT_HOME` containing a completed hook with the same revision, language
+version and ordered dependencies. The checker stops if that environment is
+unavailable. A standalone scanner cannot supply those dependencies.
+
+For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a
+completed hook environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
 matching glibc or musl 1.2+ ABI, and Windows x86/x64, it can also download the pinned
 upstream wheel and install its verified executable under
 `$XDG_CACHE_HOME/openclaw/check-workflows` (default
