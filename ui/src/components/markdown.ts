@@ -163,7 +163,14 @@ export function matchMarkdownWebLinks(source: string) {
         start--;
       }
       const angled = source[index - 1] === "<";
-      if (angled || (start >= 2 && source.startsWith("](", start - 2))) {
+      const inline = start >= 2 && source.startsWith("](", start - 2);
+      const reference =
+        start >= 2 &&
+        source.startsWith("]:", start - 2) &&
+        /^ {0,3}\[(?:\\.|[^[\]\\])+\]:$/u.test(
+          source.slice(source.lastIndexOf("\n", start - 1) + 1, start),
+        );
+      if (angled || inline || reference) {
         const destination = markdownParser.helpers.parseLinkDestination(
           source,
           angled ? index - 1 : index,

@@ -165,33 +165,42 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it("offers skills after fullwidth punctuation at the end of a GitHub URL", async () => {
-      const initial = "https://github.com/openclaw/openclaw/issues/123，";
-      const { f, input } = withSkill(initial);
-      await expect.poll(() => readComposerEditor(input)).toBeDefined();
-      focusComposerInput(input);
-      selectComposerInput(input, initial.length, initial.length);
-      await userEvent.keyboard("$cla");
-      await expect.poll(() => f.options().length, { timeout: 1200 }).toBe(1);
-      await userEvent.keyboard("{Enter}");
-      f.expectValue(`${initial}$clawhub `);
-      expect(f.send).not.toHaveBeenCalled();
-    });
+    it.each(["", "See [docs]: "])(
+      "offers skills after fullwidth punctuation at the end of a GitHub URL following %j",
+      async (prefix) => {
+        const initial = `${prefix}https://github.com/openclaw/openclaw/issues/123，`;
+        const { f, input } = withSkill(initial);
+        await expect.poll(() => readComposerEditor(input)).toBeDefined();
+        focusComposerInput(input);
+        selectComposerInput(input, initial.length, initial.length);
+        await userEvent.keyboard("$cla");
+        await expect.poll(() => f.options().length, { timeout: 1200 }).toBe(1);
+        await userEvent.keyboard("{Enter}");
+        f.expectValue(`${initial}$clawhub `);
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
 
-    it("keeps skills literal after punctuation inside a Markdown destination", async () => {
-      const initial = "https://example.net/ [docs](https://example.org/search?q=甲，)";
-      const { f, input } = withSkill(initial);
-      await expect.poll(() => readComposerEditor(input)).toBeDefined();
-      focusComposerInput(input);
-      const at = initial.length - 1;
-      selectComposerInput(input, at, at);
-      await userEvent.keyboard("$cla");
-      await vi.dynamicImportSettled();
-      expect.soft(f.options().length).toBe(0);
-      await userEvent.keyboard("whub{ArrowRight}");
-      f.expectValue(`${initial.slice(0, at)}$clawhub)`);
-      expect(readComposerEditor(input)?.isAtomicRange(at, at + 8)).toBe(false);
-    });
+    it.each([
+      ["inline", "[docs](", ")"],
+      ["reference", "[docs]\n\n[docs]: ", ""],
+    ])(
+      "keeps skills literal after punctuation inside a Markdown %s destination",
+      async (_, prefix, suffix) => {
+        const before = `https://example.net/ ${prefix}https://example.org/search?q=甲，`;
+        const { f, input } = withSkill(before + suffix);
+        await expect.poll(() => readComposerEditor(input)).toBeDefined();
+        focusComposerInput(input);
+        const at = before.length;
+        selectComposerInput(input, at, at);
+        await userEvent.keyboard("$cla");
+        await vi.dynamicImportSettled();
+        expect.soft(f.options().length).toBe(0);
+        await userEvent.keyboard(suffix ? "whub{ArrowRight}" : "whub{Home}");
+        f.expectValue(`${before}$clawhub${suffix}`);
+        expect(readComposerEditor(input)?.isAtomicRange(at, at + 8)).toBe(false);
+      },
+    );
 
     it.each(["undo", "undo and redo"])(
       "replays only applied native paste steps after %s before mount",
