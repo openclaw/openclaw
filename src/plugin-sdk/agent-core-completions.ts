@@ -9,15 +9,26 @@ export function createSdkCompletionStream(
   completed: (message: AssistantHistoryMessage) => Promise<void> | void,
 ) {
   let pending: Completion[] = [];
-  const flush = async () => {
+  return async (event: AgentEvent) => {
+    if (event.type === "agent_start" || event.type === "agent_end") {
+      pending = [];
+      return;
+    }
+    if (event.type === "message_end" && event.message.role === "assistant") {
+      pending.push({ ...event, message: event.message });
+      return;
+    }
+    if (event.type !== "turn_end") {
+      return;
+    }
     const events = pending;
     pending = [];
     const last = events.at(-1);
-    if (!last) {
-      return undefined;
+    if (!last || last.responseContinues) {
+      return;
     }
-    const parts = events.map((event) => event.message);
-    let message = last.responseContinues ? { ...last.message, endTurn: false } : last.message;
+    const parts = events.map((part) => part.message);
+    let message = last.message;
     if (parts.length > 1 || message.content.some((block) => block.type === "toolCall")) {
       const content = parts.flatMap((part) => part.content);
       message = {
@@ -42,17 +53,5 @@ export function createSdkCompletionStream(
       }
     }
     await completed(message);
-    return message;
-  };
-  return {
-    flush,
-    async accept(event: AgentEvent) {
-      if (event.type === "message_end" && event.message.role === "assistant") {
-        pending.push({ ...event, message: event.message });
-      }
-      if (event.type === "turn_end" || event.type === "agent_end") {
-        await flush();
-      }
-    },
   };
 }

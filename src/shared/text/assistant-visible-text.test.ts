@@ -71,6 +71,7 @@ it.each(["word\u200bbreak", "👩‍💻", "می‌روم"])(
 describe("stripAssistantInternalScaffolding", () => {
   it.each([
     ["Hello\n<relevant-memories>\ninternal-only", "Hello\n"],
+    ["Tool result: <relevant-memories>\ninternal note\n</relevant-memories>\nDone.", "Done."],
     [
       "<thinking>\nsecret\n</thinking>\n   \n<relevant-memories>\ninternal note\n</relevant-memories>\n  Visible",
       "  Visible",
@@ -219,6 +220,9 @@ describe("sanitizeAssistantVisibleText", () => {
 
 it.each([
   ["Tool call: read {\nThe total is 42.", "The total is 42."],
+  ['Tool result: [\n  "internal value",\nThe total is 42.', "The total is 42."],
+  ['Tool result: [\n  "internal value",', ""],
+  ['Tool result: {\n  "items": [\n "internal value",\nThe total is 42.', "The total is 42."],
   ['Tool call: read {\n"Result": the total is 42.', '"Result": the total is 42.'],
   [
     'Tool call: read {\n"Result": true, but only after closing.',
@@ -270,11 +274,11 @@ describe("assistantTraceTextFilter streamed projection", () => {
     ["a reference before fenced markers", "[id]: /url\n\n```ts\n", code, "```\n", false],
   ] as const)(
     "bounds canonical work after %s",
-    (_name, prefix, line, closing, trace, header: string = "tool call: x\n") => {
+    (_name, prefix, line, closing, trace, header?: string) => {
       const expected = prefix + line.repeat(256) + closing + "Done.";
       expectBoundedWork(
         trace ? assistantTraceTextFilter : plainToolCallTextFilter,
-        (trace ? header : "") + expected,
+        (trace ? (header ?? "tool call: x\n") : "") + expected,
         expected,
         128,
       );

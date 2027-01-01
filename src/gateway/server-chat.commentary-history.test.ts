@@ -33,6 +33,26 @@ import { subscribeAgentEvents } from "./server-chat.agent-events.test-helpers.js
 import { buildAssistantDisplayRewrite } from "./server-methods/chat-transcript-persistence.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 
+it("keeps signed narration out of a settled mixed tool answer on reopen", () => {
+  const record = {
+    role: "assistant",
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "toolCall", name: "read", id: "lookup", arguments: {} },
+      {
+        type: "text",
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "checking" }),
+      },
+      { type: "text", text: "Done." },
+    ],
+  };
+  const saved = structuredClone(record);
+  expect(projectChatDisplayMessages([record]).map(extractText)).toEqual(["Done."]);
+  expect(record).toEqual(saved);
+});
+
 it.each(["marked", "unmarked", "unsigned"])(
   "reopens a pending %s split answer as progress, not a completed reply",
   (kind) => {

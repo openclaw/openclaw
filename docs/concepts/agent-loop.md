@@ -113,8 +113,7 @@ subscribers before the tool starts, and the loop awaits their callbacks.
 `Agent.state.messages`, returned messages and `agent_end` keep that order.
 
 For one complete assistant record per provider response, use
-`Agent.subscribeResponses(listener)` or `runAgentLoop`’s `onResponseCompleted`
-config callback. These separate completion callbacks retain the tool calls and
+the `onResponseCompleted` callback in `Agent` options or `runAgentLoop` config. These separate completion callbacks retain the tool calls and
 text without changing incremental delivery. They run after tool settlement, not
 at the pre-execution stop point. Keep tool-result records too; the SDK puts
 completed calls before their results for replay.

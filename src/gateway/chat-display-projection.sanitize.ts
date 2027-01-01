@@ -20,7 +20,8 @@ import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
   isSilentAssistantTranscriptMessage,
-  parseAssistantTextSignature,
+  assistantBlockPhase,
+  inferSplitAnswerPhase,
   readAssistantTextBlocksForPhase,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
@@ -267,6 +268,7 @@ function projectAssistantMixedToolContent(
   content: unknown[],
   maxChars: number,
   pending: boolean,
+  inferred: ReturnType<typeof inferSplitAnswerPhase>,
 ): unknown[] | null {
   const hasToolHistoryBlock = content.some((block) =>
     isToolHistoryBlockType(readObjectRecord(block)?.type),
@@ -286,7 +288,7 @@ function projectAssistantMixedToolContent(
       projectedContent.push(block);
       continue;
     }
-    if (pending || parseAssistantTextSignature(entry)?.phase === "commentary") {
+    if (pending || assistantBlockPhase(inferred, entry) === "commentary") {
       continue;
     }
     if (typeof entry.text !== "string" || !entry.text.trim()) {
@@ -683,7 +685,12 @@ export function sanitizeChatHistoryMessage(
     }
     if (entry.role === "assistant" && Array.isArray(entry.content)) {
       const pending = isPendingSplitAnswer(entry);
-      const mixedToolContent = projectAssistantMixedToolContent(entry.content, maxChars, pending);
+      const mixedToolContent = projectAssistantMixedToolContent(
+        entry.content,
+        maxChars,
+        pending,
+        inferSplitAnswerPhase(entry),
+      );
       if (mixedToolContent) {
         entry.content = mixedToolContent;
         if (pending) {

@@ -362,6 +362,7 @@ export function stripRelevantMemoriesTags(
   let result = "";
   let lastIndex = 0;
   let memoryStart: number | undefined;
+  let traceStart: number | undefined;
 
   for (const match of text.matchAll(MEMORY_TAG_RE)) {
     const idx = match.index;
@@ -370,9 +371,15 @@ export function stripRelevantMemoriesTags(
     }
 
     const isClose = match[1] === "/";
-    if (!isClose && isInAssistantTraceLine(text, idx)) {
+    if (memoryStart === undefined && !isClose && isInAssistantTraceLine(text, idx)) {
+      traceStart = idx;
       continue;
     }
+    if (traceStart !== undefined && isClose) {
+      memoryStart = traceStart;
+      result += text.slice(lastIndex, traceStart);
+    }
+    traceStart = undefined;
     if (memoryStart === undefined) {
       result += text.slice(lastIndex, idx);
       if (!isClose) {
@@ -414,6 +421,7 @@ export function structuredResultEnd(input: string, headerEnd: number): number | 
 
 function unfinishedTraceEnd(text: string, start: number): number {
   let end = text.indexOf("\n", start);
+  const containers = [text[start]];
   while (end !== -1) {
     const next = end + 1;
     const lineEnd = text.indexOf("\n", next);
@@ -423,14 +431,17 @@ function unfinishedTraceEnd(text: string, start: number): number {
       if (keyEnd === null) {
         return lineEnd === -1 ? text.length : end;
       }
-      if (!/^\s*:/.test(line.slice(keyEnd))) {
+      const element = containers.at(-1) === "[";
+      if (!element && !/^\s*:/.test(line.slice(keyEnd))) {
         return end;
       }
-      const value = line
-        .slice(keyEnd)
-        .replace(/^\s*:\s*/, "")
-        .replace(/,\s*$/, "");
-      if (value && value !== "{" && value !== "[") {
+      const value = (element ? line : line.slice(keyEnd).replace(/^\s*:\s*/, "")).replace(
+        /,\s*$/,
+        "",
+      );
+      if (value === "{" || value === "[") {
+        containers.push(value);
+      } else if (value) {
         if (lineEnd === -1 && value.startsWith('"') && consumeJsonish(value, 0) === null) {
           return text.length;
         }
@@ -440,6 +451,10 @@ function unfinishedTraceEnd(text: string, start: number): number {
           return end;
         }
       }
+    } else if (line === "[" || line === "{") {
+      containers.push(line);
+    } else if (/^[}\]],?$/.test(line)) {
+      containers.pop();
     } else if (line && !/^(?:[{}[\],]+|(?:true|false|null|-?\d+(?:\.\d+)?)\s*,)$/.test(line)) {
       return end;
     }

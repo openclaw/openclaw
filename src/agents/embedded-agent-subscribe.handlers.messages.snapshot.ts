@@ -152,9 +152,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const blockReply = parseReplyDirectives(
     options?.final === false
       ? splitTrailingDirective(visibleBlockSource, { preserveTrailingWhitespace: true }).text
-      : ctx.params.enforceFinalTag
-        ? stripAssistantInternalTraceLines(visibleBlockSource)
-        : visibleBlockSource,
+      : stripAssistantInternalTraceLines(visibleBlockSource),
     { preserveTrailingWhitespace: true },
   );
   const silent =

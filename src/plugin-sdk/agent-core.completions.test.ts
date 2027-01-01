@@ -9,6 +9,7 @@ import {
   reply,
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/internal-hooks.js";
+import { SqliteTranscriptMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
 import { Agent, runAgentLoop, convertToLlm, type AgentMessage } from "./agent-core.js";
 import { restoreSplitResponses } from "./provider-stream-shared.js";
 
@@ -75,10 +76,13 @@ it.each(
       saved.push(structuredClone(message));
     };
     if (entry === "agent") {
-      const agent = new Agent({ initialState: { model, tools }, streamFn });
+      const agent = new Agent({
+        initialState: { model, tools },
+        streamFn,
+        onResponseCompleted: complete,
+      });
       setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
       agent.subscribe(record);
-      agent.subscribeResponses(complete);
       await agent.prompt("Read.");
       expect(agent.state.messages).toEqual(native);
     } else {
@@ -140,6 +144,9 @@ it("does not resume a settled SDK response after a terminal async tool", async (
   };
   const saved: AgentMessage[] = [];
   const agent = new Agent({
+    onResponseCompleted: (message) => {
+      saved.push(structuredClone(message));
+    },
     initialState: {
       model,
       tools: [
@@ -155,9 +162,6 @@ it("does not resume a settled SDK response after a terminal async tool", async (
     },
   });
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
-  agent.subscribeResponses((message) => {
-    saved.push(structuredClone(message));
-  });
   await agent.prompt("Read.");
   expect(requests).toBe(1);
   expect(saved.filter((row) => row.role === "assistant")).toHaveLength(1);
@@ -202,8 +206,12 @@ it("continues a paused SDK response once with its own results even when IDs are 
   const requests: Message[][] = [];
   const tools = [makeTool("read", executed), makeTool("search", executed)];
   const draft = { type: "text" as const, text: "Still checking." };
+  const saved: AgentMessage[] = [];
   const agent = new Agent({
     initialState: { model, tools },
+    onResponseCompleted: (message) => {
+      saved.push(structuredClone(message));
+    },
     prepareNextTurnWithContext: ({ toolResults }) =>
       toolResults.length ? { stop: true } : undefined,
     streamFn: createTurnSequenceStream(
@@ -216,14 +224,10 @@ it("continues a paused SDK response once with its own results even when IDs are 
     ),
   });
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
-  const saved: AgentMessage[] = [];
   agent.subscribe((event) => {
     if (event.type === "message_end" && event.message.role !== "assistant") {
       saved.push(structuredClone(event.message));
     }
-  });
-  agent.subscribeResponses((message) => {
-    saved.push(structuredClone(message));
   });
   await agent.prompt("Check.");
   expect(requests).toHaveLength(1);
@@ -247,4 +251,53 @@ it("continues a paused SDK response once with its own results even when IDs are 
   await reopened.prompt("Continue.");
   expect(requests[3]?.slice(1, 5)).toMatchObject(pairs);
   expect(executed).toEqual(["read", "search"]);
+});
+
+it("does not combine a failed persistence callback with the next Agent response", async () => {
+  const failure = new SqliteTranscriptMutationConflictError("test-response");
+  const completed: AgentMessage[] = [];
+  const answer = { type: "text" as const, text: "Fresh answer." };
+  const agent = new Agent({
+    initialState: { model },
+    streamFn: createTurnSequenceStream([[{ type: "text", text: "Abandoned." }], [answer]]),
+    onResponseCompleted: (message) => {
+      completed.push(message);
+    },
+  });
+  const unsubscribe = agent.subscribe((event) => {
+    if (event.type === "message_end" && event.message.role === "assistant") {
+      throw failure;
+    }
+  });
+  await expect(agent.prompt("First.")).rejects.toBe(failure);
+  unsubscribe();
+  await agent.prompt("Second.");
+  expect(completed).toMatchObject([{ role: "assistant", content: [answer] }]);
+});
+
+it("keeps an unpublished tool prefix out of the response callback on a sink failure", async () => {
+  const failure = new Error("Result sink failed");
+  const completed: AgentMessage[] = [];
+  const call = makeCall("read", "lookup");
+  const run = runAgentLoop(
+    [{ role: "user", content: "Read.", timestamp: 1 }],
+    { systemPrompt: "", messages: [], tools: [makeTool("read")] },
+    {
+      model,
+      convertToLlm,
+      toolRepeatRecoveryAttempts: 1,
+      onResponseCompleted: (message) => {
+        completed.push(message);
+      },
+    },
+    (event) => {
+      if (event.type === "message_end" && event.message.role === "toolResult") {
+        throw failure;
+      }
+    },
+    undefined,
+    createTurnSequenceStream([[call, { type: "text", text: "Draft." }]]),
+  );
+  await expect(run).rejects.toBe(failure);
+  expect(completed).toEqual([]);
 });
