@@ -472,9 +472,7 @@ function installExecutable(file: string, bytes: Buffer, digest: string) {
   );
 }
 
-// Keep Git's repository-local variables (git rev-parse --local-env-vars) out of
-// both probes. A caller running in a Git hook can otherwise redirect even git -C.
-const localGitEnv = new Set([
+const gitRepositoryLocalVariables = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "GIT_CONFIG",
   "GIT_CONFIG_PARAMETERS",
@@ -495,7 +493,7 @@ const localGitEnv = new Set([
 function hookGit(checkout: string, args: string[]) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (localGitEnv.has(key.toUpperCase())) {
+    if (gitRepositoryLocalVariables.has(key.toUpperCase())) {
       delete env[key];
     }
   }
@@ -617,10 +615,9 @@ function hookEnvironments(checkout: string, { tool, languageVersion }: HookCache
   if (languageVersion && languageVersion !== "default") {
     return entries.filter((name) => name === prefix + languageVersion);
   }
-  // A Python-free checkout cannot ask the old interpreter for its minor version.
-  // Prefer v2026.12.26's workflow-sanity runner, then specific versions over generic names.
-  const preferred = prefix + (tool === "actionlint" ? "system" : "python3.14");
-  return entries.sort(
+  const releasedRunner = tool === "actionlint" ? "system" : "python3.14";
+  const preferred = prefix + releasedRunner;
+  return entries.toSorted(
     (a, b) =>
       Number(b === preferred) - Number(a === preferred) ||
       b.localeCompare(a, "en", { numeric: true }),

@@ -626,8 +626,6 @@ describe("check-workflows", () => {
       const size = (arg: string) => Buffer.byteLength(arg) + 1;
       const last = "zz-last.yml";
       const count = 730;
-      // The generic environment fits a.yaml at the exact limit. Only the longer
-      // minor-version path moves it into the otherwise empty final group.
       const executable = multiple ? realpathSync(generic) + "/zizmor" : "zizmor";
       const total =
         128 * 1024 +
@@ -660,7 +658,6 @@ describe("check-workflows", () => {
       for (const [index, dir] of [installed, bin].entries()) {
         writeCommand(dir, "zizmor", tool);
         if (index === 1 && multiple) {
-          // A usable PATH command must never execute a cached tool merely to size a group.
           for (const cached of [installed, generic]) {
             writeCommand(cached, "zizmor", ['echo probe >> "$MARKER"', "exit 1"]);
           }

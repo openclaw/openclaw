@@ -317,6 +317,15 @@ checker counts the hook name. It prints every skipped-file warning and reports o
 empty-input error for a group only if none of its commands audited a file. Each group fits within 30,720 UTF-16
 code units on Windows or 128 KiB on Linux and macOS. Use `[^\w]` for a non-word
 character instead of nesting `\W` inside a character class.
+
+The checker inspects the indexed hook checkout even when Git supplies a different
+working tree or index. It uses the hook’s `language_version` first, then the
+repository’s `default_language_version`. Without either setting, it prefers the
+completed environments from the v2026.12.26 workflow (`python3.14` for zizmor and
+`system` for actionlint). If those are missing it tries other completed versions
+in descending natural order. The cache index does not record which interpreter
+a previous local run used.
+
 It applies `SKIP` to exact hook IDs before looking for any executable.
 For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
 the repository checks with either a cold or a warm cache.
