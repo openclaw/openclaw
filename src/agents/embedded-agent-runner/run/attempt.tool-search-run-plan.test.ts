@@ -526,6 +526,14 @@ describe("explicit tool allowlist diagnostics", () => {
     }
   });
 
+  it.each([
+    { name: "one list", groupPolicy: { allow: ["read"] } },
+    { name: "linked lists", groupPolicy: linked(["*"], ["read"]) },
+  ])("names the model without tool support beside $name", async ({ groupPolicy }) => {
+    const error = await diagnostic({ groupPolicy, toolsEnabled: false, clientTools: [] });
+    expect(error?.message).toContain("the selected model does not support tools");
+  });
+
   it("answers without tools when another list beside linked lists has an unknown entry", async () => {
     const groupPolicy = linked(["*"], ["read"]);
     expect(await diagnostic({ groupPolicy, configAllow: ["raed"], clientTools: [] })).toBeNull();

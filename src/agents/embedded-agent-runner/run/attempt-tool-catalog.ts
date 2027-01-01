@@ -404,9 +404,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         attempt.disableTools === true ||
         preparedToolBase.effectiveToolsAllow?.length === 0 ||
         runtimeCapabilityProfile.policy.explicitToolDenylist.includes("*");
-      const hasLinkedLists = [groupPolicy, senderPolicy, inheritedToolPolicy].some(
-        (policy) => policy?.allow && readToolAllowlistIntersection(policy.allow),
-      );
+      const hasLinkedLists =
+        toolsEnabled &&
+        [groupPolicy, senderPolicy, inheritedToolPolicy].some(
+          (policy) => policy?.allow && readToolAllowlistIntersection(policy.allow),
+        );
       const sources =
         toolsIntentionallyDisabled || hasLinkedLists
           ? explicitToolAllowlistSources.filter(
