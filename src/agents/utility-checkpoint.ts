@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { AUTO_AGENT_RUNTIME_ID, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import { resolveContextTokensForModel } from "./context.js";
+import { resolveFailoverReasonFromError } from "./failover-error.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { SAFETY_MARGIN } from "./sessions/context-token-pressure.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
@@ -113,17 +114,29 @@ export async function createUtilityCheckpointWriter(params: {
             throw new Error("The conversation is too long for the utility model.");
           }
         }
-        const result = await runUtilityCompletion({
-          ...prepared,
-          agentHarnessRuntimeOverride: OPENCLAW_AGENT_RUNTIME_ID,
-          purpose: "transcript-summary",
-          systemPrompt: SYSTEM_PROMPT,
-          prompt: `<conversation>\n${history}\n</conversation>\n\n${instruction}`,
-          timeoutMs: params.timeoutMs,
-          abortSignal: signal,
-          answerTokenBudget: REPLY_TOKENS,
-          ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
-          ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
+        const deadline = Date.now() + params.timeoutMs;
+        const complete = () =>
+          runUtilityCompletion({
+            ...prepared,
+            agentHarnessRuntimeOverride: OPENCLAW_AGENT_RUNTIME_ID,
+            purpose: "transcript-summary",
+            systemPrompt: SYSTEM_PROMPT,
+            prompt: `<conversation>\n${history}\n</conversation>\n\n${instruction}`,
+            timeoutMs: deadline - Date.now(),
+            abortSignal: signal,
+            answerTokenBudget: REPLY_TOKENS,
+            ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
+            ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
+          });
+        const result = await complete().catch((error: unknown) => {
+          if (
+            signal.aborted ||
+            Date.now() >= deadline ||
+            resolveFailoverReasonFromError(error) !== "timeout"
+          ) {
+            throw error;
+          }
+          return complete();
         });
         writer.route = { provider: result.provider, model: result.model };
         return {
