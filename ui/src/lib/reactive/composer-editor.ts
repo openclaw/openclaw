@@ -106,11 +106,11 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
-          if (event.inputType === "insertFromPaste" && entryHistory) {
-            pasteOrigin ??= { before: entryHistory, end: node.selectionStart };
-          }
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
+            if (event.inputType === "insertFromPaste" && previousInput) {
+              pasteOrigin ??= { before: previousInput, after: entryHistory };
+            }
           }
           requestActivation();
         }

@@ -117,6 +117,23 @@ it("detects a web scheme joined by deletion in a rich draft", async () => {
     .toBe("example.org");
 });
 
+it("keeps the caret visible after replacing the host of a revealed URL", async () => {
+  const f = fixture("https://example.org/releases");
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  selectComposerInput(f.input, 0, "https://example.org".length);
+  const data = new DataTransfer();
+  data.setData("text/plain", "https://example.net");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  expect(f.input.value).toBe("https://example.net/releases");
+  expect(chip()).toBeNull();
+  await userEvent.keyboard("/v2");
+  expect(f.input.value).toBe("https://example.net/v2/releases");
+});
+
 it("keeps a URL revealed across paste while the caret is inside it", async () => {
   const raw = "https://example.org/releases";
   const f = fixture(raw);

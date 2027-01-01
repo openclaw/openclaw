@@ -14,7 +14,10 @@ import {
 } from "./composer-editor-web-links.ts";
 
 export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
-export type NativeComposerPaste = { before: ComposerMentionSnapshot; end: number };
+export type NativeComposerPaste = {
+  before: ComposerMentionSnapshot;
+  after: ComposerMentionSnapshot;
+};
 
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
@@ -30,8 +33,6 @@ export function mountReferenceComposerEditor(
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
   const links = webLinkDecorations(input.value, editingAt);
-  const pasteOrigin =
-    paste && !outsideWebLinks(links, paste.before.selection.start, paste.end) ? paste : undefined;
   if (
     !reason &&
     !people.length &&
@@ -41,8 +42,15 @@ export function mountReferenceComposerEditor(
     ) &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
-    return { editor: undefined, pasteOrigin };
+    return { editor: undefined, pasteOrigin: links?.editing ? paste : undefined };
   }
+  const pastedLinks =
+    paste && paste.after.value !== input.value ? webLinkDecorations(paste.after.value) : links;
+  const pasteHistory =
+    paste &&
+    !outsideWebLinks(pastedLinks, paste.before.selection.start, paste.after.selection.start)
+      ? { ...paste.before, afterPaste: paste.after }
+      : undefined;
   const editor = mountMentionComposerEditor(
     input,
     mentions,
@@ -50,7 +58,7 @@ export function mountReferenceComposerEditor(
     reason === "transfer"
       ? undefined
       : nativeHistory?.value === input.value && !people.length
-        ? (pasteOrigin?.before ?? previousInput)
+        ? (pasteHistory ?? previousInput)
         : nativeHistory,
     avatarUrls,
     [

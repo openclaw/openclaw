@@ -269,12 +269,15 @@ export function mountMentionComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
   application?: ApplicationContext,
-  nativeHistory?: ComposerMentionSnapshot,
+  nativeHistory?: ComposerMentionSnapshot & { afterPaste?: ComposerEditorSnapshot },
   avatarUrls?: ReadonlyMap<string, string>,
   extensions: Extension = [],
 ) {
   const initialHistory =
-    nativeHistory && precedesSelection(nativeHistory, input.value) ? nativeHistory : undefined;
+    nativeHistory &&
+    precedesSelection(nativeHistory, nativeHistory.afterPaste?.value ?? input.value)
+      ? nativeHistory
+      : undefined;
   const canEdit = () => !input.disabled && !input.readOnly;
 
   let pendingTransfer: HumanMentionTransfer | undefined;

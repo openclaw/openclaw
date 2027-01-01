@@ -118,15 +118,14 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       }
     }
     const editing =
-      reveal ||
-      tr.isUserEvent("input.type") ||
-      tr.isUserEvent("delete") ||
-      !tr.docChanged ||
-      (tr.isUserEvent("input.paste") &&
-        previous?.editing &&
-        tr.startState.selection.main.from > previous.editing.from);
-    const history = tr.isUserEvent("undo") || tr.isUserEvent("redo");
-    return webLinkDecorations(tr.newDoc.toString(), editing || history ? head : undefined, history);
+      reveal || tr.isUserEvent("input.type") || tr.isUserEvent("delete") || !tr.docChanged;
+    const interiorOnly =
+      tr.isUserEvent("undo") || tr.isUserEvent("redo") || tr.isUserEvent("input.paste");
+    return webLinkDecorations(
+      tr.newDoc.toString(),
+      editing || interiorOnly ? head : undefined,
+      interiorOnly,
+    );
   },
   provide: (field) =>
     EditorView.decorations.compute([field, EditorState.readOnly], (state) =>

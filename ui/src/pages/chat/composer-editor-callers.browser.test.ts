@@ -98,7 +98,7 @@ describe.each(["chat", "new-session"] as const)(
   "%s rich composer controller integration",
   (kind) => {
     it("sends a pasted URL ending in a skill name instead of completing it", async () => {
-      const initial = "https://example.net/ ";
+      const initial = "https://example.net/ [docs](https://example.org)";
       const raw = "https://example.org/?ref=$clawhub";
       const f = composerFixture(kind, initial, []);
       const skill = {
@@ -119,45 +119,53 @@ describe.each(["chat", "new-session"] as const)(
       await expect.poll(() => f.options().length).toBe(1);
       await userEvent.keyboard("{Escape}{Backspace}{Backspace}{Backspace}{Backspace}");
       f.expectValue(initial);
+      await userEvent.keyboard(" ");
       const data = new DataTransfer();
       data.setData("text/plain", raw);
       readComposerEditor(input)!.focusElement.dispatchEvent(
         new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
       );
-      f.expectValue(initial + raw);
+      const draft = `${initial} ${raw}`;
+      f.expectValue(draft);
       await vi.dynamicImportSettled();
       expect.soft(f.options().length).toBe(0);
       await userEvent.keyboard("{Enter}");
-      expect.soft(f.value().draft).toBe(initial + raw);
-      expect(f.send).toHaveBeenCalledWith({ draft: initial + raw, mentions: [] });
+      expect.soft(f.value().draft).toBe(draft);
+      expect(f.send).toHaveBeenCalledWith({ draft, mentions: [] });
     });
 
-    it("retains the pre-paste selection when typing before the editor loads", async () => {
-      const initial = "Review the draft today";
-      const f = composerFixture(kind, initial, []);
-      vi.useRealTimers();
-      const input = f.query("textarea") as HTMLTextAreaElement;
-      focusComposerInput(input);
-      const raw = "https://example.org/notes";
-      const at = 7 + raw.length;
-      f.edit(`Review ${raw} today`, {
-        start: 7,
-        end: 16,
-        caret: at,
-        inputType: "insertFromPaste",
-        data: raw,
-      });
-      expect(readComposerEditor(input)).toBeUndefined();
-      f.edit(`Review ${raw}  today`, { start: at, caret: at + 1, data: " " });
-      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
-      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
-      if (input.value === `Review ${raw} today`) {
+    it.each(["prefix", "space"])(
+      "undoes a %s separately from a paste before mount",
+      async (edit) => {
+        const initial = "Review the draft today";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const raw = "https://example.org/notes";
+        const at = 7 + raw.length;
+        f.edit(`Review ${raw} today`, {
+          start: 7,
+          end: 16,
+          caret: at,
+          inputType: "insertFromPaste",
+          data: raw,
+        });
+        expect(readComposerEditor(input)).toBeUndefined();
+        if (edit === "prefix") {
+          f.edit(`Please Review ${raw} today`, { start: 0, caret: 7, data: "Please " });
+        } else {
+          f.edit(`Review ${raw}  today`, { start: at, caret: at + 1, data: " " });
+        }
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
-      }
-      f.refresh();
-      f.expectValue(initial);
-      expect([input.selectionStart, input.selectionEnd]).toEqual([7, 16]);
-    });
+        f.expectValue(`Review ${raw} today`);
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        f.expectValue(initial);
+        expect([input.selectionStart, input.selectionEnd]).toEqual([7, 16]);
+      },
+    );
 
     it.each(["space", "line break", "delete and continue", "replace"] as const)(
       "keeps paste history tied to the native draft after a deferred mount: %s",
