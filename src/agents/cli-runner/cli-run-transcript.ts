@@ -1,35 +1,11 @@
-import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import {
-  appendTranscriptMessage,
-  patchSessionEntryCore,
-} from "../../config/sessions/session-accessor.js";
-import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
-import type {
-  SessionTranscriptReadScope,
-  SessionTranscriptRuntimeTarget,
-} from "../../config/sessions/session-accessor.types.js";
-import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
-import {
-  captureSessionActorStorageOwner,
-  getSessionActorStorageBinding,
-  runWithSessionActorStorage,
-} from "../../config/sessions/session-actor-storage-binding.js";
-import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
-import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
+import { createSessionTurnHistory } from "../../config/sessions/session-turn-history.js";
 import {
   captureOwnedTranscriptWriteAssertion,
-  SessionTranscriptWriterClaimReboundError,
-  getOwnedSessionTranscriptWriterFence,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
 import { appendExactAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
-import type { InternalSessionEntry } from "../../config/sessions/types.js";
-import { resolveStateDir } from "../../config/state-dir.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -40,7 +16,6 @@ import {
   captureModelCostPricing,
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
@@ -508,99 +483,6 @@ async function notifyCliUserMessagePersisted(
   }
 }
 
-async function prepareCliBlockFallbackWrite(
-  target: SessionTranscriptRuntimeTarget,
-  expectedEntry: InternalSessionEntry,
-  committedSource: CapturedSessionEntryReadSource | undefined,
-) {
-  const identity = { ...target };
-  const memory = getSessionActorStorageBinding(identity);
-  const env = cloneEnvWithPlatformSemantics(process.env);
-  env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-  const readScope = { ...identity, env } satisfies SessionTranscriptReadScope;
-  const assertOwnedWrite = captureOwnedTranscriptWriteAssertion(identity);
-  const fence = getOwnedSessionTranscriptWriterFence({
-    sessionKey: identity.sessionKey,
-    sessionTarget: identity,
-  });
-  if (memory) {
-    const assertCurrent = () => {
-      assertOwnedWrite();
-      const current = memory.actor.snapshot(memory.authority)?.entry;
-      if (
-        !current ||
-        current.sessionId !== identity.sessionId ||
-        current.lifecycleRevision !== expectedEntry.lifecycleRevision ||
-        current.activeWriterRunId !== expectedEntry.activeWriterRunId ||
-        (fence?.expectedLifecycleRevision !== undefined &&
-          current.lifecycleRevision !== fence.expectedLifecycleRevision) ||
-        (fence?.expectedWriterRunId !== undefined &&
-          current.activeWriterRunId !== fence.expectedWriterRunId)
-      ) {
-        throw new SessionTranscriptWriterClaimReboundError();
-      }
-    };
-    return { readScope: { ...identity, storePath: memory.path }, assertCurrent, release() {} };
-  }
-  const retainWrite = (source: CapturedSessionEntryReadSource, captured: InternalSessionEntry) => {
-    const { databaseIdentity } = source;
-    if (typeof databaseIdentity !== "string") {
-      throw new SessionTranscriptWriterClaimReboundError();
-    }
-    const { lifecycleRevision, activeWriterRunId } = expectedEntry;
-    const matches = (current: InternalSessionEntry | undefined) =>
-      current?.sessionId === identity.sessionId &&
-      current.lifecycleRevision === lifecycleRevision &&
-      current.activeWriterRunId === activeWriterRunId &&
-      (fence?.expectedLifecycleRevision === undefined ||
-        current.lifecycleRevision === fence.expectedLifecycleRevision) &&
-      (fence?.expectedWriterRunId === undefined ||
-        current.activeWriterRunId === fence.expectedWriterRunId);
-    if (!matches(captured)) {
-      throw new SessionTranscriptWriterClaimReboundError();
-    }
-    const retained = retainPreparedSessionEntryPredicate({
-      databaseIdentity: `file:${databaseIdentity}`,
-      sessionKey: resolveSqliteSessionKey(identity.sessionKey, identity.agentId),
-      entry: captured,
-      matches: (_before, current) => matches(current),
-    });
-    return {
-      readScope,
-      assertCurrent() {
-        assertOwnedWrite();
-        if (!retained.isCurrent()) {
-          throw new SessionTranscriptWriterClaimReboundError();
-        }
-      },
-      release: retained.release,
-    };
-  };
-  if (committedSource) {
-    return retainWrite(committedSource, expectedEntry);
-  }
-  let write: ReturnType<typeof retainWrite> | undefined;
-  try {
-    return await withSessionEntryReadOnlyInWorker(
-      readScope,
-      assertOwnedWrite,
-      async (read, owner) => {
-        if (!read.ok) {
-          throw read.error;
-        }
-        if (!read.value || !owner.source) {
-          throw new SessionTranscriptWriterClaimReboundError();
-        }
-        write = retainWrite(owner.source, read.value);
-        return write;
-      },
-    );
-  } catch (error) {
-    write?.release();
-    throw error;
-  }
-}
-
 export async function persistCliRunBlock(
   params: RunCliAgentParams,
   block: { message: string; pluginId: string },
@@ -631,104 +513,20 @@ export async function persistCliRunBlock(
     const sessionManager = params.sessionManager;
     if (!sessionManager) {
       const sessionKey = params.sessionKey?.trim() || params.sessionId;
-      const targetAgentId = params.sessionTarget?.agentId;
-      const targetStorePath = params.sessionTarget?.storePath;
-      const targetStoreOwner = resolvePersistedSessionStoreOwnerForTarget({
-        config: params.config ?? {},
+      const { config, runId } = params;
+      await createSessionTurnHistory({
+        agentId: resolveSessionAgentId({ agentId: params.agentId, config, sessionKey }),
+        sessionId: params.sessionId,
         sessionKey,
-        storePath: targetStorePath,
-      });
-      const explicitAlternateStoreAgentId =
-        targetAgentId &&
-        targetStorePath &&
-        !parseAgentSessionKey(sessionKey)?.agentId &&
-        targetStoreOwner.kind === "none"
-          ? targetAgentId
-          : undefined;
-      const agentId =
-        explicitAlternateStoreAgentId ??
-        resolveSessionAgentId({
-          agentId: targetAgentId ?? params.agentId,
-          config: params.config,
-          sessionKey,
-        });
-      const assertCallerCurrent = () => {
-        params.abortSignal?.throwIfAborted();
-        params.assertCurrent?.();
-      };
-      const memorySource = captureSessionActorStorageOwner(
-        { sessionKey, agentId, storePath: targetStorePath ?? params.storePath },
-        { assertCurrent: assertCallerCurrent, authorize() {} },
-      );
-      const sessionTarget = {
-        ...(params.sessionTarget ?? {
-          agentId,
-          sessionId: params.sessionId,
-          sessionKey,
-          storePath:
-            params.storePath ??
-            memorySource?.path ??
-            resolveSessionStorePathCore(params.config?.session?.store, {
-              agentId,
-            }),
-        }),
-      };
-      const memory = memorySource
-        ? await acquireSessionActorStorage(sessionTarget, {
-            create: !params.sessionEntry,
-            lifetime: { assertCurrent: assertCallerCurrent, assertReadable: assertCallerCurrent },
-            authority: { assertCurrent: assertCallerCurrent, authorize() {} },
-          })
-        : undefined;
-      if (memorySource && !memory) {
-        return;
-      }
-      const persist = async () => {
-        let committedSource: CapturedSessionEntryReadSource | undefined;
-        const persistedEntry = await patchSessionEntryCore(
-          sessionTarget,
-          (entry, patchContext) => {
-            if (patchContext.existingEntry && entry.sessionId !== sessionTarget.sessionId) {
-              return null;
-            }
-            return {
-              sessionId: sessionTarget.sessionId,
-              updatedAt: Date.now(),
-            };
-          },
-          {
-            fallbackEntry: params.sessionEntry
-              ? undefined
-              : { sessionId: sessionTarget.sessionId, updatedAt: Date.now() },
-            skipMaintenance: true,
-            onCommittedSource: (source) => {
-              committedSource = source;
-            },
-          },
-        );
-        if (persistedEntry?.sessionId !== sessionTarget.sessionId) {
-          return;
-        }
-        const write = await prepareCliBlockFallbackWrite(
-          sessionTarget,
-          persistedEntry,
-          committedSource,
-        );
-        using _ = { [Symbol.dispose]: write.release };
-        if (!memory) {
-          const { restoreSessionColdTranscript } =
-            await import("../../config/sessions/session-cold-storage.js");
-          await restoreSessionColdTranscript(write.readScope, write.assertCurrent);
-        }
-        await withSessionTranscriptWriteAssertion(write.readScope, write.assertCurrent, () =>
-          appendTranscriptMessage(write.readScope, { message: redactedUserMessage }),
-        );
-      };
-      try {
-        await (memory ? runWithSessionActorStorage(memory, persist) : persist());
-      } finally {
-        await memory?.actor.release();
-      }
+        storePath: params.storePath,
+        expectedLifecycleRevision: params.expectedLifecycleRevision,
+        expectedWriterRunId: params.expectedWriterRunId,
+        ...params.sessionTarget,
+        runId,
+        config,
+        source: params.assertCurrent,
+        signal: params.abortSignal,
+      }).append([redactedUserMessage]);
       return;
     }
     const target = sessionManager.getSessionTarget();
