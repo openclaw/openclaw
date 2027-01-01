@@ -2,7 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   envInvocationUsesModifiers,
-  parseEnvInvocationPrelude,
+  inspectEnvInvocation,
   unwrapEnvInvocation,
 } from "./command-carriers.js";
 import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
@@ -118,20 +118,11 @@ function scanWrapperInvocation(
 }
 
 export function extractEnvAssignmentKeysFromDispatchWrappers(argv: string[]): string[] {
-  let current = argv;
   const assignmentKeys: string[] = [];
-  for (let depth = 0; depth < MAX_DISPATCH_WRAPPER_DEPTH; depth += 1) {
-    const unwrap = unwrapKnownDispatchWrapperInvocation(current);
-    if (unwrap.kind !== "unwrapped" || unwrap.argv.length === 0) {
-      break;
+  for (const { env } of inspectDispatchChain(argv)) {
+    if (env?.prelude) {
+      assignmentKeys.push(...env.prelude.assignmentKeys);
     }
-    if (unwrap.wrapper === "env") {
-      const parsed = parseEnvInvocationPrelude(current);
-      if (parsed) {
-        assignmentKeys.push(...parsed.assignmentKeys);
-      }
-    }
-    current = unwrap.argv;
   }
   return sortUniqueStrings(assignmentKeys);
 }
@@ -235,22 +226,12 @@ function unwrapFlockInvocation(argv: string[]): WrapperScanResult {
   return Array.isArray(operands) ? flockCommand(operands) : operands;
 }
 
-export function inspectFlockInvocation(argv: string[]) {
-  if (normalizeExecutableToken(argv[0] ?? "") !== "flock") {
-    return undefined;
-  }
-  const operands = scanFlockOperands(argv, true);
-  return Array.isArray(operands) && operands[1]?.trim()
-    ? { lock: operands[0], command: flockCommand(operands) }
-    : undefined;
-}
-
 function inspectTimeInvocation(argv: string[]) {
   let file: string | undefined;
   const command = unwrapDashOptionInvocation(argv, {
     caseSensitive: true,
     onFlag: (flag, token, index) => {
-      const short = /^-[apqv]*([of]|$)/u.exec(token);
+      const short = /^-[alpqv]*([of]|$)/u.exec(token);
       if (TIME_FLAG_OPTIONS.has(flag) || short?.[1] === "") {
         return "continue";
       }
@@ -265,26 +246,68 @@ function inspectTimeInvocation(argv: string[]) {
       return attached ? "continue" : "consume-next";
     },
   });
-  return { file, command: Array.isArray(command) ? command : null };
+  return {
+    file,
+    command: Array.isArray(command) ? command : null,
+    ambiguousUtility: command === "ambiguous" ? (true as const) : undefined,
+  };
 }
 
-export function inspectDispatchOperands(argv: string[]) {
-  if (normalizeExecutableToken(argv[0] ?? "") === "time") {
-    return inspectTimeInvocation(argv);
+export type DispatchInspection = {
+  wrapper: string;
+  command: string[] | null;
+  file?: string;
+  env?: ReturnType<typeof inspectEnvInvocation>;
+  ambiguousUtility?: true;
+};
+
+export function inspectDispatchInvocation(argv: string[]): DispatchInspection | undefined {
+  const wrapper = normalizeExecutableToken(argv[0] ?? "");
+  if (wrapper === "env") {
+    const env = inspectEnvInvocation(argv);
+    const { prelude } = env;
+    return {
+      wrapper,
+      env,
+      command: prelude ? (prelude.splitArgv ?? argv.slice(prelude.commandIndex)) : null,
+    };
   }
-  const flock = inspectFlockInvocation(argv);
-  return flock && { file: flock.lock, command: flock.command };
-}
-
-export function unwrapDispatchForInspection(argv: string[]): DispatchWrapperUnwrapResult {
-  const result = unwrapKnownDispatchWrapperInvocation(argv);
-  if (result.kind === "blocked" && !result.ambiguousUtility) {
-    const child = inspectDispatchOperands(argv)?.command;
-    if (child) {
-      return { kind: "unwrapped", wrapper: result.wrapper, argv: child };
+  if (wrapper === "time") {
+    return { wrapper, ...inspectTimeInvocation(argv) };
+  }
+  if (wrapper === "flock") {
+    const operands = scanFlockOperands(argv, true);
+    if (Array.isArray(operands) && operands[1]?.trim()) {
+      return { wrapper, file: operands[0], command: flockCommand(operands) };
     }
+    return {
+      wrapper,
+      command: null,
+      ambiguousUtility: operands === "ambiguous" ? true : undefined,
+    };
   }
-  return result;
+  const result = unwrapKnownDispatchWrapperInvocation(argv);
+  if (result.kind === "not-wrapper") {
+    return undefined;
+  }
+  return result.kind === "unwrapped"
+    ? { wrapper, command: result.argv }
+    : { wrapper, command: null, ambiguousUtility: result.ambiguousUtility };
+}
+
+export function* inspectDispatchChain(argv: string[]) {
+  let current = argv;
+  for (let depth = 0; depth < MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
+    const invocation = inspectDispatchInvocation(current);
+    if (!invocation) {
+      break;
+    }
+    yield invocation;
+    if (!invocation.command) {
+      break;
+    }
+    current = invocation.command;
+  }
 }
 
 function unwrapScriptInvocation(

@@ -1,10 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
-  inspectDispatchOperands,
+  inspectDispatchInvocation,
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
-  inspectFlockInvocation,
 } from "./dispatch-wrapper-resolution.js";
 import {
   extractEnvAssignmentKeysFromDispatchWrappers,
@@ -149,6 +148,12 @@ describe("unwrapEnvInvocation", () => {
 });
 
 describe("unwrapKnownDispatchWrapperInvocation", () => {
+  test.each(["-lp", "-pl"])("retains the child after grouped time flags %s", (flags) => {
+    expect(inspectDispatchInvocation(["time", flags, ...shellCommand])?.command).toEqual(
+      shellCommand,
+    );
+  });
+
   test.each([
     ["-o", "Elapsed"],
     ["-ap", "-o", "Elapsed"],
@@ -158,17 +163,32 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     ["-f", "-o", "-o", "Elapsed"],
   ])("retains time output and child without granting reuse (%s)", (...flags) => {
     const argv = ["time", ...flags, ...shellCommand];
-    expect(inspectDispatchOperands(argv)).toEqual({ file: "Elapsed", command: shellCommand });
+    expect(inspectDispatchInvocation(argv)).toMatchObject({
+      file: "Elapsed",
+      command: shellCommand,
+    });
     expect(resolveDispatchWrapperTrustPlan(argv).policyBlocked).toBe(true);
   });
 
   test.each([["-w1"], ["-xw0.5"], ["-E8"], ["-w", "1"], ["-xw", "1"], ["--wait=1"]])(
     "identifies the lock after %s independently from dispatch permissions",
     (...flags) => {
-      expect(inspectFlockInvocation(["flock", ...flags, "job.lock", ...shellCommand])).toEqual({
-        lock: "job.lock",
+      expect(
+        inspectDispatchInvocation(["flock", ...flags, "job.lock", ...shellCommand]),
+      ).toMatchObject({
+        file: "job.lock",
         command: shellCommand,
       });
+      expect(
+        extractEnvAssignmentKeysFromDispatchWrappers([
+          "flock",
+          ...flags,
+          "job.lock",
+          "env",
+          "LANG=C",
+          ...shellCommand,
+        ]),
+      ).toEqual(["LANG"]);
     },
   );
 

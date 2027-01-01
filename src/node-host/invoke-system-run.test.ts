@@ -1097,24 +1097,48 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const prepared = await buildSystemRunApprovalPlan({ command, cwd }, true, [rule]);
       requireApprovalPlan(prepared);
       const execute = () => runLocal({ preparedPlan: prepared.plan, security: "allowlist" });
-      const timed = fs.existsSync("/usr/bin/time")
-        ? await reviewedOnce(["/usr/bin/time", "-o", "/tmp/elapsed", "/bin/cat", "note.txt"], cwd)
-        : undefined;
+      const wrapped = [];
+      if (fs.existsSync("/usr/bin/time")) {
+        wrapped.push(
+          await reviewedOnce(["/usr/bin/time", "-o", "/tmp/elapsed", "/bin/cat", "note.txt"], cwd),
+        );
+      }
+      if (fs.existsSync("/usr/bin/flock")) {
+        wrapped.push(
+          await reviewedOnce(["/usr/bin/flock", "job.lock", "-c", "/usr/bin/printf OK"], cwd),
+        );
+      }
       fs.renameSync(cwd, cwd + "-original");
       fs.mkdirSync(cwd);
       const changed = await execute();
       expect(changed.runCommand).not.toHaveBeenCalled();
       expectError(changed.sendInvokeResult, "working directory");
       expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedAt).toBeUndefined();
-      if (timed) {
-        expect((await timed()).runCommand).not.toHaveBeenCalled();
+      for (const invoke of wrapped) {
+        expect((await invoke()).runCommand).not.toHaveBeenCalled();
       }
       fs.renameSync(cwd, cwd + "-replacement");
       fs.renameSync(cwd + "-original", cwd);
       expect((await execute()).runCommand).toHaveBeenCalledOnce();
-      if (timed) {
-        expect((await timed()).runCommand).toHaveBeenCalledOnce();
+      for (const invoke of wrapped) {
+        expect((await invoke()).runCommand).toHaveBeenCalledOnce();
       }
+    },
+  );
+
+  it.runIf(fs.existsSync("/usr/bin/time"))(
+    "rechecks the program chosen by a direct timing invocation",
+    async () => {
+      const cwd = fixtureDir("timed-");
+      const report = executable(cwd, "report");
+      vi.stubEnv("PATH", [cwd, "/usr/bin", "/bin"].join(path.delimiter));
+      const run = await reviewedOnce(
+        ["/usr/bin/time", "-o", "/tmp/elapsed", "report", "note.txt"],
+        cwd,
+      );
+      expect((await run()).runCommand).toHaveBeenCalledOnce();
+      fs.appendFileSync(report, "changed");
+      expect((await run()).runCommand).not.toHaveBeenCalled();
     },
   );
 
@@ -1208,6 +1232,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "[ ok = ok ]",
         "test ! ok = ok",
         "test -d /etc",
+        "test -t 1",
+        "/bin/ls --human-readable --size /etc/hosts",
+        "/bin/ln /tmp/input /tmp/output",
         "[ ! -f /dev/null ]",
         "test /etc -ef /etc",
         fs.existsSync("/bin/test") ? "/bin/test -f /dev/null" : "/usr/bin/test -f /dev/null",
@@ -1226,6 +1253,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "test /etc -ef note.txt",
         "test -n *",
         "/bin/ls --directory",
+        "/bin/ln /tmp/input",
+        "/bin/ln /tmp/input output",
       ]) {
         expect(await prepare(input)).toMatchObject({
           ok: false,
@@ -1278,6 +1307,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
             cwd,
           );
           expect((await inline()).runCommand).toHaveBeenCalledOnce();
+          if (flags === "-w1 ") {
+            const direct = (file: string) =>
+              reviewedOnce(
+                [...wrapper.split(" "), "/usr/bin/env", "/bin/sh", "-lc", `/bin/cat ${file}`],
+                cwd,
+              );
+            const unchanged = await direct("/dev/null");
+            const moved = await direct("note.txt");
+            expect((await unchanged()).runCommand).toHaveBeenCalledOnce();
+            expect((await moved()).runCommand).not.toHaveBeenCalled();
+          }
           const reviewed = (input: string) =>
             reviewedOnce(["/bin/sh", "-c", `${wrapper} /bin/sh -lc '/bin/cat ${input}'`], cwd);
           const absolute = await reviewed("/dev/null");
@@ -1345,14 +1385,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.runIf(fs.existsSync("/bin/zsh"))(
-    "keeps startup lookup inside an independently authorized nested shell",
-    async () => {
+  it.each(
+    [
+      { shell: "/bin/bash", flag: "-lc" },
+      { shell: "/bin/zsh", flag: "-c" },
+    ].filter(({ shell }) => fs.existsSync(shell)),
+  )(
+    "keeps startup lookup inside an independently authorized $shell $flag",
+    async ({ shell, flag }) => {
       const cwd = fixtureDir("nested-startup-");
-      const inner = ["/bin/zsh", "-c", "uname"];
-      const command = ["/bin/sh", "-c", "/bin/zsh -c 'uname'"];
+      const inner = [shell, flag, "uname"];
+      const command = ["/bin/sh", "-c", `${shell} ${flag} 'uname'`];
       const rule = {
-        pattern: fs.realpathSync("/bin/zsh"),
+        pattern: fs.realpathSync(shell),
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(inner, cwd),
       };
       approvalsStore.saveExecApprovals(
@@ -1360,6 +1405,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       );
       const invoke = await runLocal({ command, cwd, security: "allowlist" });
       expect(runArgv(invoke.runCommand)).toEqual(command);
+      if (flag === "-c") {
+        const prepared = await buildSystemRunApprovalPlan({ command, cwd, ask: "always" });
+        requireApprovalPlan(prepared);
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "always", "allowlist", { main: { allowlist: [rule] } }),
+        );
+        const fallback = await runLocal({
+          preparedPlan: prepared.plan,
+          security: "allowlist",
+          ask: "always",
+          approvalSource: "ask-fallback",
+        });
+        expect(runArgv(fallback.runCommand)).toEqual(command);
+      }
     },
   );
 
@@ -4612,6 +4671,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         command: ["/usr/bin/env", "SHELLOPTS=xtrace", "PS4=$(id)", "bash", "-lc", "echo ok"],
         message: "SYSTEM_RUN_DENIED: command env assignment rejected",
         details: ["SHELLOPTS", "PS4"],
+      },
+      {
+        label: "blocked assignment behind an attached timeout",
+        command: ["flock", "-w1", "job.lock", "env", "LD_PRELOAD=", "sh", "-c", "true"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
       },
       {
         label: "blocked argv assignment behind a bare dash separator",

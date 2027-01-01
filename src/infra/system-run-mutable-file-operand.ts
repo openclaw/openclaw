@@ -7,11 +7,12 @@ import {
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
-import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import { isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import {
   MAX_DISPATCH_WRAPPER_DEPTH,
-  unwrapDispatchForInspection,
+  type DispatchInspection,
+  inspectDispatchInvocation,
 } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
@@ -34,6 +35,7 @@ import {
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
 import { resolvePowerShellInvocation } from "./shell-inline-command.js";
+import { extractShellWrapperInlineCommand } from "./shell-wrapper-resolution.js";
 import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
@@ -90,15 +92,7 @@ function readTrimmedArgToken(argv: readonly string[], index: number): string {
   return normalizeNullableString(argv[index]) ?? "";
 }
 
-export function unwrapArgvForMutableOperand(argv: string[]): {
-  argv: string[];
-  baseIndex: number;
-  opaqueMultiplexerSeen: boolean;
-  uncertainCwd: boolean;
-  unboundLauncher: boolean;
-  powerShell: ReturnType<typeof resolvePowerShellInvocation>;
-  launchers: string[];
-} {
+export function unwrapArgvForMutableOperand(argv: string[]) {
   let current = argv;
   let baseIndex = 0;
   let opaqueMultiplexerSeen = false;
@@ -109,16 +103,21 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   let changedLookup = false;
   let ambiguousUtility = false;
   const launchers: string[] = [];
+  const dispatches: (DispatchInspection & { index: number })[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
-    if (normalizeExecutableToken(current[0] ?? "") === "env") {
-      const invocation = inspectEnvInvocation(current);
+    const dispatch = inspectDispatchInvocation(current);
+    if (dispatch) {
+      dispatches.push({ ...dispatch, index: baseIndex });
+    }
+    if (dispatch?.env) {
+      const invocation = dispatch.env;
       uncertainCwd ||= invocation.uncertainCwd;
       const { prelude } = invocation;
-      if (!prelude) {
+      if (!prelude || !dispatch.command) {
         break;
       }
-      next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
+      next = dispatch.command;
       if (prelude.usesModifiers) {
         unboundLauncher ||= prelude.splitArgv !== undefined;
         const modifiers = current.slice(current[1] === "--" ? 2 : 1, prelude.commandIndex);
@@ -127,14 +126,14 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
           (!isPosixScriptShell(next[0] ?? "") && !resolveExecWrapperTrustPlan(next).dispatchChain);
         changedLookup ||= Boolean(invocation.changesLookup);
       }
+    } else if (dispatch?.command) {
+      next = dispatch.command;
     } else {
-      const dispatch = unwrapDispatchForInspection(current);
-      if (dispatch.kind === "blocked" && dispatch.ambiguousUtility) {
+      if (dispatch?.ambiguousUtility) {
         ambiguousUtility = true;
         break;
       }
-      const wrapper =
-        dispatch.kind === "unwrapped" ? dispatch : unwrapKnownShellMultiplexerInvocation(current);
+      const wrapper = unwrapKnownShellMultiplexerInvocation(current);
       if (wrapper.kind === "unwrapped") {
         opaqueMultiplexerSeen ||= OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(wrapper.wrapper);
         next = wrapper.argv;
@@ -153,6 +152,13 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     current = next;
   }
   const powerShell = resolvePowerShellInvocation(current);
+  const fileWrapper = dispatches.some(({ wrapper }) => wrapper === "flock" || wrapper === "time");
+  const inspectedPayload =
+    fileWrapper &&
+    isPosixScriptShell(current[0] ?? "") &&
+    current.every((arg, offset) => argv[baseIndex + offset] === arg)
+      ? extractShellWrapperInlineCommand(current)
+      : null;
   return {
     argv: current,
     baseIndex,
@@ -164,6 +170,9 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
       ((unboundLauncher || unboundPowerShell) && powerShell?.kind === "file"),
     powerShell,
     launchers,
+    dispatches,
+    fileWrapper,
+    inspectedPayload,
   };
 }
 
@@ -710,14 +719,17 @@ export const PROGRAM_SEARCH_DENIED = {
     "SYSTEM_RUN_DENIED: approval cannot verify AWKPATH. Use an explicit path such as -f ./rules.awk.",
 } as const;
 
-export async function resolveSystemRunMutableFileOperandTarget(params: {
-  argv: string[];
-  env?: NodeJS.ProcessEnv;
-  cwd: string | undefined;
-  shellCommand: string | null;
-  parsedPayload?: boolean;
-  expansions?: ReadonlySet<number>;
-}): Promise<
+export async function resolveSystemRunMutableFileOperandTarget(
+  params: {
+    argv: string[];
+    env?: NodeJS.ProcessEnv;
+    cwd: string | undefined;
+    shellCommand: string | null;
+    parsedPayload?: boolean;
+    expansions?: ReadonlySet<number>;
+  },
+  unwrapped = unwrapArgvForMutableOperand(params.argv),
+): Promise<
   | {
       ok: true;
       argvIndex: number | null;
@@ -728,7 +740,6 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
   | SystemRunBindingFailure
 > {
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
     return {
       ok: false,

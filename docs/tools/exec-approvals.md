@@ -291,9 +291,9 @@ A stricter approvals document on the host still wins, except in a full-permissio
 ## Allowlist (per agent)
 
 - Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- Bare names: `rg` matches via `PATH`, never `./rg` or `/tmp/rg`. Node and Mac app must agree.
+- Bare `rg` matches through `PATH` only. Node and Mac app must agree.
 
-Gateways can't see node `PATH`. Use absolute paths or **Always allow here**.
+The Gateway cannot see node `PATH`. Use absolute paths or **Always allow here**.
 
 Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
 [migrates older policies](/gateway/doctor/config-migrations#exec-approval-policy).
@@ -317,9 +317,8 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
-Update together or nodes first. Enforce node allowlists until Gateways and senders update.
-Older Mac apps can pause unattended jobs. Update the app and retry existing rules.
-Use **Allow once** when offered.
+Update together or nodes first. Enforce node allowlists until senders and Gateways update.
+For paused Mac jobs, update the companion and retry.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
@@ -354,7 +353,7 @@ Verify jobs before resuming.
 
 In allowlist mode:
 
-- Each command in `&&`, `||`, `;` chains must match.
+- All chained commands (`&&`, `||`, `;`) must match.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
 - Assignments (`NAME=value cmd`, `NAME=value; cmd`) need approval even for single-quoted literals.
 - Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
@@ -377,11 +376,8 @@ Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 After `-` or `--`, only the selected script counts.
 `sh - -x report` or blank arguments may require one-time approval.
 
-Approve private shells separately, including flags, arguments and directory.
-Prepare again after launcher or directory changes. Whole-shell approval allows
-startup to change directories. If a child command or relative input needs the
-approved directory, run directly, use verified Bash or a compatible wrapper,
-or specify an equivalent absolute path.
+Approve private launchers separately, including flags, arguments and directory.
+Prepare again after changes. Whole-shell permission allows startup directory changes.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
 directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
@@ -391,11 +387,10 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Use absolute paths for nested commands and Mac tools (`xcrun --find`).
-Skip login and interactive startup for directory-dependent scripts.
-
-Send `command: ["/bin/sh", "-", "/work/-x", "report"]` and `cwd: "/work"` to `system.run.prepare`.
-Pass the approved plan to `system.run`. Absolute paths can change `$0`.
+For directory-bound commands or relative inputs, use verified Bash, equivalent absolute paths
+or direct execution without startup. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` to `system.run.prepare`, then the approved plan to `system.run`.
+Absolute paths can change `$0`. Resolve Mac tools with `xcrun --find`.
 
 `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.
 **Always allow here** saves all arguments. Path-only `npx` rules allow any package.
@@ -405,7 +400,7 @@ For allowlisted interpreters like `python3` or `node`, set `tools.exec.strictInl
 ## Safe bins (stdin-only)
 
 In allowlist mode, `tools.exec.safeBins` filters need **no allowlist entry**.
-They read stdin only and reject files and path-like arguments.
+They read only stdin and reject file arguments and path-like arguments.
 
 <Warning>
 Keep interpreters and runtimes (`python3`, `node`, `ruby`, `bash`, `sh`, `zsh`)
@@ -421,13 +416,14 @@ Default safe bins:
 
 [//]: # "SAFE_BIN_DEFAULTS:END"
 
-Opt in to `grep` and `sort`. Allowlist non-stdin uses separately.
-Safe-bin `grep` requires `-e`/`--regexp` for patterns.
+`grep` and `sort` are opt-in; keep allowlist entries for their non-stdin uses.
+Safe-bin `grep` needs the pattern via `-e`/`--regexp`; positional patterns are
+rejected.
 
 ### Argv validation and denied flags
 
-Unknown, abbreviated long and file-access options trigger normal approval checks.
-`wc -l`, `tr -d` and `uniq -c` work.
+Options that read or write files are denied. Unknown or shortened long options are denied too. Common flags such as `wc -l`,
+`tr -d`, and `uniq -c` work. A rejected command goes to the normal approval policy.
 
 Denied flags by safe-bin profile:
 
@@ -441,8 +437,8 @@ Denied flags by safe-bin profile:
 
 [//]: # "SAFE_BIN_DENIED_FLAGS:END"
 
-Arguments like `*` and `$HOME` stay literal. Use the allowlist for `awk`, `sed` and `jq`.
-They cannot be safe bins.
+Arguments are used literally: `*` and `$HOME` are not expanded. `awk`, `sed`, and `jq` are always denied as safe bins. Use the
+allowlist for them.
 
 ### Trusted binary directories
 

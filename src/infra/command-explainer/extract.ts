@@ -12,10 +12,7 @@ import {
   resolveOptionCarrier,
   SOURCE_EXECUTABLES,
 } from "../command-carriers.js";
-import {
-  MAX_DISPATCH_WRAPPER_DEPTH,
-  unwrapDispatchForInspection,
-} from "../dispatch-wrapper-resolution.js";
+import { inspectDispatchChain } from "../dispatch-wrapper-resolution.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
   isDangerousHostInheritedEnvVarName,
@@ -1116,16 +1113,16 @@ function recordCommandRisks(
 
   const invocation = target ? argv.slice(target) : argv;
   const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
-  let current = exec?.argv ?? invocation;
+  const current = exec?.argv ?? invocation;
   let transportArgv = resolveShellWrapperTransportArgv(current);
-  for (let depth = 0; !transportArgv && depth < MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
-    const child = unwrapDispatchForInspection(current);
-    if (child.kind !== "unwrapped") {
-      break;
-    }
-    current = child.argv;
-    if (child.wrapper === "flock" || child.wrapper === "time") {
-      transportArgv = resolveShellWrapperTransportArgv(current);
+  if (!transportArgv) {
+    for (const { wrapper, command } of inspectDispatchChain(current)) {
+      if (command && (wrapper === "flock" || wrapper === "time")) {
+        transportArgv = resolveShellWrapperTransportArgv(command);
+        if (transportArgv) {
+          break;
+        }
+      }
     }
   }
   const shellWrapperPayload = transportArgv && extractShellWrapperInlineCommand(transportArgv);

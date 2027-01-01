@@ -4,14 +4,10 @@ import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { isSystemRunShellBuiltin, resolveOptionCarrier } from "../infra/command-carriers.js";
 import {
-  inspectEnvInvocation,
-  isSystemRunShellBuiltin,
-  resolveOptionCarrier,
-} from "../infra/command-carriers.js";
-import {
-  inspectDispatchOperands,
-  unwrapDispatchForInspection,
+  type DispatchInspection,
+  inspectDispatchInvocation,
 } from "../infra/dispatch-wrapper-resolution.js";
 import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
 import {
@@ -57,14 +53,12 @@ import {
   validateSafeBinArgv,
 } from "../infra/exec-safe-bin-policy.js";
 import {
-  extractBindableShellWrapperInlineCommand,
   extractEnvAssignmentKeysFromDispatchWrappers,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
   normalizeExecutableToken,
   POWERSHELL_WRAPPERS,
   resolveShellWrapperTransportArgv,
-  unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "../infra/exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "../infra/exec-wrapper-trust-plan.js";
@@ -286,7 +280,9 @@ function hasOnlyAbsoluteInputs(name: "cat" | "ls", args: string[]) {
       const known =
         name === "ls"
           ? /^-[1AaBbCcdFfgHhikLlmnopqRrSstUuvx]+$/u.test(arg) ||
-            /^--(?:all|almost-all|directory|color(?:=always|=auto|=never)?)$/u.test(arg)
+            /^--(?:all|almost-all|directory|human-readable|size|color(?:=always|=auto|=never)?)$/u.test(
+              arg,
+            )
           : /^-[AbeElnstTuv]+$/u.test(arg) ||
             /^--(?:number(?:-nonblank)?|show-(?:all|ends|tabs|nonprinting)|squeeze-blank)$/u.test(
               arg,
@@ -312,6 +308,7 @@ function isDirectoryIndependentTest(args: string[]) {
     return (
       left === "-n" ||
       left === "-z" ||
+      (left === "-t" && /^\d+$/u.test(op)) ||
       (/^-[abcdefghkprsuwxGLNOS]$/u.test(left) && path.isAbsolute(op))
     );
   }
@@ -359,6 +356,10 @@ function hasDirectoryIndependentInput(program: string, args: string[]) {
     return args.every(
       (arg) => arg === "-u" || arg === "--utc" || arg === "--universal" || arg.startsWith("+"),
     );
+  }
+  if (name === "ln") {
+    const operands = args[0] === "--" ? args.slice(1) : args;
+    return operands.length === 2 && operands.every((arg) => path.isAbsolute(arg));
   }
   if (name === "cat" || name === "ls") {
     return hasOnlyAbsoluteInputs(name, args);
@@ -430,11 +431,9 @@ function hasScriptStartup(argv: string[]) {
 const TOOLCHAIN_LOOKUP_DENIED =
   "SYSTEM_RUN_DENIED: The Mac app can select a different tool through xcrun. Run xcrun --find with the tool name on the Mac, then use the absolute path it returns.";
 
-function needsToolchainLookup(dispatch: ReturnType<typeof unwrapKnownDispatchWrapperInvocation>) {
+function needsToolchainLookup(dispatch?: DispatchInspection) {
   return (
-    dispatch.kind === "unwrapped" &&
-    dispatch.wrapper === "xcrun" &&
-    !path.isAbsolute(dispatch.argv[0] ?? "")
+    dispatch?.wrapper === "xcrun" && dispatch.command && !path.isAbsolute(dispatch.command[0] ?? "")
   );
 }
 
@@ -611,7 +610,7 @@ async function resolvePayloadInvocation(
     };
   }
   let plan = selected.plan;
-  const launchers: SystemRunReceiver["execution"][] = [];
+  const launchers: (SystemRunReceiver["execution"] & { dispatch?: DispatchInspection })[] = [];
   let changedAt = owner.changedLookup ? 0 : exec?.clearsEnvironment ? 1 : undefined;
   for (;;) {
     const chain = await resolveExternalLaunchers({
@@ -620,27 +619,26 @@ async function resolvePayloadInvocation(
       directPlan: plan,
       shellCommand: false,
     });
-    launchers.push(...chain.launchers);
+    for (const execution of chain.launchers) {
+      launchers.push({ ...execution, dispatch: inspectDispatchInvocation(execution.argv) });
+    }
     if (!plan.blockedWrapper) {
       break;
     }
     if (launchers.at(-1)?.argv.length !== plan.argv.length) {
-      launchers.push(await resolveExternalLauncher(plan.argv, lookup));
+      const execution = await resolveExternalLauncher(plan.argv, lookup);
+      launchers.push({ ...execution, dispatch: inspectDispatchInvocation(plan.argv) });
     }
-    let child: string[] | null | undefined;
-    if (plan.blockedWrapper === "env") {
-      const { prelude, changesLookup, uncertainCwd } = inspectEnvInvocation(plan.argv);
+    const dispatch = launchers.at(-1)?.dispatch;
+    const child = dispatch?.command;
+    if (dispatch?.env) {
+      const { prelude, changesLookup, uncertainCwd } = dispatch.env;
       if (uncertainCwd || prelude?.splitArgv) {
         return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
-      if (prelude) {
-        child = plan.argv.slice(prelude.commandIndex);
-        if (changesLookup) {
-          changedAt ??= launchers.length;
-        }
+      if (changesLookup) {
+        changedAt ??= launchers.length;
       }
-    } else {
-      child = inspectDispatchOperands(plan.argv)?.command;
     }
     if (!child) {
       break;
@@ -655,12 +653,7 @@ async function resolvePayloadInvocation(
   ) {
     return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  if (
-    delegated &&
-    launchers.some((launcher) =>
-      needsToolchainLookup(unwrapKnownDispatchWrapperInvocation(launcher.argv)),
-    )
-  ) {
+  if (delegated && launchers.some(({ dispatch }) => needsToolchainLookup(dispatch))) {
     return { launchers, unbound: TOOLCHAIN_LOOKUP_DENIED };
   }
   if (!plan.blockedWrapper) {
@@ -719,17 +712,16 @@ export async function resolveSystemRunFiles(params: {
       : { ok: true as const, snapshot: null };
   }
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
-  const fileWrapper = unwrapped.launchers.some((token) =>
-    ["flock", "time"].includes(normalizeExecutableToken(token)),
-  );
+  const { fileWrapper, dispatches } = unwrapped;
   const inspected = fileWrapper && (params.bindOperand || params.reviewed);
   const selection = selectSystemRunShell(params.argv, inspected ? unwrapped.argv : undefined);
   const transport = selection?.shell;
   const shellCommand =
-    params.shellCommand ??
-    (inspected && transport ? extractBindableShellWrapperInlineCommand(transport) : null);
+    inspected && transport && unwrapped.inspectedPayload !== null
+      ? unwrapped.inspectedPayload
+      : params.shellCommand;
   const operand = params.bindOperand
-    ? await resolvePreparedFileOperandSnapshot({ ...params, shellCommand })
+    ? await resolvePreparedFileOperandSnapshot({ ...params, shellCommand }, unwrapped)
     : { ok: true as const, snapshot: null };
   if (!operand.ok) {
     return operand;
@@ -778,9 +770,8 @@ export async function resolveSystemRunFiles(params: {
   const launches: Launch[] = [];
   let directoryInput = false;
   let bindLaunchDirectory = params.bindLaunchDirectory;
-  const append = (launch: Launch, checkOperand: boolean) => {
+  const append = (launch: Launch, file?: string) => {
     launches.push(launch);
-    const file = checkOperand && inspectDispatchOperands(launch.execution.argv)?.file;
     if (file && !path.isAbsolute(file)) {
       directoryInput = true;
       launch.relativeOperand = true;
@@ -811,13 +802,17 @@ export async function resolveSystemRunFiles(params: {
       return operand;
     }
   }
-  for (let index = 0; index < argvIndex;) {
+  let next = 0;
+  for (const dispatch of dispatches) {
+    const { index, command, file } = dispatch;
+    if (index >= argvIndex) {
+      break;
+    }
     const argv = params.argv.slice(index);
-    const prefix = unwrapDispatchForInspection(argv);
-    if (params.delegated && needsToolchainLookup(prefix)) {
+    if (params.delegated && needsToolchainLookup(dispatch)) {
       return { ok: false, message: TOOLCHAIN_LOOKUP_DENIED };
     }
-    if (prefix.kind !== "unwrapped" || prefix.argv.length >= argv.length) {
+    if (!command || index !== next || command.length >= argv.length) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
     append(
@@ -826,11 +821,15 @@ export async function resolveSystemRunFiles(params: {
         argvIndex: index,
         previous: launches.at(-1),
       },
-      bound,
+      bound ? file : undefined,
     );
-    index += argv.length - prefix.argv.length;
+    next = params.argv.length - command.length;
   }
-  if (direct) {
+  if (next !== argvIndex) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const terminal = dispatches.at(-1);
+  if (direct && terminal?.index !== argvIndex) {
     const receiver = launches.at(-1);
     if (
       receiver &&
@@ -841,8 +840,17 @@ export async function resolveSystemRunFiles(params: {
       receiver.requiresDirectory = true;
       directoryInput = true;
     }
+    if (params.bindOperand) {
+      if (!outerLauncher.resolvedPath) {
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+      files.push({ argvIndex, resolvedPath: outerLauncher.resolvedPath });
+    }
   } else {
-    launches.push({ execution: outerLauncher, argvIndex, previous: launches.at(-1) });
+    append(
+      { execution: outerLauncher, argvIndex, previous: launches.at(-1) },
+      direct ? terminal?.file : undefined,
+    );
   }
   let boundArgv: string[] | undefined;
   let lookupName: string | undefined;
@@ -887,11 +895,12 @@ export async function resolveSystemRunFiles(params: {
         !scoped &&
         !operand.snapshot &&
         !(index !== undefined && params.relativeScriptSegments?.has(index));
+      const pinLookup = owner.pinLookup && (params.delegated || !functionCall);
       const context = {
         argvIndex: null,
         changedDirectory,
         loginPath,
-        pin: owner.pinLookup && (params.delegated || (!functionCall && !wholeLookup)),
+        pin: pinLookup && !wholeLookup,
         dynamicArguments: !hasLiteralShellWords(segment),
       };
       const {
@@ -917,7 +926,7 @@ export async function resolveSystemRunFiles(params: {
         changedDirectory &&
         primary &&
         !hasStableExecutableLookup(primary.rawExecutable, primary, params.env);
-      if (relativeLookup && (!owner.wholeShell || params.delegated || scoped)) {
+      if (relativeLookup && !wholeLookup) {
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
       if (unbound || (context.pin && primary && !relativeLookup && !primary.resolvedPath)) {
@@ -940,7 +949,10 @@ export async function resolveSystemRunFiles(params: {
       for (const execution of launchers) {
         wholeShellInput &&=
           transparent && (await isTrustedSystemExecutable(execution.rawExecutable, execution));
-        last = append({ ...context, execution, step, previous: last }, checkDirectory);
+        last = append(
+          { ...context, execution, step, previous: last },
+          checkDirectory ? execution.dispatch?.file : undefined,
+        );
       }
       if (last && !inner && index !== undefined) {
         (last.children ??= []).push(index);
@@ -1011,7 +1023,11 @@ export async function resolveSystemRunFiles(params: {
           receiver.requiresDirectory = true;
         }
         const localSearch =
-          loginPath && primary && !path.isAbsolute(primary.rawExecutable) && !params.delegated;
+          !wholeLookup &&
+          loginPath &&
+          primary &&
+          !path.isAbsolute(primary.rawExecutable) &&
+          !params.delegated;
         if (localSearch && (loginPath === "unbound" || !primary.resolvedPath)) {
           return {
             ok: false,
@@ -1053,7 +1069,8 @@ export async function resolveSystemRunFiles(params: {
         if (
           params.bindOperand &&
           resolvedPath !== operand.snapshot?.path &&
-          (pin || (await pathLooksMutableForShellPayload(resolvedPath)))
+          ((pinLookup && !path.isAbsolute(rawExecutable)) ||
+            (await pathLooksMutableForShellPayload(resolvedPath)))
         ) {
           files.push({ argvIndex, resolvedPath });
         }
