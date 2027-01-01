@@ -562,6 +562,55 @@ it("keeps that ID on every Retry when the Gateway already knows the message", as
   ]);
 });
 
+it("keeps the ID of an unconfirmed offline message when the next attempt fails in the browser", async () => {
+  const { input } = await loseAck();
+  const send = vi.fn(ack("started")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
+  const host = makeAnchoredHost({ "chat.send": send });
+  await subscribeAndResume(host);
+  expect(send).toHaveBeenCalledOnce();
+  expect(host.chatQueue).toMatchObject([{ sendState: "held", sendRunId: input.sendRunId }]);
+  await retryQueuedChatMessage(host, input.id, { source: "user" });
+  expect(send.mock.calls.map(([params]) => params)).toMatchObject([
+    { idempotencyKey: input.sendRunId },
+    { idempotencyKey: input.sendRunId },
+  ]);
+  await waitForFast(() => expect(host.chatQueue).toEqual([]));
+});
+
+it.each(["original", "replacement"])(
+  "retries an interrupted message stored under a lower-case Matrix thread (%s conversation)",
+  async (sessionId) => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.test:thread:$Ab";
+    const history = { ...idleChatHistory(sessionKey), sessionId };
+    history.sessionInfo.sessionId = sessionId;
+    const send = vi.fn(ack("ok"));
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      chatQueue: [
+        queued("retained-input", "Interrupted", 1, "held", {
+          sendRunId: "retained-matrix-send",
+          sendAttempts: 1,
+          offlineTarget: "captured",
+          sessionId: "original",
+          expectedLeafEntryId: "anchor",
+        }),
+      ],
+      requestHandlers: { "chat.history": history, "chat.send": send },
+    });
+    admitAndSubscribe(host);
+    await retryQueuedChatMessage(host, "retained-input", { source: "user" });
+    if (sessionId === "replacement") {
+      expect(send).not.toHaveBeenCalled();
+      expect(host.chatQueue).toMatchObject([{ sendState: "held" }]);
+    } else {
+      expect(send.mock.calls.map(([params]) => params)).toMatchObject([
+        { idempotencyKey: "retained-matrix-send", sessionId: "original" },
+      ]);
+    }
+  },
+);
+
 it("drops a message that an earlier page had sent once its receipt arrives", async () => {
   const history = { ...idleChatHistory(), sessionId: "original" };
   history.sessionInfo.sessionId = "original";
