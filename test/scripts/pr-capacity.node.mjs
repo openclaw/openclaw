@@ -725,7 +725,13 @@ describe("protected contributor capacity", () => {
       assert.equal(policyReads, 0);
     });
   }
-  for (const rule of ["workflows", "code_scanning", "required_deployments"]) {
+  for (const rule of [
+    "workflows",
+    "code_scanning",
+    "required_deployments",
+    "code_quality",
+    "code_coverage",
+  ]) {
     it(`reconciles unsupported required gate ${rule} without guessing protection`, async () => {
       const h = harness(inventory(21, 1));
       const request = h.github.request;
@@ -3327,6 +3333,7 @@ describe("protected contributor capacity", () => {
                 repository: {
                   ref: {
                     branchProtectionRule: {
+                      requiresDeployments: false,
                       requiresStatusChecks: true,
                       requiresStrictStatusChecks: true,
                       requiredStatusChecks: [],
@@ -3438,6 +3445,7 @@ describe("protected contributor capacity", () => {
     h.classicProtection = true;
     const read = h.github.graphql;
     let rule = {
+      requiresDeployments: false,
       requiresStatusChecks: true,
       requiresStrictStatusChecks: false,
       requiredStatusChecks: [{ context: "classic-check", app: { databaseId: 15368 } }],
@@ -3463,8 +3471,13 @@ describe("protected contributor capacity", () => {
     h.state.get(1).runs[0].conclusion = "failure";
     assert.equal((await h.read()).status, "restrict");
     h.state.get(1).runs[0].conclusion = "success";
+    rule.requiresDeployments = true;
+    assert.equal((await h.read()).status, "reconcile");
+    rule.requiresDeployments = false;
     const classicRule = rule;
-    rule = { requiresStatusChecks: false, requiredStatusChecks: null };
+    rule = { requiresDeployments: true, requiresStatusChecks: false, requiredStatusChecks: null };
+    assert.equal((await h.read()).status, "reconcile");
+    rule.requiresDeployments = false;
     assert.equal((await h.read()).status, "admit");
     rule = classicRule;
     let reads = 0;
@@ -3492,8 +3505,10 @@ describe("protected contributor capacity", () => {
     null,
     {},
     { branchProtectionRule: {} },
+    { branchProtectionRule: { requiresStatusChecks: false, requiredStatusChecks: null } },
     {
       branchProtectionRule: {
+        requiresDeployments: false,
         requiresStatusChecks: true,
         requiresStrictStatusChecks: false,
         requiredStatusChecks: [{ context: "extra" }],

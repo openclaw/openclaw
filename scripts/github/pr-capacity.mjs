@@ -420,7 +420,14 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
     !Array.isArray(data) ||
     data.some(
       (rule) =>
-        !rule?.type || ["workflows", "code_scanning", "required_deployments"].includes(rule.type),
+        !rule?.type ||
+        [
+          "workflows",
+          "code_scanning",
+          "required_deployments",
+          "code_quality",
+          "code_coverage",
+        ].includes(rule.type),
     )
   ) {
     throw new Error("Incomplete or unsupported required-check policy");
@@ -460,7 +467,7 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   let classic = null;
   if (branchInfo.protection.enabled) {
     const response = await io.graphql(
-      `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
+      `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresDeployments requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
       { branch: `refs/heads/${branch}` },
     );
     classic = response.repository?.ref?.branchProtectionRule;
@@ -470,12 +477,16 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   }
   if (
     classic !== null &&
-    (typeof classic?.requiresStatusChecks !== "boolean" ||
+    (typeof classic?.requiresDeployments !== "boolean" ||
+      typeof classic.requiresStatusChecks !== "boolean" ||
       (classic.requiresStatusChecks &&
         (typeof classic.requiresStrictStatusChecks !== "boolean" ||
           !Array.isArray(classic.requiredStatusChecks))))
   ) {
     throw new Error("Incomplete classic branch protection");
+  }
+  if (classic?.requiresDeployments) {
+    throw new Error("Unsupported classic required-deployment policy");
   }
   if (classic?.requiresStatusChecks) {
     strict ||= classic.requiresStrictStatusChecks;
