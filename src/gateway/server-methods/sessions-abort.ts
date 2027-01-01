@@ -123,8 +123,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       params.pauseQueued && params.runId
         ? getRpcSourceForGateway(params.runId, context.resolveGatewayContext)
         : undefined;
-    const namedIdentity =
-      namedRun && !isRpcSourceQueued(namedRun) ? getRpcSourceIdentity(namedRun) : undefined;
+    if (namedRun && isRpcSourceQueued(namedRun)) {
+      respond(true, sessionAbortResult(null, false, false));
+      return;
+    }
+    const namedIdentity = namedRun && getRpcSourceIdentity(namedRun);
     const stopsSessionOfRun =
       namedIdentity &&
       sessionOf(namedIdentity.sessionKey, params.agentId && namedIdentity.agentId) ===

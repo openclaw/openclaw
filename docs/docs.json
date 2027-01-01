@@ -2846,6 +2846,7 @@
                     "pages": [
                       "tools/web",
                       "tools/deep-research",
+                      "tools/ateve",
                       "tools/brave-search",
                       "tools/duckduckgo-search",
                       "tools/exa-search",

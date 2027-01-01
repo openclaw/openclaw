@@ -21,12 +21,29 @@ type ComparisonOutcome =
       kind: "rows";
       rows: Array<{ key: string; tokens: number }>;
       groups: SessionsUsageResult["aggregates"]["byCreator"];
+      providers: ReturnType<typeof providerShares>;
     }
   | { kind: "unavailable" }
   | { kind: "partial" }
   | { kind: "error" };
 
 type ComparisonEntry = ComparisonKey & { outcome: ComparisonOutcome };
+
+function providerShares(
+  providers: Array<{ provider: string; tokens: number }> | undefined,
+  rows: Array<{ tokens: number }>,
+) {
+  if (!providers || providers.length < 2) {
+    return [];
+  }
+  const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+  if (total <= 0 || providers.reduce((sum, row) => sum + row.tokens, 0) !== total) {
+    return [];
+  }
+  return providers
+    .toSorted((a, b) => b.tokens - a.tokens)
+    .map(({ provider, tokens }) => ({ provider, tokens, share: tokens / total }));
+}
 
 function outcome(result: SessionsUsageResult, model: CreatorModel): ComparisonOutcome {
   const usage = result.overview?.creatorModelUsage;
@@ -40,7 +57,12 @@ function outcome(result: SessionsUsageResult, model: CreatorModel): ComparisonOu
     return { kind: "unavailable" };
   }
   return usage.rows
-    ? { kind: "rows", rows: usage.rows, groups: result.aggregates.byCreator }
+    ? {
+        kind: "rows",
+        rows: usage.rows,
+        groups: result.aggregates.byCreator,
+        providers: providerShares(usage.providers, usage.rows),
+      }
     : { kind: "error" };
 }
 
@@ -113,6 +135,7 @@ export function createCreatorModelScope(
         status: value.rows.length ? "ready" : "empty",
         rows: value.rows,
         groups: value.groups,
+        providers: value.providers,
         retry,
       } as const;
     }
