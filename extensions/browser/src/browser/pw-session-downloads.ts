@@ -24,6 +24,7 @@ export function beginActionDownloadCaptureOnPage(
   page: Page,
   opts: {
     beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+    readSignal?: AbortSignal;
   } = {},
 ): {
   drain: (opts?: { firstEventGraceMs?: number }) => Promise<BrowserDownloadResult[] | undefined>;
@@ -31,9 +32,9 @@ export function beginActionDownloadCaptureOnPage(
 } {
   const state = ensurePageState(page);
   const capture: ActionDownloadCapture = {
+    ...opts,
     pending: [],
     waiters: [],
-    ...(opts.beforeSave ? { beforeSave: opts.beforeSave } : {}),
   };
   state.actionDownloadCapture = capture;
   const detach = () => {

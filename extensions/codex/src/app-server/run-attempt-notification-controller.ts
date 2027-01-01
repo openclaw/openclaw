@@ -134,6 +134,7 @@ export function createCodexAttemptNotificationController(
               item.success === response.success &&
               isDeepStrictEqual(item.contentItems, response.contentItems)
             ) {
+              state.unconsumedUserInput.delete(item.id);
               acknowledgeInternalToolResult(response);
             }
           }
