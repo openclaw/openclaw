@@ -5,8 +5,6 @@ import type { ChatHost } from "./chat-send-contract.ts";
 
 export type RetryGuard = {
   resolveOwner?: () => ChatHost | undefined;
-  awaitingIdle?: boolean;
-  matchesSession?: (sessionKey: string) => boolean;
 };
 
 type RetryTimer = {
@@ -118,28 +116,6 @@ export function consumeChatOutboxRetry(
   state.timers.delete(key);
   state.attempts.delete(key);
   return false;
-}
-
-export function releaseIdleChatOutboxRetry(
-  client: GatewayBrowserClient,
-  key: string,
-  sessionKey: string,
-): ChatHost | undefined {
-  const state = retryState(client);
-  const retry = state.timers.get(key);
-  if (!retry?.guard?.awaitingIdle || !retry.guard.matchesSession?.(sessionKey)) {
-    return undefined;
-  }
-  const owner = retry.guard.resolveOwner
-    ? retry.guard.resolveOwner()
-    : retryOwnerStale(client, retry)
-      ? undefined
-      : retry.host;
-  if (owner) {
-    clearTimeout(retry.timer);
-    state.timers.delete(key);
-  }
-  return owner;
 }
 
 export function settleChatOutboxRetry(client: GatewayBrowserClient, key: string): void {

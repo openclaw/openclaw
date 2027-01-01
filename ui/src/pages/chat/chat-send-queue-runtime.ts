@@ -26,7 +26,7 @@ import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
-import { isActiveLeafChangedError, isChatSessionBusyError } from "./chat-send-ack.ts";
+import { isActiveLeafChangedError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
@@ -72,7 +72,7 @@ export function settleQueuedChatSendFailure(
   const restoreComposer = () =>
     !prepared.replacesQueued && isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
-  const setState = deliveryStateWriter(host, storageMode, id, queued);
+  const setState = deliveryStateWriter(host, storageMode, id);
   const rejectionState = queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   if (recordingTarget(prepared.attachments) && activeLeafChanged) {
@@ -180,7 +180,6 @@ export function settleQueuedChatSendFailure(
     }
     const rollbackAttempt = safelyRejected
       ? {
-          offlineTarget: queued.offlineTarget,
           sendAttempts: queued.sendAttempts,
           sendRequestStartedAtMs: queued.sendRequestStartedAtMs,
         }
@@ -206,14 +205,8 @@ export function settleQueuedChatSendFailure(
       }
       return restore ? "failed" : "pending";
     }
-    const awaitingIdle = isChatSessionBusyError(err);
-    if (awaitingIdle && options?.retryGuard) {
-      options.retryGuard.awaitingIdle = true;
-    }
     const expectedWait =
-      awaitingIdle ||
-      isGatewayRestartUnavailableError(err) ||
-      isGatewaySuspendUnavailableError(err);
+      isGatewayRestartUnavailableError(err) || isGatewaySuspendUnavailableError(err);
     const waiting = updateQueuedMessage(host, id, (item) => ({
       ...item,
       ...rollbackAttempt,
