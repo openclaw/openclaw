@@ -633,14 +633,14 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
         dropErrors: new Map(),
         ownsEarlierWake: (entry) => {
           const input = entry.requesterSettleWake?.privateInput;
-          return (
-            !!input &&
+          return Boolean(
+            input &&
             input.privateOnly !== false &&
             entry.completionTarget === "parent" &&
             entry.delivery?.requesterDelivery?.state === "waiting" &&
             params.ownsRoot?.(entry) === true &&
             !params.exactRunSelection &&
-            !isCurrentSubagentRun(entry, params.cfg)
+            !isCurrentSubagentRun(entry, params.cfg),
           );
         },
         unstoppable: new Set(),

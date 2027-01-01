@@ -481,8 +481,6 @@ async function recoverRequesterCompletionCustody(params: {
               }
               try {
                 assertRequesterCurrent();
-                // Draining cleanup can publish a new row while admission is pending.
-                // Bind both halves of the handoff to the same resident owner.
                 const current = getCurrentSubagentRunOwner(subagentRuns, child);
                 if (
                   !current ||

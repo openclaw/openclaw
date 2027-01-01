@@ -151,7 +151,7 @@ it.for([
         let restarting = false;
         const releaseWake = createDeferred();
         const onWake = wakeFlow.maybeWakeRequesterAfterAllChildrenSettled;
-        using gate = vi
+        using _wakeGate = vi
           .spyOn(wakeFlow, "maybeWakeRequesterAfterAllChildrenSettled")
           .mockImplementation(async (params) => {
             if (

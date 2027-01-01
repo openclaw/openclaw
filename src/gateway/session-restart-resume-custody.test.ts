@@ -1304,7 +1304,6 @@ it("recovers a sibling child when another child's saved requester is refused", (
         .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
         .mockImplementation(async (params) => {
           const admitted = await restore(params);
-          // The draining Gateway can publish its cleanup while the requester is being restored.
           subagentRuns.set(
             current!.runId,
             runGeneration.copySubagentRunRuntimeOwner(current!, {

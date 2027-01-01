@@ -1342,8 +1342,6 @@ async function resumeRestartStore(
           queued &&
           matchesSessionTranscriptRef(queued, sessionKey, sessionId)
         ) {
-          // Stop may finish before replay gets a slot. Only a session clear can still
-          // claim this saved queue. It must not report the interrupted run a second time.
           let clearing: Promise<boolean> | undefined;
           const clear = async () => {
             if (turn.namedStopRunId) {
