@@ -10,6 +10,7 @@ import type {
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { findSelectableAgent } from "../../lib/agents/display.ts";
 import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
@@ -18,7 +19,7 @@ import {
   type ModelCatalogReadScope,
 } from "../../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
-import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
+import { peekModelCatalog, resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
@@ -40,6 +41,7 @@ import {
   reconcileDraftModelSelection,
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
+  isDraftModelListed,
   resolveDraftModelControls,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
@@ -75,10 +77,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private draftAccount:
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
-  private readonly lastChecks = new Map<
-    string,
-    { options: Parameters<typeof reconcilePreference>[1]; confirmed: boolean } | undefined
-  >();
   private pendingPreference: NewSessionPreference | null | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
@@ -304,7 +302,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     ) {
       invalidateModelCatalogCache(this.metadataClient, this.metadataScope);
     }
-    this.lastChecks.set(this.agentId, this.checkFor(this.agentId));
     this.clearDraftAccount();
     this.clearMetadataSubscription();
     this.catalogTargets.clear();
@@ -347,7 +344,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.metadataIdentityId !== snapshot?.selfUser?.id ||
       (this.metadataHello && this.metadataHello !== snapshot?.hello)
     ) {
-      this.lastChecks.set(this.agentId, this.checkFor(this.agentId));
       this.draftAccount = undefined;
       this.clearMetadataSubscription();
       if (this.agentId !== normalizedAgentId) {
@@ -536,7 +532,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private restorePreference() {
-    const { agentId } = this;
     const policy = this.metadataState.modelSelectionPolicy;
     const linkedModel =
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
@@ -544,15 +539,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         : undefined;
     const changed = this.restoreModelPreference(
       this.pendingPreference,
-      { ...this.reconcileOptions(), linkedModel },
-      !linkedModel &&
-        this.catalogConfirmed() &&
-        this.modelDefaultsPolicy !== "configured" &&
-        this.modelDefaultsPolicy !== null
-        ? () => {
-            const check = this.checkFor(agentId);
-            return check?.confirmed ? check.options : undefined;
-          }
+      {
+        agent: this.pendingAgent,
+        defaults: this.pendingContext?.sessions.state.result?.defaults,
+        modelSelectionPolicy: policy,
+        catalog: this.catalog,
+        linkedModel,
+      },
+      !linkedModel && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null
+        ? this.sharedCatalog()
         : undefined,
     );
     if (changed) {
@@ -560,54 +555,61 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
   }
 
-  private reconcileOptions() {
-    return {
-      agent: this.pendingAgent,
-      defaults: this.pendingContext?.sessions.state.result?.defaults,
-      modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
-      catalog: this.catalog,
+  private sharedCatalog() {
+    const { agentId, metadataClient, metadataScope } = this;
+    return () => {
+      if (!metadataClient || !metadataScope) {
+        return undefined;
+      }
+      const fresh = peekModelCatalog(metadataClient, metadataScope);
+      const result = fresh ?? peekModelCatalog(metadataClient, metadataScope, { allowStale: true });
+      return (
+        result && {
+          options: {
+            agent:
+              this.agentId === agentId
+                ? this.pendingAgent
+                : findSelectableAgent(
+                    this.pendingContext?.agents.state.agentsList?.agents ?? [],
+                    agentId,
+                  ),
+            defaults: this.pendingContext?.sessions.state.result?.defaults,
+            modelSelectionPolicy: result.modelSelectionPolicy,
+            catalog: result.models,
+          },
+          confirmed:
+            fresh !== undefined &&
+            !fresh.pendingProviders?.length &&
+            !fresh.modelSelectionPolicy?.restricted,
+        }
+      );
     };
   }
 
-  private catalogConfirmed(): boolean {
-    const { refreshFailed, pendingProviders, modelSelectionPolicy } = this.metadataState;
-    return !refreshFailed && !pendingProviders?.length && !modelSelectionPolicy?.restricted;
-  }
-
-  private checkFor(agentId: string) {
-    const { status, hasSnapshot } = this.metadataState;
-    if (this.agentId !== agentId || (!hasSnapshot && !this.draftAccount)) {
-      return this.lastChecks.get(agentId);
-    }
-    return this.draftAccount
-      ? undefined
-      : {
-          options: this.reconcileOptions(),
-          confirmed: status === "ready" && this.catalogConfirmed(),
-        };
-  }
-
   protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
-    const { agentId, selected, agentRuntime } = this;
+    const { selected: model, agentRuntime } = this;
+    const readCatalog = this.sharedCatalog();
+    if (model && !isDraftModelListed(model, this.catalog, agentRuntime)) {
+      return () => undefined;
+    }
     return (saved) => {
-      const check = this.checkFor(agentId);
-      const offered =
-        check &&
-        reconcilePreference({ model: selected, agentRuntime, thinkingLevel }, check.options);
-      if (offered?.repaired && (check?.confirmed || offered.model === selected)) {
-        return undefined;
+      const shared = readCatalog();
+      if (shared) {
+        const { options, confirmed } = shared;
+        const edited = reconcilePreference({ model, agentRuntime, thinkingLevel }, options);
+        const gone = model !== "" && !isDraftModelListed(model, options.catalog, agentRuntime);
+        if (confirmed ? gone || edited.repaired : edited.repaired && edited.model === model) {
+          return undefined;
+        }
       }
-      if (!saved?.model || !selected) {
-        return (saved?.model ?? "") === selected ? { thinkingLevel } : undefined;
+      if (!saved?.model || !model) {
+        return (saved?.model ?? "") === model ? { thinkingLevel } : undefined;
       }
-      const resolve = (model: string) =>
-        check?.confirmed
-          ? reconcilePreference({ model, agentRuntime }, check.options).model
-          : model;
-      const target = resolve(selected);
-      return target.includes("/") &&
-        resolve(saved.model) === target &&
-        (saved.agentRuntime ?? "") === (agentRuntime ?? "")
+      const savedModel =
+        shared?.confirmed && saved.model !== model
+          ? reconcilePreference({ model: saved.model, agentRuntime }, shared.options).model
+          : saved.model;
+      return savedModel === model && (saved.agentRuntime ?? "") === (agentRuntime ?? "")
         ? { thinkingLevel }
         : undefined;
     };

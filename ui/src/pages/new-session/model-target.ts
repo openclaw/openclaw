@@ -206,6 +206,20 @@ export function resolveDraftModelTarget(
   };
 }
 
+export function isDraftModelListed(
+  model: string,
+  catalog: ModelCatalogEntry[],
+  agentRuntime?: string,
+): boolean {
+  const entry = resolveDraftModelTarget(model, undefined, catalog, agentRuntime)?.entry;
+  return (
+    entry !== undefined &&
+    entry.available !== false &&
+    entry.manualSelectionAllowed !== false &&
+    buildQualifiedChatModelValue(entry.id, entry.provider) === model
+  );
+}
+
 export function isDraftAccountModelAvailable(
   account: { model: string; provider: string },
   catalog: ModelCatalogEntry[],

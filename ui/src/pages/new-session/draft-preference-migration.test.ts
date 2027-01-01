@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { identityPreferences } from "./draft-worktree-preferences.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
@@ -280,7 +281,16 @@ describe("a preference write that waits while the catalog changes", () => {
   const model = (ref: string, ...efforts: string[]) => {
     const [provider, id] = ref.split("/");
     const thinkingLevels = efforts.map((level) => ({ id: level, label: level }));
-    return { id, name: id, provider, reasoning: true, supportsFastMode: true, thinkingLevels };
+    const agentRuntime = { id: "codex", source: "model" };
+    return {
+      id,
+      name: id,
+      provider,
+      reasoning: true,
+      supportsFastMode: true,
+      thinkingLevels,
+      agentRuntime,
+    };
   };
   type Reply = { models: ReturnType<typeof model>[]; pendingProviders?: string[] };
   const fallback = "openai/gpt-5.6-luna";
@@ -330,6 +340,18 @@ describe("a preference write that waits while the catalog changes", () => {
         await vi.waitFor(() => expect(catalog.mock.calls.length).toBeGreaterThan(calls));
         await control.metadataRead?.catch(() => undefined);
       },
+      setDefaultModel: (primary: string) => {
+        const roster = draft.context.agents.state.agentsList!;
+        roster.agents = roster.agents.map((agent) =>
+          agent.id === "main" ? Object.assign({}, agent, { model: { primary } }) : agent,
+        );
+      },
+      refreshElsewhere: async (next?: Reply) => {
+        const client = draft.context.gateway.snapshot.client!;
+        reply = next;
+        invalidateChatMetadataStore(client);
+        await loadModelCatalog(client, { agentId: "main" }).catch(() => undefined);
+      },
       settle: async () => {
         read.resolve();
         save.resolve();
@@ -348,6 +370,7 @@ describe("a preference write that waits while the catalog changes", () => {
       name: "a later list with another provider pending",
       replies: [withdrawn, { ...withdrawn, pendingProviders: ["other"] }],
     },
+    { name: "a list before a rejected refresh", replies: [withdrawn, undefined] },
   ])("skips every queued Effort level withdrawn by $name", async ({ replies }) => {
     const saved = { thinkingLevel: "low" };
     for (const adopted of [false, true]) {
@@ -393,23 +416,28 @@ describe("a preference write that waits while the catalog changes", () => {
     ],
     ["a rejected refresh", undefined, "low", "high"],
   ])("settles a queued Effort edit after %s", async (_list, reply, full, short) => {
-    for (const [id, thinkingLevel] of [
-      ["remembered/a", full],
-      ["a", short],
-    ]) {
-      for (const leaves of [false, true]) {
-        const draft = await open({ model: id, thinkingLevel: "high" }, remembered());
+    for (const [saved, thinkingLevel] of [
+      [{ model: "remembered/a" }, full],
+      [{ model: "remembered/a", agentRuntime: "codex" }, full],
+      [{ model: "a" }, short],
+    ] as const) {
+      for (const order of ["stays", "list, then leaves", "leaves, then list"]) {
+        const draft = await open({ ...saved, thinkingLevel: "high" }, remembered());
         draft.speed();
         await draft.adopt();
         draft.effort("low");
-        await draft.publish(reply);
-        if (leaves) {
+        if (order === "leaves, then list") {
+          await draft.leave();
+          await draft.refreshElsewhere(reply);
+        } else {
+          await draft.publish(reply);
+        }
+        if (order === "list, then leaves") {
           await draft.leave();
         }
-        expect({ id, leaves, saved: await draft.settle() }).toEqual({
-          id,
-          leaves,
-          saved: { model: id, thinkingLevel, fastMode: true },
+        expect({ order, saved: await draft.settle() }).toEqual({
+          order,
+          saved: { ...saved, thinkingLevel, fastMode: true },
         });
       }
     }
@@ -439,19 +467,62 @@ describe("a preference write that waits while the catalog changes", () => {
       returned: true,
       expected: { ...savedHigh, fastMode: true },
     },
+    {
+      name: "keeps a model that returned for the agent just left",
+      elsewhere: {},
+      left: true,
+      returned: true,
+      expected: { ...savedHigh, fastMode: true },
+    },
   ])("$name while the repair waits", async ({ elsewhere, returned, left, expected }) => {
     const draft = await open(savedHigh, { models: listed, pendingProviders: ["remembered"] });
     draft.speed();
     await draft.adopt();
     await draft.publish({ models: listed });
     await draft.saveElsewhere(elsewhere);
-    if (returned) {
-      await draft.publish(remembered());
-    }
     if (left) {
       await draft.leave();
     }
+    if (returned) {
+      await (left ? draft.refreshElsewhere : draft.publish)(remembered());
+    }
     expect(await draft.settle()).toEqual(expected);
+  });
+
+  it("checks a queued Default edit against the default model of the agent just left", async () => {
+    const models = [model(fallback, "low", "high"), model("openai/other", "low")];
+    const draft = await open({ thinkingLevel: "low" }, { models });
+    draft.speed();
+    await draft.adopt();
+    draft.effort("high");
+    await draft.leave();
+    draft.setDefaultModel("openai/other");
+    expect(await draft.settle()).toEqual({ thinkingLevel: "low", fastMode: true });
+  });
+
+  it("keeps the level when the list drops only the runtime of the edited model", async () => {
+    const saved = { ...savedHigh, agentRuntime: "codex" };
+    const draft = await open(saved, remembered());
+    draft.speed();
+    await draft.adopt();
+    draft.effort("low");
+    const agentRuntime = { id: "openclaw", source: "model" };
+    await draft.publish({
+      models: [...listed, { ...model("remembered/a", "low", "high"), agentRuntime }],
+    });
+    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
+  });
+
+  it("keeps the level of a short ID that now means another provider's model", async () => {
+    const saved = { model: "a", thinkingLevel: "high" };
+    const draft = await open(saved, remembered());
+    draft.speed();
+    await draft.adopt();
+    await draft.publish();
+    expect(draft.control.selected).toBe("a");
+    draft.effort("low");
+    await draft.publish(remembered("other/a"));
+    expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
   });
 
   it("saves a queued Effort level that is still offered", async () => {

@@ -1399,6 +1399,16 @@ describe("Effort edits and the remembered model", () => {
       rememberedHigh,
     ],
     [
+      "keeps both when an access policy hides the model",
+      rememberedHigh,
+      async (draft) => {
+        const modelSelectionPolicy = { restricted: true, defaultModel: "example/default" };
+        await draft.open({ ...removed, modelSelectionPolicy });
+        expect(draft.control.selected).toBe("");
+      },
+      rememberedHigh,
+    ],
+    [
       "keeps a Default saved elsewhere when the removal is confirmed",
       rememberedHigh,
       async (draft) => {

@@ -312,7 +312,7 @@ export abstract class NewSessionModelSelection {
   protected restoreModelPreference(
     preference: NewSessionPreference | null | undefined,
     options: Parameters<typeof reconcilePreference>[1],
-    repairOptions: (() => typeof options | undefined) | undefined,
+    readCatalog: (() => { options: typeof options; confirmed: boolean } | undefined) | undefined,
   ) {
     if (!preference) {
       return false;
@@ -321,17 +321,17 @@ export abstract class NewSessionModelSelection {
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
-    if (selection.repaired && repairOptions) {
+    if (selection.repaired && readCatalog) {
       const patchSaved: SavedModelPatch = (saved) => {
-        const current = repairOptions();
+        const shared = readCatalog();
         if (
-          !current ||
+          !shared?.confirmed ||
           (saved?.model ?? "") !== (preference.model ?? "") ||
           (saved?.agentRuntime ?? "") !== (preference.agentRuntime ?? "")
         ) {
           return undefined;
         }
-        const { repaired, ...repair } = reconcilePreference(saved ?? {}, current);
+        const { repaired, ...repair } = reconcilePreference(saved ?? {}, shared.options);
         return repaired
           ? {
               model: repair.model,
