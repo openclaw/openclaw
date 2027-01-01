@@ -446,7 +446,8 @@ function reusableBundleMiss(response, path) {
   const control = response.headers.get("Cache-Control") || "";
   const vary = response.headers.get("Vary") || "";
   if (
-    /(?:^|,)\s*(?:no-cache|no-store)(?:\s|,|=|$)/i.test(control) ||
+    /(?:^|,)\s*no-store(?:\s|,|=|$)/i.test(control) ||
+    /(?:^|,)\s*no-cache\s*(?:,|$)/i.test(control) ||
     /(?:^|,)\s*(?:\*|cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(vary)
   ) {
     return false;

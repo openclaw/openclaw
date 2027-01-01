@@ -318,6 +318,7 @@ describe("Control UI service worker HTTP recovery", () => {
   it.each([
     { control: "max-age=0, stale-while-revalidate=600", expires: "0", refresh: true },
     { control: "max-age=600", expires: "0", refresh: true },
+    { control: 'max-age=600, no-cache="X-Proxy-Trace"', expires: "0", refresh: true },
     { control: "no-cache, stale-while-revalidate=600", expires: "0", refresh: false },
     { control: "private", expires: "0", refresh: false },
     { control: "private", expires: "Thu, 01 Jan 1970 00:00:00 GMT", refresh: false },
