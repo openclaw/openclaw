@@ -38,7 +38,7 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
-  type GroupedPassages,
+  type PassageLines,
   type RememberOutput,
 } from "./remember-contract.js";
 import {
@@ -263,24 +263,6 @@ export class StorageIngestion extends StorageLifecycle {
       throw blocked();
     }
     return rows;
-  }
-
-  private resumeReplaced(access: VaultAccess, requests: readonly string[]) {
-    const accepted = this.store.withDatabase((db) =>
-      executeSqliteQueryTakeFirstSync(
-        db,
-        getNodeSqliteKysely<StorageTables>(db)
-          .selectFrom("mutations")
-          .select("request")
-          .where("scope", "=", scopeKey(access.scope))
-          .where("request", "in", requests)
-          .where("state", "=", "accepted")
-          .limit(1),
-      ),
-    );
-    if (accepted) {
-      this.resume(access, accepted.request);
-    }
   }
 
   async createClaims(
@@ -647,7 +629,7 @@ export class StorageIngestion extends StorageLifecycle {
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
-    grouped?: GroupedPassages,
+    passageLines?: PassageLines,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -740,9 +722,6 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    if (grouped) {
-      this.resumeReplaced(access, grouped.replaces);
-    }
     if (authoredExcerpt === null) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
     }
@@ -766,11 +745,11 @@ export class StorageIngestion extends StorageLifecycle {
     }
     this.assertReadable();
     const sourceLines = sourceExcerpt.split(/\r?\n/);
-    const items = grouped
+    const items = passageLines
       ? input.items.map((item, n) => ({
           ...item,
           excerpt: sourceLines
-            .slice(grouped.lines[n]!.start_line - 1, grouped.lines[n]!.end_line)
+            .slice(passageLines[n]!.start_line - 1, passageLines[n]!.end_line)
             .join("\n"),
         }))
       : input.items;
@@ -883,7 +862,7 @@ export class StorageIngestion extends StorageLifecycle {
             input: claimPayload(
               input.items[n]!,
               plan[n]!,
-              { ...evidence, ...grouped?.lines[n] },
+              { ...evidence, ...passageLines?.[n] },
               attribution,
             ),
           })),

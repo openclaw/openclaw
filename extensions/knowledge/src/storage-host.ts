@@ -120,7 +120,7 @@ export const operations = {
       legacyFlushRequestId?: string;
       authoredExcerpt?: string | null;
       workspace?: string;
-      grouped?: Parameters<Storage["remember"]>[6];
+      passageLines?: Parameters<Storage["remember"]>[6];
     },
   ) =>
     s.remember(
@@ -130,8 +130,10 @@ export const operations = {
       input.legacyFlushRequestId,
       input.authoredExcerpt,
       input.workspace,
-      input.grouped,
+      input.passageLines,
     ),
+  newRequestBlocked: (s: Storage, a: Access, input: { requestId: string }) =>
+    s.newRequestBlocked(a, input.requestId),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>

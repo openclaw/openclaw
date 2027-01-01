@@ -12,7 +12,11 @@ import { Check } from "typebox/value";
 import { expect, it, onTestFinished } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
-import { dailyNoteClaims, selectedMemoryFilePage } from "./memory-import-sources.js";
+import {
+  dailyNoteClaims,
+  memoryNoteExtraction,
+  selectedMemoryFilePage,
+} from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
@@ -449,12 +453,14 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
         );
       }
       const text = "Orchidglass release notes require two signatures.";
+      const drafts = "Orchidglass drafts\nexpire weekly.";
+      const note = `${drafts}\n${text}`;
       const file = {
         path: sourcePath,
-        sha256: createHash("sha256").update(text).digest("hex"),
+        sha256: createHash("sha256").update(note).digest("hex"),
       };
       await mkdir(path.dirname(path.join(workspace, file.path)), { recursive: true });
-      await writeFile(path.join(workspace, file.path), text);
+      await writeFile(path.join(workspace, file.path), note);
       const rootNote = "Unselected long-term memory.";
       await writeFile(path.join(workspace, "MEMORY.md"), rootNote);
       const excluded = path.posix.join(path.posix.dirname(sourcePath), "excluded.md");
@@ -617,7 +623,13 @@ exec(script)`,
         ),
       ).rejects.toThrow(/not selected/);
       const complete = { operation: "complete" as const, file };
-      const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+      const result = {
+        excerpt: text,
+        items: [
+          { kind: "fact" as const, text },
+          { kind: "fact" as const, text: "Orchidglass drafts expire weekly.", excerpt: drafts },
+        ],
+      };
       if (remote) {
         await mkdir(path.dirname(path.join(logicalWorkspace, file.path)), { recursive: true });
         await writeFile(
@@ -653,7 +665,7 @@ exec(script)`,
       expect(await facts()).toHaveLength(0);
       await expect(
         f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
-      ).resolves.toMatchObject({ completed: [], saved: 1 });
+      ).resolves.toMatchObject({ completed: [], saved: 2 });
       await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
         files: [file],
         completed: [],
@@ -662,9 +674,9 @@ exec(script)`,
       await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
         completed: [file.path],
         saved: 0,
-        alreadyKnown: 1,
+        alreadyKnown: 2,
       });
-      expect(await facts()).toHaveLength(1);
+      expect(await facts()).toHaveLength(2);
       if (sourcePath === unicodeMemoryPath) {
         const [hit] = await facts();
         await expect(
@@ -702,6 +714,20 @@ exec(script)`,
     },
   );
 }
+
+it.each([
+  { limit: "item", width: 20, repeated: 19, sizes: [19, 2] },
+  { limit: "byte", width: 1000, repeated: 17, sizes: [16, 3] },
+])("keeps a passage whole at the $limit limit of a note import", ({ width, repeated, sizes }) => {
+  const passages = Array.from({ length: repeated + 1 }, (_, i) => `${i} `.padEnd(width, "x"));
+  const items = passages.map((excerpt) => ({ kind: "fact", excerpt }));
+  const { batches } = memoryNoteExtraction.readResult(
+    { items: [...items, { kind: "preference", excerpt: passages.at(-1) }] },
+    passages.join("\n"),
+    "MEMORY.md",
+  );
+  expect(batches.map((batch) => batch.items.length)).toEqual(sizes);
+});
 
 it("continues a selected directory after the last returned filename", async () => {
   const notes = Array.from(

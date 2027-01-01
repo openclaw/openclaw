@@ -112,8 +112,17 @@ export class StorageBase {
   assertReadable() {
     this.store.withDatabase((db) => this.assertNoPendingPublication(db));
   }
+  newRequestBlocked(access: VaultAccess, requestId: string): boolean {
+    access.assertCurrent();
+    return this.store.withDatabase(
+      (db) => !this.row(db, scopeKey(access.scope), requestId) && this.hasPendingPublication(db),
+    );
+  }
+  private hasPendingPublication(db: DatabaseSync): boolean {
+    return Boolean(db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get());
+  }
   protected assertNoPendingPublication(db: DatabaseSync) {
-    if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
+    if (this.hasPendingPublication(db)) {
       throw db.isTransaction ? blocked() : this.publicationBlocked(db);
     }
   }

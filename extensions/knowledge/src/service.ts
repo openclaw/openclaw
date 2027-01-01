@@ -21,6 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
@@ -633,22 +634,17 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let sourceHash = finishing?.file.sha256;
-            const offsets: Array<number | undefined> = [];
+            let source: { sha256?: string; offsets?: number[] } | undefined = finishing?.file;
             if (finishing && decision) {
               if (!hasMemorySourceSelection(selection)) {
                 throw new Error("Use the file-only import for this source.");
               }
-              for (const passage of passages ?? [undefined]) {
-                const source = await verifyMemoryImportSource(
-                  tool,
-                  { ...finishing.file, sha256: sourceHash },
-                  passage?.excerpt,
-                  context.signal,
-                );
-                sourceHash = source.sha256;
-                offsets.push(source.offset);
-              }
+              source = await verifyMemoryImportSource(
+                tool,
+                finishing.file,
+                passages?.map((passage) => passage.excerpt),
+                context.signal,
+              );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string | PendingImportDates>(
@@ -690,6 +686,7 @@ export function createKnowledgeService(
                 }
                 const pendingKey = key(path + ":pending-dates");
                 const prior = await progress.lookup(pendingKey);
+                const sourceHash = source?.sha256;
                 const current =
                   typeof prior === "object" &&
                   (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
@@ -703,47 +700,55 @@ export function createKnowledgeService(
                   const cited = checked.filter((passage) => passage.items.length);
                   let results: RememberResult[] = [];
                   if (cited.length) {
-                    const { lines, ...publication } = citedPublication(cited);
-                    const importRequestId = (...request: unknown[]) =>
-                      publicationRequestId(
-                        canonical(["memory-import", sourceKey, sha256, ...request]),
+                    const publish = async (
+                      group: MemoryImportLearning[],
+                    ): Promise<RememberResult[]> => {
+                      const { lines, ...publication } = citedPublication(group);
+                      const passageLines = group.length > 1 ? lines : undefined;
+                      const requestId = publicationRequestId(
+                        canonical([
+                          "memory-import",
+                          sourceKey,
+                          sha256,
+                          publication,
+                          ...(passageLines ? [passageLines] : []),
+                        ]),
                       );
-                    const grouped =
-                      cited.length > 1
-                        ? {
-                            lines,
-                            replaces: cited.map((passage) => {
-                              const { excerpt, items } = citedPublication([passage]);
-                              return importRequestId({ excerpt, items });
-                            }),
-                          }
-                        : undefined;
-                    const requestId = grouped
-                      ? importRequestId(publication, lines)
-                      : importRequestId(publication);
-                    const saved = await runtime.client.call("remember", access, {
-                      value: {
-                        ...publication,
-                        attribution: Check(RememberInput.properties.attribution, path)
-                          ? path
-                          : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
-                        requestId,
-                      },
-                      grouped,
-                    });
-                    if (
-                      saved.items.length !== publication.items.length ||
-                      (saved.receipt && saved.receipt.state !== "published")
-                    ) {
-                      throw new Error(
-                        `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
-                      );
-                    }
-                    results = saved.items;
-                    const inserted = saved.items.filter(
+                      if (
+                        passageLines &&
+                        (await runtime.client.call("newRequestBlocked", access, { requestId }))
+                      ) {
+                        const replayed: RememberResult[] = [];
+                        for (const passage of group) {
+                          replayed.push(...(await publish([passage])));
+                        }
+                        return replayed;
+                      }
+                      const saved = await runtime.client.call("remember", access, {
+                        value: {
+                          ...publication,
+                          attribution: Check(RememberInput.properties.attribution, path)
+                            ? path
+                            : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
+                          requestId,
+                        },
+                        passageLines,
+                      });
+                      if (
+                        saved.items.length !== publication.items.length ||
+                        (saved.receipt && saved.receipt.state !== "published")
+                      ) {
+                        throw new Error(
+                          `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                        );
+                      }
+                      return saved.items;
+                    };
+                    results = await publish(cited);
+                    const inserted = results.filter(
                       (item) => item.status === "inserted" && !settled.has(item.id),
                     ).length;
-                    counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                    counts = { saved: inserted, alreadyKnown: results.length - inserted };
                   }
                   if (
                     pending.length ||
@@ -769,7 +774,7 @@ export function createKnowledgeService(
                           });
                           return found.outcome === "found" ? found.hits[0]!.record.id : query;
                         },
-                        offsets[n],
+                        source?.offsets?.[n],
                       );
                       settledItems += accepted.length;
                     }
