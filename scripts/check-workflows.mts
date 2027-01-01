@@ -169,26 +169,47 @@ function selectPinnedHook(
 
 type SelectedHook = ReturnType<typeof selectPinnedHook>;
 
+function zizmorGroups(files: string[], prefix: string[]) {
+  // The pinned hook runs serially. Match pre_commit/xargs.py's group limits so a
+  // smaller native launch with no usable files doesn't fail an otherwise valid group.
+  const windows = process.platform === "win32";
+  return chunkFormatFilesForCommand(
+    files,
+    prefix,
+    windows ? 30 * 1024 : 128 * 1024,
+    (arg) => (windows ? arg.length : Buffer.byteLength(arg)) + 1,
+  );
+}
+
 function runHookBatches(
   tool: "actionlint" | "zizmor",
   command: string,
   args: string[],
   files: string[],
 ) {
-  let highestStatus: number | undefined;
-  for (const batch of chunkFormatFilesForCommand(files, [command, ...args])) {
-    const failure = runChecked(command, [...args, ...batch]);
-    const code = failure?.status ?? 0;
-    if (tool === "zizmor" && code === ZIZMOR_NO_INPUTS) {
-      continue;
+  const prefix = [command, ...args];
+  const groups = tool === "zizmor" ? zizmorGroups(files, prefix) : [files];
+  let highestStatus = 0;
+  for (const group of groups) {
+    let hasInputs = false;
+    for (const batch of chunkFormatFilesForCommand(group, prefix)) {
+      const failure = runChecked(command, [...args, ...batch]);
+      const code = failure?.status ?? 0;
+      if (tool === "zizmor" && code === ZIZMOR_NO_INPUTS) {
+        continue;
+      }
+      const findings = tool === "actionlint" ? code === 1 : code >= 11 && code <= 14;
+      if (failure && (!findings || failure.message)) {
+        return failure;
+      }
+      hasInputs = true;
+      highestStatus = Math.max(highestStatus, code);
     }
-    const findings = tool === "actionlint" ? code === 1 : code >= 11 && code <= 14;
-    if (failure && (!findings || failure.message)) {
-      return failure;
+    if (!hasInputs) {
+      highestStatus = Math.max(highestStatus, ZIZMOR_NO_INPUTS);
     }
-    highestStatus = Math.max(highestStatus ?? 0, code);
   }
-  return highestStatus === 0 ? null : { message: null, status: highestStatus ?? ZIZMOR_NO_INPUTS };
+  return highestStatus === 0 ? null : { message: null, status: highestStatus };
 }
 
 function hookExit(failure: ReturnType<typeof runChecked>) {

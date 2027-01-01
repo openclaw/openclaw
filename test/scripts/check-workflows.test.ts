@@ -459,22 +459,23 @@ describe("check-workflows", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
-    ["zizmor", 0, 0, 0],
-    ["zizmor", 0, 12, 1],
-    ["zizmor", 11, 14, 1],
-    ["zizmor", 3, 0, 0],
-    ["zizmor", 0, 3, 0],
-    ["zizmor", 3, 3, 1],
-    ["zizmor", 13, 3, 1],
-    ["zizmor", 3, 2, 1],
-    ["actionlint", 1, 1, 1],
-    ["actionlint", 1, 3, 3],
+    ["zizmor", 240, 0, 0, 0],
+    ["zizmor", 240, 0, 12, 1],
+    ["zizmor", 240, 11, 14, 1],
+    ["zizmor", 240, 3, 0, 0],
+    ["zizmor", 240, 0, 3, 0],
+    ["zizmor", 840, 0, 3, 1],
+    ["zizmor", 240, 3, 3, 1],
+    ["zizmor", 240, 13, 3, 1],
+    ["zizmor", 240, 3, 2, 1],
+    ["actionlint", 240, 1, 1, 1],
+    ["actionlint", 240, 1, 3, 3],
   ] as const)(
-    "checks all %s batches with results %i and %i and returns %i",
-    (tool, first, second, failure) => {
+    "checks %s on %i long paths with results %i and %i and returns %i",
+    (tool, count, first, second, failure) => {
       const { temp, workflowDir } = workflowFixture();
       const files = Array.from(
-        { length: 240 },
+        { length: count },
         (_, i) => String(i).padStart(3, "0") + "-" + "long-workflow-".repeat(10) + ".yml",
       );
       for (const file of files) {
@@ -504,10 +505,10 @@ describe("check-workflows", () => {
       });
       expect(result.status, result.stderr).toBe(failure);
       const args = readFileSync(marker, "utf8").trimEnd().split("\n");
-      expect(args.filter((arg) => arg === "--config")).toHaveLength(tool === "zizmor" ? 2 : 0);
-      expect(args.filter((arg) => arg === ".github/zizmor.yml")).toHaveLength(
-        tool === "zizmor" ? 2 : 0,
-      );
+      const batches = count === 840 ? 7 : 2;
+      const configs = tool === "zizmor" ? batches : 0;
+      expect(args.filter((arg) => arg === "--config")).toHaveLength(configs);
+      expect(args.filter((arg) => arg === ".github/zizmor.yml")).toHaveLength(configs);
       expect(args.filter((arg) => arg.startsWith(".github/workflows/"))).toEqual(
         [...files, "a.yaml"].map((file) => ".github/workflows/" + file),
       );

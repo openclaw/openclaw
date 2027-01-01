@@ -309,9 +309,10 @@ plain Cargo version and the official release build with its Git revision
 are accepted. The checker validates the hook filters and arguments first.
 The repository filters support verbose patterns, Unicode word boundaries,
 word characters and decimal digits. The checker batches long paths to fit the
-Windows command line. It checks later batches after lint findings. If zizmor
-skips every file in a batch, the other batches still count. The hook fails
-when the entire selection has no usable input. Use `[^\w]` for a non-word
+Windows command line. It checks later batches after lint findings. For zizmor,
+each serial hook group needs at least one usable file, even when the checker
+splits a group across several commands. Each group fits within 30,720 UTF-16
+code units on Windows or 128 KiB on Linux and macOS. Use `[^\w]` for a non-word
 character instead of nesting `\W` inside a character class.
 It applies `SKIP` to exact hook IDs before looking for any executable.
 For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
