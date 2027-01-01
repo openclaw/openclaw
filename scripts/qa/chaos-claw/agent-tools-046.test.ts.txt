@@ -1,0 +1,389 @@
+// Proposed overlay: src/gateway/server-worker-placement.agent-tools-046.test.ts
+// Boundary: local chat admission and placement reclaim. No remote turn is executed.
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { isMainThread } from "node:worker_threads";
+import { it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { runCommandWithTimeout } from "../process/exec.js";
+import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
+import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
+import { revokeAttachGrantsForSession } from "./mcp-grant-store.js";
+import { admitChatSend } from "./server-methods/chat-send-admission.js";
+import * as reservations from "./server-methods/chat-send-reservation.js";
+import * as workAdmission from "./server-methods/chat-send-work-admission.js";
+import { pendingChatSendDedupeKey } from "./server-shared.js";
+import { cancelGatewayWorkerSessionWork } from "./server-worker-placement-cancel.js";
+import { createGatewayWorkerDispatchAdmission } from "./server-worker-placement-dispatch-admission.js";
+import { createGatewayWorkerPlacementReclaimBarriers } from "./server-worker-placement-reclaim.js";
+import { cleanupAdmission, useReclaimFixtures } from "./server-worker-placement-reclaim.test-support.js";
+import { createWorkerStopChatContext } from "./server-worker-placement.test-harness.js";
+import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
+import { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
+import { PLACEMENT_CREATED_AT_MS, REQUEST } from "./worker-environments/placement-dispatch-test-fixtures.js";
+import { createHarness } from "./worker-environments/placement-dispatch-test-harness.js";
+
+const TITLE = "refuses the reserved pre-Stop attempt without reviving the reclaimed placement";
+const PRODUCT = "d99cd0bbb7bf0d1f7c336558f1378532db3a8363";
+const TREE = "915a878f881070937af07253604757fb8db55ebc";
+const OLD = "Read the first folio card.";
+const FRESH = "Read the next folio card.";
+const fixtures = useReclaimFixtures();
+type Params = Parameters<typeof admitChatSend>[0];
+type Result = Awaited<ReturnType<typeof admitChatSend>>;
+
+function tag(value: unknown): string {
+  assert.equal(typeof value, "string");
+  assert.ok((value as string).length > 0);
+  return createHash("sha256").update(value as string, "utf8").digest("hex");
+}
+
+function object(value: unknown): Record<string, unknown> {
+  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
+  return value as Record<string, unknown>;
+}
+
+function generation(value: unknown): number {
+  assert.ok(typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+  return value;
+}
+
+// Each observation opens a new read-only connection. No placement-store cache,
+// provider return, reservation payload, or agent-event counter supplies this generation.
+function readPlacement(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare(`
+      SELECT session_id, session_key, agent_id, state, transition_generation, environment_id
+      FROM worker_session_placements WHERE session_id = ?
+    `).all(REQUEST.sessionId);
+    assert.equal(rows.length, 1);
+    const r = rows[0];
+    assert.equal(r.session_id, REQUEST.sessionId);
+    assert.equal(r.session_key, REQUEST.sessionKey);
+    assert.equal(r.agent_id, REQUEST.agentId);
+    assert.ok(r.state === "active" || r.state === "reclaimed");
+    return {
+      session: tag(r.session_id), key: tag(r.session_key), agent: tag(r.agent_id),
+      state: r.state, generation: generation(r.transition_generation),
+      environment: r.environment_id === null ? null : tag(r.environment_id),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+// Same prepared-admission boundary as admitWorkerStopChat, but with two distinct
+// authored messages. Capture a fresh stock session read source for each one.
+async function prepareMessage(
+  context: Params["context"], storePath: string, entry: Params["session"]["entry"],
+  runId: string, text: string,
+) {
+  const { agentId, sessionId, sessionKey } = REQUEST;
+  const stored = await loadGatewaySessionEntryReadOnlyAsync(
+    sessionKey, { agentId }, { session: { store: storePath } },
+  );
+  const source = stored.capturedReadSource;
+  assert.ok(source);
+  const now = Date.now();
+  const respond = vi.fn<Params["respond"]>();
+  const params: Params = {
+    request: {
+      p: { sessionKey, message: text, idempotencyKey: runId },
+      chatSendReceivedAtMs: now, supportsTaskSuggestions: false,
+      inboundMessage: text, rawMessage: text, requestIdentity: tag(text),
+      suppressCommandInterpretation: false, stopCommand: false, turnKind: "main",
+      normalizedAttachments: [], reconnectResumeRequested: false,
+    },
+    session: {
+      rawSessionKey: sessionKey, sessionLoadKey: sessionKey, clientRunId: runId,
+      pendingChatSendKey: pendingChatSendDedupeKey(runId), sessionLoadOptions: { agentId },
+      sessionLoadMs: 0, cfg: {}, storePath, readSource: source, capturedReadSource: source,
+      capturedReadSources: [source], entry, sessionKey,
+      sessionTarget: {
+        keyFormat: "agent-qualified", agentId, canonicalKey: sessionKey,
+        requestedKey: sessionKey, storeKey: sessionKey, storeKeys: [sessionKey],
+        storePath, entry, readSource: source,
+      },
+      legacyKey: undefined, expectedLeafEntryId: undefined, sessionRoutingChanged: () => false,
+      agentIdOverride: agentId, requestedAgentId: agentId, selectedAgent: { ok: true, agentId },
+      requestedSessionId: undefined, backingSessionId: sessionId, agentId,
+      resolvedSessionModel: { provider: "openai", model: "gpt-5.6-luna" },
+      physicalStorePath: source.path, activeRunScopeKey: sessionKey, timeoutMs: 600000, now,
+    },
+    context, client: null, respond,
+  };
+  return { params, respond };
+}
+
+it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
+  assert.equal(isMainThread, true);
+  const bind = {
+    validation: process.env.CASE_HEAD, product: process.env.CASE_PRODUCT,
+    tree: process.env.CASE_TREE, run: process.env.CASE_RUN, attempt: process.env.CASE_ATTEMPT,
+  };
+  assert.equal(bind.product, PRODUCT);
+  assert.equal(bind.tree, TREE);
+  assert.equal(bind.attempt, "1");
+  const root = fixtures.makeRoot("folio-worker-stop-");
+  const workspace = path.join(root, "workspace");
+  await mkdir(workspace);
+  const init = await runCommandWithTimeout(["git", "-C", workspace, "init", "--quiet"], {
+    timeoutMs: 10000,
+  });
+  assert.equal(init.code, 0);
+
+  const { database, placements, storePath, entry, runtime } = await fixtures.createSession(root, {
+    worktreePath: workspace, now: () => PLACEMENT_CREATED_AT_MS,
+  });
+  const context = createWorkerStopChatContext();
+  context.workerSessionPlacementService = placements;
+  const { sessionId, sessionKey, agentId } = REQUEST;
+  const barriers = createGatewayWorkerPlacementReclaimBarriers({
+    placements,
+    loadSessionRuntime: async () => runtime,
+    cancelSessionWork: request => cancelGatewayWorkerSessionWork(context, request),
+    revokeSessionAuthority: request => {
+      assert.equal(request.sessionId, sessionId);
+      assert.ok(request.sessionKeys.includes(sessionKey));
+      // This disposable context creates no approval managers or pending approvals.
+      for (const key of new Set(request.sessionKeys)) revokeAttachGrantsForSession(key);
+    },
+  });
+
+  // The stock harness supplies the synthetic worker environment. Placement writes,
+  // mutation fencing, Stop cancellation, and both chat admissions remain stock.
+  const starts = vi.spyOn(placements, "startDispatch");
+  const transitions = vi.spyOn(placements, "transition");
+  const factory = vi.spyOn(reservations, "createPendingChatSendReservationAccess");
+  const failures = vi.spyOn(workAdmission, "respondChatSendWorkAdmissionFailure");
+  const writes = vi.spyOn(context.dedupe, "set");
+  const h = await createHarness(database, placements, { workspacePath: workspace, ...barriers });
+  const coordinated = coordinateWorkerPlacementDispatch(
+    h.service, createGatewayWorkerDispatchAdmission(async () => runtime),
+  );
+  const counts = () => ({
+    requests: starts.mock.calls.length,
+    provisioning: transitions.mock.calls.filter(([p]) => p.to === "provisioning").length,
+    creates: vi.mocked(h.environments.createWithRequest).mock.calls.length,
+  });
+  const oldId = randomUUID(), freshId = randomUUID();
+  assert.notEqual(oldId, freshId);
+  const pendingKey = pendingChatSendDedupeKey(oldId);
+  const entered = createDeferred();
+  const decision = createDeferred();
+  let permitStop = false;
+  let oldPromise: Promise<Result> | undefined;
+  let freshPromise: Promise<Result> | undefined;
+  let mutation: Promise<unknown> | undefined;
+  let stage = "dispatch";
+  let tick = 0;
+  const order: Record<string, number> = {};
+  function mark(name: string) {
+    assert.ok(!Object.hasOwn(order, name));
+    order[name] = ++tick;
+  }
+
+  try {
+    const active = await coordinated.dispatch(REQUEST);
+    assert.equal(active.state, "active");
+    assert.equal(active.sessionId, sessionId);
+    assert.equal(active.sessionKey, sessionKey);
+    const initial = counts();
+    assert.deepEqual(initial, { requests: 1, provisioning: 1, creates: 1 });
+
+    stage = "barrier";
+    const stopping = runSessionMutation({
+      scope: storePath, identities: [sessionKey, sessionId], agentId,
+      run: async () => {
+        entered.resolve();
+        await decision.promise;
+        if (!permitStop) return undefined;
+        const stopped = await coordinated.reclaim(REQUEST);
+        assert.equal(stopped.state, "reclaimed");
+        assert.equal(stopped.sessionId, sessionId);
+        const disk = readPlacement(database.path);
+        assert.equal(disk.state, "reclaimed");
+        assert.equal(disk.generation, stopped.generation);
+        mark("stopRead");
+        return {
+          result: { session: tag(stopped.sessionId), state: stopped.state, generation: stopped.generation },
+          disk,
+        };
+      },
+    });
+    mutation = stopping;
+    await withinTest(awaitGateBeforeSettlement(entered.promise, stopping, "Mutation not held"), signal);
+
+    stage = "reservation";
+    const old = await prepareMessage(context, storePath, entry, oldId, OLD);
+    assert.equal(context.dedupe.has(pendingKey), false);
+    const before = readPlacement(database.path);
+    assert.equal(before.state, "active");
+    assert.equal(before.environment, tag(active.environmentId));
+    assert.equal(before.generation, active.generation);
+    mark("activeBefore");
+
+    oldPromise = admitChatSend(old.params);
+    let oldSettled = false;
+    void oldPromise.then(() => { oldSettled = true; }, () => { oldSettled = true; });
+    // Wait on a positive predicate without blocking the mutation or allowing Stop.
+    await withinTest(awaitGateBeforeSettlement(
+      vi.waitFor(() => assert.equal(object(context.dedupe.get(pendingKey)?.payload).status, "accepted")),
+      oldPromise, "Old admission settled before its reservation was observed",
+    ), signal);
+    const acceptedEntry = context.dedupe.get(pendingKey);
+    assert.equal(acceptedEntry?.ok, true);
+    const accepted = object(acceptedEntry?.payload);
+    const after = readPlacement(database.path);
+    mark("activeAfter");
+    assert.deepEqual(after, before);
+    assert.equal(oldSettled, false);
+    assert.equal(rpcSourceTesting.has(oldId), false);
+
+    const native = factory.mock.calls.filter(([p]) => p.request === old.params.request);
+    assert.equal(native.length, 1);
+    const [owner] = native[0];
+    assert.equal(owner.context, context);
+    assert.equal(owner.session.clientRunId, oldId);
+    assert.equal(owner.session.backingSessionId, sessionId);
+    assert.equal(owner.request.p.message, OLD);
+    assert.equal(accepted.attemptId, owner.attemptId);
+    assert.equal(accepted.runId, oldId);
+    assert.equal(accepted.sessionId, sessionId);
+    assert.equal(accepted.sessionKey, sessionKey);
+    assert.equal(acceptedEntry?.requestIdentity, old.params.request.requestIdentity);
+    const pendingWrites = () => writes.mock.calls.filter(([key]) => key === pendingKey);
+    assert.equal(pendingWrites().length, 1);
+    assert.equal(pendingWrites()[0][1], acceptedEntry);
+    assert.deepEqual(counts(), initial);
+    const reservation = {
+      status: accepted.status, attempt: tag(accepted.attemptId), run: tag(accepted.runId),
+      session: tag(accepted.sessionId), key: tag(accepted.sessionKey),
+      message: tag(owner.request.p.message), nativeAttempt: tag(owner.attemptId),
+    };
+
+    stage = "stop";
+    mark("allowStop");
+    permitStop = true;
+    decision.resolve();
+    const stop = await withinTest(stopping, signal);
+    assert.ok(stop);
+    assert.ok(stop.disk.generation > after.generation);
+
+    stage = "old-settlement";
+    const oldResult = await withinTest(oldPromise, signal);
+    assert.equal(oldResult.ok, false);
+    assert.equal(old.respond.mock.calls.length, 1);
+    const refused = failures.mock.calls.filter(([p]) => p.request === old.params.request);
+    assert.equal(refused.length, 1);
+    const [call, error, failure] = refused[0];
+    assert.equal(call.context, context);
+    assert.equal(call.respond, old.respond);
+    assert.equal(call.session.clientRunId, oldId);
+    assert.equal(call.session.backingSessionId, sessionId);
+    assert.equal(failure.attemptId, accepted.attemptId);
+    assert.equal(failure.requestIdentity, acceptedEntry?.requestIdentity);
+    assert.equal(pendingWrites().length, 1);
+    assert.equal(context.dedupe.has(pendingKey), false);
+
+    // Do not credit an unrelated rejection (for example, a store read failure).
+    // A placement interrupt is identified by the caught native error, or by the
+    // same run's stock, cached RPC-stop payload delivered to this exact caller.
+    const { isAgentRunDirectAbortReason } = await import("../agents/run-termination.js");
+    const placementCause = (value: unknown) => {
+      if (!(value instanceof Error) || !isAgentRunDirectAbortReason(value) || !("abortCause" in value)) {
+        return undefined;
+      }
+      const cause = value.abortCause;
+      return cause === "placement-reclaim" || cause === "placement-cancel" ? cause : undefined;
+    };
+
+    const caughtCause = placementCause(error);
+    const [wireOk, wirePayload, wireError, wireMeta] = old.respond.mock.calls[0];
+    const terminal = context.dedupe.get("chat:" + oldId);
+    const p = wirePayload && typeof wirePayload === "object" ? object(wirePayload) : undefined;
+    const cachedStop =
+      context.chatRunState.hasAbortMarker(oldId) &&
+      terminal?.ok === true && wireOk === terminal.ok &&
+      wirePayload === terminal.payload && wireError === undefined && terminal.error === wireError &&
+      wireMeta?.cached === true && wireMeta.runId === oldId &&
+      p?.runId === oldId && p.status === "timeout" && p.summary === "aborted" && p.stopReason === "rpc";
+
+    const reason = caughtCause ?? (cachedStop ? "cached-rpc-stop" : undefined);
+    assert.ok(reason, placementCause(failure.runAbort.controller.signal.reason)
+      ? "Placement Stop reached the controller, but neither the caught error nor the caller response proves it caused this refusal"
+      : "No matched placement-abort error or cached RPC-stop response");
+    mark("oldRefusalRead");
+
+    const terminalRead = readPlacement(database.path);
+    assert.deepEqual(terminalRead, stop.disk);
+    const oldController = rpcSourceTesting.has(oldId);
+    assert.equal(oldController, false);
+    const settledCounts = counts();
+    assert.deepEqual(settledCounts, initial);
+    mark("terminalAfterOld");
+
+    stage = "fresh";
+    const fresh = await prepareMessage(context, storePath, entry, freshId, FRESH);
+    mark("freshRequest");
+    freshPromise = admitChatSend(fresh.params);
+    const result = await withinTest(freshPromise, signal);
+    assert.ok(result.ok);
+    const freshCalls = factory.mock.calls.filter(([q]) => q.request === fresh.params.request);
+    assert.equal(freshCalls.length, 1);
+    const [freshOwner] = freshCalls[0];
+    assert.equal(freshOwner.session.clientRunId, freshId);
+    assert.equal(freshOwner.request.p.message, FRESH);
+    assert.notEqual(freshOwner.attemptId, owner.attemptId);
+    assert.equal(result.value.admittedSessionId, sessionId);
+    const controller = rpcSourceTesting.get(freshId);
+    assert.ok(controller && controller === result.value.sourceRef);
+    assert.equal(controller.input.sourceSessionId, sessionId);
+    assert.equal(rpcSourceTesting.has(oldId), false);
+    assert.deepEqual(readPlacement(database.path), terminalRead);
+    const freshCounts = counts();
+    assert.deepEqual(freshCounts, initial);
+    mark("freshAdmitted");
+
+    const witness = {
+      ...bind, before, after, reservation, stop,
+      refusal: {
+        attempt: tag(failure.attemptId), run: tag(call.session.clientRunId),
+        session: tag(call.session.backingSessionId), message: tag(call.request.p.message),
+        ok: oldResult.ok, attempts: pendingWrites().length, responses: old.respond.mock.calls.length,
+        reason, pending: context.dedupe.has(pendingKey), controller: oldController,
+      },
+      terminalRead,
+      fresh: {
+        run: tag(freshOwner.session.clientRunId), attempt: tag(freshOwner.attemptId),
+        session: tag(result.value.admittedSessionId), controllerSession: tag(controller.input.sourceSessionId),
+        message: tag(freshOwner.request.p.message), ok: result.ok, controllerJoined: true,
+      },
+      counts: [initial, settledCounts, freshCounts], order,
+    };
+    const data = JSON.stringify(witness);
+    assert.ok(Buffer.byteLength(data) <= 6000);
+    await writeFile("/evidence/case.tmp", data, { flag: "wx" });
+    await rename("/evidence/case.tmp", "/evidence/case.json");
+    stage = "complete";
+  } finally {
+    decision.resolve();
+    try {
+      if (mutation) await Promise.allSettled([mutation]);
+      for (const [id, pending] of [[oldId, oldPromise], [freshId, freshPromise]] as const) {
+        if (pending) {
+          const [settled] = await Promise.allSettled([pending]);
+          if (settled.status === "fulfilled") cleanupAdmission(id, settled.value);
+        }
+      }
+    } finally {
+      context.chatRunState.clear();
+      vi.restoreAllMocks();
+      await writeFile("/evidence/diagnostic.json", JSON.stringify({ ...bind, stage }), { flag: "wx" });
+    }
+  }
+});
