@@ -436,64 +436,72 @@ it("repairs the selected branch when the append parent is on a sibling branch", 
   ).toEqual(["user:question", "assistant:answer", "custom:", "user:follow-up"]);
 });
 
-it("does not reactivate a taken-back continuation when repairing the selected answer", async () => {
-  const { target, directory } = await persistedTarget("bounded-repair-rewound");
-  const seed = await SessionManager.openAsync(target, directory);
-  await seed.appendMessageAsync(
-    asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
-  );
-  const answerId = await seed.appendMessageAsync(
-    asAppendMessage({
-      role: "assistant",
-      content: [
-        { type: "thinking", thinking: "t", thinkingSignature: "sig" },
-        { type: "text", text: "answer" },
-      ],
-      timestamp: 1,
-    }),
-  );
-  await seed.appendMessageAsync(
-    asAppendMessage({
-      role: "custom",
-      customType: "openclaw.nested-tool.v1",
-      content: "",
-      display: true,
-      excludeFromContext: true,
-      details: {},
-      timestamp: 1,
-    }),
-  );
-  const laterId = await seed.appendMessageAsync(
-    asAppendMessage({ role: "user", content: "later turn", timestamp: 1 }),
-  );
-  await waitForSessionTranscriptProjection(target);
+it.each(["later turn", "omitted rewind", "omitted tail"] as const)(
+  "preserves the selected continuation through thinking repair (%s)",
+  async (scenario) => {
+    const { target, directory } = await persistedTarget("bounded-repair-rewound");
+    const seed = await SessionManager.openAsync(target, directory);
+    await seed.appendMessageAsync(
+      asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
+    );
+    const answerId = await seed.appendMessageAsync(
+      asAppendMessage({
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "t", thinkingSignature: "sig" },
+          { type: "text", text: "answer" },
+        ],
+        timestamp: 1,
+      }),
+    );
+    const omittedId = await seed.appendMessageAsync(
+      asAppendMessage({
+        role: "custom",
+        customType: "openclaw.nested-tool.v1",
+        content: "",
+        display: true,
+        excludeFromContext: true,
+        details: {},
+        timestamp: 1,
+      }),
+    );
+    const laterId =
+      scenario === "later turn"
+        ? await seed.appendMessageAsync(
+            asAppendMessage({ role: "user", content: "later turn", timestamp: 1 }),
+          )
+        : omittedId;
+    await waitForSessionTranscriptProjection(target);
 
-  const view = await SessionManager.openAsync(
-    target,
-    directory,
-    resolveEmbeddedSessionContextLimits({}),
-  );
-  // Select the earlier answer; the append parent stays on the later turn.
-  view.appendLeafControl({
-    targetId: expectDefined(answerId, "answer entry"),
-    appendParentId: expectDefined(laterId, "later entry"),
-    appendMode: "side",
-  });
-  await expect(
-    repairRejectedThinkingReplayInSessionManager({
-      sessionManager: view,
-      sessionKey: target.sessionKey,
-    }),
-  ).resolves.toMatchObject({ repaired: true });
+    const view = await SessionManager.openAsync(
+      target,
+      directory,
+      resolveEmbeddedSessionContextLimits({}),
+    );
+    if (scenario !== "omitted tail") {
+      view.appendLeafControl({
+        targetId: expectDefined(answerId, "answer entry"),
+        appendParentId: expectDefined(laterId, "later entry"),
+        appendMode: "side",
+      });
+    }
+    const roles = (manager: SessionManager) =>
+      getBranchMessages(manager).map((message) => message.role);
+    expect(roles(view)).toEqual(["user", "assistant"]);
+    const expected =
+      scenario === "omitted tail" ? ["user", "assistant", "custom"] : ["user", "assistant"];
+    expect(roles(await SessionManager.openAsync(target, directory))).toEqual(expected);
+    await expect(
+      repairRejectedThinkingReplayInSessionManager({
+        sessionManager: view,
+        sessionKey: target.sessionKey,
+      }),
+    ).resolves.toMatchObject({ repaired: true });
 
-  const reopened = await SessionManager.openAsync(target, directory);
-  expect(
-    reopened
-      .getBranch()
-      .filter((entry) => entry.type === "message")
-      .map((entry) => (entry.message as { role: string }).role),
-  ).toEqual(["user", "assistant"]);
-});
+    expect(roles(view)).toEqual(["user", "assistant"]);
+    expect(roles(await SessionManager.openAsync(target, directory))).toEqual(expected);
+  },
+);
 
 async function expectReaderContexts(
   target: Parameters<typeof SessionManager.open>[0],
