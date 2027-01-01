@@ -16,7 +16,7 @@ import {
 export type NativeComposerEdit = { kind: "type" | "delete"; value: string };
 export type NativeComposerPaste = {
   before: ComposerMentionSnapshot;
-  after: ComposerMentionSnapshot;
+  steps: [ComposerMentionSnapshot, ...ComposerMentionSnapshot[]];
 };
 
 export function mountReferenceComposerEditor(
@@ -44,12 +44,14 @@ export function mountReferenceComposerEditor(
   ) {
     return { editor: undefined, pasteOrigin: links?.editing ? paste : undefined };
   }
+  const after = paste?.steps[0];
   const pastedLinks =
-    paste && paste.after.value !== input.value ? webLinkDecorations(paste.after.value) : links;
+    after && after.value !== input.value ? webLinkDecorations(after.value) : links;
   const pasteHistory =
     paste &&
-    !outsideWebLinks(pastedLinks, paste.before.selection.start, paste.after.selection.start)
-      ? { ...paste.before, afterPaste: paste.after }
+    after &&
+    !outsideWebLinks(pastedLinks, paste.before.selection.start, after.selection.start)
+      ? { ...paste.before, steps: paste.steps }
       : undefined;
   const editor = mountMentionComposerEditor(
     input,

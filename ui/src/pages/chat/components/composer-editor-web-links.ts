@@ -117,10 +117,16 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
         return previous;
       }
     }
+    const paste = tr.isUserEvent("input.paste");
+    const active = previous?.editing;
+    const selection = tr.startState.selection.main;
     const editing =
-      reveal || tr.isUserEvent("input.type") || tr.isUserEvent("delete") || !tr.docChanged;
-    const interiorOnly =
-      tr.isUserEvent("undo") || tr.isUserEvent("redo") || tr.isUserEvent("input.paste");
+      reveal ||
+      tr.isUserEvent("input.type") ||
+      tr.isUserEvent("delete") ||
+      !tr.docChanged ||
+      (paste && active && selection.from >= active.from && selection.to <= active.to);
+    const interiorOnly = tr.isUserEvent("undo") || tr.isUserEvent("redo") || (paste && !editing);
     return webLinkDecorations(
       tr.newDoc.toString(),
       editing || interiorOnly ? head : undefined,

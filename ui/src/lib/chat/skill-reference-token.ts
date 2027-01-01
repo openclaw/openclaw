@@ -1,38 +1,37 @@
+import { createIdleImport } from "../idle-import.ts";
+
 export const SKILL_REFERENCE_TOKEN = /\$([-a-zA-Z0-9_:]*)/gu;
+
+let matchLinks: typeof import("../../components/markdown.ts").matchMarkdownWebLinks | undefined;
+const markdown = createIdleImport(() => import("../../components/markdown.ts"));
 
 export function hasSkillOutsideWebAddresses(
   value: string,
   candidates: readonly { start: number }[],
+  refresh?: () => void,
 ) {
-  let candidate = 0;
   if (!candidates.length) {
     return false;
   }
-  const scheme = /\bhttps?:\/\//giu;
-  for (let match = scheme.exec(value); match; match = scheme.exec(value)) {
-    if (candidates[candidate]!.start < match.index) {
-      return true;
-    }
-    const closing: string[] = [];
-    let end = scheme.lastIndex;
-    for (; end < value.length; end++) {
-      const char = value[end]!;
-      if (/[\s<>"`]/u.test(char)) {
-        break;
-      }
-      if (char === "(" || char === "[" || char === "{") {
-        closing.push(char === "(" ? ")" : char === "[" ? "]" : "}");
-      } else if ((char === ")" || char === "]" || char === "}") && closing.pop() !== char) {
-        break;
-      }
-    }
-    while (candidates[candidate]!.start < end) {
-      candidate++;
-      if (candidate === candidates.length) {
-        return false;
-      }
-    }
-    scheme.lastIndex = end;
+  if (!/https?:\/\//iu.test(value)) {
+    return true;
   }
-  return true;
+  if (!matchLinks) {
+    void markdown
+      .load()
+      .then((module) => {
+        matchLinks = module.matchMarkdownWebLinks;
+        refresh?.();
+      })
+      .catch(() => undefined);
+    return false;
+  }
+  const links = matchLinks(value);
+  let index = 0;
+  return candidates.some(({ start }) => {
+    while (index < links.length && links[index]!.lastIndex <= start) {
+      index++;
+    }
+    return index === links.length || start < links[index]!.index;
+  });
 }

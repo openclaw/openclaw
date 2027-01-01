@@ -37,6 +37,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
 import {
   mountComposerEditor,
+  type ComposerEditorHistory,
   type ComposerEditorOptions,
   type ComposerEditorSnapshot,
 } from "./composer-editor-view.tsx";
@@ -269,13 +270,13 @@ export function mountMentionComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
   application?: ApplicationContext,
-  nativeHistory?: ComposerMentionSnapshot & { afterPaste?: ComposerEditorSnapshot },
+  nativeHistory?: ComposerMentionSnapshot & ComposerEditorHistory,
   avatarUrls?: ReadonlyMap<string, string>,
   extensions: Extension = [],
 ) {
   const initialHistory =
     nativeHistory &&
-    precedesSelection(nativeHistory, nativeHistory.afterPaste?.value ?? input.value)
+    precedesSelection(nativeHistory, nativeHistory.steps?.[0]?.value ?? input.value)
       ? nativeHistory
       : undefined;
   const canEdit = () => !input.disabled && !input.readOnly;

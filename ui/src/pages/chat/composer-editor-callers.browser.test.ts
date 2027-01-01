@@ -165,7 +165,20 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
-    it.each(["prefix", "space"])(
+    it("offers skills after fullwidth punctuation at the end of a GitHub URL", async () => {
+      const initial = "https://github.com/openclaw/openclaw/issues/123，";
+      const { f, input } = withSkill(initial);
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      focusComposerInput(input);
+      selectComposerInput(input, initial.length, initial.length);
+      await userEvent.keyboard("$cla");
+      await expect.poll(() => f.options().length, { timeout: 1200 }).toBe(1);
+      await userEvent.keyboard("{Enter}");
+      f.expectValue(`${initial}$clawhub `);
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it.each(["prefix", "space", "prefix and another paste"])(
       "undoes a %s separately from a paste before mount",
       async (edit) => {
         const initial = "Review the draft today";
@@ -183,13 +196,23 @@ describe.each(["chat", "new-session"] as const)(
           data: raw,
         });
         expect(readComposerEditor(input)).toBeUndefined();
-        if (edit === "prefix") {
+        if (edit !== "space") {
           f.edit(`Please Review ${raw} today`, { start: 0, caret: 7, data: "Please " });
+          if (edit === "prefix and another paste") {
+            f.edit(`Please Review ${raw} today for review`, {
+              inputType: "insertFromPaste",
+              data: " for review",
+            });
+          }
         } else {
           f.edit(`Review ${raw}  today`, { start: at, caret: at + 1, data: " " });
         }
         await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        if (edit === "prefix and another paste") {
+          f.expectValue(`Please Review ${raw} today`);
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        }
         f.expectValue(`Review ${raw} today`);
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
         f.refresh();

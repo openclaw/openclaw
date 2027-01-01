@@ -49,7 +49,11 @@ function isEscapedReference(value: string, dollar: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function findSkillMentionTarget(value: string, caret: number): SkillMentionTarget | null {
+function findSkillMentionTarget(
+  value: string,
+  caret: number,
+  refresh?: () => void,
+): SkillMentionTarget | null {
   const safeCaret = Math.max(0, Math.min(caret, value.length));
   let start = safeCaret;
   while (start > 0 && SKILL_MENTION_CHAR.test(value[start - 1] ?? "")) {
@@ -78,7 +82,7 @@ function findSkillMentionTarget(value: string, caret: number): SkillMentionTarge
   }
   if (
     isEscapedReference(value, dollar) ||
-    !hasSkillOutsideWebAddresses(value, [{ start: dollar }]) ||
+    !hasSkillOutsideWebAddresses(value, [{ start: dollar }], refresh) ||
     findMarkdownCodeRegions(value).some((region) => region.start <= dollar && dollar < region.end)
   ) {
     return null;
@@ -166,7 +170,18 @@ export function createSkillMenu() {
     host: SkillMenuHost,
     opts: { skipRefresh?: boolean } = {},
   ): void {
-    let target = value.trimStart().startsWith("/") ? null : findSkillMentionTarget(value, caret);
+    const requestGeneration = generation;
+    let target = value.trimStart().startsWith("/")
+      ? null
+      : findSkillMentionTarget(value, caret, () => {
+          if (
+            generation === requestGeneration &&
+            host.getDraft() === value &&
+            host.getTextarea()?.selectionStart === caret
+          ) {
+            setState((draft) => updateSkillMenu(value, caret, draft, host, opts));
+          }
+        });
     if (target) {
       const textarea = host.getTextarea();
       if (textarea && readComposerEditor(textarea)?.isAtomicRange(target.start, target.end)) {

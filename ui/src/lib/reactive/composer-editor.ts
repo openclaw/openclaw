@@ -109,7 +109,15 @@ export function createReferenceComposerBinding(
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
             if (event.inputType === "insertFromPaste" && previousInput) {
-              pasteOrigin ??= { before: previousInput, after: entryHistory };
+              if (!pasteOrigin) {
+                pasteOrigin = { before: previousInput, steps: [entryHistory] };
+              } else {
+                const { steps } = pasteOrigin;
+                if (steps.at(-1)?.value !== previousInput.value) {
+                  steps.push(previousInput);
+                }
+                steps.push(entryHistory);
+              }
             }
           }
           requestActivation();

@@ -57,10 +57,14 @@ export type ComposerEditorSnapshot = {
   selection: { start: number; end: number; direction: "forward" | "backward" | "none" };
 };
 
+export type ComposerEditorHistory = ComposerEditorSnapshot & {
+  steps?: readonly ComposerEditorSnapshot[];
+};
+
 export function mountComposerEditor(
   input: HTMLTextAreaElement,
   options: ComposerEditorOptions,
-  initialHistory?: ComposerEditorSnapshot & { afterPaste?: ComposerEditorSnapshot },
+  initialHistory?: ComposerEditorHistory,
 ) {
   const configuration = new Compartment();
   const undoHistory = new Compartment();
@@ -541,11 +545,14 @@ export function mountComposerEditor(
   if (initialHistory) {
     syncing = true;
     try {
-      const { afterPaste } = initialHistory;
-      if (afterPaste && afterPaste.value !== input.value) {
+      const steps = initialHistory.steps ?? [];
+      for (const step of steps) {
+        if (step === steps.at(-1) && step.value === input.value) {
+          break;
+        }
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: afterPaste.value },
-          selection: EditorSelection.single(afterPaste.selection.start, afterPaste.selection.end),
+          changes: { from: 0, to: view.state.doc.length, insert: step.value },
+          selection: EditorSelection.single(step.selection.start, step.selection.end),
           userEvent: "input.paste",
           annotations: isolateHistory.of("full"),
         });

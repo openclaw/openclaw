@@ -117,6 +117,23 @@ it("detects a web scheme joined by deletion in a rich draft", async () => {
     .toBe("example.org");
 });
 
+it("keeps a pasted query visible at the end of an active URL edit", async () => {
+  const raw = "https://example.org/releases";
+  const f = fixture(raw);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  const data = new DataTransfer();
+  data.setData("text/plain", "?view=compact");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  expect(f.input.value).toBe(`${raw}?view=compact`);
+  expect(chip()).toBeNull();
+  await userEvent.keyboard("&page=2 ");
+  expect(chip()?.getAttribute("title")).toBe(`${raw}?view=compact&page=2`);
+});
+
 it("keeps the caret visible after replacing the host of a revealed URL", async () => {
   const f = fixture("https://example.org/releases");
   const chip = () => f.surface.querySelector(".chat-composer-web-link");
