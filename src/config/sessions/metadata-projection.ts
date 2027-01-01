@@ -23,6 +23,11 @@ import {
   deliveryWithoutMirroredTitle,
   mayHavePrivateThreadTitle,
   sessionThreadTitleRoute,
+  threadTitleAddress,
+  uniqueThreadTitleRoute,
+  hasConflictingTitleOwner,
+  type PrivateTitleRegistryQuery,
+  type ThreadTitlePrimary,
 } from "./thread-title.js";
 import type {
   GroupKeyResolution,
@@ -47,6 +52,7 @@ type SessionMetaSource = Pick<
 >;
 
 export type PreparedSessionMetaPatch = {
+  expectedForumRef?: string;
   clientCapabilities?: string[];
   group: {
     resolution: GroupKeyResolution;
@@ -64,6 +70,7 @@ export type PreparedSessionMetaPatch = {
     source?: SessionEntry["topicNameSource"] | "created";
     route?: string;
     matchExisting?: boolean;
+    registryQuery?: PrivateTitleRegistryQuery;
   };
 };
 
@@ -246,7 +253,9 @@ export function projectThreadTitle(
       ? { displayName: next?.topicName }
       : {}),
     topicName: next?.topicName,
-    topicNameRoute: next ? (route ?? null) : undefined,
+    // A first local edit (or a clear followed by another edit) still belongs
+    // to the selected namespace even when there is no name to display.
+    topicNameRoute: next ? (route ?? null) : route?.includes(":") ? route : undefined,
     topicNameSource: next?.topicNameSource,
   };
   if (owner !== route && (owner || existing?.otherThreadTitles || existing?.topicName)) {
@@ -271,19 +280,20 @@ export function projectSessionDeliveryChange(
   existing: SessionMetaSource | undefined,
   delivery: SessionEntry["delivery"],
   freshLabel?: string,
+  threadOwnerId?: string | null,
 ): Partial<InternalSessionEntry> & Pick<SessionEntry, "delivery"> {
-  if (!existing) {
+  if (existing && !mayHavePrivateThreadTitle(existing)) {
     return { delivery };
   }
-  if (!mayHavePrivateThreadTitle(existing)) {
-    return { delivery };
-  }
+  const route = deliveryThreadTitleRoute(delivery, threadOwnerId);
   const owner = sessionThreadTitleRoute(existing);
-  if (!owner && !existing.topicName && !existing.otherThreadTitles) {
-    return { delivery };
+  if (!existing || (!owner && !existing.topicName && !existing.otherThreadTitles)) {
+    return route?.includes(":") ? { delivery, topicNameRoute: route } : { delivery };
   }
-  const route = deliveryThreadTitleRoute(delivery);
-  if (owner === route) {
+  if (
+    owner === route ||
+    (threadOwnerId === undefined && route && route === threadTitleAddress(owner))
+  ) {
     return { delivery };
   }
   const nextDelivery = freshLabel
@@ -307,7 +317,12 @@ export function projectSessionDeliveryChange(
   };
 }
 
+export type ReadPrivateTitleOwners = (
+  query: PrivateTitleRegistryQuery,
+) => readonly ThreadTitlePrimary[];
+
 export function projectSessionMetaPatch(params: {
+  readPrivateTitleOwners?: ReadPrivateTitleOwners;
   prepared: PreparedSessionMetaPatch;
   sessionKey: string;
   existing?: SessionMetaSource;
@@ -329,12 +344,17 @@ export function projectSessionMetaPatch(params: {
   const privateThreadChanged =
     !internalTurn &&
     title?.route != null &&
-    title.route !== deliveryThreadTitleRoute(sourceDelivery);
+    threadTitleAddress(title.route) !== deliveryThreadTitleRoute(sourceDelivery);
   if (title && !internalTurn) {
     const existing = params.existing;
-    const titleOwner = sessionThreadTitleRoute(existing);
-    const stored = title.route ? existing?.otherThreadTitles?.[title.route] : undefined;
-    const ownsTitle = stored === undefined && titleOwner === title.route;
+    const current = sessionThreadTitleRoute(existing);
+    const address = threadTitleAddress(title.route);
+    // Only an active legacy title can follow an ownerless upgrade. An
+    // archived address alone is not evidence of this bot's identity.
+    const route = title.route;
+    const titleOwner = current === address ? route : current;
+    const stored = route ? existing?.otherThreadTitles?.[route] : undefined;
+    const ownsTitle = stored === undefined && titleOwner === route;
     const prior = ownsTitle ? existing : stored;
     const replacement =
       title.name &&
@@ -353,20 +373,56 @@ export function projectSessionMetaPatch(params: {
     // A legacy name can have no owner even after delivery is known. An explicit
     // rename for that delivery can replace it without inheriting its provenance.
     const confirmedRename =
-      title.source === "explicit" && replacement !== undefined && !privateThreadChanged;
-    if (title.matchExisting && (!title.route || (!ownsTitle && !confirmedRename))) {
-      return title.route && stored !== undefined && replacement
+      title.source === "explicit" &&
+      replacement !== undefined &&
+      !privateThreadChanged &&
+      (!titleOwner || titleOwner === route);
+    if (title.matchExisting && (!route || (!ownsTitle && !confirmedRename))) {
+      // A confirmed rename supplies a *new* name, not proof of who wrote
+      // an archived legacy name. Replace only the sole, still-unowned slot;
+      // never promote its old contents or change the active delivery.
+      if (
+        privateThreadChanged &&
+        address &&
+        route?.includes(":") &&
+        title.source === "explicit" &&
+        replacement &&
+        stored === undefined &&
+        existing?.otherThreadTitles?.[address] !== undefined &&
+        uniqueThreadTitleRoute(existing, address) === address &&
+        title.registryQuery &&
+        params.readPrivateTitleOwners &&
+        !hasConflictingTitleOwner(params.readPrivateTitleOwners(title.registryQuery), address)
+      ) {
+        const otherThreadTitles = { ...existing.otherThreadTitles, [route]: replacement };
+        delete otherThreadTitles[address];
+        return { ...clientPatch, otherThreadTitles };
+      }
+      return route && stored !== undefined && replacement
         ? {
             ...clientPatch,
-            otherThreadTitles: { ...existing?.otherThreadTitles, [title.route]: replacement },
+            otherThreadTitles: { ...existing?.otherThreadTitles, [route]: replacement },
           }
         : clientPatch;
     }
-    if (replacement || stored !== undefined || (!ownsTitle && existing?.topicName)) {
+    if (
+      replacement ||
+      stored !== undefined ||
+      (current !== route && (existing?.topicName || route?.includes(":")))
+    ) {
       sourceDelivery = deliveryWithoutMirroredTitle(existing);
       metadataPatch = {
         ...clientPatch,
-        ...projectThreadTitle(existing, titleOwner, title.route, replacement ?? stored),
+        ...projectThreadTitle(
+          existing,
+          titleOwner,
+          route,
+          replacement ??
+            stored ??
+            (ownsTitle && existing?.topicName
+              ? { topicName: existing.topicName, topicNameSource: existing.topicNameSource }
+              : undefined),
+        ),
       };
     }
   }
@@ -459,6 +515,7 @@ function withoutThread<T extends { threadId?: string | number }>(identity?: T): 
 }
 
 export function projectLastRoutePatch(params: {
+  threadOwnerId?: string | null;
   channel?: string;
   to?: string;
   accountId?: string;
@@ -509,7 +566,12 @@ export function projectLastRoutePatch(params: {
     context: mergeDeliveryContext(mergedInput, fallbackContext),
     origin: fallbackOrigin,
   });
-  const basePatch = projectSessionDeliveryChange(existing, delivery);
+  const basePatch = projectSessionDeliveryChange(
+    existing,
+    delivery,
+    undefined,
+    params.threadOwnerId,
+  );
   const metaPatch = params.metadata
     ? projectSessionMetaPatch({
         prepared: params.metadata,

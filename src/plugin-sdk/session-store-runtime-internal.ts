@@ -11,6 +11,12 @@ import {
   deliveryWithoutMirroredTitle,
   directThreadTitleRef,
   mayHavePrivateThreadTitle,
+  legacyPrivateThreadAddress,
+  primaryThreadTitleRoute,
+  privateTitleRegistryQuery,
+  hasConflictingTitleOwner,
+  uniqueThreadTitleRoute,
+  threadTitleAddress,
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
@@ -18,6 +24,7 @@ import type {
   InternalSessionEntry,
   SessionEntry as PublicSessionEntry,
 } from "../config/sessions/types.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 
 export interface SessionEntry extends PublicSessionEntry {
   /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
@@ -50,6 +57,58 @@ export async function getSessionEntryAsync(
   const entry = await readSessionEntryReadOnlyInWorker(toSessionAccessScope(params));
   if (!entry) {
     return undefined;
+  }
+  const requested = params.threadTitleFor && directThreadTitleRef(params.threadTitleFor);
+  const lookup =
+    requested &&
+    !requested.includes(":") &&
+    params.threadTitleFor &&
+    mayHavePrivateThreadTitle(entry)
+      ? privateTitleRegistryQuery(params.threadTitleFor)
+      : undefined;
+  if (lookup && requested && params.threadTitleFor) {
+    const selected = uniqueThreadTitleRoute(entry, requested);
+    // The public SDK selects an address. A channel that explicitly supplied
+    // an unavailable owner must not receive a namespaced title instead.
+    const unresolved = Object.hasOwn(params.threadTitleFor, "threadOwnerId");
+    let route: string | null = null;
+    const agentId = params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId;
+    if (selected && agentId && (!unresolved || selected === requested)) {
+      const { listConversations } = await import("../config/sessions/conversation-registry.js");
+      const records = await listConversations({ ...toSessionAccessScope(params), agentId }, lookup);
+      if (!hasConflictingTitleOwner(records, requested, selected)) {
+        route = selected;
+      }
+    }
+    return structuredClone(projectPluginSessionEntry(entry, params.threadTitleFor, route));
+  }
+  if (
+    entry.topicName &&
+    requested?.includes(":") &&
+    entry.otherThreadTitles?.[requested] === undefined
+  ) {
+    const address = legacyPrivateThreadAddress(entry);
+    if (address && address === threadTitleAddress(requested)) {
+      // A pre-namespace title can be read only from the active address. Do
+      // not retry the unqualified archive after a qualified miss.
+      const { resolveCurrentSessionPrimaryConversation } =
+        await import("../config/sessions/conversation-registry.js");
+      const agentId = params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId;
+      if (!agentId) {
+        return structuredClone(projectPluginSessionEntry(entry, params.threadTitleFor));
+      }
+      const primary = await resolveCurrentSessionPrimaryConversation({
+        ...toSessionAccessScope(params),
+        agentId,
+        sessionId: entry.sessionId,
+      });
+      const owner = primaryThreadTitleRoute(address, primary);
+      if (owner === address || owner === requested) {
+        return structuredClone(
+          projectPluginSessionEntry({ ...entry, topicNameRoute: requested }, params.threadTitleFor),
+        );
+      }
+    }
   }
   return structuredClone(projectPluginSessionEntry(entry, params.threadTitleFor));
 }
@@ -86,6 +145,7 @@ export function toSessionAccessScope(params: SessionStoreReadParams): SessionAcc
 export function projectPluginSessionEntry(
   entry: InternalSessionEntry,
   threadTitleFor?: DirectThreadTitleOwner,
+  selection?: string | null,
 ): SessionEntry {
   const result = projectPublicSessionEntry(entry);
   const privateTitle = mayHavePrivateThreadTitle(entry);
@@ -101,7 +161,10 @@ export function projectPluginSessionEntry(
     }
     result.topicNameRoute = sessionThreadTitleRoute(entry) ?? null;
   }
-  const route = threadTitleFor ? directThreadTitleRef(threadTitleFor) : undefined;
+  const route =
+    selection === null
+      ? undefined
+      : (selection ?? (threadTitleFor ? directThreadTitleRef(threadTitleFor) : undefined));
   if (threadTitleFor) {
     if (result.topicName && (!route || route !== sessionThreadTitleRoute(result))) {
       if (result.displayName === result.topicName) {

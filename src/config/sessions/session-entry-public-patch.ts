@@ -5,6 +5,7 @@ import {
   deliveryWithoutMirroredTitle,
   mayHavePrivateThreadTitle,
   sessionThreadTitleRoute,
+  threadTitleAddress,
 } from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
@@ -113,7 +114,11 @@ function projectTitleFields(
   const scopedSnapshot = publicPatch.topicNameRoute !== undefined;
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
   const writesTitle = !scopedSnapshot && Object.hasOwn(publicPatch, "topicName");
-  const route = writesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  const address = writesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  const route =
+    address && threadTitleAddress(topicNameRoute ?? undefined) === address
+      ? (topicNameRoute ?? address)
+      : address;
   // A private session can receive its first deliberate title before delivery
   // exists. Leave its owner unknown until the caller selects a conversation.
   const editScopedTitle =

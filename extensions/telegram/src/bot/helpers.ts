@@ -401,6 +401,7 @@ export function telegramPrivateTopicRoute(
   accountId: string,
   chatId: number | string,
   thread: TelegramThreadSpec,
+  threadOwnerId?: string | null,
 ) {
   return thread.scope === "dm" && thread.id != null
     ? {
@@ -408,6 +409,7 @@ export function telegramPrivateTopicRoute(
         accountId,
         peerId: String(chatId),
         threadId: thread.id,
+        threadOwnerId,
       }
     : undefined;
 }

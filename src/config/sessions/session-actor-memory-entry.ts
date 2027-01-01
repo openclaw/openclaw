@@ -4,7 +4,11 @@ import { clearSessionActorProgressCardForReset } from "../../session-cards/sessi
 import { shouldPreserveSessionCleanupEntry } from "./cleanup-service-read.policy.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
-import { syncSessionActorMemoryConversations } from "./session-actor-memory-conversation.js";
+import {
+  readMemoryPrimaryConversation,
+  selectSessionActorMemoryConversations,
+  syncSessionActorMemoryConversations,
+} from "./session-actor-memory-conversation.js";
 import type {
   SessionActorMemoryEntryCommand,
   SessionActorMemoryEntryQuery,
@@ -271,6 +275,8 @@ export function executeSessionActorMemoryEntryCommand(
       const writeIntent: SessionEntryPatchWriteIntent = {};
       const next = projectSessionEntryPatch({
         writeIntent,
+        readTitlePrimary: () => readMemoryPrimaryConversation(context),
+        readPrivateTitleOwners: (query) => selectSessionActorMemoryConversations(context, query),
         existing: state.hot.entry,
         writeBase,
         sessionKey,
@@ -281,6 +287,12 @@ export function executeSessionActorMemoryEntryCommand(
         preserveActivity: command.input.preserveActivity,
         replaceEntry: command.input.replaceEntry,
       });
+      if (
+        writeIntent.expectedForumRef &&
+        state.primaryConversationRef !== writeIntent.expectedForumRef
+      ) {
+        return state.hot.entry;
+      }
       if (next) {
         context.entryPatchThreadOwnerId = writeIntent.threadOwnerId;
       }

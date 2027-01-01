@@ -7,7 +7,9 @@ import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { importedForumThread } from "./conversation-delivery-store.test-support.js";
 import {
+  updateSessionLastRouteInScope,
   loadSessionEntry,
   recordInboundSessionMeta,
   replaceSessionEntry,
@@ -66,6 +68,46 @@ it("shows an X root until the first addressed task, without replacing existing n
       );
     }
   }
+});
+
+it("only renames a forum session on the confirmed endpoint and address", async () => {
+  const { sessionKey, route } = importedForumThread("first");
+  const scope = {
+    storePath: path.join(tempDirs.make("forum-owner-"), "sessions.json"),
+    sessionKey,
+  };
+  await updateSessionLastRouteInScope(scope, {
+    ...route,
+    ctx: { ...route.ctx, TopicName: "Initial" },
+  });
+  const before = loadSessionEntry(scope);
+  expect(before?.topicName).toBe("Initial");
+  const rename = (owner: string | null, name: string, threadId = 82) =>
+    recordInboundSessionMeta(
+      {
+        ...scope,
+        createIfMissing: false,
+        ctx: {
+          Provider: "telegram",
+          AccountId: "work",
+          ChatType: "group",
+          MessageThreadId: threadId,
+          From: `telegram:group:-1007:topic:${threadId}`,
+          TopicName: name,
+          ConversationRouteThreadOwnerId: owner,
+        },
+      },
+      { keepDeliveryRoute: true },
+    );
+  await rename("second", "Wrong endpoint");
+  await rename(null, "Wrong default");
+  await rename("first", "Wrong topic", 83);
+  expect(loadSessionEntry(scope)).toEqual(before);
+  await rename("first", "Confirmed");
+  expect(loadSessionEntry(scope)).toMatchObject({
+    topicName: "Confirmed",
+    delivery: before?.delivery,
+  });
 });
 
 it("matches the private topic peer after a reply uses a topic-qualified address", async () => {
@@ -238,4 +280,42 @@ it("publishes private Telegram topic renames when conversation label is the send
     topicNameSource: "explicit",
     delivery,
   });
+});
+
+it("keeps an address-only legacy title with its recorded primary across repeated inbound moves", async () => {
+  const storePath = path.join(tempDirs.make("openclaw-title-primary-"), "sessions.json");
+  const scope = { storePath, sessionKey: "agent:main:main:thread:42001:77" };
+  const route = { channel: "telegram", accountId: "default", to: "telegram:42001", threadId: 77 };
+  const speak = async (threadOwnerId: string) => {
+    const ctx = {
+      Provider: route.channel,
+      AccountId: route.accountId,
+      From: "telegram:direct:42001",
+      To: route.to,
+      ChatType: "direct" as const,
+      MessageThreadId: route.threadId,
+      ConversationRouteThreadOwnerId: threadOwnerId,
+    };
+    await recordInboundSessionMeta({ ...scope, ctx });
+    await updateSessionLastRouteInScope(scope, { ...route, threadOwnerId, ctx });
+    return loadSessionEntry(scope);
+  };
+  const original = await speak("123456");
+  if (!original?.delivery) {
+    throw new Error("Missing original private topic");
+  }
+  const bare = deliveryThreadTitleRoute(original.delivery);
+  expect(bare).toBeDefined();
+  await replaceSessionEntry(scope, {
+    ...original,
+    topicName: "Legacy",
+    topicNameSource: "explicit",
+    topicNameRoute: bare,
+  });
+  expect(loadSessionEntry(scope)?.topicNameRoute).toBe(bare);
+  expect((await speak("654321"))?.topicName).toBeUndefined();
+  expect((await speak("654321"))?.topicName).toBeUndefined();
+  expect(await speak("123456")).toMatchObject({ topicName: "Legacy", topicNameSource: "explicit" });
+  expect((await speak("654321"))?.topicName).toBeUndefined();
+  expect((await speak("123456"))?.topicName).toBe("Legacy");
 });
