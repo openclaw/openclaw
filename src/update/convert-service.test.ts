@@ -259,15 +259,17 @@ it.each(["npm", "pnpm"] as const)(
           ? vi.spyOn(process, "geteuid").mockReturnValue(1000)
           : undefined;
       vi.stubEnv("OPENCLAW_PROFILE", undefined);
-      const devForwarding: boolean[] = [];
-      for (const args of [
-        ["doctor", "--fix"],
-        ["gateway", "start"],
-      ]) {
-        argv.mockReturnValue(["node", "openclaw", "--dev", ...args]);
-        devForwarding.push(await forwardToReleaseLauncher(rootUrl, async () => true));
+      for (const [profile, args] of [
+        ["dev", ["--dev", "doctor", "--fix"]],
+        ["dev", ["--dev", "gateway", "start"]],
+        ["x", ["pair", "x:ABCD-EFGH"]],
+      ] as const) {
+        argv.mockReturnValue(["node", "openclaw", ...args]);
+        await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(true);
+        expect(service).toHaveBeenLastCalledWith(
+          expect.objectContaining({ OPENCLAW_PROFILE: profile }),
+        );
       }
-      expect(devForwarding).toEqual([true, true]);
       argv.mockReturnValue(["node", "openclaw", "gateway", "--dev"]);
       await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
       vi.stubEnv("OPENCLAW_PROFILE", "x");
