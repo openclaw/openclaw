@@ -443,6 +443,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             ...(headless ? { headless: true } : {}),
             ...(opts?.signal ? { signal: opts.signal } : {}),
             ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+            ...(opts?.navigationTimeoutResolved && { navigationTimeoutResolved: true }),
             ...ssrfPolicyOpts,
           });
           closeCreatedPage = page.close;

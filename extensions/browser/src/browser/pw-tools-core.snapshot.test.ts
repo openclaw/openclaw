@@ -1,5 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withFakeTimers } from "./pw-tools-core.guard-test-support.js";
 
 const getPage = vi.fn();
@@ -240,17 +240,28 @@ describe("pw-tools-core aria snapshot storage", () => {
     });
   });
 
-  it("captures an empty ARIA snapshot with the default timeout", async () => {
+  it.each([
+    { timeoutMs: Number.NaN, expected: 5_000 },
+    { timeoutMs: 750, min: 5_000, expected: 750 },
+    { timeoutMs: 100, min: 250, expected: 250 },
+    { timeoutMs: undefined, min: 8_000, expected: 8_000 },
+    { timeoutMs: undefined, min: 8_000, max: 2_000, expected: 2_000 },
+  ])("captures an ARIA snapshot within $expected ms", async ({ timeoutMs, min, max, expected }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.browser.snapshot.min": min, "plugin.browser.snapshot.max": max }),
+    );
+    onTestFinished(() => void vi.unstubAllEnvs());
     const ariaSnapshotMock = vi.fn().mockResolvedValue("");
     makeAriaSnapshotPage(ariaSnapshotMock);
 
     await snapshot({
       targetId: target.targetId,
       refsMode: "aria",
-      timeoutMs: Number.NaN,
+      timeoutMs,
     });
 
-    expect(ariaSnapshotMock).toHaveBeenCalledWith({ mode: "ai", timeout: 5000 });
+    expect(ariaSnapshotMock).toHaveBeenCalledWith({ mode: "ai", timeout: expected });
   });
 
   it.each([false, true])(

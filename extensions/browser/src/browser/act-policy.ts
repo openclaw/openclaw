@@ -13,6 +13,7 @@ import {
   DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
   DEFAULT_BROWSER_HOOK_TIMEOUT_MS,
   DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
+  DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
 } from "./constants.js";
 import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
 
@@ -61,20 +62,45 @@ export function resolveBrowserHookRequestTimeoutMs(
   const defaultTimeoutMs = download
     ? resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS)
     : DEFAULT_BROWSER_HOOK_TIMEOUT_MS;
-  const requestedMs = clampPositiveTimerTimeoutMs(timeoutMs) ?? defaultTimeoutMs;
+  const requestedMs = clampPositiveTimerTimeoutMs(timeoutMs);
   const playwrightMs = resolveActPhaseTimeoutMs("wait", {
     timeoutMs: requestedMs,
     defaultTimeoutMs,
   });
   return resolveBrowserOperationRequestTimeoutMs(
-    download && worker === "local" ? playwrightMs : Math.max(requestedMs, playwrightMs),
+    download && worker === "local"
+      ? playwrightMs
+      : Math.max(requestedMs ?? defaultTimeoutMs, playwrightMs),
   );
 }
 
+export function resolveBrowserTimeoutFloorMs(
+  requestedMs: number | undefined,
+  configuredMs: number,
+  releasedMs: number,
+): number {
+  return Number.isFinite(requestedMs) ? Math.min(configuredMs, releasedMs) : configuredMs;
+}
+
+export type BrowserNavigationTiming = {
+  timeoutMs?: number;
+  navigationTimeoutResolved?: true;
+};
+
+export function resolvedBrowserNavigationTiming(
+  timeoutMs: number | undefined,
+): BrowserNavigationTiming {
+  return timeoutMs === undefined ? {} : { timeoutMs, navigationTimeoutResolved: true };
+}
+
 export function resolveBrowserNavigationTimeoutMs(
-  timeoutMs?: number,
+  input?: number | BrowserNavigationTiming,
   operationDefaultMs?: number,
 ): number {
+  const timeoutMs = typeof input === "object" ? input.timeoutMs : input;
+  if (typeof input === "object" && input.navigationTimeoutResolved && timeoutMs !== undefined) {
+    return timeoutMs;
+  }
   const fallbackMs = resolveTimeoutMs("plugin.browser.navigation", 20_000);
   const operationMs = operationDefaultMs ?? fallbackMs;
   return Math.min(
@@ -82,14 +108,18 @@ export function resolveBrowserNavigationTimeoutMs(
     resolveTimerTimeoutMs(
       timeoutMs ?? operationMs,
       fallbackMs,
-      resolveTimeoutMs("plugin.browser.navigation.min", Math.min(1_000, fallbackMs, operationMs)),
+      resolveBrowserTimeoutFloorMs(
+        timeoutMs,
+        resolveTimeoutMs("plugin.browser.navigation.min", Math.min(1_000, fallbackMs, operationMs)),
+        1_000,
+      ),
     ),
   );
 }
 
-export function resolveBrowserOpenTabTimeoutMs(timeoutMs?: number): number {
+export function resolveBrowserOpenTabTimeoutMs(input?: number | BrowserNavigationTiming): number {
   return resolveBrowserNavigationTimeoutMs(
-    timeoutMs,
+    input,
     resolveTimeoutMs("plugin.browser.client.open-tab", 30_000),
   );
 }
@@ -101,7 +131,13 @@ export function resolveOptionalBrowserOpenTabTimeoutMs(timeoutMs?: number): numb
   const configuredMs = resolveTimeoutMs("plugin.browser.client.open-tab", 0);
   return configuredMs === 0
     ? undefined
-    : resolveBrowserNavigationTimeoutMs(configuredMs, configuredMs);
+    : resolveBrowserNavigationTimeoutMs(undefined, configuredMs);
+}
+
+export function resolveBrowserOpenTabRequestTimeoutMs(timeoutMs?: number): number {
+  return resolveBrowserOperationRequestTimeoutMs(
+    timeoutMs ?? Math.max(30_000, resolveBrowserOpenTabTimeoutMs()),
+  );
 }
 
 export function normalizeActBoundedNonNegativeMs(
@@ -123,6 +159,31 @@ export function normalizeActBoundedNonNegativeMs(
 }
 
 type TimeoutConfig = Parameters<typeof resolveTimeoutMs>[2];
+
+export function resolveBrowserSnapshotCaptureMs(
+  timeoutMs: number | undefined,
+  captureMs: number,
+  cfg?: TimeoutConfig,
+): number {
+  const minimumMs = resolveTimeoutMs("plugin.browser.snapshot.min", Math.min(500, captureMs), cfg);
+  return Math.min(
+    resolveTimeoutMs("plugin.browser.snapshot.max", Math.max(60_000, captureMs), cfg),
+    resolveTimerTimeoutMs(
+      timeoutMs,
+      captureMs,
+      resolveBrowserTimeoutFloorMs(timeoutMs, minimumMs, 500),
+    ),
+  );
+}
+
+export function resolveBrowserSnapshotRequestDefaultMs(cfg?: TimeoutConfig): number {
+  const captureMs = resolveTimeoutMs(
+    "plugin.browser.snapshot",
+    DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
+    cfg,
+  );
+  return Math.max(captureMs, resolveBrowserSnapshotCaptureMs(undefined, captureMs, cfg));
+}
 
 function resolveActDefaultMs(
   kind: ActKind,
@@ -190,7 +251,14 @@ export function resolveActPhaseTimeoutMs(
     Math.min(ACT_MIN_TIMEOUT_MS, fallbackMs),
     cfg,
   );
-  return Math.min(maximumMs, resolveTimerTimeoutMs(timeoutMs, fallbackMs, minimumMs));
+  return Math.min(
+    maximumMs,
+    resolveTimerTimeoutMs(
+      timeoutMs,
+      fallbackMs,
+      resolveBrowserTimeoutFloorMs(timeoutMs, minimumMs, ACT_MIN_TIMEOUT_MS),
+    ),
+  );
 }
 
 function parseTimerInteger(value: unknown): number | undefined {
@@ -212,13 +280,6 @@ function multiplyExecutionBudgetMs(durationMs: number, count: number): number {
   return Math.min(MAX_TIMER_TIMEOUT_MS, durationMs * count);
 }
 
-function resolveInteractionTimeoutMs(request: BrowserActRequest, cfg?: TimeoutConfig): number {
-  return resolveActInteractionTimeoutMs(
-    { timeoutMs: parseTimerInteger("timeoutMs" in request ? request.timeoutMs : undefined) },
-    cfg,
-  );
-}
-
 function addNavigationGraceMs(durationMs: number, count = 1): number {
   return addExecutionBudgetMs(
     durationMs,
@@ -228,11 +289,12 @@ function addNavigationGraceMs(durationMs: number, count = 1): number {
 
 function resolveLeafExecutionBudgetMs(
   request: Exclude<BrowserActRequest, { kind: "batch" | "wait" }>,
+  timing: ActTiming,
   cfg?: TimeoutConfig,
 ): number {
   switch (request.kind) {
     case "click": {
-      const timeoutMs = resolveInteractionTimeoutMs(request, cfg);
+      const timeoutMs = resolveActInteractionTimeoutMs(timing, cfg);
       const delayMs = Math.min(ACT_MAX_CLICK_DELAY_MS, resolveNonNegativeTimerMs(request.delayMs));
       const actionMs = delayMs > 0 ? addExecutionBudgetMs(timeoutMs * 2, delayMs) : timeoutMs;
       return addNavigationGraceMs(actionMs);
@@ -251,7 +313,7 @@ function resolveLeafExecutionBudgetMs(
     case "type": {
       const phaseCount = (request.slowly ? 2 : 1) + (request.submit ? 1 : 0);
       return addNavigationGraceMs(
-        multiplyExecutionBudgetMs(resolveInteractionTimeoutMs(request, cfg), phaseCount),
+        multiplyExecutionBudgetMs(resolveActInteractionTimeoutMs(timing, cfg), phaseCount),
       );
     }
     case "press":
@@ -268,23 +330,17 @@ function resolveLeafExecutionBudgetMs(
           Boolean(field.ref.trim()),
       ).length;
       return addNavigationGraceMs(
-        multiplyExecutionBudgetMs(resolveInteractionTimeoutMs(request, cfg), fieldCount),
+        multiplyExecutionBudgetMs(resolveActInteractionTimeoutMs(timing, cfg), fieldCount),
         fieldCount,
       );
     }
     case "evaluate":
     case "scrollIntoView":
-      return addNavigationGraceMs(
-        resolveActPhaseTimeoutMs(
-          request.kind,
-          { timeoutMs: parseTimerInteger(request.timeoutMs) },
-          cfg,
-        ),
-      );
+      return addNavigationGraceMs(resolveActPhaseTimeoutMs(request.kind, timing, cfg));
     case "hover":
     case "drag":
     case "select":
-      return addNavigationGraceMs(resolveInteractionTimeoutMs(request, cfg));
+      return addNavigationGraceMs(resolveActInteractionTimeoutMs(timing, cfg));
     case "resize":
     case "close":
       return 0;
@@ -292,7 +348,11 @@ function resolveLeafExecutionBudgetMs(
   return 0;
 }
 
-function resolveExecutionBudgetMs(request: BrowserActRequest, cfg?: TimeoutConfig): number {
+function resolveExecutionBudgetMs(
+  request: BrowserActRequest,
+  cfg?: TimeoutConfig,
+  defaultTimeoutMs?: number,
+): number {
   if (request.kind === "batch") {
     const actions = Array.isArray(request.actions) ? request.actions.filter(isRecord) : [];
     return actions.reduce(
@@ -300,8 +360,12 @@ function resolveExecutionBudgetMs(request: BrowserActRequest, cfg?: TimeoutConfi
       0,
     );
   }
+  const timing = {
+    timeoutMs: parseTimerInteger("timeoutMs" in request ? request.timeoutMs : undefined),
+    defaultTimeoutMs,
+  };
   if (request.kind !== "wait") {
-    return resolveLeafExecutionBudgetMs(request, cfg);
+    return resolveLeafExecutionBudgetMs(request, timing, cfg);
   }
   const conditionCount = [
     Boolean(request.text),
@@ -311,11 +375,7 @@ function resolveExecutionBudgetMs(request: BrowserActRequest, cfg?: TimeoutConfi
     Boolean(request.loadState),
     typeof request.fn === "string" && Boolean(request.fn.trim()),
   ].filter(Boolean).length;
-  const timeoutMs = resolveActPhaseTimeoutMs(
-    "wait",
-    { timeoutMs: parseTimerInteger(request.timeoutMs) },
-    cfg,
-  );
+  const timeoutMs = resolveActPhaseTimeoutMs("wait", timing, cfg);
   return addExecutionBudgetMs(
     resolveNonNegativeTimerMs(request.timeMs),
     multiplyExecutionBudgetMs(timeoutMs, conditionCount),
@@ -349,8 +409,14 @@ export function resolveExistingSessionActTimeouts(
       (request.kind === "wait" && !hasCondition
         ? resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS, cfg)
         : resolveActDefaultMs(request.kind, "existing-session", cfg)),
-    hasCondition && requestedTimeoutMs === undefined
-      ? { minMs: resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250, cfg) }
+    hasCondition
+      ? {
+          minMs: resolveBrowserTimeoutFloorMs(
+            requestedTimeoutMs,
+            resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250, cfg),
+            250,
+          ),
+        }
       : undefined,
   );
   let actionTimeoutMs = timeoutMs;
@@ -363,7 +429,12 @@ export function resolveExistingSessionActTimeouts(
   const verificationTimeoutMs =
     request.kind === "resize" || request.kind === "close"
       ? 0
-      : addExecutionBudgetMs(timeoutMs, EXISTING_SESSION_NAVIGATION_GRACE_MS);
+      : addExecutionBudgetMs(
+          hasCondition && requestedTimeoutMs !== undefined
+            ? normalizeBrowserTimerDelayMs(requestedTimeoutMs)
+            : timeoutMs,
+          EXISTING_SESSION_NAVIGATION_GRACE_MS,
+        );
   return {
     timeoutMs,
     bodyTimeoutMs: request.kind === "wait" ? undefined : actionTimeoutMs,
@@ -375,9 +446,10 @@ export function resolveExistingSessionActTimeouts(
 function resolveBrowserActExecutionBudgetMs(
   request: BrowserActRequest,
   cfg?: TimeoutConfig,
+  defaultTimeoutMs?: number,
 ): number {
-  const executionBudgetMs = resolveExecutionBudgetMs(request, cfg);
-  if (request.kind === "wait") {
+  const executionBudgetMs = resolveExecutionBudgetMs(request, cfg, defaultTimeoutMs);
+  if (request.kind === "wait" || defaultTimeoutMs !== undefined) {
     return executionBudgetMs;
   }
   const explicitTimeoutMs =
@@ -475,12 +547,13 @@ export function resolveBrowserActRequestTimeoutMs(
   cfg?: TimeoutConfig,
   defaultTimeoutMs?: number,
 ): number {
-  const managedRequest =
-    defaultTimeoutMs === undefined ? request : { ...request, timeoutMs: defaultTimeoutMs };
   const existingSessionBudgetMs =
     request.kind === "batch" ? 0 : resolveExistingSessionActTimeouts(request, cfg).requestTimeoutMs;
   return resolveBrowserOperationRequestTimeoutMs(
-    Math.max(resolveBrowserActExecutionBudgetMs(managedRequest, cfg), existingSessionBudgetMs),
+    Math.max(
+      resolveBrowserActExecutionBudgetMs(request, cfg, defaultTimeoutMs),
+      existingSessionBudgetMs,
+    ),
     cfg,
   );
 }

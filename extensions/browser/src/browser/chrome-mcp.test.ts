@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
-import { describe, expect, it, vi, type MockInstance } from "vitest";
+import { describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import {
   clickChromeMcpCoords,
   clickChromeMcpElement,
@@ -1446,21 +1446,39 @@ describe("chrome MCP page parsing", () => {
     expect(tabs).toHaveLength(1);
   });
 
-  it("caps the navigation timeout before adding SDK watchdog grace", async () => {
-    const session = createFakeSession();
-    setChromeMcpSessionFactoryForTest(() => session);
+  it.each([
+    { timeoutMs: Number.MAX_SAFE_INTEGER, expected: 120_000 },
+    { timeoutMs: 1_500, expected: 1_500 },
+    { timeoutMs: undefined, expected: 5_000 },
+  ])(
+    "bounds navigation at $expected ms before adding SDK watchdog grace",
+    async ({ timeoutMs, expected }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.navigation": 2_000,
+          "plugin.browser.navigation.min": 5_000,
+        }),
+      );
+      onTestFinished(() => void vi.unstubAllEnvs());
+      const session = createFakeSession();
+      setChromeMcpSessionFactoryForTest(() => session);
 
-    await navigateChromeMcpPage({
-      ...fakeTarget,
-      url: "https://example.com",
-      timeoutMs: Number.MAX_SAFE_INTEGER,
-    });
+      await navigateChromeMcpPage({
+        ...fakeTarget,
+        url: "https://example.com",
+        timeoutMs,
+      });
 
-    const navigateCall = vi
-      .spyOn(session.client, "callTool")
-      .mock.calls.find(([call]) => call.name === "navigate_page");
-    expect(navigateCall).toMatchObject([{ arguments: { timeout: 120_000 } }, { timeout: 125_000 }]);
-  });
+      const navigateCall = vi
+        .spyOn(session.client, "callTool")
+        .mock.calls.find(([call]) => call.name === "navigate_page");
+      expect(navigateCall).toMatchObject([
+        { arguments: { timeout: expected } },
+        { timeout: expected + 5_000 },
+      ]);
+    },
+  );
 
   it("resets the Chrome MCP session when a navigate_page call hangs past the safety-net timeout", async () => {
     vi.useFakeTimers();

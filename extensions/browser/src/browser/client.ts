@@ -4,7 +4,8 @@ import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { BrowserRequestTimeoutSource } from "../browser-proxy-timeouts.js";
 import {
   resolveOptionalBrowserOpenTabTimeoutMs,
-  resolveBrowserOperationRequestTimeoutMs,
+  resolveBrowserOpenTabRequestTimeoutMs,
+  resolveBrowserSnapshotRequestDefaultMs,
 } from "./act-policy.js";
 import {
   browserClientTimeout,
@@ -20,7 +21,6 @@ import type {
   ProfileStatus,
   SnapshotAriaNode,
 } from "./client.types.js";
-import { DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
 import type { BrowserDoctorReport } from "./doctor.js";
 import type { RoleSnapshotResult } from "./pw-role-snapshot.js";
 import type { AnnotationItem } from "./screenshot-annotate.js";
@@ -281,7 +281,7 @@ export async function browserOpenTab(
     },
     Math.max(
       clampPositiveTimerTimeoutMs(opts?.requestTimeoutMs) ?? 0,
-      resolveBrowserOperationRequestTimeoutMs(timeoutMs ?? 30_000),
+      resolveBrowserOpenTabRequestTimeoutMs(timeoutMs),
     ),
     opts,
   );
@@ -346,8 +346,7 @@ export async function browserSnapshot(
   },
 ): Promise<SnapshotResult> {
   const resolvedTimeoutMs =
-    clampPositiveTimerTimeoutMs(opts.timeoutMs) ??
-    resolveTimeoutMs("plugin.browser.snapshot", DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS);
+    clampPositiveTimerTimeoutMs(opts.timeoutMs) ?? resolveBrowserSnapshotRequestDefaultMs();
   return await requestBrowserJson<SnapshotResult>(baseUrl, "/snapshot", {
     query: {
       ...(opts.format ? { format: opts.format } : {}),

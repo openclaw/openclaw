@@ -1,6 +1,10 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveBrowserActRequestTimeoutMs } from "./act-policy.js";
+import {
+  resolveBrowserActRequestTimeoutMs,
+  resolveBrowserToolActOptions,
+  resolveExistingSessionActTimeouts,
+} from "./act-policy.js";
 import type { BrowserActRequest } from "./client-actions.types.js";
 
 const wait = {
@@ -43,6 +47,42 @@ describe("browser action request deadlines", () => {
       ]),
       185_750,
     );
+  });
+
+  it("reserves the default floor only for omitted phases of typed batch actions", () => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.interaction.min": 60_000 }));
+    const type = { kind: "type", ref: "1", text: "x", slowly: true, submit: true } as const;
+    expectTimeout(
+      batch([
+        { ...type, timeoutMs: 1_500 },
+        { kind: "wait", selector: "#ready", timeoutMs: 1_000 },
+        type,
+      ]),
+      191_000,
+    );
+  });
+
+  it("budgets the managed default separately from an equal explicit phase", () => {
+    const cfg = {
+      timeouts: { "plugin.browser.interaction.min": 40_000, "plugin.browser.action": 2_000 },
+    };
+    const click = { kind: "click", ref: "1" } as const;
+    expect(resolveBrowserToolActOptions(click, { cfg, driver: "playwright" })).toEqual({
+      defaultTimeoutMs: 2_000,
+      timeoutMs: 45_250,
+    });
+    expect(
+      resolveBrowserActRequestTimeoutMs(batch([{ ...click, timeoutMs: 2_000 }, click]), cfg),
+    ).toBe(47_500);
+  });
+
+  it("keeps the existing-session condition floor out of verification and pure delays", () => {
+    expect(
+      resolveExistingSessionActTimeouts({ kind: "wait", text: "ready", timeoutMs: 100 }),
+    ).toMatchObject({ timeoutMs: 250, verificationTimeoutMs: 1_350, requestTimeoutMs: 1_600 });
+    expect(
+      resolveExistingSessionActTimeouts({ kind: "wait", timeMs: 100, timeoutMs: 100 }),
+    ).toMatchObject({ timeoutMs: 100, verificationTimeoutMs: 1_350, requestTimeoutMs: 1_450 });
   });
 
   it("sums the delay and every sequential wait condition", () => {

@@ -9,7 +9,7 @@ import {
   withTempWorkspace,
 } from "openclaw/plugin-sdk/temp-path";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { resolveBrowserNavigationTimeoutMs, type BrowserNavigationTiming } from "./act-policy.js";
 import {
   rethrowChromeMcpDocumentError,
   ChromeMcpDocumentUnavailableError,
@@ -220,9 +220,9 @@ export async function closeChromeMcpTab(
 }
 
 export async function navigateChromeMcpPage(
-  params: ChromeMcpTargetOperation & { url: string },
+  params: ChromeMcpTargetOperation & BrowserNavigationTiming & { url: string },
 ): Promise<{ url: string }> {
-  const resolvedTimeoutMs = resolveBrowserNavigationTimeoutMs(params.timeoutMs);
+  const resolvedTimeoutMs = resolveBrowserNavigationTimeoutMs(params);
   const callTimeoutMs = resolveChromeMcpNavigateCallTimeoutMs(resolvedTimeoutMs);
   return await withChromeMcpTarget({ ...params, timeoutMs: callTimeoutMs }, async (target) => {
     const page = await navigateChromeMcpPageOnTarget(

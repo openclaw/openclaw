@@ -56,6 +56,12 @@ tool actions use 60 seconds. Direct Playwright actions and batch steps use 8 sec
 for element interactions and 20 seconds for evaluation, scrolling, and each condition.
 Playwright normally reserves 500 ms of the evaluation allowance for returning the result.
 
+Raising a minimum changes the default, not a shorter timeout you supply. For example,
+with `plugin.browser.navigation.min` set to `5000`, an explicit `timeoutMs: 1500` still
+allows 1.5 seconds. Navigation normally requires at least 1 second and Playwright
+interactions and snapshots at least 500 ms. You can lower those minimums. A configured
+maximum still caps the operation, even when the minimum is higher.
+
 The request also needs time for sequential steps and navigation checks. On a browser
 node, `plugin.browser.proxy.request` replaces that estimate. For example, a 30-second
 proxy limit can stop a 90-second evaluation before it finishes. An explicit CLI

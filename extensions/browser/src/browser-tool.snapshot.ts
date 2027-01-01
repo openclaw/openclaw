@@ -17,15 +17,12 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { resolveRuntimeImageSanitization } from "./browser-tool.runtime.js";
+import { resolveBrowserSnapshotRequestDefaultMs } from "./browser/act-policy.js";
 import type { BrowserClientTarget } from "./browser/client-request.js";
 import { browserSnapshot } from "./browser/client.js";
-import {
-  DEFAULT_AI_SNAPSHOT_MAX_CHARS,
-  DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS,
-} from "./browser/constants.js";
+import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "./browser/constants.js";
 import { finalizeRoleSnapshot, findRoleSnapshotLineRef } from "./browser/pw-role-snapshot.js";
 import { neutralizeMediaDirectives } from "./browser/vision.js";
 
@@ -227,7 +224,7 @@ export async function executeSnapshotAction(params: {
   const snapshotTimeoutMs =
     readPositiveIntegerParam(input, "timeoutMs", {
       message: "timeoutMs must be a positive integer.",
-    }) ?? resolveTimeoutMs("plugin.browser.snapshot", DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS, cfg);
+    }) ?? resolveBrowserSnapshotRequestDefaultMs(cfg);
   const snapshotQuery = {
     ...(format ? { format } : {}),
     targetId,

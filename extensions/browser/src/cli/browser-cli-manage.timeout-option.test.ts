@@ -40,6 +40,7 @@ describe("browser manage timeout option", () => {
       [{}, undefined, 45_000],
       [{ [tab]: 5_000 }, undefined, 45_000],
       [{ [tab]: 90_000 }, undefined, 95_000],
+      [{ "plugin.browser.navigation.min": 65_000 }, undefined, 70_000],
       [
         {
           [tab]: 180_000,

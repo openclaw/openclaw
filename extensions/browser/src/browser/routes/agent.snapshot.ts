@@ -6,7 +6,10 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createBrowserTabObservation } from "../../browser-runtime-state.js";
-import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
+import {
+  resolveBrowserNavigationTimeoutMs,
+  resolvedBrowserNavigationTiming,
+} from "../act-policy.js";
 import { assertCdpDocumentAllowed, type CdpDocumentIdentities } from "../cdp-page-session.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
@@ -139,6 +142,7 @@ export function registerBrowserAgentSnapshotRoutes(
     } catch (err) {
       return jsonError(res, 400, String(err instanceof Error ? err.message : err));
     }
+    const timing = resolvedBrowserNavigationTiming(timeoutMs);
     await withRouteTabContext({
       req,
       res,
@@ -154,7 +158,7 @@ export function registerBrowserAgentSnapshotRoutes(
             profile: profileCtx.profile,
             targetId: tab.targetId,
             url,
-            timeoutMs,
+            ...timing,
             signal,
           });
           await assertBrowserNavigationResultAllowed({ url: result.url, ...ssrfPolicyOpts });
@@ -175,7 +179,7 @@ export function registerBrowserAgentSnapshotRoutes(
             cdpPolicy,
             targetId: tab.targetId,
             url,
-            timeoutMs,
+            ...timing,
             signal,
             ...(assertCurrent ? { assertCurrent } : {}),
             ...(resolveRelayTarget

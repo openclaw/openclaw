@@ -7,10 +7,7 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import {
-  resolveOptionalBrowserOpenTabTimeoutMs,
-  resolveBrowserOperationRequestTimeoutMs,
-} from "../browser/act-policy.js";
+import { resolveBrowserOpenTabRequestTimeoutMs } from "../browser/act-policy.js";
 import { formatBrowserGraphicsSummary } from "../browser/chrome.graphics.js";
 import type {
   BrowserCreateProfileResult,
@@ -58,11 +55,8 @@ function managementOptions(
   };
 }
 
-function resolveTabOpenManagementTimeout(): number | undefined {
-  const tabMs = resolveOptionalBrowserOpenTabTimeoutMs();
-  return tabMs === undefined
-    ? undefined
-    : Math.max(BROWSER_MANAGE_REQUEST_TIMEOUT_MS, resolveBrowserOperationRequestTimeoutMs(tabMs));
+function resolveTabOpenManagementTimeout(): number {
+  return Math.max(BROWSER_MANAGE_REQUEST_TIMEOUT_MS, resolveBrowserOpenTabRequestTimeoutMs());
 }
 
 type BrowserDoctorCheck = {

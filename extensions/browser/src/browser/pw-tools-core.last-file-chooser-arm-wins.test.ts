@@ -157,8 +157,9 @@ describe("pw-tools-core", () => {
   it.each([
     [undefined, undefined, undefined, 120_000],
     [3_000, undefined, undefined, 3_000],
-    [1_000, 90_000, undefined, 90_000],
-    [1_000, 90_000, 10_000, 10_000],
+    [1_000, 90_000, undefined, 1_000],
+    [1_000, 90_000, 10_000, 1_000],
+    [undefined, 90_000, 10_000, 10_000],
   ] as const)(
     "keeps a chooser armed for the upload limit %s with floor %s and maximum %s",
     async (timeoutMs, minMs, maxMs, expected) => {

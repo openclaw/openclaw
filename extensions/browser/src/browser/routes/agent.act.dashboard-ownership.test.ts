@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useBrowserDashboardTestHarness } from "../../browser-dashboard.test-harness.js";
 import { createBrowserTool } from "../../browser-tool.js";
 import { browserAct } from "../client-actions.js";
@@ -328,7 +328,21 @@ describe("dashboard action ownership", () => {
     { revoke: "none", retry: false },
     { revoke: "replacement", retry: true },
     { revoke: "none", retry: true },
-  ])("revalidates navigation after $revoke (retry=$retry)", async ({ revoke, retry }) => {
+    { revoke: "none", retry: false, timeoutMs: 1_500, expected: 1_500 },
+    { revoke: "none", retry: false, timeoutMs: 150, expected: 150, reload: true },
+    { revoke: "none", retry: false, timeoutMs: undefined, expected: 5_000 },
+  ])("revalidates navigation after $revoke (retry=$retry, timeout=$timeoutMs)", async (row) => {
+    const { revoke, retry } = row;
+    if ("expected" in row) {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.navigation": 2_000,
+          "plugin.browser.navigation.min": "reload" in row ? 100 : 5_000,
+        }),
+      );
+      onTestFinished(() => void vi.unstubAllEnvs());
+    }
     const { dashboard, targetId, tab, assertCurrent } = await dashboardTarget();
     const { ready, closing, complete } = heldOperation(targetId);
     const requestedUrl = "https://93.184.216.34/next";
@@ -390,14 +404,33 @@ describe("dashboard action ownership", () => {
       .mocked(pwSession.gotoPageWithNavigationGuard)
       .mockImplementation(gotoPageWithNavigationGuardReal);
     browser.closeOwned.mockImplementation(closing.block);
-    const running = startRoute(dashboardRoute(tab, "/navigate"), {
-      body: { targetId, url: requestedUrl },
+    const reload =
+      "reload" in row
+        ? async () => {
+            vi.stubEnv(
+              "OPENCLAW_TIMEOUTS",
+              JSON.stringify({ "plugin.browser.navigation.min": 5_000 }),
+            );
+          }
+        : undefined;
+    const running = startRoute(dashboardRoute(tab, "/navigate", reload), {
+      body: {
+        targetId,
+        url: requestedUrl,
+        ...("timeoutMs" in row && { timeoutMs: row.timeoutMs }),
+      },
       assertCurrent,
     });
     const { response } = running;
     await complete(running, revoke, async () => {
       if (revoke === "none") {
         expect(goto).toHaveBeenCalledTimes(retry ? 2 : 1);
+        if ("expected" in row) {
+          expect(goto).toHaveBeenCalledWith(
+            requestedUrl,
+            expect.objectContaining({ timeout: row.expected }),
+          );
+        }
         expect(response.statusCode).toBe(200);
         expect(response.body).toMatchObject({ ok: true, targetId, url: requestedUrl });
         expect(page.url()).toBe(requestedUrl);

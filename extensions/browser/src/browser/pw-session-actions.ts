@@ -3,7 +3,7 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, Page, Response } from "playwright-core";
-import { resolveBrowserOpenTabTimeoutMs } from "./act-policy.js";
+import { resolveBrowserOpenTabTimeoutMs, type BrowserNavigationTiming } from "./act-policy.js";
 import { readCdpCurrentHistoryUrl } from "./cdp-page-session.js";
 import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import {
@@ -516,8 +516,8 @@ export async function createPageViaPlaywright(
     isolatedContext?: true;
     headless?: true;
     muted?: boolean;
-    timeoutMs?: number;
-  } & BrowserNavigationPolicyOptions,
+  } & BrowserNavigationPolicyOptions &
+    BrowserNavigationTiming,
 ): Promise<PlaywrightOwnedPage> {
   const assertCurrent = () => {
     opts.signal?.throwIfAborted();
@@ -607,7 +607,7 @@ export async function createPageViaPlaywright(
           cdpUrl: opts.cdpUrl,
           page,
           url: targetUrl,
-          timeoutMs: resolveBrowserOpenTabTimeoutMs(opts.timeoutMs),
+          timeoutMs: resolveBrowserOpenTabTimeoutMs(opts),
           ...navigationPolicy,
           targetId: createdTargetId ?? undefined,
           assertPageCurrent: assertCurrent,

@@ -2,7 +2,11 @@ import { addAbortListener } from "node:events";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Locator, Page } from "playwright-core";
-import { resolveActInteractionTimeoutMs, resolveActPhaseTimeoutMs } from "./act-policy.js";
+import {
+  resolveActInteractionTimeoutMs,
+  resolveActPhaseTimeoutMs,
+  resolveBrowserTimeoutFloorMs,
+} from "./act-policy.js";
 import type { BrowserFormField } from "./client-actions.types.js";
 import { normalizeBrowserEvaluateFunctionSource } from "./evaluate-source.js";
 import { evaluateBrowserFunction } from "./page-function-runtime.js";
@@ -275,7 +279,11 @@ export async function evaluateViaPlaywright(
   const page = await getRestoredPageForTarget(opts);
   const outerTimeout = resolveActPhaseTimeoutMs("evaluate", opts);
   let evaluateTimeout = Math.max(
-    resolveTimeoutMs("plugin.browser.evaluate.min", 1000),
+    resolveBrowserTimeoutFloorMs(
+      opts.timeoutMs,
+      resolveTimeoutMs("plugin.browser.evaluate.min", 1000),
+      1000,
+    ),
     outerTimeout - resolveTimeoutMs("plugin.browser.evaluate.grace", 500),
   );
   evaluateTimeout = Math.min(evaluateTimeout, outerTimeout);

@@ -4,7 +4,11 @@ import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime"
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { resolveOptionalBrowserOpenTabTimeoutMs } from "../act-policy.js";
+import {
+  type BrowserNavigationTiming,
+  resolvedBrowserNavigationTiming,
+  resolveOptionalBrowserOpenTabTimeoutMs,
+} from "../act-policy.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
   isOperatorOnlyBrowserPageUrl,
@@ -56,7 +60,7 @@ async function runTabsProfileRoute(params: {
   run: (
     profileCtx: ProfileContext,
     signal: AbortSignal,
-    timing: { timeoutMs?: number; chromeMcpDeadline?: number },
+    timing: BrowserNavigationTiming & { chromeMcpDeadline?: number },
   ) => Promise<unknown>;
 }): Promise<void> {
   const profileCtx = resolveProfileContext(params.req, params.res, params.ctx);
@@ -88,7 +92,7 @@ async function runTabsProfileRoute(params: {
       assertCurrent: params.req.assertCurrent,
       run: (signal) =>
         params.run(profileCtx, signal, {
-          ...(timeoutMs !== undefined && { timeoutMs }),
+          ...resolvedBrowserNavigationTiming(timeoutMs),
           ...(budget && { chromeMcpDeadline: budget.deadline }),
         }),
     });

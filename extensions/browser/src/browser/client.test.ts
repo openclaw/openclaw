@@ -49,20 +49,27 @@ describe("browser client", () => {
     [undefined, undefined],
     [180_000, 180_000],
     [750, 750],
+    [undefined, undefined, 40_000, undefined, 45_000],
+    [2_000, 40_000, 40_000, undefined, 45_000],
+    [2_000, 1_500, 40_000, 1_500, 6_500],
   ] as const)(
     "forwards configured open-tab budget %s without changing backend defaults",
-    async (configured, expected) => {
+    async (configured, expected, min?: number, timeoutMs?: number, watchdog?: number) => {
       vi.stubEnv(
         "OPENCLAW_TIMEOUTS",
-        JSON.stringify({ "plugin.browser.client.open-tab": configured }),
+        JSON.stringify({
+          "plugin.browser.client.open-tab": configured,
+          "plugin.browser.navigation.min": min,
+        }),
       );
       const calls = captureFetch({ targetId: "tab" });
-      await browserOpenTab(baseUrl, "https://example.test");
+      await browserOpenTab(baseUrl, "https://example.test", { timeoutMs });
       const body = calls[0]?.init?.body;
       if (typeof body !== "string") {
         throw new Error("missing tab request");
       }
       expect(JSON.parse(body).timeoutMs).toBe(expected);
+      expect(calls[0]?.init?.timeoutMs).toBe(watchdog ?? (expected ?? 30_000) + 5_000);
     },
   );
 
@@ -125,10 +132,18 @@ describe("browser client", () => {
     [90_000, undefined, 90_000],
     [0, undefined, 20_000],
     [75, 1234, 1234],
+    [20_000, undefined, 40_000, 40_000],
+    [20_000, 20_000, 20_000, 40_000],
   ] as const)(
     "applies snapshot budget %i with per-call override %s to the request and transport",
-    async (configured, timeoutMs, expected) => {
-      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.snapshot": configured }));
+    async (configured, timeoutMs, expected, minimum?: number) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.snapshot": configured,
+          "plugin.browser.snapshot.min": minimum,
+        }),
+      );
       const calls = captureFetch({ ok: true });
       await browserSnapshot(baseUrl, { timeoutMs });
       const [call] = calls;

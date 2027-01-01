@@ -137,6 +137,12 @@ describe("executeActViaPlaywright batches", () => {
   it.each([
     { settings: {}, evaluation: 19_500, scroll: 20_000, interaction: 8_000 },
     {
+      settings: { "plugin.browser.interaction.min": 30_000 },
+      evaluation: 29_500,
+      scroll: 30_000,
+      interaction: 30_000,
+    },
+    {
       settings: {
         "plugin.browser.action": 30_000,
         "plugin.browser.evaluate": 90_000,
@@ -181,6 +187,26 @@ describe("executeActViaPlaywright batches", () => {
       );
       expect(locator.hover).toHaveBeenCalledWith(expect.objectContaining({ timeout: interaction }));
       expect(locator.click).toHaveBeenCalledWith(expect.objectContaining({ timeout: 2_000 }));
+    },
+  );
+
+  it.each([
+    { floor: 5_000, limit: 1_500, expected: 1_000 },
+    { floor: 250, limit: 750, expected: 250 },
+  ])(
+    "keeps evaluation grace within an explicit $limit ms budget",
+    async ({ floor, limit, expected }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.evaluate.min": floor }));
+      await executeActViaPlaywright({
+        ...target,
+        action: { kind: "evaluate", fn: "() => true", timeoutMs: limit },
+        evaluateEnabled: true,
+        ...proxyPolicy,
+      });
+      expect(page.evaluate).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ timeoutMs: expected }),
+      );
     },
   );
 

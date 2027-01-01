@@ -355,16 +355,19 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
     { open: undefined, explicit: undefined, max: undefined, expected: 30_000 },
     { open: undefined, explicit: 180_000, max: undefined, expected: 120_000 },
     { open: 750, explicit: undefined, max: undefined, expected: 750 },
+    { open: 2_000, explicit: 1_500, min: 5_000, max: undefined, expected: 1_500 },
+    { open: 2_000, explicit: undefined, min: 5_000, max: undefined, expected: 5_000 },
     { open: 180_000, explicit: undefined, max: undefined, expected: 180_000 },
     { open: 180_000, explicit: 150_000, max: undefined, expected: 150_000 },
     { open: 180_000, explicit: undefined, max: 80_000, expected: 80_000 },
   ])(
     "opens with navigation budget $expected ms (open=$open, caller=$explicit, max=$max)",
-    async ({ open, explicit, max, expected }) => {
+    async ({ open, explicit, min, max, expected }) => {
       vi.stubEnv(
         "OPENCLAW_TIMEOUTS",
         JSON.stringify({
           "plugin.browser.client.open-tab": open,
+          "plugin.browser.navigation.min": min,
           "plugin.browser.navigation.max": max,
         }),
       );
