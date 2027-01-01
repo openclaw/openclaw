@@ -71,7 +71,11 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
   vi.stubGlobal("Notification", { permission: "granted" });
   const notification = (id: string) => ({
     tag: `openclaw-question-${id}`,
-    data: { ordinaryQuestion: true },
+    data: {
+      ordinaryQuestion: true,
+      url: `ask/${encodeURIComponent(id)}`,
+      vapidPublicKey: "publisher-a",
+    },
     close: vi.fn(),
   });
   const pending = notification("pending");
@@ -86,10 +90,12 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
       notifications.filter((item) => !options?.tag || options.tag === item.tag),
     ),
   });
-  registered.pushManager.getSubscription = vi.fn().mockResolvedValue(null);
   installServiceWorker(Promise.resolve(registered));
   const { client, request } = gatewayClient();
-  request.mockImplementation(async (_method, params?: unknown) => {
+  request.mockImplementation(async (method, params?: unknown) => {
+    if (method === "push.web.preferences.get") {
+      return { vapidPublicKey: "publisher-a" };
+    }
     if (!params || typeof params !== "object" || !("id" in params)) {
       throw new Error("Unexpected request");
     }
@@ -118,7 +124,7 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
     request.mockClear();
     publishEvent(gatewayEventFrame("question.resolved", { id: "pending", status: "cancelled" }));
     await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
-    expect(request).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalledWith("question.get", expect.anything());
     publishEvent(gatewayEventFrame("question.resolved", { id: "unmarked", status: "answered" }));
     const late = notification("late");
     notifications.push(late);
@@ -129,6 +135,96 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
     expect(unmarked.close).not.toHaveBeenCalled();
     expect(finished.close).not.toHaveBeenCalled();
     expect(inaccessible.close).not.toHaveBeenCalled();
+  } finally {
+    runtime.dispose();
+  }
+});
+
+it.each([
+  { name: "sanitized ID", id: "backup\ncount", tag: "backup\\u{A}count", publisher: "publisher-a" },
+  { name: "truncated ID", id: "q".repeat(81), tag: "q".repeat(80), publisher: "publisher-a" },
+  { name: "Gateway switch", id: "foreign", tag: "foreign", publisher: "publisher-b" },
+])("preserves a pending question alert across $name", async ({ id, tag, publisher }) => {
+  vi.stubGlobal("Notification", { permission: "granted" });
+  const pending = {
+    tag: `openclaw-question-${tag}`,
+    data: {
+      ordinaryQuestion: true,
+      url: `ask/${encodeURIComponent(id)}`,
+      vapidPublicKey: publisher,
+    },
+    close: vi.fn(),
+  };
+  const settled = {
+    tag: "openclaw-question-settled",
+    data: { ordinaryQuestion: true, url: "ask/settled", vapidPublicKey: "publisher-a" },
+    close: vi.fn(),
+  };
+  const notifications = publisher === "publisher-a" ? [pending, settled] : [pending];
+  const registered = Object.assign(registration(existingSubscription()), {
+    getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
+      notifications.filter((notification) => !options?.tag || notification.tag === options.tag),
+    ),
+  });
+  installServiceWorker(Promise.resolve(registered));
+  const current = gatewayClient();
+  current.request.mockImplementation(async (method, params?: unknown) => {
+    if (method === "push.web.preferences.get") {
+      return { vapidPublicKey: "publisher-a" };
+    }
+    if (method !== "question.get" || !params || typeof params !== "object" || !("id" in params)) {
+      throw new Error("Unexpected request");
+    }
+    if (params.id === "settled") {
+      return { question: { status: "answered" } };
+    }
+    if (publisher === "publisher-a" && params.id === id) {
+      return { question: { status: "pending" } };
+    }
+    throw new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Question not found",
+      details: { reason: "QUESTION_NOT_FOUND" },
+    });
+  });
+  const previous = gatewayClient();
+  previous.request.mockImplementation(async (method) =>
+    method === "push.web.preferences.get"
+      ? { vapidPublicKey: "publisher-b" }
+      : { question: { status: "pending" } },
+  );
+  const fixture = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      phase: "connected",
+      client: publisher === "publisher-a" ? current.client : previous.client,
+    }),
+  );
+  const runtime = createWebPushCapabilityRuntime({ gateway: fixture.gateway, publish: () => {} });
+  try {
+    if (publisher !== "publisher-a") {
+      await vi.waitFor(() => expect(previous.request).toHaveBeenCalledWith("question.get", { id }));
+      notifications.push(settled);
+      fixture.gateway.connection.gatewayUrl = "ws://other-gateway.example.test";
+      fixture.publish(
+        createApplicationGatewaySnapshot({ phase: "connected", client: current.client }),
+      );
+    }
+    await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
+    expect(pending.close).not.toHaveBeenCalled();
+    if (publisher === "publisher-a") {
+      expect(current.request).toHaveBeenCalledWith("question.get", { id });
+      fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
+      await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());
+    } else {
+      expect(current.request).not.toHaveBeenCalledWith("question.get", { id });
+      settled.close.mockClear();
+      fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
+      fixture.publishEvent(
+        gatewayEventFrame("question.resolved", { id: "settled", status: "answered" }),
+      );
+      await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
+      expect(pending.close).not.toHaveBeenCalled();
+    }
   } finally {
     runtime.dispose();
   }

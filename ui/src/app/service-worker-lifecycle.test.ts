@@ -388,6 +388,7 @@ type ServiceWorkerPushPayload = {
   title: string;
   body: string;
   ordinaryQuestion?: boolean;
+  vapidPublicKey?: string;
   renotify?: boolean;
   tag?: string;
   url?: string;
@@ -532,8 +533,12 @@ describe("notification avatars", () => {
       body: "Waiting",
       tag: "openclaw-question-backups",
       ordinaryQuestion: true,
+      vapidPublicKey: "publisher-a",
     });
-    expect(notification.options.data).toMatchObject({ ordinaryQuestion: true });
+    expect(notification.options.data).toMatchObject({
+      ordinaryQuestion: true,
+      vapidPublicKey: "publisher-a",
+    });
     expect(worker.windowClients[0]!.postMessage).toHaveBeenCalledExactlyOnceWith(
       { type: "openclaw:question-notification" },
       [],

@@ -353,6 +353,7 @@ export const pushHandlers = {
         const storedUser = currentProfileId
           ? await getCanonicalUserPreferences(currentProfileId, [WEB_PUSH_USER_PREFERENCES_KEY])
           : undefined;
+        const vapid = await resolveVapidKeys(undefined, { readOnly: true });
         authorized.assertCurrent();
         if (currentProfileId && storedUser?.profileId !== currentProfileId) {
           throw new Error("Web Push requester profile changed");
@@ -364,6 +365,7 @@ export const pushHandlers = {
           true,
           {
             durableIdentity: Boolean(currentProfileId),
+            vapidPublicKey: vapid?.publicKey,
             user,
             device: subscription.devicePreferences,
             effective: resolveEffectiveWebPushPreferences({

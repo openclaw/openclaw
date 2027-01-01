@@ -124,7 +124,15 @@ function assertLegacyWebPushMigrationComplete(baseDir?: string): void {
   }
 }
 
-export async function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair> {
+export function resolveVapidKeys(
+  baseDir: string | undefined,
+  options: { readOnly: true },
+): Promise<VapidKeyPair | undefined>;
+export function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair>;
+export async function resolveVapidKeys(
+  baseDir?: string,
+  options?: { readOnly: true },
+): Promise<VapidKeyPair | undefined> {
   assertLegacyWebPushMigrationComplete(baseDir);
 
   const envPublic = normalizeOptionalString(process.env.OPENCLAW_VAPID_PUBLIC_KEY);
@@ -142,6 +150,9 @@ export async function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair> 
     return { ...existing, subject: resolveVapidSubjectFromEnv() };
   }
 
+  if (options?.readOnly) {
+    return undefined;
+  }
   const webPush = await loadWebPushRuntime();
   const keys = webPush.generateVAPIDKeys();
   const pair = await insertVapidKeyPairIfAbsent({
@@ -255,7 +266,10 @@ export async function prepareWebPushNotificationSender(
   const vapidKeys = await resolveVapidKeys(baseDir);
   const webPush = await loadWebPushRuntime();
   return async (params) => {
-    const { subscriptions, payload, deliveryOptions } = params;
+    const { subscriptions, payload: requestedPayload, deliveryOptions } = params;
+    const payload = requestedPayload.ordinaryQuestion
+      ? { ...requestedPayload, vapidPublicKey: vapidKeys.publicKey }
+      : requestedPayload;
     if (subscriptions.length === 0) {
       return [];
     }

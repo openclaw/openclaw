@@ -941,7 +941,9 @@ self.addEventListener("push", (event) => {
     data: {
       url: data.url || self.registration.scope,
       explicitUrl: Boolean(data.url),
-      ...(data.ordinaryQuestion === true ? { ordinaryQuestion: true } : {}),
+      ...(data.ordinaryQuestion === true
+        ? { ordinaryQuestion: true, vapidPublicKey: data.vapidPublicKey }
+        : {}),
     },
   };
 

@@ -29,6 +29,7 @@ export type WebPushSubscriptionState = WebPushReconcileResult["state"] | "unknow
 
 export type WebPushPreferencesResult = {
   durableIdentity: boolean;
+  vapidPublicKey?: string;
   user: WebPushNotificationPreferences;
   device: WebPushDevicePreferences;
   effective: WebPushNotificationPreferences & { enabled: boolean; label: string };
@@ -225,24 +226,51 @@ export function createWebPushCapabilityRuntime(params: {
     const admitted = scope;
     void (async () => {
       const registration = await navigator.serviceWorker.getRegistration();
-      const notifications =
-        (await registration?.getNotifications(
-          resolvedId ? { tag: `openclaw-question-${resolvedId}` } : undefined,
-        )) ?? [];
-      await Promise.all(
-        notifications.map(async (notification) => {
+      const notifications = ((await registration?.getNotifications()) ?? []).flatMap(
+        (notification) => {
+          const data = notification.data;
           if (
-            !notification.tag.startsWith("openclaw-question-") ||
-            !isRecord(notification.data) ||
-            notification.data.ordinaryQuestion !== true
+            !isRecord(data) ||
+            data.ordinaryQuestion !== true ||
+            typeof data.url !== "string" ||
+            typeof data.vapidPublicKey !== "string" ||
+            !data.vapidPublicKey
           ) {
+            return [];
+          }
+          const encodedId = /^ask\/([^/?#]+)(?:#.*)?$/u.exec(data.url)?.[1];
+          if (!encodedId) {
+            return [];
+          }
+          try {
+            const id = decodeURIComponent(encodedId);
+            return resolvedId !== undefined && resolvedId !== id
+              ? []
+              : [{ notification, id, vapidPublicKey: data.vapidPublicKey }];
+          } catch {
+            return [];
+          }
+        },
+      );
+      if (notifications.length === 0) {
+        return;
+      }
+      const subscription = await registration?.pushManager?.getSubscription();
+      if (!subscription) {
+        return;
+      }
+      const owner = await getWebPushPreferences(client, subscription);
+      await Promise.all(
+        notifications.map(async ({ notification, id, vapidPublicKey }) => {
+          if (owner.vapidPublicKey !== vapidPublicKey) {
             return;
           }
           const resolved =
             resolvedId !== undefined ||
-            (await requestQuestionGateway(client, "question.get", {
-              id: notification.tag.slice("openclaw-question-".length),
-            }).then((result) => result.question.status !== "pending", isQuestionNotFoundError));
+            (await requestQuestionGateway(client, "question.get", { id }).then(
+              (result) => result.question.status !== "pending",
+              isQuestionNotFoundError,
+            ));
           if (resolved && !disposed && admitted === scope) {
             notification.close();
           }
@@ -511,7 +539,7 @@ export async function unsubscribeFromWebPush(
 }
 
 function getWebPushPreferences(
-  client: WebPushClient,
+  client: Pick<WebPushClient, "request">,
   subscription: PushSubscription,
 ): Promise<WebPushPreferencesResult> {
   return client.request<WebPushPreferencesResult>("push.web.preferences.get", {
