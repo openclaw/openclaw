@@ -953,6 +953,7 @@ it.each([
     const block = result.content[0];
     const text = block?.type === "text" ? block.text : "";
     expect(text).toContain("Missing required MCP namespace argument: note");
+    expect(text).not.toContain("<|im_start|>");
     expect(text).toContain("Remote text.");
     expect(target.execute).not.toHaveBeenCalled();
   },

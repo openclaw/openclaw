@@ -2,7 +2,7 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { attachInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { isTrustedSecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
-import { truncateSanitizedExternalContent } from "../security/external-content.js";
+import { truncateModelText } from "../security/external-content.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
 import { readToolErrorField } from "./tool-result-error.js";
 
@@ -91,7 +91,7 @@ export function protectNetworkToolExecutionError(
     return error;
   }
   const timedOut = resolveToolExecutionErrorKind(error) === "timed_out";
-  const { text: message } = truncateSanitizedExternalContent(
+  const { text: message } = truncateModelText(
     formatToolExecutionErrorMessage(error, fallback),
     NETWORK_TOOL_ERROR_MAX_CHARS,
   );

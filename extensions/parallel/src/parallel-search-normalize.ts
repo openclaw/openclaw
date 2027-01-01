@@ -1,7 +1,7 @@
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import {
-  nativeWebSearchCodecs,
+  plainWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
   readCachedSearchPayload,
@@ -111,7 +111,7 @@ export async function executeParallelSearchRequest(params: {
   const start = Date.now();
   const response = await params.search(request, resolveSearchTimeoutSeconds(params.searchConfig));
   const count = request.count;
-  const results = nativeWebSearchCodecs["parallel.search"].results(response, count);
+  const results = plainWebSearchCodecs["parallel.search"].results(response, count);
   const payload: Record<string, unknown> = {
     ...(request.objective ? { objective: request.objective } : {}),
     searchQueries: request.searchQueries,

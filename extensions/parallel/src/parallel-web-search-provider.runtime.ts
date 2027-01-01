@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import {
   mergeScopedSearchConfig,
-  nativeWebSearchCodecs,
+  plainWebSearchCodecs,
   readWebSearchApiKey,
   resolveProviderWebSearchPluginConfig,
   type SearchConfigRecord,
@@ -96,7 +96,7 @@ export async function executeParallelWebSearchProviderTool(
     args,
     searchConfig,
     search: async (request, timeoutSeconds): Promise<ParallelSearchResponse> => {
-      const { body } = nativeWebSearchCodecs["parallel.search"].request(
+      const { body } = plainWebSearchCodecs["parallel.search"].request(
         endpoint,
         request.searchQueries,
         request.count,

@@ -1,6 +1,6 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
-import { sanitizeModelSpecialTokens } from "./external-content.js";
+import { sanitizeModelSpecialTokens, wrapExternalContent } from "./external-content.js";
 
 const DEFAULT_MAX_CHARS = 800;
 const DEFAULT_MAX_ENTRY_CHARS = 400;
@@ -16,12 +16,14 @@ function truncateText(value: string, maxChars: number): string {
   return truncateWithMarker(value, maxChars, { marker: "...", reserve: 3, trimEnd: true });
 }
 
-export function buildChannelMetadata(params: {
+type ChannelMetadataParams = {
   source: string;
   label: string;
   entries: Array<string | null | undefined>;
   maxChars?: number;
-}): string | undefined {
+};
+
+function channelMetadataText(params: ChannelMetadataParams): string | undefined {
   const cleaned = params.entries
     .map((entry) => (typeof entry === "string" ? normalizeEntry(entry) : ""))
     .filter((entry) => Boolean(entry))
@@ -34,9 +36,23 @@ export function buildChannelMetadata(params: {
   const body = deduped.join("\n");
   const header = `Channel metadata (${params.source})`;
   const labeled = `${params.label}:\n${body}`;
-  const truncated = truncateText(`${header}\n${labeled}`, params.maxChars ?? DEFAULT_MAX_CHARS);
+  return truncateText(`${header}\n${labeled}`, params.maxChars ?? DEFAULT_MAX_CHARS);
+}
 
-  return sanitizeModelSpecialTokens(truncated);
+export function buildPlainChannelMetadata(params: ChannelMetadataParams): string | undefined {
+  const text = channelMetadataText(params);
+  return text === undefined ? undefined : sanitizeModelSpecialTokens(text);
+}
+
+export function buildChannelMetadata(params: ChannelMetadataParams): string | undefined {
+  const text = channelMetadataText(params);
+  if (text === undefined) {
+    return undefined;
+  }
+  return wrapExternalContent(text, {
+    source: "channel_metadata",
+    includeWarning: false,
+  });
 }
 
 /** @deprecated Use buildChannelMetadata. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */

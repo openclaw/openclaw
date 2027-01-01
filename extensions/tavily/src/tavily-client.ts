@@ -20,7 +20,7 @@ import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provid
 import { normalizeSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { assertPluginCapabilitySecretAvailable } from "openclaw/plugin-sdk/secret-input-runtime";
 import { resolveReadOnlyEnvSecretRef } from "openclaw/plugin-sdk/secret-ref-readonly";
-import { truncateSanitizedExternalContent } from "openclaw/plugin-sdk/security-runtime";
+import { truncateModelText } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com";
@@ -220,7 +220,7 @@ export async function runTavilySearch(params: {
   let remainingSearchContentChars = TAVILY_SEARCH_MAX_CONTENT_CHARS;
   let searchTruncated = rawResults.length > count;
   const boundSearchContent = (value: string): string => {
-    const bounded = truncateSanitizedExternalContent(value, remainingSearchContentChars);
+    const bounded = truncateModelText(value, remainingSearchContentChars);
     searchTruncated ||= bounded.truncated;
     remainingSearchContentChars -= bounded.text.length;
     return bounded.text;
@@ -326,7 +326,7 @@ export async function runTavilyExtract(params: {
   let truncated = rawResults.length > TAVILY_EXTRACT_MAX_RESULTS;
   const boundContent = (value: string, budget: "content" | "error"): string => {
     const available = budget === "content" ? remainingContentChars : remainingErrorChars;
-    const bounded = truncateSanitizedExternalContent(value, available);
+    const bounded = truncateModelText(value, available);
     truncated ||= bounded.truncated;
     if (budget === "content") {
       remainingContentChars -= bounded.text.length;

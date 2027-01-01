@@ -299,7 +299,7 @@ describe("fresh producer results through persistence and model guards", () => {
       }),
   );
 
-  it("preserves network result structure and terminal batches", async () => {
+  it("fits literal local HTML and filters network output across a yield", async () => {
     const network = fakeTool("network_fixture", "Read a network fixture");
     network.resultContentSource = "network";
     network.execute = async () => ({
@@ -316,8 +316,12 @@ describe("fresh producer results through persistence and model guards", () => {
     });
     try {
       const [exec, wait] = runtime.compactTools([network]).tools;
+      const local = await exec!.execute("local", { code: 'return "<s>old</s>".repeat(1000);' });
+      expect(text(toolResult(await dispatch([message(local, "exec")]), 0))).toBe(
+        "<s>old</s>".repeat(1000),
+      );
       const first = await exec!.execute("network", {
-        code: `await network_fixture({}); text('<s>'.repeat(20000)); await yield_control(); return "é".repeat(20000);`,
+        code: `await network_fixture({}); text('x'.repeat(70000) + '<s>'.repeat(3000)); await yield_control(); return "é".repeat(20000);`,
       });
       expect(first.terminate).not.toBe(true);
       const final = await wait!.execute("network-wait", { runId: resultDetails(first).runId });
@@ -329,6 +333,7 @@ describe("fresh producer results through persistence and model guards", () => {
         expect(rendered.length).toBeLessThanOrEqual(32_000);
         if (result === first) {
           expect(JSON.parse(body!)).toMatchObject({ status: "waiting" });
+          expect(body).toContain("[REMOVED_SPECIAL_TOKEN]");
         } else {
           expect(body).toContain("é".repeat(100));
         }

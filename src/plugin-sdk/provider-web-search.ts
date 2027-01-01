@@ -76,8 +76,9 @@ export { enablePluginInConfig } from "../plugins/enable.js";
 export { formatCliCommand } from "../cli/command-format.js";
 export { wrapWebContent } from "../security/external-content.js";
 
-export { nativeWebSearchCodecs } from "./provider-web-search-codecs.js";
+export { nativeWebSearchCodecs, plainWebSearchCodecs } from "./provider-web-search-codecs.js";
 export {
+  buildPlainResponsesSearchPayload,
   buildResponsesSearchPayload,
   buildResponsesSearchRequest,
   requireResponsesSearchTextAndCitations,

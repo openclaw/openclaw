@@ -6,10 +6,7 @@ import {
   readPositiveIntegerParam,
 } from "openclaw/plugin-sdk/param-readers";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import {
-  formatErrorMessage,
-  truncateSanitizedExternalContent,
-} from "openclaw/plugin-sdk/security-runtime";
+import { formatErrorMessage, truncateModelText } from "openclaw/plugin-sdk/security-runtime";
 import {
   asRecord,
   normalizeOptionalString,
@@ -41,16 +38,15 @@ const BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS = {
 type BrowserExternalJsonKind = keyof typeof BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS;
 
 export function sanitizeBrowserText(value: string): string {
-  return truncateSanitizedExternalContent(neutralizeMediaDirectives(value), Number.MAX_SAFE_INTEGER)
-    .text;
+  return truncateModelText(neutralizeMediaDirectives(value), Number.MAX_SAFE_INTEGER).text;
 }
 
 function truncateBrowserToolText(value: string, marker: string, maxChars: number) {
-  const bounded = truncateSanitizedExternalContent(value, maxChars);
+  const bounded = truncateModelText(value, maxChars);
   if (!bounded.truncated || marker.length > maxChars) {
     return bounded;
   }
-  const marked = truncateSanitizedExternalContent(value, Math.max(0, maxChars - marker.length));
+  const marked = truncateModelText(value, Math.max(0, maxChars - marker.length));
   return {
     text: `${marked.text}${marker}`,
     truncated: true,

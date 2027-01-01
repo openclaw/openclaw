@@ -6,7 +6,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import type { SearchConfigRecord } from "openclaw/plugin-sdk/provider-web-search";
 import {
-  nativeWebSearchCodecs,
+  plainWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
   formatCliCommand,
@@ -405,7 +405,7 @@ export async function executeBraveSearch(
     }
     if (braveMode === "web") {
       url = new URL(
-        nativeWebSearchCodecs["brave.search"].request(url.href, query, requestedCount).url,
+        plainWebSearchCodecs["brave.search"].request(url.href, query, requestedCount).url,
       );
       if (normalizedUiLang) {
         url.searchParams.set("ui_lang", normalizedUiLang);
@@ -471,7 +471,7 @@ export async function executeBraveSearch(
         const data = await readProviderJsonResponse(httpResponse, errorLabel);
         return {
           mode: "web" as const,
-          results: nativeWebSearchCodecs["brave.search"].results(data, requestedCount),
+          results: plainWebSearchCodecs["brave.search"].results(data, requestedCount),
         };
       },
     );
