@@ -3,6 +3,7 @@ import { preparedSessionTargetRelation } from "../config/sessions/prepared-sessi
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   sessionModelContextMemoryOwner,
   type SessionTranscriptTargetBinding,
@@ -289,7 +290,9 @@ class HeldIdleCompactions {
   forgetRemoved(key: string, storePath: string) {
     for (const slot of this.#prepared.get(key) ?? []) {
       if (
-        [slot.target.storePath, slot.databasePath].includes(storePath) &&
+        [slot.target.storePath, slot.databasePath].some((path) =>
+          sameSessionTranscriptStorePath(path, storePath),
+        ) &&
         !slot.idle?.pendingAppend
       ) {
         this.#remove(key, slot);

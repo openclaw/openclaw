@@ -392,20 +392,25 @@ describe("shared helper gateway", () => {
 
   it("forgets the unused summary of a helper that is deleted", async () => {
     fx.summaries = "write";
-    const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
+    const prepared = vi.spyOn(promptCacheKeepWarmState.held, "prepare");
+    const helperSlot = () =>
+      prepared.mock.calls.find(([, target]) => target.sessionKey.includes(":subagent:"))!;
+    const unused = () => {
+      const [key, target] = helperSlot();
+      return promptCacheKeepWarmState.held.get(key, target);
+    };
     await delegate("agent:main:helper-parent-deleted", [
       { size: 50_000, calls: 4 },
       { size: 60_000, calls: 4 },
       { size: ABOVE_EARLY_MARK },
-      { size: ABOVE_EARLY_MARK + 1_000, before: summaryEnded, final: true },
+      {
+        size: ABOVE_EARLY_MARK + 1_000,
+        before: () => until(() => expect(unused()).toBeDefined()),
+        final: true,
+      },
     ]);
-    const [key, target] = lookups.mock.calls.find(
-      ([, asked], index) =>
-        asked?.sessionKey.includes(":subagent:") && lookups.mock.results[index]!.value,
-    )!;
-    const unused = () => promptCacheKeepWarmState.held.get(key, target);
     expect(unused()).toBeDefined();
-    const { sessionKey } = target!;
+    const { sessionKey } = helperSlot()[1];
     await chat.client.request("sessions.delete", { key: sessionKey });
     expect(stored(sessionKey)).toBeUndefined();
     expect(unused()).toBeUndefined();
@@ -427,6 +432,7 @@ describe("shared helper gateway", () => {
     await waitForSessionMaintenance(helper);
     await settled();
     expect(count("summary")).toBe(0);
+    expect(count("ping")).toBe(0);
     expect(promptCacheKeepWarmState.candidates.has(`main\0${helper}`)).toBe(false);
   }, 180_000);
 });
