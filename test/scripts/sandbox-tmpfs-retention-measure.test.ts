@@ -87,7 +87,7 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 const script = path.resolve("scripts/perf/sandbox-tmpfs-retention-measure.mjs");
 const rootless = process.platform === "linux" && process.getuid?.() !== 0;
 
-function fixture() {
+function fixture(installFailure = "") {
   const root = dirs.make("tmpfs-retention-");
   const physical = path.join(root, "physical");
   const source = path.join(physical, "source");
@@ -146,7 +146,8 @@ case "$1" in
      echo '/var/tmp 268435456 0'
      echo '/tmp/openclaw-deps 4294967296 0'
      echo '/run 268435456 0' ;;
-    pnpm|cp) ;;
+    pnpm) ${installFailure || ":"} ;;
+    cp) ;;
     *) exit 12 ;;
    esac ;;
  start|rm) ;;
@@ -157,10 +158,10 @@ esac`,
   const bun = execFileSync(
     requirePinnedBun(),
     ["--no-install", "-e", "process.stdout.write(process.execPath)"],
-    { encoding: "utf8" },
+    { encoding: "utf8", timeout: 15000 },
   );
-  const run = (...args: string[]) =>
-    spawnSync(
+  const run = (...args: string[]) => {
+    const result = spawnSync(
       bun,
       [
         "--no-install",
@@ -178,8 +179,16 @@ esac`,
         path.join(root, "current") + "/../source",
         ...args,
       ],
-      { encoding: "utf8", env: { HOME: root, PATH: root, ROOT: root } },
+      {
+        encoding: "utf8",
+        timeout: 15000,
+        killSignal: "SIGKILL",
+        env: { HOME: root, PATH: root, ROOT: root },
+      },
     );
+    expect(result.error).toBeUndefined();
+    return result;
+  };
   return {
     output,
     lexical: path.join(root, "output"),
@@ -198,6 +207,33 @@ describe.runIf(rootless)("rootless tmpfs driver", () => {
     expect(existsSync(output)).toBe(false);
     expect(existsSync(commands)).toBe(false);
   });
+
+  it.each(["", "echo 'install warning' >&2"])(
+    "reports the bounded install failure from stdout with stderr %j",
+    (warning) => {
+      const { run, commands, output } = fixture(
+        [
+          warning,
+          "printf '%04096d\\n' 1",
+          "echo 'Authorization: Bearer fixture-value'",
+          "echo 'https://example.invalid/private'",
+          "echo 'ERR_PNPM_NO_OFFLINE_META missing-fixture'",
+          "exit 1",
+        ].join("\n"),
+      );
+      const result = run();
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("ERR_PNPM_NO_OFFLINE_META missing-fixture");
+      expect(result.stderr).not.toMatch(/fixture-value|example\.invalid/u);
+      expect(result.stderr.length).toBeLessThan(2300);
+      if (warning) {
+        expect(result.stderr).toContain("install warning");
+      }
+      expect(readFileSync(commands, "utf8")).toContain("rm -f --time 0 " + "1".padStart(64, "0"));
+      expect(existsSync(path.join(output, "summary.json"))).toBe(false);
+    },
+  );
 
   it("hashes the final short chunk and removes all three fixtures after a failed stop", () => {
     const { output, lexical, commands, run, bytes } = fixture();

@@ -101,7 +101,9 @@ measure_tmpfs --root "$BENCH/persistent" --source "$BENCH/fresh/source" --persis
   the frozen install. Filesystem occupancy and allocated memory are different
   measurements.
 
-A failed command, interrupt or output error stops the run. Discard partial
+A failed command, interrupt or output error stops the run. An install failure
+reports the last 2,048 characters of each stream on stderr after masking lines
+with URLs or credential markers. Use only synthetic inputs. Discard partial
 results. The driver removes captured container IDs with `podman rm -f --time 0`.
 The default
 `--interrupt-grace-ms 1000` gives cleanup five seconds during interruption.

@@ -1,5 +1,21 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
+
+function failureDetail(text) {
+  const plain = stripVTControlCharacters(text).trim();
+  if (!plain) {
+    return "";
+  }
+  const lines = plain
+    .split(/[\r\n]+/u)
+    .map((line) =>
+      /auth|bearer|cookie|password|secret|token|private key|api[-_]?key|:\/\//iu.test(line)
+        ? "[redacted]"
+        : line,
+    );
+  return lines.join("\n").slice(-2048);
+}
 
 const supervise = `
 read -r self name state parent group session rest </proc/self/stat || exit 125
@@ -122,7 +138,11 @@ export function createPodmanMeasurement(
       if (!cleanup) {
         stop.signal.throwIfAborted();
       }
-      throw new Error(`${argv[0]} failed (${status}): ${stderr.trim()}`);
+      const details = [failureDetail(stderr)];
+      if (argv[0] === "exec" && argv[2] === "pnpm") {
+        details.push(failureDetail(stdout));
+      }
+      throw new Error(`${argv[0]} failed (${status}): ${details.filter(Boolean).join("\n")}`);
     }
     const usage = child.resourceUsage();
     maxRssKiB = Math.max(maxRssKiB, usage.maxRSS / 1024);
