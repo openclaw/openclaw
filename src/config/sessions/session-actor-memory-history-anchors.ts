@@ -18,11 +18,13 @@ import type { InternalSessionEntry } from "./types.js";
 function readActivePathFacts(
   window: SessionActorMemoryWindow,
   entryId: string | null,
-): Pick<SessionTranscriptAnchorFacts, "onActivePath"> {
+): Pick<SessionTranscriptAnchorFacts, "onActivePath" | "atActiveLeaf"> {
   const navigation = createSessionActorMemoryHistoryNavigation(window);
+  const atActiveLeaf = (navigation.tree.leafId ?? null) === entryId;
   return {
+    atActiveLeaf,
     onActivePath:
-      (navigation.tree.leafId ?? null) === entryId ||
+      atActiveLeaf ||
       (entryId !== null &&
         navigation.active.some(({ event }) => isRecord(event) && event.id === entryId)),
   };

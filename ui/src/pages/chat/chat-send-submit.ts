@@ -978,7 +978,9 @@ async function submitChat(
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
             userInitiated: true,
-            ...(bindRecording && recordingRunId ? { recordingRunId } : {}),
+            ...(bindRecording && recordingRunId && followUpMode !== "interrupt"
+              ? { recordingRunId }
+              : {}),
             refreshTarget,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),

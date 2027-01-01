@@ -50,6 +50,7 @@ export async function readSessionTranscriptAnchorsAsync(
           ...(selection.activePathEntryId !== undefined
             ? {
                 onActivePath: selection.activePathEntryId === null,
+                atActiveLeaf: selection.activePathEntryId === null,
               }
             : {}),
           ...(selection.includeMetadata

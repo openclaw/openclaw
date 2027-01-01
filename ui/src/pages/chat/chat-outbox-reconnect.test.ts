@@ -157,9 +157,10 @@ function syntheticRecording(recordingTarget?: ChatAttachment["recordingTarget"])
   return { attachments, content };
 }
 
-it.each(["followup", "interrupt"] as const)(
+it.each(["followup", "interrupt", "cleared interrupt"] as const)(
   "guards the first %s recording after reconnect when the leaf advances",
-  async (followUpMode) => {
+  async (mode) => {
+    const followUpMode = mode === "followup" ? mode : "interrupt";
     const runId = crypto.randomUUID();
     const { attachments, content } = syntheticRecording({
       runId,
@@ -169,18 +170,32 @@ it.each(["followup", "interrupt"] as const)(
     const host = makeAnchoredHost({ "chat.send": ack("ok") });
     host.chatAttachments = attachments;
     host.chatRunId = "turn";
+    host.sessionsResult = sessionsResult([
+      {
+        ...idleChatHistory(host.sessionKey).sessionInfo,
+        sessionId: "original",
+        hasActiveRun: true,
+        activeRunIds: ["turn"],
+        status: "running",
+      },
+    ]);
     host.reconnectResumeSessionId = "original";
     await handleSendChat(host, undefined, {
       followUpMode,
       onOutboxAdmitted: () => {
-        host.chatRunId = followUpMode === "interrupt" ? "new-run" : null;
+        expect(host.chatQueue[0]?.queueMode).toBe(followUpMode);
+        if (mode === "cleared interrupt") {
+          host.sessionsResult = null;
+          host.chatQueue[0]!.queueMode = undefined;
+        }
+        host.chatRunId = mode === "interrupt" ? "new-run" : null;
         host.chatDisplayedLeafEntryId = "reply";
       },
     });
     if (followUpMode === "interrupt") {
       expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
       expect(host.chatQueue[0]?.savedRecording).toBe("local");
-      expect(host.chatRunId).toBe("new-run");
+      expect(host.chatRunId).toBe(mode === "interrupt" ? "new-run" : null);
       return;
     }
     expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([

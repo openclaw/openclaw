@@ -319,8 +319,13 @@ export async function admitChatSend(
   ) {
     reservedInput.scheduledAtAdmission = true;
   }
+  const interrupt = admittedRunAbort.entry?.input.policy.mode === "interrupt";
+  const interruptRecording =
+    interrupt &&
+    request.targetPrecondition &&
+    request.normalizedAttachments.some((attachment) => attachment.type === "native-audio");
   const runInterruptCapture =
-    admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
+    interrupt && !request.humanAddressed
       ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
       : undefined;
   const placementService = context.workerSessionPlacementService;
@@ -424,7 +429,7 @@ export async function admitChatSend(
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
         if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
-          assertExpectedLeafActive(latestSession, expectedLeafEntryId);
+          assertExpectedLeafActive(latestSession, expectedLeafEntryId, interruptRecording);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
           throw new Error(
@@ -875,6 +880,7 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      ...(!interrupt && request.recordingRunId ? { recordingRunId: request.recordingRunId } : {}),
       claimedImage,
       remotePlacement,
       operatorAuthority: capturedOperator.authority,

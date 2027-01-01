@@ -35,6 +35,43 @@ installGatewayTestHooks();
 registerAgentSessionLoopTestLifecycle();
 const createFixture = useBrowserFollowupFixture();
 
+it("rejects a stale recording before a configured interrupt can stop the next run", async () => {
+  await using fixture = await createFixture();
+  const seed = fixture.activeTranscript.at(-1);
+  assert(isRecord(seed) && typeof seed.id === "string" && fixture.activeRun);
+  const cfg = fixture.context.getRuntimeConfig();
+  fixture.context.getRuntimeConfig = () => ({
+    ...cfg,
+    messages: { ...cfg.messages, queue: { mode: "interrupt" } },
+    gateway: { ...cfg.gateway, controlUi: { experimental: { audioRecordings: true } } },
+  });
+  await appendTranscriptMessage(fixture.scope, {
+    message: { role: "user", content: "New task", timestamp: 2 },
+  });
+  const respond = await fixture.send(
+    undefined,
+    {},
+    {
+      ...fixture.params,
+      expectedSessionId: fixture.scope.sessionId,
+      expectedLeafEntryId: seed.id,
+      attachments: [
+        {
+          type: "native-audio",
+          mimeType: "audio/wav",
+          content: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
+        },
+      ],
+    },
+  );
+  expect(fixture.activeRun.abortSignal.aborted).toBe(false);
+  expect(respond.mock.calls[0]).toMatchObject({
+    0: false,
+    2: { details: { reason: "active-leaf-changed" } },
+  });
+  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+});
+
 it("leaves the active run intact when replacement session settings are stale", async () => {
   await using fixture = await createFixture();
   const active = fixture.activeRun;

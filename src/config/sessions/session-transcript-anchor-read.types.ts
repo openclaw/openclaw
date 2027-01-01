@@ -22,6 +22,7 @@ export type SessionTranscriptAnchorFacts = {
   anchors: TranscriptEntryAnchor[];
   inheritedMessageSource?: InternalSessionEntry["forkSource"];
   onActivePath?: boolean;
+  atActiveLeaf?: boolean;
   session?: { sessionId: string; lifecycleRevision?: string };
   header?: unknown;
   watermark?: SessionTranscriptWatermark;
