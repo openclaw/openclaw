@@ -101,15 +101,13 @@ export function resolveMSTeamsGroupToolPolicy(
       tree: { scopes: { team: selectedTeam ?? {}, channel: selectedChannel ?? {} } },
       path: ["team", "channel"],
       senderPolicyMode: params.senderPolicyMode,
-      requesterIsOwner: params.requesterIsOwner,
       senderId: params.senderId,
       senderName: params.senderName,
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
     });
   const resolved = resolve(team, channel);
-  const ownerSkipsSenderRules = params.requesterIsOwner && !team?.tools;
-  if (channel || (resolved !== undefined && !ownerSkipsSenderRules)) {
+  if (resolved !== undefined || channel) {
     return { ...resolved, deny: resolved?.deny ?? [] };
   }
   if (params.groupId?.trim()) {

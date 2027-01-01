@@ -7,6 +7,7 @@ import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.
 import { participationAllowsTool } from "../agents/participation-ceiling.js";
 import {
   isInternalOwnerRequester,
+  isOwnerWebChatTurn,
   resolveRequesterToolPolicies,
 } from "../agents/requester-tool-policy.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
@@ -61,12 +62,10 @@ export async function resolveGatewayRequesterToolPolicies(
     runtimePolicySessionKey: string;
     policyAgentId: string;
     embeddedRunPolicy: boolean;
-    directInvocation: boolean;
     accountId?: string;
   },
 ) {
-  const internalOwner = isInternalOwnerRequester(params);
-  const isOwnerInternalSession = options.embeddedRunPolicy && internalOwner;
+  const isOwnerInternalSession = options.embeddedRunPolicy && isInternalOwnerRequester(params);
   const policies = await withPreparedSessionCapabilityRead(() =>
     resolveRequesterToolPolicies({
       config: params.cfg,
@@ -100,9 +99,7 @@ export async function resolveGatewayRequesterToolPolicies(
             ? "never"
             : "always"
           : "when-sender-id",
-      requesterIsOwner:
-        !params.scheduledToolPolicy &&
-        (internalOwner || (options.directInvocation && params.senderIsOwner === true)),
+      requesterIsOwner: isOwnerWebChatTurn(params),
       scheduledOwnerSender: params.scheduledToolPolicy?.ownerSender,
       groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",

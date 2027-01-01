@@ -11,7 +11,6 @@ type WhatsAppGroupContext = {
   accountId?: string | null;
   groupId?: string | null;
   senderPolicyMode?: "always" | "never";
-  requesterIsOwner?: boolean;
   senderId?: string | null;
   senderAliases?: readonly string[];
   senderName?: string | null;

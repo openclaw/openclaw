@@ -111,37 +111,21 @@ export function resolveScopeToolsPolicy(
     path: ScopePath;
   } & GroupToolPolicySender,
 ): GroupToolPolicyConfig | undefined {
-  const { tree, path } = params;
-  if (params.requesterIsOwner) {
-    const base = resolveFromScopes({ tree, path, resolveNode: (node) => node.tools });
-    const hasSenderRules = resolveFromScopes({
-      tree,
-      path,
-      resolveNode: (node) =>
-        Object.keys(node.toolsBySender ?? {}).length > 0 || (node.tools ? false : undefined),
-    });
-    return hasSenderRules
-      ? { alsoAllow: [...(base?.allow ?? []), ...(base?.alsoAllow ?? [])], deny: [] }
-      : base;
-  }
   return resolveFromScopes({
-    tree,
-    path,
-    resolveNode: (node) => {
-      const senderPolicy =
-        params.senderPolicyMode === "never"
-          ? undefined
-          : resolveToolsBySender({
-              toolsBySender: node.toolsBySender,
-              senderId: params.senderId,
-              senderAliases: params.senderAliases,
-              senderName: params.senderName,
-              senderUsername: params.senderUsername,
-              senderE164: params.senderE164,
-              messageProvider: params.messageProvider,
-            });
-      return senderPolicy ?? node.tools;
-    },
+    tree: params.tree,
+    path: params.path,
+    resolveNode: (node) =>
+      (params.senderPolicyMode === "never"
+        ? undefined
+        : resolveToolsBySender({
+            toolsBySender: node.toolsBySender,
+            senderId: params.senderId,
+            senderAliases: params.senderAliases,
+            senderName: params.senderName,
+            senderUsername: params.senderUsername,
+            senderE164: params.senderE164,
+            messageProvider: params.messageProvider,
+          })) ?? node.tools,
   });
 }
 

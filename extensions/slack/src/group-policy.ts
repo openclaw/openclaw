@@ -159,7 +159,6 @@ function resolveGroupTools(
     ...resolveSlackGroupPolicyScope(params),
     messageProvider,
     senderPolicyMode: params.senderPolicyMode,
-    requesterIsOwner: params.requesterIsOwner,
     senderId: params.senderId,
     senderName: params.senderName,
     senderUsername: params.senderUsername,

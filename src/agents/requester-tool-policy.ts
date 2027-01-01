@@ -92,6 +92,17 @@ export function isInternalOwnerRequester(params: {
   );
 }
 
+export function isOwnerWebChatTurn(
+  params: Parameters<typeof isInternalOwnerRequester>[0] & { scheduledToolPolicy?: unknown },
+): boolean {
+  return (
+    params.requesterOrigin !== undefined &&
+    !params.requesterOrigin.asker &&
+    !params.scheduledToolPolicy &&
+    isInternalOwnerRequester(params)
+  );
+}
+
 type RequesterToolPolicyParams = {
   runId?: string;
   requesterOrigin?: RequesterOrigin;
@@ -381,11 +392,12 @@ function resolveConversationToolPolicy(
 ): SandboxToolPolicy | undefined {
   const requester = params.requesterOrigin ?? params;
   const operatorInSameSession =
+    !params.requesterIsOwner &&
     params.requesterOrigin?.operatorProfileId !== undefined &&
     params.requesterOrigin.sessionKey === params.sessionKey;
   const senderPolicyMode = params.senderPolicyMode ?? "always";
   const channel = normalizeMessageChannel(requester.messageProvider);
-  const parentRoomKey = readParentRoomKey(params);
+  const parentRoomKey = params.requesterIsOwner ? undefined : readParentRoomKey(params);
   const direct = normalizeChatType(requester.chatType) === "direct" && !parentRoomKey;
   const configuredDirectPolicy =
     direct && channel && params.config && requester.conversationId
@@ -426,7 +438,6 @@ function resolveConversationToolPolicy(
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
           senderPolicyMode: senderPolicyMode === "never" ? "never" : "always",
-          requesterIsOwner: params.requesterIsOwner,
           conversationScope: params.conversationScope,
         }))
   );
