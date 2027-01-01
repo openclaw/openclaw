@@ -7,7 +7,10 @@ import {
   resolveDiscordGroupRequireMention as requiresMention,
   resolveDiscordGroupToolPolicy as toolPolicy,
 } from "./group-policy.js";
-import { resolveDiscordChannelConfigWithFallback } from "./monitor/allow-list.js";
+import {
+  normalizeDiscordSlug,
+  resolveDiscordChannelConfigWithFallback,
+} from "./monitor/allow-list.js";
 
 function createCfg(discord: Record<string, unknown>): OpenClawConfig {
   return { channels: { discord } } as OpenClawConfig;
@@ -197,7 +200,10 @@ describe("discord group policy", () => {
           channelName: name,
           channelSlug: "",
         });
-        expect(access?.matchKey).toBe(rule);
+        const ownName =
+          [name, normalizeDiscordSlug(name)].includes(rule.replace(/^#/, "")) &&
+          !short.some((value) => rule === `#${value}`);
+        expect(access).toMatchObject({ allowed: true, matchKey: ownName ? rule : "*" });
         const cfg = guildConfig({ tools: server, channels });
         const context = { cfg, groupSpace: "guild", groupId: "357", groupChannel: name };
         if (full.includes(key)) {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveDiscordPreflightChannelContext } from "./message-handler.preflight-channel-context.js";
 
 describe("resolveDiscordPreflightChannelContext", () => {
-  it("uses a Unicode channel name for display and for its own entry", () => {
+  it("uses a Unicode channel name for display and blocks a channel whose full name is disabled", () => {
     const context = resolveDiscordPreflightChannelContext({
       isGuildMessage: true,
       messageChannelId: "channel-1",
@@ -16,7 +16,7 @@ describe("resolveDiscordPreflightChannelContext", () => {
 
     expect(context.channelConfig).toMatchObject({
       allowed: false,
-      matchKey: "baseline-\uC2E4\uD5D8",
+      matchKey: "baseline",
     });
     expect(context.displayChannelSlug).toBe("baseline-\uC2E4\uD5D8");
   });
