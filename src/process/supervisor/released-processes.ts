@@ -200,23 +200,14 @@ export function registerSandboxStop(stop: () => Promise<StopOutcome>) {
 }
 
 export function registerPendingSandboxStop(stopParent: () => Promise<StopOutcome>) {
-  const handoff = createDeferredCore<StopOutcome>();
-  let draining = false;
+  const handoff = createDeferredCore<(() => Promise<StopOutcome>) | undefined>();
   const unregister = registerSandboxStop(async () => {
-    draining = true;
     const outcome = await stopParent();
-    return outcome.status === "stopped" ? outcome : handoff.promise;
+    return outcome.status === "stopped" ? outcome : ((await handoff.promise)?.() ?? outcome);
   });
-  return (result?: "stopped" | (() => Promise<StopOutcome>)) => {
-    if (unregister() && draining) {
-      if (result === "stopped") {
-        handoff.resolve({ status: "stopped" });
-        return;
-      }
-      handoff.resolve(
-        result ? result() : { status: "uncertain", reason: "sandbox cleanup failed" },
-      );
-    }
+  return (stop?: () => Promise<StopOutcome>) => {
+    unregister();
+    handoff.resolve(stop);
   };
 }
 

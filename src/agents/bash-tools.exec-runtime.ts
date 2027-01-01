@@ -458,7 +458,6 @@ export async function runExecProcess({
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
   let releasePendingStop: ReturnType<typeof registerPendingSandboxStop> | undefined;
-  let sandboxTerminationHandled = false;
   const stopSandboxParent = async (): Promise<StopOutcome> => {
     session.requestCancelled = true;
     beginSandboxTermination();
@@ -544,9 +543,9 @@ export async function runExecProcess({
             terminateSandboxProcess = undefined;
             return release;
           },
-          (result) => {
-            sandboxTerminationHandled = sandboxTermination !== undefined;
-            releasePendingStop?.(result);
+          (stop) => {
+            sandboxTermination = undefined;
+            releasePendingStop?.(stop);
             releasePendingStop = undefined;
           },
           opts.processContinuationAvailable !== false,
@@ -560,8 +559,7 @@ export async function runExecProcess({
           timedOut: outcome.timedOut,
         }),
       ]);
-      const termination = sandboxTermination ? await sandboxTermination : undefined;
-      const failedStop = termination && !sandboxTerminationHandled ? termination : undefined;
+      const failedStop = sandboxTermination ? await sandboxTermination : undefined;
       releasePendingStop?.();
       releasePendingStop = undefined;
       const errors = [

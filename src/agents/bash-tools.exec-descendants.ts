@@ -35,7 +35,7 @@ export async function settleSandboxDescendants(
   earlyStopFailed: boolean,
   stopParent: () => Promise<StopOutcome>,
   handOff: () => (() => void) | undefined,
-  onSettled: (result: "stopped" | (() => Promise<StopOutcome>)) => void,
+  onSettled: (stop: () => Promise<StopOutcome>) => void,
   processToolAvailable: boolean,
 ): Promise<ExecProcessOutcome> {
   let uncertain = earlyStopFailed;
@@ -45,7 +45,7 @@ export async function settleSandboxDescendants(
       return outcome;
     }
     if (!running) {
-      onSettled("stopped");
+      onSettled(async () => ({ status: "stopped" }));
       return outcome;
     }
   } catch {
