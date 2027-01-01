@@ -24,6 +24,7 @@ import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { toTranscriptToolResult } from "./run-attempt-tools.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { waitForPromiseOrAbort } from "./timeout.js";
 import {
   isCodexCommandBearingToolCall,
   resolveCodexToolProgressDetailMode,
@@ -69,6 +70,7 @@ export function createCodexAttemptServerRequestController(
     scheduleTerminalDynamicToolReleaseCheck,
     settlePluginRuntimeRefresh,
   } = lifecycle;
+  const pauseCallIds = new Set<string>();
   const handleServerRequest = async (
     request: CodexAppServerServerRequest,
     scope: CodexThreadRouteScope,
@@ -216,7 +218,11 @@ export function createCodexAttemptServerRequestController(
         toolBridge,
         parentTimeoutMs: params.timeoutMs,
       });
-      setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
+      const pauses = call.tool === "sessions_yield";
+      if (pauses) {
+        pauseCallIds.add(call.callId);
+      }
+      setExecutionTimeoutMs?.(pauses ? null : dynamicToolTimeoutMs);
       const toolStartedAt = Date.now();
       const diagnostics = createCodexDynamicToolDiagnostics({
         call,
@@ -237,8 +243,12 @@ export function createCodexAttemptServerRequestController(
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
           await projector?.transcriptCheckpoint.flush();
-          if (call.tool === "sessions_yield") {
+          if (pauses) {
             await lifecycle.observeTerminalToolInput(call, signal);
+            const others = [...pendingOpenClawDynamicToolCompletionIds]
+              .filter((callId) => !pauseCallIds.has(callId))
+              .map((callId) => openClawDynamicToolExecutions.get({ ...call, callId }));
+            await waitForPromiseOrAbort(Promise.allSettled(others), signal);
           }
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({

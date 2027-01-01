@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
@@ -105,6 +106,68 @@ it("completes the turn when a script's final reply interrupts the script", async
       },
     ]);
   } finally {
+    harness.close();
+    await Promise.allSettled([run]);
+  }
+});
+
+it("runs pauses after a command that was already running in the same turn", async () => {
+  const harness = createStartedThreadHarness();
+  const params = createParams(path.join(tempDir, "command-and-pauses.jsonl"), tempDir);
+  setCodexTestModelSupportsTools(params, true);
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  const order: string[] = [];
+  const commandStarted = createDeferred<void>();
+  const finishCommand = createDeferred<void>();
+  const command = {
+    ...createRuntimeDynamicTool("save_note"),
+    execute: vi.fn(async () => {
+      commandStarted.resolve();
+      await finishCommand.promise;
+      order.push("command settled");
+      throw new Error("command failed");
+    }),
+  };
+  const pause = {
+    ...createRuntimeDynamicTool("sessions_yield"),
+    execute: vi.fn(async () => {
+      order.push("pause");
+      return { content: [{ type: "text" as const, text: "Nothing pending." }], details: {} };
+    }),
+  };
+  setCodexTestToolFactory(params, () => [command, pause, createRuntimeDynamicTool("read_note")]);
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const call = (callId: string, tool: string) =>
+      harness.handleServerRequest({
+        id: callId,
+        method: "item/tool/call",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId,
+          namespace: null,
+          tool,
+          arguments: {},
+        },
+      });
+    const commandAnswer = call("call-command", "save_note");
+    await commandStarted.promise;
+    const pauseAnswers = [
+      call("call-pause-1", "sessions_yield"),
+      call("call-pause-2", "sessions_yield"),
+    ];
+    await expect(call("call-later", "read_note")).resolves.toMatchObject({ success: true });
+    finishCommand.resolve();
+    const answers = await Promise.all([commandAnswer, ...pauseAnswers]);
+
+    expect(order).toEqual(["command settled", "pause", "pause"]);
+    expect(answers).toMatchObject([{ success: false }, { success: true }, { success: true }]);
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+  } finally {
+    finishCommand.resolve();
     harness.close();
     await Promise.allSettled([run]);
   }
