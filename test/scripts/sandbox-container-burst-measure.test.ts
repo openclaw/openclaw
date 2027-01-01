@@ -2,12 +2,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   closeSync,
+  constants,
   existsSync,
   openSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -241,6 +243,63 @@ describe.runIf(Boolean(bun))("rootless Podman burst", () => {
       expect(removed).toHaveLength(2);
     } finally {
       closeSync(fd);
+    }
+  });
+
+  it.each(["interrupt", "disconnect"])("cleans up a full pipe on %s", async (reason) => {
+    const f = fixture(["--samples", "1", "--limits", "2"]);
+    const pipe = path.join(f.root, "output");
+    expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+    let reader = openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK);
+    try {
+      const block = Buffer.alloc(4096);
+      expect(() => {
+        for (let i = 0; i < 1024; i++) {
+          writeSync(reader, block);
+        }
+      }).toThrow(expect.objectContaining({ code: "EAGAIN" }));
+      const writer = openSync(pipe, constants.O_WRONLY);
+      const child = spawn(f.bun, f.args, {
+        env: f.env,
+        stdio: ["ignore", writer, "pipe"],
+        timeout: 8000,
+        killSignal: "SIGKILL",
+      });
+      closeSync(writer);
+      const closed = once(child, "close");
+      let stderr = "";
+      child.stderr!.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      const log = path.join(f.root, "log");
+      try {
+        await expect
+          .poll(() => existsSync(log) && readFileSync(log, "utf8").includes("inspect "), {
+            timeout: 4000,
+          })
+          .toBe(true);
+        expect(child.exitCode).toBeNull();
+        if (reason === "interrupt") {
+          child.kill("SIGINT");
+        } else {
+          closeSync(reader);
+          reader = -1;
+        }
+      } finally {
+        await closed;
+      }
+      expect(child.exitCode, stderr).toBe(1);
+      expect(stderr).toContain(reason === "interrupt" ? "Received SIGINT" : "EPIPE");
+      expect(stderr).toContain("FAILED (exit 1)");
+      const lines = readFileSync(log, "utf8").trim().split("\n");
+      expect(lines.filter((row) => row.startsWith("create "))).toHaveLength(2);
+      expect(lines.filter((row) => row.startsWith("rm -f ")).toSorted()).toEqual(
+        [1, 2].map((n) => "rm -f " + String(n).padStart(64, "0")),
+      );
+    } finally {
+      if (reader >= 0) {
+        closeSync(reader);
+      }
     }
   });
 

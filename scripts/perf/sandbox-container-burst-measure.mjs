@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { fstatSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -137,6 +137,31 @@ async function measure() {
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => stop.abort(new Error(`Received ${signal}`)));
+  }
+
+  const output = fstatSync(1);
+  const piped = output.isFIFO() || output.isSocket();
+  if (piped) {
+    process.stdout.on("error", (error) => stop.abort(error));
+  }
+  async function writeSample(line) {
+    stop.signal.throwIfAborted();
+    if (!piped) {
+      writeFileSync(1, line);
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      const abort = () => reject(stop.signal.reason);
+      stop.signal.addEventListener("abort", abort, { once: true });
+      process.stdout.write(line, (error) => {
+        stop.signal.removeEventListener("abort", abort);
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      });
+    });
   }
 
   let maxRssKiB = 0;
@@ -291,9 +316,7 @@ async function measure() {
     await verify(ids);
     const ready = rows.map((row) => row.readyMs).toSorted((a, b) => a - b);
     const middle = (ready.length - 1) / 2;
-    stop.signal.throwIfAborted();
-    writeFileSync(
-      1,
+    await writeSample(
       JSON.stringify({
         label,
         mode,
@@ -347,7 +370,9 @@ try {
   await measure();
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  console.error(`[sandbox-container-burst-measure] ${message}`);
-  console.error("[sandbox-container-burst-measure] FAILED (exit 1)");
-  process.exitCode = 1;
+  writeFileSync(
+    2,
+    `[sandbox-container-burst-measure] ${message}\n[sandbox-container-burst-measure] FAILED (exit 1)\n`,
+  );
+  process.exit(1);
 }
