@@ -73,9 +73,12 @@ If a preview URL changes, update the allowed origin before reconnecting.
 
 <a id="backups-and-migration" /><a id="updating" />
 
-Before you replace a server or redeploy a container, [create a full backup](/install/backups#full-archives)
-and store it off the host. To [restore the archive](/install/backups#restore-a-full-archive),
-extract it into a fresh directory and follow the offline activation steps.
+Before replacing a server or container, [back up OpenClaw](/install/backups#full-archives).
+For Docker, also save your Compose files, the project's `.env`, and the
+[separately mounted recovery key](/install/docker-vm-runtime#what-persists-where).
+Encrypt the backups and keep a copy off the host. Follow the [restore steps](/install/backups#restore-a-full-archive)
+before switching to the new server.
+
 For updates, follow the instructions for [CLI installs](/install/updating) or
 [Docker deployments](/install/docker-vm-runtime#update-openclaw).
 

@@ -11,6 +11,10 @@ Run OpenClaw in Docker on a Hostinger VPS you administer yourself.
 <a id="option-a%3A-1-click-openclaw" />
 <a id="option-a-1-click-openclaw" />
 <a id="purchase-and-launch" />
+
+If Hostinger manages the app for you, open it under **Managed apps** or
+**AI agents** in your Hostinger dashboard instead. The steps below are for a VPS.
+
 <a id="purchase-a-vps" />
 
 ## Prerequisites
@@ -61,7 +65,8 @@ code, [approve the request](/channels/pairing).
 
 ## Next steps
 
-[Back up your data](/install/backups) before updating. For a project deployed
+[Back up your data and Docker settings](/vps#backups-and-migration) before updating.
+For a project deployed
 through hPanel, select **Update** in **Docker Manager** to pull the latest image.
 If you used the Docker VM guide, follow its [update steps](/install/docker-vm-runtime#update-openclaw).
 
