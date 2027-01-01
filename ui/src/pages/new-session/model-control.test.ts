@@ -1546,40 +1546,66 @@ it("does not replay a cleared speed after a failed refresh", async () => {
   expect(control.fastMode).toBeUndefined();
 });
 
+it.each<["configured" | "last-used", string, string, ModelCatalogEntry, object?]>([
+  ["configured", "off", "complete", recoveredSol],
+  ["configured", "high", "complete", { ...recoveredSol, thinkingLevels: [] }],
+  ["last-used", "off", "complete", recoveredSol],
+  ["last-used", "high", "complete", { ...recoveredSol, thinkingLevels: [] }],
+  ["configured", "off", "partial", recoveredSol, { pendingProviders: ["other"] }],
+  ["last-used", "off", "partial", recoveredSol, { pendingProviders: ["other"] }],
+  ["last-used", "off", "retained", recoveredSol, { refreshFailed: true }],
+])(
+  "in a %s draft keeps %s cleared after a %s list and a failed refresh",
+  async (policy, saved, _list, offered, reply) => {
+    const state = contextWith([]);
+    state.context.config.current.newSessionModelDefaults = policy;
+    state.request.mockResolvedValueOnce({ models: [offered], ...reply });
+    state.request.mockRejectedValue(new Error("refresh failed"));
+    const changed = vi.fn<ModelSelectionChange>();
+    const control = managed.make(() => undefined, changed);
+    if (policy === "configured") {
+      control.restoreDraftSelection({ agentId: "main", model: "", thinkingLevel: saved });
+    }
+    control.load(state.context, "main", true, {
+      agent: startupRoster,
+      preference: { thinkingLevel: saved },
+    });
+    await control.metadataRead;
+    expect(control.thinkingLevel).toBe("");
+    state.emitCatalogChanged();
+    await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+    await control.metadataRead?.catch(() => undefined);
+    await waitForFast(() =>
+      expect(
+        control.renderProps({
+          context: state.context,
+          agent: startupRoster,
+          agentId: "main",
+          sending: false,
+        }).modelCatalogState?.status,
+      ).toBe("error"),
+    );
+    expect(control.thinkingLevel).toBe("");
+    expect(changed).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
-  { policy: "configured", saved: "off", offered: recoveredSol },
-  { policy: "configured", saved: "high", offered: { ...recoveredSol, thinkingLevels: [] } },
-  { policy: "last-used", saved: "off", offered: recoveredSol },
-  { policy: "last-used", saved: "high", offered: { ...recoveredSol, thinkingLevels: [] } },
-] as const)("keeps $saved cleared in a $policy draft after a failed refresh", async (scenario) => {
+  { name: "a remembered model", preference: { model: "remembered/a", thinkingLevel: "high" } },
+  { name: "a level of the default model", preference: { thinkingLevel: "xhigh" } },
+])("restores $name that a partial list lacks after a failed refresh", async ({ preference }) => {
   const state = contextWith([]);
-  state.context.config.current.newSessionModelDefaults = scenario.policy;
-  state.request.mockResolvedValueOnce({ models: [scenario.offered] });
-  state.request.mockRejectedValue(new Error("refresh failed"));
-  const changed = vi.fn<ModelSelectionChange>();
-  const control = managed.make(() => undefined, changed);
-  if (scenario.policy === "configured") {
-    control.restoreDraftSelection({ agentId: "main", model: "", thinkingLevel: scenario.saved });
-  }
-  control.load(state.context, "main", true, {
-    agent: startupRoster,
-    preference: { thinkingLevel: scenario.saved },
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  state.request.mockResolvedValueOnce({
+    models: [testModel("demo", "low")],
+    pendingProviders: ["openai", "remembered"],
   });
+  state.request.mockRejectedValue(new Error("refresh failed"));
+  const control = managed.make(() => undefined);
+  control.load(state.context, "main", true, { agent: startupRoster, preference });
   await control.metadataRead;
-  expect(control.thinkingLevel).toBe("");
+  expect(control).toMatchObject({ selected: "", thinkingLevel: "" });
   state.emitCatalogChanged();
-  await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
-  await control.metadataRead?.catch(() => undefined);
-  await waitForFast(() =>
-    expect(
-      control.renderProps({
-        context: state.context,
-        agent: startupRoster,
-        agentId: "main",
-        sending: false,
-      }).modelCatalogState?.status,
-    ).toBe("error"),
-  );
-  expect(control.thinkingLevel).toBe("");
-  expect(changed).not.toHaveBeenCalled();
+  await waitForFast(() => expect(control.thinkingLevel).toBe(preference.thinkingLevel));
+  expect(control.selected).toBe(preference.model ?? "");
 });

@@ -40,6 +40,7 @@ import {
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
   resolveDraftAccessProgram,
+  resolveDraftDefaultModelTarget,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
 } from "./model-target.ts";
@@ -556,23 +557,27 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
+    const ownChoice = !linkedModel && !policy?.restricted;
     const confirmed =
-      !linkedModel &&
+      ownChoice &&
       !this.metadataState.refreshFailed &&
-      !this.metadataState.pendingProviders?.length &&
-      !policy?.restricted;
+      !this.metadataState.pendingProviders?.length;
+    const options = {
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      modelSelectionPolicy: policy,
+      catalog: this.catalog,
+      linkedModel,
+    };
     const changed = this.restoreModelPreference(
       confirmed ? this.pendingPreference : this.draftPreference,
-      {
-        agent: this.pendingAgent,
-        defaults: this.pendingContext?.sessions.state.result?.defaults,
-        modelSelectionPolicy: policy,
-        catalog: this.catalog,
-        linkedModel,
-      },
+      options,
       confirmed && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null,
     );
-    if (confirmed && this.pendingPreference) {
+    const listed = this.pendingPreference?.model
+      ? this.selected
+      : resolveDraftDefaultModelTarget(options)?.entry;
+    if (this.pendingPreference && (confirmed || (ownChoice && listed))) {
       this.reconciledPreference = {
         source: this.pendingPreference,
         applied: {
