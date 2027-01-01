@@ -106,7 +106,9 @@ async function feasibility(root, source, files, size) {
   await report({ files, bytes: files * size, load: loadavg() });
   const file = "d00/f00000";
   for (let sample = 0; sample < 12; sample++) {
-    writeFileSync(join(source, file), ("mutation " + sample).padEnd(size, "x"));
+    const label = "mutation " + sample;
+    const marker = label.length <= size ? label : sample.toString(16);
+    writeFileSync(join(source, file), marker.padEnd(size, "x"));
     const target = join(root, "capture-" + sample);
     assert(!lstatSync(target, { throwIfNoEntry: false }), "Capture path already exists: " + target);
     const start = performance.now();
@@ -247,7 +249,7 @@ async function main() {
         const { user, system } = process.cpuUsage(cpu);
         snapshotCpuMs = (user + system + childCpu) / 1_000;
         dirtyAfterKiB = dirtyKiB();
-        writeFileSync(paths.at(-1), "changed after snapshot");
+        writeFileSync(paths.at(-1), Buffer.of(payload[0] ^ 0xff), { flag: "r+" });
         assert(
           readFileSync(join(target, "file-" + (files - 1) + ".bin")).equals(payload),
           "Snapshot did not isolate the source",

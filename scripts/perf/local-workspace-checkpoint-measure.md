@@ -244,12 +244,19 @@ A/A controls, and five counterbalanced pairs. Native filesystem phases report
 Source-mode native helpers can spawn an esbuild child. The rig needs a reaping
 init (`docker run --init`) because the production owner requires process-tree
 extinction before accepting a native helper's result. In an existing exclusively
-owned rig whose PID 1 does not reap, run every comparison arm through the existing Linux child supervisor from the installed source checkout. Pass the loader flags to the measured process only. The wrapper forwards interrupts and waits for adopted children after the command exits.
+owned rig whose PID 1 does not reap, wrap each comparison arm in the Linux
+child supervisor. It forwards interrupts and waits for adopted children to exit.
+This baseline arm reuses the native Podman fixture and settlement observer above.
+For each subsequent arm, choose its frozen source and a fresh report name.
 
 ```sh
 node scripts/perf/local-workspace-checkpoint-subreaper.mjs \
   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-checkpoint-measure.ts \
-  --source-root /owned-proof/base --output /owned-proof/fixture --report report.json
+  --source-root /owned-proof/base --mode turn-loop --native-turns --sandbox-backend podman \
+  --guest-image docker.io/library/node:24.22.1-trixie --all-mutating \
+  --output /owned-btrfs/checkpoint --reuse-fixture --files 62000 --file-bytes 17742 \
+  --transcript-mib 12288 --requests 1 --burst 1 --report AA1.json \
+  --settlement-socket /owned-proof/settlement.sock
 ```
 
 Keep stalled or aborted arms as failed observations with their last completed

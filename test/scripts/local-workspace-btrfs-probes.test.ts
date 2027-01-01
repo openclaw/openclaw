@@ -22,7 +22,7 @@ const observer = resolve("scripts/perf/local-workspace-checkpoint-settlement.mjs
 const reaper = resolve("scripts/perf/local-workspace-checkpoint-subreaper.mjs");
 const syncfs = resolve("scripts/perf/local-workspace-syncfs.mjs");
 
-function fixture() {
+function fixture(files = 4, size = 16) {
   const base = dirs.make("checkpoint-probe-");
   const root = join(base, "probe");
   const bun = execFileSync(
@@ -38,7 +38,10 @@ function fixture() {
     `test "$1" = subvolume
 case "$2" in
   create) /bin/mkdir "$3";;
-  snapshot) /bin/cp -a "$3" "$4";;
+  snapshot)
+    /bin/cp -a "$3" "$4"
+    if [ -f "$4/d00/f00000" ]; then /bin/cat "$4/d00/f00000" >> "$HOME/mutations"; fi
+    ;;
   delete) /bin/rm -rf -- "$3";;
   *) exit 49;;
 esac`,
@@ -59,9 +62,9 @@ shift 7
     "--root",
     root,
     "--files",
-    "4",
+    String(files),
     "--file-bytes",
-    "16",
+    String(size),
     "--samples",
     "2",
     "--bytes-per-hour",
@@ -356,6 +359,18 @@ esac`,
     expect(readdirSync(root)).toEqual(["source"]);
     expect(run("--feasibility").status).toBe(1);
     expect(readFileSync(join(root, "source", "d00", "f00000"), "utf8")).toBe("mutation 11xxxxx");
+  });
+  it("keeps one-byte feasibility mutations distinct in all captures and in the retained source", () => {
+    const { root, run, env } = fixture(1, 1);
+    mkdirSync(root);
+    const result = run("--feasibility");
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout.split("\n")[0]!)).toMatchObject({ files: 1, bytes: 1 });
+    const mutations = readFileSync(join(env.HOME, "mutations"));
+    expect(mutations).toHaveLength(12);
+    expect(new Set(mutations).size).toBe(12);
+    expect(mutations.includes("x")).toBe(false);
+    expect(readFileSync(join(root, "source", "d00", "f00000"))).toEqual(mutations.subarray(-1));
   });
   it("rejects oversized steady writes before creating a fixture", () => {
     const { root, run } = fixture();
