@@ -237,12 +237,15 @@ async function processEventInQueue(
           retained.providerCallId &&
           providerCallId === retained.providerCallId
         ) {
-          await persistCallRecord(
-            ctx.storePath,
-            { ...retained, state: event.reason, endReason: event.reason, endedAt: event.timestamp },
-            ctx.stateRuntime,
-          );
+          const outcome = {
+            ...retained,
+            state: event.reason,
+            endReason: event.reason,
+            endedAt: event.timestamp,
+          };
+          await persistCallRecord(ctx.storePath, outcome, ctx.stateRuntime);
           ctx.pendingCallAdmissions.delete(retained.callId);
+          ctx.onCallUpdated?.(outcome);
           return { kind: "processed" };
         }
         return TerminalStates.has(retained.state)

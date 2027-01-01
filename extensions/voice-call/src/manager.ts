@@ -363,8 +363,11 @@ export class CallManager {
         if (!TerminalStates.has(current.state)) {
           markRestoredCallSkipped(current, "hangup-bot");
           await persistCallRecord(this.storePath, current, this.stateRuntime);
+          this.pendingCallAdmissions.delete(callId);
+          this.publishCallUpdate(current);
+        } else {
+          this.pendingCallAdmissions.delete(callId);
         }
-        this.pendingCallAdmissions.delete(callId);
       });
     } catch {
       if (this.pendingCallAdmissions.has(callId)) {
@@ -525,7 +528,15 @@ export class CallManager {
         this.retrySettlement.clear();
         for (const call of retry) {
           if (this.pendingCallAdmissions.has(call.callId) && !this.closing) {
-            await this.settleInterruptedRequester(this.provider, call);
+            const work = this.settleInterruptedRequester(this.provider, call);
+            if (
+              this.activeCalls.size + this.pendingCallAdmissions.size >=
+              this.config.maxConcurrentCalls
+            ) {
+              await work;
+            } else {
+              this.trackCallWork(work);
+            }
           }
         }
       }

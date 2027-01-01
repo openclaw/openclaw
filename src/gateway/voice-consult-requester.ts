@@ -5,6 +5,8 @@ import {
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { prepareCommandModelCatalog } from "../agents/command/model-selection-catalog.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { assertModelSupportsChat } from "../agents/failover/error.js";
+import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -102,7 +104,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
         const metadataSnapshot = getGatewayPluginMetadataSnapshot();
-        const { visibilityPolicy: visibility } = prepareCommandModelCatalog({
+        const { visibilityPolicy: visibility, modelCatalog } = prepareCommandModelCatalog({
           cfg: admitted.config,
           agentId,
           sessionEntry: entry,
@@ -131,6 +133,10 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         if (!selected || !visibility.allows(selected)) {
           throw unavailable();
         }
+        assertModelSupportsChat(
+          findModelInCatalog(modelCatalog, selected.provider, selected.model)?.inference?.chat,
+          selected,
+        );
         admitOperatorTurnModel(admitted.authority, selected);
         const guest = createAdmittedRunOperatorAuthority({
           ...admitted.authority,

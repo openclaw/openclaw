@@ -309,22 +309,35 @@ export async function persistCallRecord(
       call.direction === "outbound" &&
       call.metadata?.requesterConsult === true &&
       !TerminalStates.has(call.state);
+    const deliveryOnly =
+      call.direction === "inbound" &&
+      typeof call.metadata?.callbackReportKey === "string" &&
+      !TerminalStates.has(call.state);
     const encoded = encodeCallRecordEvent(
-      nonResumable
+      deliveryOnly
         ? {
             ...call,
             agentId: undefined,
-            sessionKey: undefined,
             metadata: {
               ...call.metadata,
               callbackAgentId: call.agentId ?? call.metadata?.callbackAgentId,
-              callbackRequesterKey:
-                call.metadata?.requesterSessionKey ?? call.metadata?.callbackRequesterKey,
-              requesterSessionKey: undefined,
-              originRequesterSessionKey: undefined,
             },
           }
-        : call,
+        : nonResumable
+          ? {
+              ...call,
+              agentId: undefined,
+              sessionKey: undefined,
+              metadata: {
+                ...call.metadata,
+                callbackAgentId: call.agentId ?? call.metadata?.callbackAgentId,
+                callbackRequesterKey:
+                  call.metadata?.requesterSessionKey ?? call.metadata?.callbackRequesterKey,
+                requesterSessionKey: undefined,
+                originRequesterSessionKey: undefined,
+              },
+            }
+          : call,
     );
     for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
       await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index));
@@ -381,6 +394,13 @@ export async function loadActiveCallsFromStore(
     }
     if (TerminalStates.has(call.state)) {
       continue;
+    }
+    if (
+      call.direction === "inbound" &&
+      typeof call.metadata?.callbackReportKey === "string" &&
+      typeof call.metadata.callbackAgentId === "string"
+    ) {
+      call.agentId = call.metadata.callbackAgentId;
     }
     activeCalls.set(callId, call);
   }

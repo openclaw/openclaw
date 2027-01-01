@@ -373,6 +373,8 @@ it("releases an interrupted leg only on the matching terminal event and preserve
 
 it("preserves the confirmed carrier result while cleanup is in flight", async () => {
   const store = await createDelayedStore({ initialize: false });
+  const updates = vi.fn();
+  store.manager.onCallUpdated = updates;
   await store.persist("race", "carrier-race", { metadata: { requesterConsult: true } });
   const gate = createDeferred<void>();
   const entered = createDeferred<void>();
@@ -396,6 +398,7 @@ it("preserves the confirmed carrier result while cleanup is in flight", async ()
     gate.resolve();
   }
   await store.manager.stop();
+  expect(updates).toHaveBeenCalledOnce();
   expect(await store.read("race")).toMatchObject({ state: "completed", endedAt: timestamp });
 });
 it("reconciles a transient status failure on the next dial", async () => {

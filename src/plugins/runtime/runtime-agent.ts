@@ -406,6 +406,7 @@ export function createRuntimeAgent(
                           runtimePolicySessionKey: voiceConsult.policyKey,
                           bootstrapContextMode: "lightweight" as const,
                           operatorAuthority: voiceConsult.authority,
+                          modelFallbacksOverride: [],
                           toolsAllow: [...voiceConsult.tools].filter(
                             (name) => !opts.toolsAllow || opts.toolsAllow.includes(name),
                           ),
