@@ -455,3 +455,45 @@ it("keeps a background result placed after the native checkpoint", () => {
     expect(history).not.toContain("OLD REQUEST");
   }
 });
+
+it("repeats the newest answered turn's user messages after a restart", () => {
+  const earlier = { role: "user" as const, content: "EARLIER", timestamp: 1 };
+  const lateAnswer = {
+    ...createAgentHarnessAssistantMessage(
+      { api: "openai-responses", provider: "openai", modelId: "fixture" },
+      "LATE ANSWER",
+      { aborted: false, timestamp: 20 },
+    ),
+    idempotencyKey: "agentsapi:session-1:turn-0:late:answer",
+  };
+  const next = { role: "user" as const, content: "NEXT", timestamp: 30 };
+  const current = { role: "user" as const, content: "CONTINUE", timestamp: 40 };
+  const entries = [
+    { id: "earlier", type: "message", message: earlier },
+    { id: "late-answer", type: "message", message: lateAnswer },
+    { id: "next", type: "message", message: next },
+    { id: "current", type: "message", message: current },
+  ];
+  const checkpoint = findAgentsApiCompletedCheckpoint(entries, "session-1");
+  expect(checkpoint).toEqual({
+    key: "agentsapi:session-1:turn-0:late:answer",
+    after: ["row:user:30", "row:user:40"],
+    afterEntryIds: ["next", "current"],
+  });
+  const transcript = [earlier, lateAnswer, next, current];
+  for (const projectedEntries of [undefined, entries]) {
+    const history = buildAgentsApiHistoryContext(
+      transcript,
+      "session-1",
+      8192,
+      undefined,
+      checkpoint,
+      projectedEntries,
+      true,
+    );
+    expect(history).toContain("EARLIER");
+    expect(history).toContain("NEXT");
+    expect(history).toContain("CONTINUE");
+    expect(history).not.toContain("LATE ANSWER");
+  }
+});

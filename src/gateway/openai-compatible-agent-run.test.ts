@@ -259,6 +259,11 @@ describe("OpenAI-compatible operator run authority", () => {
       expect(options?.runContext?.mcpRequesterProfileId).toBe(fixture.person.id);
       expect(options?.messageChannel).toBe("webchat");
       expect(options?.runContext?.accountId).toBeUndefined();
+      expect(options?.requesterOrigin).toMatchObject({
+        operatorProfileId: fixture.person.id,
+        senderId: fixture.person.id,
+        messageProvider: "webchat",
+      });
     });
   });
 
@@ -282,6 +287,9 @@ describe("OpenAI-compatible operator run authority", () => {
 
         const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
         expect(options?.runContext?.mcpRequesterProfileId).toBeUndefined();
+        if (kind === "missing profile") {
+          expect(options?.requesterOrigin).toBeUndefined();
+        }
       });
     },
   );

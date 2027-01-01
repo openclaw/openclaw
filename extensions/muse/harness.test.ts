@@ -28,13 +28,13 @@ import {
 } from "./harness.js";
 
 const writes = vi.hoisted(() => ({
-  append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
-  publish: vi.fn(async () => undefined),
+  append: vi.fn<TranscriptRuntime.SessionTurnHistory["append"]>(async (messages) =>
+    messages.map((message) => ({ message, messageId: "saved", appended: true })),
+  ),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof TranscriptRuntime>()),
-  appendSessionTranscriptMessagesByIdentity: writes.append,
-  publishSessionTranscriptUpdateByIdentity: writes.publish,
+  createSessionTurnHistory: () => ({ append: writes.append, user: async () => {} }),
 }));
 const auth = vi.hoisted(() => ({ resolve: vi.fn(async () => ({ apiKey: "profile-key" })) }));
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => ({
@@ -187,36 +187,30 @@ describe("Muse native MSP harness", () => {
       });
       expect(terminal(result).kind).toBe("ok");
       expect(result.assistantTexts).toEqual(["started: hello"]);
-      const entries = writes.append.mock.calls.flatMap(([params]) => params.messages);
+      const entries = writes.append.mock.calls.flatMap(([rows]) => rows);
       expect(entries).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            message: expect.objectContaining({
-              role: "assistant",
-              content: expect.arrayContaining([
-                expect.objectContaining({ type: "toolCall", id: "call-1" }),
-              ]),
-            }),
+            role: "assistant",
+            content: expect.arrayContaining([
+              expect.objectContaining({ type: "toolCall", id: "call-1" }),
+            ]),
           }),
+          expect.objectContaining({ role: "toolResult", toolCallId: "call-1" }),
           expect.objectContaining({
-            message: expect.objectContaining({ role: "toolResult", toolCallId: "call-1" }),
-          }),
-          expect.objectContaining({
-            message: expect.objectContaining({
-              role: "assistant",
-              content: expect.arrayContaining([
-                expect.objectContaining({ type: "text", text: "started: hello" }),
-              ]),
-            }),
+            role: "assistant",
+            content: expect.arrayContaining([
+              expect.objectContaining({ type: "text", text: "started: hello" }),
+            ]),
           }),
         ]),
       );
       for (const entry of entries) {
         if (scheduled) {
-          expect(entry).toMatchObject({ message: { display: false } });
-          expect(entry).not.toMatchObject({ message: { excludeFromContext: true } });
+          expect(entry).toMatchObject({ display: false });
+          expect(entry).not.toMatchObject({ excludeFromContext: true });
         } else {
-          expect(entry).not.toMatchObject({ message: { display: false } });
+          expect(entry).not.toMatchObject({ display: false });
         }
       }
     },

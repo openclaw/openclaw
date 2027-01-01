@@ -337,12 +337,39 @@ export function buildAgentsApiHistoryContext(
   nativeSessionId: string | undefined,
   contextTokens: number,
   currentTurn?: unknown,
-  completedCheckpoint?: AgentsApiHistoryCheckpoint,
+  completedCheckpointOrAfterRestart?: AgentsApiHistoryCheckpoint | boolean,
   modelEntries?: readonly unknown[],
+  afterRestart = false,
 ): string {
+  const completedCheckpoint =
+    typeof completedCheckpointOrAfterRestart === "boolean"
+      ? undefined
+      : completedCheckpointOrAfterRestart;
+  const includePossiblyUnsent =
+    typeof completedCheckpointOrAfterRestart === "boolean"
+      ? completedCheckpointOrAfterRestart
+      : afterRestart;
   const messages = projectTranscriptForModel(transcript, currentTurn);
   const prefix = nativeSessionId && `agentsapi:${nativeSessionId}:`;
-  let start = -1;
+  const answeredTurns = messages.map((message) => {
+    if (!prefix || !isCompletedAssistantCheckpoint(message, prefix)) {
+      return undefined;
+    }
+    const [turnId] = savedKey(message).slice(prefix.length).split(":", 2);
+    return turnId || undefined;
+  });
+  const checkpointIndex = answeredTurns.findLastIndex((turnId) => turnId !== undefined);
+  const checkpointTurn = checkpointIndex >= 0 ? answeredTurns[checkpointIndex] : undefined;
+  const previousTurn = answeredTurns.findLastIndex(
+    (turnId) => turnId !== undefined && turnId !== checkpointTurn,
+  );
+  const possiblyUnsent =
+    includePossiblyUnsent && checkpointIndex >= 0
+      ? messages
+          .slice(previousTurn + 1, checkpointIndex + 1)
+          .filter((message) => message.role === "user")
+      : [];
+  let start = checkpointIndex + 1;
   let selectedMessages: (typeof messages)[number][] | undefined;
   if (prefix && completedCheckpoint) {
     let sourceStart = -1;
@@ -405,12 +432,6 @@ export function buildAgentsApiHistoryContext(
     }
   }
   if (!selectedMessages) {
-    if (start < 0) {
-      const checkpoint = prefix
-        ? messages.findLastIndex((message) => isCompletedAssistantCheckpoint(message, prefix))
-        : -1;
-      start = checkpoint + 1;
-    }
     if (prefix && start > 0) {
       while ([prefix, "agentsapi:tool:"].some((own) => savedKey(messages[start]).startsWith(own))) {
         start += 1;
@@ -418,7 +439,7 @@ export function buildAgentsApiHistoryContext(
     }
     selectedMessages = messages.slice(start);
   }
-  const records = selectedMessages.flatMap(projectHistoryMessage);
+  const records = [...possiblyUnsent, ...selectedMessages].flatMap(projectHistoryMessage);
   if (!records.length) {
     return "";
   }
