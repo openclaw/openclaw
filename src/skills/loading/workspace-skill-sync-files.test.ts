@@ -297,6 +297,69 @@ async function retirementFixture() {
   return { arch, current, directory, document, license, manifest, old, retire, saved, target };
 }
 
+it.each(["license", "instructions"] as const)(
+  "rechecks an idle guest's %s before deleting a shared helper",
+  async (changed) => {
+    const { current, directory, license, manifest, target } = await retirementFixture();
+    await fs.writeFile(license, "notice");
+    using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+    const runtime = { kind: "installed", family: "bun", executable: "/usr/bin/bun" } as const;
+    const files = projectSandboxSkillFiles(
+      [{ path: "SKILL.md", content: "guest B", encoding: "utf8" }],
+      runtime,
+    );
+    const peer = {
+      ...current,
+      contextKey: "b".repeat(64),
+      destination: "peer",
+      revision: prepareSkillBundle(files).revision,
+      runtime,
+    };
+    await fs.mkdir(path.join(directory, peer.destination));
+    await fs.writeFile(path.join(directory, peer.destination, "SKILL.md"), files[0]!.content);
+    const selections = [current, peer].map(({ contextKey, destination, identity, skillName }) => ({
+      contextKey,
+      destination,
+      identity,
+      skillName,
+    }));
+    const registeredConsumers = ["c".repeat(64), "d".repeat(64)];
+    const legacyRetirements = selections.map((row, index) => ({
+      ...row,
+      consumer: registeredConsumers[index],
+      destination: "legacy",
+      replacement: row.destination,
+    }));
+    await fs.writeFile(
+      manifest,
+      JSON.stringify({
+        destinations: { demo: peer.destination },
+        runtime: { generations: [current, peer], selections, legacyRetirements },
+      }),
+    );
+    const retire = (generation: typeof current | typeof peer) =>
+      runSkillsSyncFilesystem(
+        { operation: "retire-generations", target, qualified: [generation], registeredConsumers },
+        () => {},
+        () => {},
+      );
+    const legacy = path.join(directory, "legacy", "SKILL.md");
+    await retire(current);
+    await fs.access(legacy);
+    expect(digest).toHaveBeenCalledOnce();
+    const file =
+      changed === "license" ? license : path.join(directory, current.destination, "SKILL.md");
+    await fs.rename(file, file + ".saved");
+    await retire(peer);
+    await fs.access(legacy);
+    await fs.rename(file + ".saved", file);
+    await retire(peer);
+    await fs.access(legacy);
+    await retire(current);
+    await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
 it("requires a fresh replacement when an unowned row has one registered guest left", async () => {
   const { current, directory, license, manifest, target } = await retirementFixture();
   await fs.writeFile(license, "notice");
