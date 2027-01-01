@@ -355,10 +355,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     if (!resolvedRef) {
       return `Unknown model: ${ref.value}`;
     }
-    if (
-      modelSelection.isCliProvider(resolvedRef.provider, config) ||
-      modelSelection.isAgentHarnessProvider(resolvedRef.provider, config)
-    ) {
+    if (modelSelection.isCliProvider(resolvedRef.provider, config)) {
       return undefined;
     }
     const targetAgentId =
@@ -375,6 +372,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     ] = await (modelModules ??= loadModelModules());
     await loadPinnedRuntimeConfigAsync(async () => ({ config }));
 
+    let harnessProvider: string | undefined;
     await using lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
       {
         agentId: targetAgentId,
@@ -390,7 +388,14 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
             return [];
           }
           const { provider, model } = resolvedRef;
-          return [{ provider, modelId: model, agentId: targetAgentId }];
+          harnessProvider = modelSelection.isAgentHarnessProvider(
+            provider,
+            admittedConfig,
+            metadataSnapshot,
+          )
+            ? provider
+            : undefined;
+          return [{ provider, modelId: model, agentId: targetAgentId, runtime: harnessProvider }];
         },
       },
     );
@@ -418,7 +423,8 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         provider,
         modelId: model,
         runtimeId,
-      })
+      }) ||
+      (harnessProvider && runtimeId === harnessProvider)
     ) {
       return undefined;
     }

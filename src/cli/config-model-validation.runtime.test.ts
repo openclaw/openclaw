@@ -337,11 +337,12 @@ describe("config model validation with provider runtime", () => {
   });
 
   it.each([
-    ["on", true],
-    ["off by default", false],
-  ] as const)(
-    "leaves a harness-owned model id to its harness plugin only when it is on (%s), and refuses provider typos",
-    async (_state, enabled) => {
+    { stateName: "enabled", enabled: true, supported: true },
+    { stateName: "off by default", enabled: false, supported: false },
+    { stateName: "app disabled", enabled: true, supported: false },
+  ])(
+    "validates a harness-owned model against its runtime ($stateName)",
+    async ({ enabled, supported }) => {
       await withProviderFixtures(async ({ config, state, imported }) => {
         const bundled = state.path("bundled");
         const harness = writePlugin({
@@ -349,7 +350,16 @@ describe("config model validation with provider runtime", () => {
           dir: path.join(bundled, "harness-fixture"),
           filename: "index.cjs",
           body: `require("node:fs").writeFileSync(${JSON.stringify(state.path("acp-fixture.imported"))}, "loaded");
-module.exports = { id: "harness-fixture", register() {} };`,
+module.exports = { id: "harness-fixture", register(api) {
+  api.registerAgentHarness({
+    id: "acp-fixture",
+    label: "Fixture",
+    authBootstrap: "harness",
+    autoSelection: { providerIds: ["acp-fixture"] },
+    supports: () => (${JSON.stringify(supported ? { supported: true } : { supported: false, reason: "app disabled" })}),
+    runAttempt: async () => ({ ok: false, error: "unused" }),
+  });
+} };`,
         });
         writeFixtureJsonSync(path.join(harness.dir, "openclaw.plugin.json"), {
           id: "harness-fixture",
@@ -373,19 +383,27 @@ module.exports = { id: "harness-fixture", register() {} };`,
           { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
           async () => {
             clearPluginMetadataLifecycleCaches();
-            expect((await check("acp-fixture/any-model")).errors).toHaveLength(enabled ? 0 : 1);
+            expect((await check("acp-fixture/any-model")).errors).toHaveLength(supported ? 0 : 1);
             const models = () =>
               requireKnownModelProvider(config, { provider: "acp-fixture", model: "any-model" });
             if (enabled) {
               expect(models().status).toBe("uncatalogued-provider");
             } else {
               expect(models).toThrow('Unknown model provider "acp-fixture"');
+              expect(imported("acp-fixture")).toBe(false);
             }
-            expect(imported("acp-fixture")).toBe(false);
             expect((await check("pin-alpha/typo-model")).errors).toHaveLength(1);
             const entries = [buildCatalogModel("listed-model", { contextTokens: 64_000 })];
             config.models = { providers: { "acp-fixture": { baseUrl: "", models: entries } } };
-            expect((await check("acp-fixture/any-model")).errors).toHaveLength(enabled ? 0 : 1);
+            expect((await check("acp-fixture/any-model")).errors).toHaveLength(supported ? 0 : 1);
+            if (supported) {
+              config.agents!.defaults!.models = {
+                "acp-fixture/any-model": { agentRuntime: { id: "openclaw" } },
+              };
+              expect((await check("acp-fixture/any-model")).errors).toEqual([
+                expect.stringContaining("Unknown model: acp-fixture/any-model"),
+              ]);
+            }
             config.models = {
               providers: {
                 "acp-fixture": { baseUrl: "https://provider.invalid", models: entries },
