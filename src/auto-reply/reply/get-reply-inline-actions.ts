@@ -115,6 +115,7 @@ export async function handleInlineActions(
     | "resolvedElevatedLevel"
   > & {
     sessionCtx: TemplateContext;
+    sideQuestionSelection?: Pick<CommandDispatchParams, "sessionEntry" | "sessionStore">;
     sessionScope: Parameters<typeof buildStatusReply>[0]["sessionScope"];
     typing: TypingController;
     allowTextCommands: boolean;
@@ -516,7 +517,7 @@ export async function handleInlineActions(
         allowed: elevatedAllowed,
         failures: elevatedFailures,
       },
-      sessionEntry: targetSessionEntry,
+      ...(params.sideQuestionSelection ?? { sessionEntry: targetSessionEntry }),
       defaultGroupActivation: defaultActivation,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       skillCommands,
