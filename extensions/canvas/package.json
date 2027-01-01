@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/canvas-plugin",
-  "version": "2026.12.25",
+  "version": "2026.12.26",
   "private": true,
   "description": "OpenClaw Canvas plugin",
   "type": "module",

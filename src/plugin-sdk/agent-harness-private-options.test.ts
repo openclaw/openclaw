@@ -34,8 +34,10 @@ type AsyncTools = Options<typeof createOpenClawCodingToolsAsync>;
 type Attempts = [
   Harness.AgentHarnessAttemptParams,
   Harness.AgentHarnessAttemptParamsV2,
+  Harness.AgentHarnessAttemptParamsV3,
   Harness.EmbeddedRunAttemptParams,
   Harness.EmbeddedRunAttemptParamsV2,
+  Harness.EmbeddedRunAttemptParamsV3,
 ];
 type KeysIn<T extends unknown[], K extends PropertyKey> = {
   [I in keyof T]: Extract<keyof T[I], K>;
@@ -50,6 +52,9 @@ async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) 
 }
 
 it("keeps host-owned controls out of public attempt and tool inputs", () => {
+  expectTypeOf<NonNullable<Attempts[number]["pluginRuntimeRefreshPending"]>>().toEqualTypeOf<
+    () => boolean
+  >();
   type HookContext = NonNullable<Parameters<typeof Harness.runBeforeToolCallHook>[0]["ctx"]>;
   expectTypeOf<HookContext>().not.toHaveProperty("operationalRunInstance");
   type ToolFacts =
