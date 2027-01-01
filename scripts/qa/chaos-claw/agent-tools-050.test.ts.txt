@@ -42,10 +42,32 @@ const helper=[
 it(TITLE,{timeout:210000,retry:0},async({signal})=>{
   const bind={validation:process.env.CASE_HEAD,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE};
   let stage="setup",launched=0,polled=0,intervened=false,denial=false;
+  let check="setup",index=0,subject=0,disposition="unobserved",status="unobserved",code="unobserved",policy="not-indicated",markerSeen="unobserved";
+  let releaseWritten=false,killRequests=0;
+  const origin=performance.now(),cap=(n:number)=>Math.min(18,n);
+  const allowed=(v:unknown,choices:string[])=>v==null?"absent":typeof v==="string" && choices.includes(v)?v:"other";
+  function field(v:unknown,k:string):unknown{return v!==null && typeof v==="object"?Reflect.get(v,k):undefined}
+  let peek=():{runtime:number|null;spawn:number|null;runtimePty:string;spawnMode:string}=>({runtime:null,spawn:null,runtimePty:"unobserved",spawnMode:"unobserved"});
+  let presence=async()=>"unobserved";
+  let first:Record<string,unknown>|null=null;
+  async function publish(){
+    try{
+      const data=JSON.stringify({...bind,stage,launched,polled,intervened,denial,releaseWritten,killRequests,first});
+      if(Buffer.byteLength(data)>1024)return;
+      await writeFile("/evidence/diagnostic.tmp",data);await rename("/evidence/diagnostic.tmp","/evidence/diagnostic.json");
+    }catch{/* Optional diagnostics neither grade the case nor interrupt cleanup. */}
+  }
+  async function freeze(err:unknown){
+    if(first)return;
+    first={stage,check,index,subject,disposition,status,code,policy,markerSeen,errorClass:allowed(field(err,"name"),["Error","TypeError","AssertionError","AbortError","TimeoutError","SyntaxError"]),errorCode:allowed(field(err,"code"),["SYSTEM_RUN_DENIED","ABORT_ERR","ERR_ASSERTION","ETIMEDOUT","ENOENT","EACCES","EPERM"]),...peek(),markerAtStop:"unobserved",elapsedMs:Math.min(210000,Math.floor(performance.now()-origin))};
+    try{first.markerAtStop=await presence()}catch{first.markerAtStop="unreadable"}
+    await publish();
+  }
   const stop=AbortSignal.any([signal,AbortSignal.timeout(170000)]);
   try{
     assert.equal(process.platform,"linux");assert.equal(process.arch,"x64");assert.notEqual(process.getuid?.(),0);
     const witness=await withOpenClawTestState({label:"folio-service-cap"},async state=>{
+      try{
       const cwd=state.workspaceDir,owner="agent:main:folio-"+randomUUID(),script=join(cwd,"folio-helper.cjs"),gate=join(cwd,"release");
       const exe=await realpath(process.execPath),tokens=Array.from({length:N+1},()=>randomUUID());
       assert.equal(new Set(tokens).size,N+1);await writeFile(script,helper,{flag:"wx"});
@@ -56,102 +78,126 @@ it(TITLE,{timeout:210000,retry:0},async({signal})=>{
       assert.equal(exec.name,"exec");assert.equal(proc.name,"process");
       // Original implementations run. Count the same launch boundaries before, during, and after refusal.
       const runtime=vi.spyOn(execRuntime,"runExecProcess"),spawn=vi.spyOn(getProcessSupervisor(),"spawn");
+      let offsetR=0,offsetS=0;
+      peek=()=>{
+        const rs=runtime.mock.calls.slice(offsetR),ss=spawn.mock.calls.slice(offsetS),modes=new Set(ss.map(([s])=>s.mode));
+        return {runtime:cap(runtime.mock.calls.length),spawn:cap(spawn.mock.calls.length),
+          runtimePty:!index||!rs.length?"unobserved":rs.length!==1?"multiple":rs[0]![0].usePty===true?"pty":"non-pty",
+          spawnMode:!index||!ss.length?"unobserved":modes.size>1?"mixed":allowed(ss[0]![0].mode,["pty","child","adapter","anchored-shell"])};
+      };
       const list=async()=>{
         const res=await proc.execute(randomUUID(),{action:"list"},stop),v=obj(res.details);
         assert.equal(v.status,"completed");assert.ok(Array.isArray(v.sessions));return v.sessions.map(obj)
       };
       const marker=(i:number)=>join(cwd,tokens[i]+".ready");
+      presence=async()=>!subject?"unobserved":(await textIfPresent(marker(subject-1)))===undefined?"absent":"present";
       type Start={handle:string;pid:number;ticks:number;started:number;index:number};
       const starts:Start[]=[], clocks:Record<string,number>={};let seq=0;
       const mark=(key:string)=>{assert.ok(!Object.hasOwn(clocks,key));clocks[key]=++seq};
       async function live(i:number,pid:number){
-        const raw=await readFile("/proc/"+pid+"/stat","utf8"),st=statOf(raw,pid);
-        assert.ok(!["Z","X","x"].includes(st.state));
-        assert.equal(await realpath("/proc/"+pid+"/exe"),exe);
-        const cmd=await readFile("/proc/"+pid+"/cmdline","utf8");assert.deepEqual(cmd.split("\0"),[process.execPath,script,tokens[i],""]);
-        const data=obj(JSON.parse(await readFile(marker(i),"utf8")));assert.equal(data.pid,pid);assert.equal(data.token,tokens[i]);assert.equal(data.ticks,st.ticks);
-        const again=statOf(await readFile("/proc/"+pid+"/stat","utf8"),pid);assert.equal(again.ticks,st.ticks);assert.ok(!["Z","X","x"].includes(again.state));
+        subject=i+1;check="kernel-stat";
+        const raw=await readFile("/proc/"+pid+"/stat","utf8");check="kernel-identity";const st=statOf(raw,pid);
+        check="kernel-live";assert.ok(!["Z","X","x"].includes(st.state));
+        check="executable";assert.equal(await realpath("/proc/"+pid+"/exe"),exe);
+        check="kernel-argv";const cmd=await readFile("/proc/"+pid+"/cmdline","utf8");assert.deepEqual(cmd.split("\0"),[process.execPath,script,tokens[i],""]);
+        check="marker-read";const bytes=await readFile(marker(i),"utf8");check="marker-format";const data=obj(JSON.parse(bytes));check="marker-pid";assert.equal(data.pid,pid);check="marker-token";assert.equal(data.token,tokens[i]);check="marker-start";assert.equal(data.ticks,st.ticks);
+        check="kernel-reread";const again=statOf(await readFile("/proc/"+pid+"/stat","utf8"),pid);check="stable-start";assert.equal(again.ticks,st.ticks);check="stable-live";assert.ok(!["Z","X","x"].includes(again.state));
         return {ticks:st.ticks,marker:digest(id(data.token))};
       }
       function checkedLaunches(count:number){
-        assert.equal(runtime.mock.calls.length,count);assert.equal(spawn.mock.calls.length,count);
+        check="runtime-count";assert.equal(runtime.mock.calls.length,count);check="spawn-count";assert.equal(spawn.mock.calls.length,count);
         for(let i=0;i<count;i++){
-          const [run]=runtime.mock.calls[i]!,[sp]=spawn.mock.calls[i]!,s=starts[i]!;
-          assert.equal(run.command,commands[i]);assert.equal(run.independentService,true);assert.equal(run.usePty,true);
-          assert.equal(run.scopeKey,owner);assert.equal(run.sessionKey,owner);assert.ok(!run.durable);
-          assert.equal(sp.mode,"pty");assert.equal(sp.runId,s.handle);assert.equal(sp.scopeKey,owner);assert.equal(sp.executionScopeKey,owner);
-          assert.equal(sp.cwd,cwd);assert.equal(sp.executionIntent,"agent-tool");
+          subject=i+1;const [run]=runtime.mock.calls[i]!,[sp]=spawn.mock.calls[i]!,s=starts[i]!;
+          check="command";assert.equal(run.command,commands[i]);check="service";assert.equal(run.independentService,true);check="runtime-pty";assert.equal(run.usePty,true);
+          check="runtime-scope";assert.equal(run.scopeKey,owner);check="runtime-session";assert.equal(run.sessionKey,owner);check="non-durable";assert.ok(!run.durable);
+          check="spawn-mode";assert.equal(sp.mode,"pty");check="spawn-handle";assert.equal(sp.runId,s.handle);check="spawn-scope";assert.equal(sp.scopeKey,owner);check="spawn-session";assert.equal(sp.executionScopeKey,owner);
+          check="spawn-cwd";assert.equal(sp.cwd,cwd);check="spawn-intent";assert.equal(sp.executionIntent,"agent-tool");
         }
         return [runtime.mock.calls.length,spawn.mock.calls.length]
       }
       type Row=[string,number,number,string,string,number];
       const byHandle=(a:Row,b:Row)=>a[0]<b[0]?-1:a[0]>b[0]?1:0;
       async function census(){
-        const listed=await list();assert.equal(listed.length,N);const rows:Row[]=[];
+        check="list-rpc";const listed=await list();check="list-count";assert.equal(listed.length,N);const rows:Row[]=[];
         for(const entry of listed){
-          const h=id(entry.sessionId),s=starts.find(s=>s.handle===h);assert.ok(s);
-          const record=getSession(h);assert.ok(record && !record.exited && record.backgrounded && record.independentService===true);
-          assert.equal(record.scopeKey,owner);assert.equal(record.sessionKey,owner);assert.equal(record.agentId,"main");
-          assert.equal(entry.status,"running");assert.equal(entry.pid,s.pid);assert.equal(record.pid,s.pid);
-          assert.equal(entry.command,commands[s.index]);assert.equal(entry.cwd,cwd);assert.equal(entry.startedAt,s.started);
-          const actual=await live(s.index,positive(entry.pid));assert.equal(actual.ticks,s.ticks);
+          check="list-handle";const h=id(entry.sessionId),s=starts.find(s=>s.handle===h);check="list-member";assert.ok(s);subject=s.index+1;
+          check="registry-state";const record=getSession(h);assert.ok(record && !record.exited && record.backgrounded && record.independentService===true);
+          check="registry-scope";assert.equal(record.scopeKey,owner);check="registry-session";assert.equal(record.sessionKey,owner);check="registry-agent";assert.equal(record.agentId,"main");
+          check="list-running";assert.equal(entry.status,"running");check="list-pid";assert.equal(entry.pid,s.pid);check="registry-pid";assert.equal(record.pid,s.pid);
+          check="list-command";assert.equal(entry.command,commands[s.index]);check="list-cwd";assert.equal(entry.cwd,cwd);check="list-start";assert.equal(entry.startedAt,s.started);
+          const actual=await live(s.index,positive(entry.pid));check="list-kernel-start";assert.equal(actual.ticks,s.ticks);
           rows.push([digest(h),positive(entry.pid),actual.ticks,actual.marker,digest(id(entry.command)),positive(entry.startedAt)]);
         }
-        assert.equal(new Set(rows.map(r=>r[0])).size,N);return seal(rows.sort(byHandle));
+        check="list-unique";assert.equal(new Set(rows.map(r=>r[0])).size,N);return seal(rows.sort(byHandle));
       }
-      async function absent(){assert.equal(await textIfPresent(marker(N)),undefined);assert.equal(await textIfPresent(join(cwd,tokens[N]+".part")),undefined);return true}
-      const launch=(i:number)=>exec.execute("start-"+tokens[i],{command:commands[i],background:true,pty:true,timeoutSeconds:180},stop);
+      async function absent(){subject=N+1;check="probe-marker";assert.equal(await textIfPresent(marker(N)),undefined);check="probe-part";assert.equal(await textIfPresent(join(cwd,tokens[N]+".part")),undefined);return true}
+      const launch=async(i:number)=>{
+        index=subject=i+1;offsetR=runtime.mock.calls.length;offsetS=spawn.mock.calls.length;
+        disposition="pending";status=code=markerSeen="unobserved";policy="not-indicated";check="exec-request";
+        try{
+          const value=await exec.execute("start-"+tokens[i],{command:commands[i],background:true,pty:true,timeoutSeconds:180},stop);
+          disposition="returned";status=allowed(field(value.details,"status"),["running","completed","failed","approval-pending","approval-unavailable","denied"]);
+          code=allowed(field(value.details,"code"),["SYSTEM_RUN_DENIED"]);
+          if(code==="SYSTEM_RUN_DENIED" || status==="denied"){denial=true;policy="denied"}
+          else if(status==="approval-pending"){denial=true;policy="pending"}
+          else if(status==="approval-unavailable"){policy="unavailable"}
+          check="exec-status";return value;
+        }catch(err){
+          disposition="thrown";code=allowed(field(err,"code"),["SYSTEM_RUN_DENIED"]);
+          if(code==="SYSTEM_RUN_DENIED"){denial=true;policy="denied"}throw err;
+        }
+      };
       let released=false,done=false;
       const owned=()=>listRunningSessions().filter(s=>s.scopeKey===owner);
       try{
-        assert.deepEqual(await list(),[]);assert.equal(owned().length,0);await absent();stage="start";
+        check="initial-list";assert.deepEqual(await list(),[]);check="initial-owner";assert.equal(owned().length,0);await absent();stage="start";
         for(let i=0;i<N;i++){
           const res=await launch(i);const r=obj(res.details);
-          if(r.status!=="running"){denial=r.status==="approval-pending" || r.status==="denied";throw Error("Launch not confirmed")}
-          const handle=id(r.sessionId),pid=positive(r.pid),started=positive(r.startedAt);assert.ok(!r.warningText);
-          assert.ok(!starts.some(s=>s.pid===pid||s.handle===handle));
-          await until(()=>textIfPresent(marker(i)),4500,stop);
-          const seen=await live(i,pid);starts.push({handle,pid,ticks:seen.ticks,started,index:i});launched++;
+          if(r.status!=="running" || code==="SYSTEM_RUN_DENIED"){throw Error("Launch not confirmed")}
+          check="returned-handle";const handle=id(r.sessionId);check="returned-pid";const pid=positive(r.pid);check="returned-start";const started=positive(r.startedAt);check="launch-warning";assert.ok(!r.warningText);
+          check="duplicate-identity";assert.ok(!starts.some(s=>s.pid===pid||s.handle===handle));
+          check="startup-marker";await until(async()=>{const value=await textIfPresent(marker(i));markerSeen=value===undefined?"absent":"present";return value},4500,stop);
+          check="initial-live";const seen=await live(i,pid);starts.push({handle,pid,ticks:seen.ticks,started,index:i});launched++;
           checkedLaunches(launched);
         }
         mark("filled");stage="before";const before=await census();mark("before");
-        const boundariesBefore=checkedLaunches(N);const beforeMarkerAbsent=await absent();
+        const boundariesBefore=checkedLaunches(N);check="probe-marker";const beforeMarkerAbsent=await absent();
         stage="refusal";mark("requested");const [attempt]=await Promise.allSettled([launch(N)]);mark("refused");
-        assert.equal(attempt.status,"rejected");assert.ok(attempt.status==="rejected" && attempt.reason instanceof Error);
-        if(attempt.reason.message!==refusal)denial=/denied|permission|approval/i.test(attempt.reason.message);
-        assert.equal(attempt.reason.message,refusal);assert.ok(!("sessionId" in attempt.reason));
-        const boundariesAfter=checkedLaunches(N);const refusedMarkerAbsent=await absent();
+        check="refusal-shape";assert.equal(attempt.status,"rejected");assert.ok(attempt.status==="rejected" && attempt.reason instanceof Error);
+        // Only the typed code or status indicates denial; ordinary capacity refusal is distinct.
+        check="refusal-text";assert.equal(attempt.reason.message,refusal);check="refusal-handle";assert.ok(!("sessionId" in attempt.reason));
+        const boundariesAfter=checkedLaunches(N);check="probe-marker";const refusedMarkerAbsent=await absent();
         stage="after";const after=await census();mark("after");
         const rows:Row[]=starts.map(s=>[digest(s.handle),s.pid,s.ticks,digest(tokens[s.index]!),digest(commands[s.index]!),s.started]);
-        assert.equal(before,seal([...rows].sort(byHandle)));assert.equal(after,before);
-        assert.equal((await readdir(cwd)).filter(x=>x.endsWith(".ready")).length,N);
-        stage="release";await writeFile(gate,"done\n",{flag:"wx"});released=true;mark("release");
+        check="before-join";assert.equal(before,seal([...rows].sort(byHandle)));check="after-join";assert.equal(after,before);
+        check="marker-count";assert.equal((await readdir(cwd)).filter(x=>x.endsWith(".ready")).length,N);
+        stage="release";check="release";await writeFile(gate,"done\n",{flag:"wx"});released=true;mark("release");
         stage="completion";const ended:string[][]=[];
         for(const s of starts){
-          const p=await until(async()=>{
+          subject=s.index+1;check="poll-exit";const p=await until(async()=>{
             const rr=obj((await proc.execute("poll-"+randomUUID(),{action:"poll",sessionId:s.handle,timeout:300},stop)).details);
-            if(rr.status==="running"){assert.equal(rr.sessionId,s.handle);return undefined}return rr;
+            if(rr.status==="running"){check="running-poll-handle";assert.equal(rr.sessionId,s.handle);return undefined}return rr;
           },15000,stop);
-          assert.equal(p.sessionId,s.handle);assert.equal(p.status,"completed");assert.equal(p.exitCode,0);assert.equal(p.exitReason,"exit");
-          assert.ok(p.exitSignal==null && p.timedOut===false && p.noOutputTimedOut!==true && p.finalizationFailed!==true);
-          await until(async()=>await textIfPresent("/proc/"+s.pid+"/stat")===undefined?true:undefined,2500,stop);
+          check="poll-handle";assert.equal(p.sessionId,s.handle);check="poll-complete";assert.equal(p.status,"completed");check="poll-code";assert.equal(p.exitCode,0);check="poll-reason";assert.equal(p.exitReason,"exit");
+          check="natural-exit";assert.ok(p.exitSignal==null && p.timedOut===false && p.noOutputTimedOut!==true && p.finalizationFailed!==true);
+          check="extinction";await until(async()=>await textIfPresent("/proc/"+s.pid+"/stat")===undefined?true:undefined,2500,stop);
           ended.push([digest(id(p.sessionId)),String(p.exitCode),id(p.exitReason),"absent"]);polled++;
         }
         mark("collected");const boundariesFinal=checkedLaunches(N),finalMarkerAbsent=await absent();assert.equal(owned().length,0);
-        assert.equal((await readdir(cwd)).filter(x=>x.endsWith(".ready")).length,N);mark("end");done=true;
+        check="marker-count";assert.equal((await readdir(cwd)).filter(x=>x.endsWith(".ready")).length,N);mark("end");done=true;
         return {owner:digest(owner),rows,before,after,exitJoin:seal(ended),polled,requested:digest(tokens[N]!),refusal:digest(attempt.reason.message),
           rejected:attempt.status,noHandle:!("sessionId" in attempt.reason),absent:[beforeMarkerAbsent,refusedMarkerAbsent,finalMarkerAbsent],
           boundaries:[boundariesBefore,boundariesAfter,boundariesFinal],intervened,clocks};
-      }finally{
+      }catch(err){await freeze(err);throw err}finally{
         try{
-          if(!released){intervened=true;await writeFile(gate,"cleanup\n",{flag:"a"})}
+          if(!released){intervened=true;await writeFile(gate,"cleanup\n",{flag:"a"});releaseWritten=true}
           if(owned().length){
             intervened=true;
             try{await until(async()=>owned().length?undefined:true,5000)}
             catch{
               for(const s of owned()){
                 assert.equal(s.scopeKey,owner);assert.ok(commands.includes(s.command));
-                await proc.execute("cleanup-"+randomUUID(),{action:"kill",sessionId:s.id});
+                killRequests=Math.min(18,killRequests+1);await proc.execute("cleanup-"+randomUUID(),{action:"kill",sessionId:s.id});
               }
               await until(async()=>owned().length?undefined:true,12000);
             }
@@ -159,11 +205,9 @@ it(TITLE,{timeout:210000,retry:0},async({signal})=>{
           if(done)assert.equal(intervened,false);
         }finally{spawn.mockRestore();runtime.mockRestore()}
       }
+      }catch(err){await freeze(err);throw err}
     });
-    const raw=JSON.stringify({...bind,...witness});assert.ok(Buffer.byteLength(raw)<=6000);
+    check="witness";const raw=JSON.stringify({...bind,...witness});assert.ok(Buffer.byteLength(raw)<=6000);
     await writeFile("/evidence/case.tmp",raw,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
-  }finally{
-    const diagnostic=JSON.stringify({...bind,stage,launched,polled,intervened,denial});assert.ok(Buffer.byteLength(diagnostic)<=1024);
-    await writeFile("/evidence/diagnostic.json",diagnostic,{flag:"wx"});
-  }
+  }catch(err){await freeze(err);throw err}finally{await publish()}
 });
