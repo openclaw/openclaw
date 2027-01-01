@@ -5,6 +5,7 @@ import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import {
   isProcessObservationAction,
+  prepareProcessArguments,
   PROCESS_OBSERVATION_REPEATABLE,
   processSchema,
 } from "./bash-tools.schemas.js";
@@ -36,6 +37,7 @@ export function createLazyProcessTool(defaults?: ProcessToolDefaults): AnyAgentT
     interruptible: isProcessObservationAction,
     repeatable: PROCESS_OBSERVATION_REPEATABLE,
     outputSchema: ProcessToolOutputSchema,
+    prepareArguments: prepareProcessArguments,
     execute: async (toolCallId, params, signal, onUpdate) => {
       const source = await loadTool();
       signal?.throwIfAborted();

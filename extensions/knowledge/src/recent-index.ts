@@ -36,6 +36,7 @@ type Entry = { record: LoadedRecord; label: LoadedRecord };
 
 class RecentRecords {
   private readonly loaded = new Map<string, LoadedRecord | undefined>();
+  private readonly leftOut = new Set<LoadedRecord>();
   private readonly stored = new Map<
     string,
     { path: string; raw: string; record?: LoadedRecord } | undefined
@@ -171,38 +172,74 @@ class RecentRecords {
     if (!row || !this.hasEvidence(record)) {
       return undefined;
     }
-    if (row.proven || record.lifecycle === "merged") {
-      return record;
+    if (!row.proven && record.lifecycle !== "merged") {
+      this.leftOut.add(record);
     }
-    if (usable(record)) {
-      throw new ScanRequired();
-    }
-    return undefined;
+    return record;
   }
-  resolve(id: string): LoadedRecord | undefined {
-    let record = this.load(id);
+  resolve(id: string, onMissing?: (id: string) => void): LoadedRecord | undefined {
+    let target = id;
+    let record = this.load(target);
     for (let hops = 0; record?.lifecycle === "merged" && hops < MAX_MERGE_HOPS; hops++) {
-      record = this.load(record.metadata.merged_into!);
+      target = record.metadata.merged_into!;
+      record = this.load(target);
+    }
+    if (!record) {
+      onMissing?.(target);
     }
     return record && usable(record) ? record : undefined;
   }
+  private hasReturned(id: string): boolean {
+    const key = scopeKey(this.scope);
+    const row = executeSqliteQueryTakeFirstSync(
+      this.db,
+      getNodeSqliteKysely<StorageTables>(this.db)
+        .selectFrom("observations")
+        .select("path")
+        .where("scope", "=", key)
+        .where("id", "=", id)
+        .where("hash", "=", ""),
+    );
+    if (!row) {
+      return false;
+    }
+    let raw: string | null;
+    try {
+      raw = this.files.read(`${key}/${row.path}`);
+    } catch {
+      return false;
+    }
+    return raw !== null && this.parse(row.path, raw)?.id === id;
+  }
   private supported(record: LoadedRecord): boolean {
     const reachable = new Set([record]);
+    const wasLeftOut = () => [...reachable].some((entry) => this.leftOut.has(entry));
+    const scanIfReturned = (id: string) => {
+      if (wasLeftOut() && this.hasReturned(id)) {
+        throw new ScanRequired();
+      }
+    };
     for (const { metadata } of reachable) {
       const problems = annotationProblems(metadata, (id) => {
         const target = this.find(id);
+        if (!target) {
+          scanIfReturned(id);
+        }
         return target ? [target] : [];
       });
       if (problems.length) {
         return false;
       }
       for (const reference of referenceIds(metadata)) {
-        const target = this.resolve(reference);
+        const target = this.resolve(reference, scanIfReturned);
         if (!target) {
           return false;
         }
         reachable.add(target);
       }
+    }
+    if (wasLeftOut()) {
+      throw new ScanRequired();
     }
     return true;
   }

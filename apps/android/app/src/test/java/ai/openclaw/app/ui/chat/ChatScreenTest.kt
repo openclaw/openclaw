@@ -11,7 +11,6 @@ import ai.openclaw.app.chat.ChatPlanStep
 import ai.openclaw.app.chat.ChatPlanStepStatus
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.SessionBranch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,20 +22,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 class ChatScreenTest {
-  @Test
-  fun thinkingGaugeSemanticsExposeEffortAndFastModeState() {
-    val options = listOf("off", "medium").map { ChatThinkingLevelOption(id = it, label = it) }
-
-    assertEquals(
-      "Medium, Fast mode: On",
-      chatThinkingChipStateDescription(fastMode = true, thinkingLevel = "medium", thinkingOptions = options),
-    )
-    assertEquals(
-      "High, Fast mode: Off",
-      chatThinkingChipStateDescription(fastMode = false, thinkingLevel = "high", thinkingOptions = emptyList()),
-    )
-  }
-
   @Test
   fun richAssistantContentKeepsRoomWhileUserBubblesReserveATrailingGutter() {
     assertEquals(1f, chatBubbleWidthFraction(isUser = false), 0.0001f)

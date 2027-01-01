@@ -2,12 +2,14 @@ import type { Command } from "commander";
 import { defaultRuntime } from "../runtime.js";
 import { runCommandWithRuntime } from "./cli-utils.js";
 import { formatDocsHelp } from "./help-format.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 export function registerPromosCli(program: Command) {
   const promos = program
     .command("promos")
     .description("Discover and claim promotional model offers from ClawHub")
     .addHelpText("after", () => formatDocsHelp("/cli/promos"));
+  applyParentDefaultHelpAction(promos.helpCommand(true));
 
   promos
     .command("list")

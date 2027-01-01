@@ -610,6 +610,7 @@ it.for(["allowed", "revoked"] as const)(
             status: "error",
             error: CONTINUATION_REVOKED,
             sessionKey: targetKey,
+            notSent: true,
           },
         ],
       });

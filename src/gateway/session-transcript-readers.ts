@@ -18,6 +18,7 @@ import { aggregateSessionTranscriptUsage } from "./session-transcript-derived-re
 import { createSessionActorTranscriptReader } from "./session-transcript-memory-reader.js";
 import type {
   ReadSessionMessagesAsyncOptions,
+  SessionTranscriptMessageBatch,
   SessionTranscriptReadOptions,
   SessionTranscriptReader,
 } from "./session-transcript-read.types.js";
@@ -301,6 +302,13 @@ export async function readSessionMessageByIdAsync(
     signal,
   );
 }
+
+export const readSessionMessagesByIdsAsync = createHistoryPageReader(
+  (reader, scope, batch: SessionTranscriptMessageBatch, signal) =>
+    reader.readSessionMessagesByIdsAsync(scope, batch, signal),
+  (read, target, batch, signal) =>
+    read({ kind: "messages-by-ids", params: { target, batch } }, signal),
+);
 
 export const readSessionMessagesMatchingIdAsync = createHistoryPageReader(
   (reader, scope, messageId: string) => reader.readSessionMessagesMatchingIdAsync(scope, messageId),

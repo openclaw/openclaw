@@ -37,13 +37,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-/** [words] is the local draft; it stays with the caller until the Gateway confirms it. */
 @Composable
 internal fun VoiceWakeScreen(
   viewModel: MainViewModel,
   gatewayName: String,
-  words: List<String>,
-  onWordsChange: (List<String>) -> Unit,
+  savedWords: List<String>,
+  edits: Map<Int, String?>,
+  onEdit: (Int, String?) -> Unit,
   onEnabledChange: (Boolean) -> Unit,
   onBack: () -> Unit,
 ) {
@@ -53,7 +53,13 @@ internal fun VoiceWakeScreen(
   val connected by viewModel.isConnected.collectAsState()
   val save by viewModel.voiceWakeWordsSave.collectAsState()
   val saving = save == VoiceWakeWordsSave.Saving
-  val submit = { viewModel.setVoiceWakeWords(words) }
+  val fields =
+    (savedWords.indices.associateWith { savedWords[it] } + edits).toSortedMap().mapNotNull { (slot, word) ->
+      word?.let { slot to it }
+    }
+  val words = fields.map { it.second }
+  val canSave = connected && !saving && words.size <= VoiceWakePreferences.maxWords && words.any(String::isNotBlank)
+  val submit: () -> Unit = { if (canSave) viewModel.setVoiceWakeWords(words) }
   VoicePage(
     title = nativeString("Voice Wake"),
     onBack = onBack,
@@ -61,7 +67,7 @@ internal fun VoiceWakeScreen(
       VoiceFooter { modifier ->
         when {
           saving -> ClawSecondaryButton(nativeString("Saving"), {}, modifier, enabled = false, loading = true)
-          connected && words.any(String::isNotBlank) -> ClawPrimaryButton(nativeString("Save wake words"), submit, modifier)
+          canSave -> ClawPrimaryButton(nativeString("Save wake words"), submit, modifier)
           else -> ClawSecondaryButton(nativeString("Save wake words"), {}, modifier, enabled = false)
         }
       }
@@ -81,19 +87,20 @@ internal fun VoiceWakeScreen(
       )
     }
     VoiceSectionLabel(nativeString("Wake words"))
-    words.forEachIndexed { index, word ->
+    fields.forEachIndexed { index, (slot, word) ->
       WakeWordField(
         word = word,
         number = index + 1,
         enabled = !saving,
-        onChange = { updated -> onWordsChange(words.toMutableList().also { it[index] = updated }) },
-        onRemove = { onWordsChange(words.filterIndexed { position, _ -> position != index }) },
+        onChange = { updated -> onEdit(slot, updated) },
+        onRemove = { onEdit(slot, null) },
       )
     }
     if (!saving && words.size < VoiceWakePreferences.maxWords) {
+      val newSlot = maxOf(VoiceWakePreferences.maxWords, (fields.lastOrNull()?.first ?: -1) + 1)
       ClawTextButton(
         text = nativeString("Add wake word"),
-        onClick = { onWordsChange(words + "") },
+        onClick = { onEdit(newSlot, "") },
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_add),
       )
     }
@@ -112,7 +119,7 @@ internal fun VoiceWakeScreen(
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
         status = ClawStatus.Danger,
-        actionLabel = nativeString("Retry"),
+        actionLabel = if (canSave) nativeString("Retry") else null,
         onAction = submit,
         actionPadding = 8.dp,
       )

@@ -1,4 +1,5 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { PendingChatCreateDraft } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
@@ -18,13 +19,15 @@ import {
 import type {
   PaneSessionChangeOptions,
   PendingSplitPane,
+  SplitPanePage,
   SplitPaneRestore,
 } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
-import { openPendingSplitPane, openSplitPane } from "./side-chat-split.ts";
+import { openPendingSplitPane, openSplitPane, reopenSplitPane } from "./side-chat-split.ts";
+import { rememberSideChats, sideChatsOf } from "./side-chats.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 type SideChatInput = Omit<CreationComposer["inputs"][number], "id">;
@@ -51,9 +54,12 @@ export type SideChatHost = {
   current: () => boolean;
   focused: { element: Element | null; value: string | null };
   split: (sessionKey: string, options: PaneSessionChangeOptions) => boolean | void;
+  takeOver?: { current: () => boolean };
+  focusComposer?: () => boolean;
 };
 
 type DraftOptions = {
+  foreground: boolean;
   key: string;
   busy: () => boolean;
   create: (pane: PendingSideChat, question: string, turn: SideChatTurn | undefined) => void;
@@ -64,6 +70,41 @@ const openDrafts = new WeakMap<
   { key: string; reopen: () => void; isOpen: () => boolean; close: () => void }
 >();
 const forking = new WeakSet<object>();
+const latestOpen = new WeakMap<object, symbol>();
+type SetAsideDraft = { paneId: string; composer: CreationComposer; submit: { run: () => void } };
+const setAsideDrafts = new WeakMap<
+  ApplicationContext["chatSubmissions"],
+  Map<string, SetAsideDraft[]>
+>();
+
+function setDraftAside(context: ApplicationContext, parentKey: string, draft: SetAsideDraft): void {
+  const { chatSubmissions, gateway } = context;
+  let drafts = setAsideDrafts.get(chatSubmissions);
+  if (!drafts) {
+    const kept = new Map<string, SetAsideDraft[]>();
+    drafts = kept;
+    setAsideDrafts.set(chatSubmissions, kept);
+    const scope = gatewayPresentationScope(gateway);
+    const stop = gateway.subscribe(() => {
+      if (gatewayPresentationScope(gateway) === scope) {
+        return;
+      }
+      stop();
+      setAsideDrafts.delete(chatSubmissions);
+      for (const { composer } of [...kept.values()].flat()) {
+        composer.dispose();
+      }
+    });
+  }
+  drafts.set(parentKey, [...(drafts.get(parentKey) ?? []), draft]);
+}
+
+function takeSetAside(host: SideChatHost, pane: PendingSplitPane): SetAsideDraft | undefined {
+  const kept = setAsideDrafts.get(host.context.chatSubmissions)?.get(host.parentSessionKey) ?? [];
+  const own = kept.findLastIndex((draft) => draft.paneId === pane.id);
+  const index = own < 0 ? kept.findLastIndex((draft) => !pane.hasPane(draft.paneId)) : own;
+  return index < 0 ? undefined : kept.splice(index, 1)[0];
+}
 
 function prepareTurn(context: ApplicationContext, input: SideChatInput): SideChatTurn {
   const body = foldPastedTextAttachments(input.text, input.attachments);
@@ -147,30 +188,57 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   let carried: (SplitPaneRestore & { draft: string }) | undefined;
   let dictationFailed: ((error: Error) => void) | undefined;
   let pane: PendingSplitPane | undefined;
-  const composer = new CreationComposer(context, host.agentId, false, () => queueMicrotask(send));
-  composer.assistantName = host.state.assistantName;
-  composer.acceptsCommands = true;
-  composer.prepareDictationSession = () => {
-    if (!drafting || options.busy()) {
-      return Promise.reject(new Error(t("newSession.createFailed")));
-    }
-    composer.flushInput?.();
-    carried = {
-      draft: composer.message,
-      attachments: cloneChatAttachmentsForIndependentOwner(composer.attachmentDraft.attachments),
-      ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
-      dictate: true,
+  let submit = { run: send };
+  const ownSubmit = submit;
+  let composer = new CreationComposer(context, host.agentId, false, () =>
+    queueMicrotask(() => ownSubmit.run()),
+  );
+  const configure = () => {
+    composer.assistantName = host.state.assistantName;
+    composer.acceptsCommands = true;
+    composer.prepareDictationSession = () => {
+      if (!drafting || options.busy()) {
+        return Promise.reject(new Error(t("newSession.createFailed")));
+      }
+      composer.flushInput?.();
+      carried = {
+        draft: composer.message,
+        attachments: cloneChatAttachmentsForIndependentOwner(composer.attachmentDraft.attachments),
+        ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
+        dictate: true,
+      };
+      setDrafting(false);
+      handle.update({ creation, displayName, canDisplay, message: null });
+      options.create(pending, "", undefined);
+      return new Promise<string | undefined>((_resolve, reject) => {
+        dictationFailed = reject;
+      });
     };
-    setDrafting(false);
-    handle.update({ creation, displayName, canDisplay, message: null });
-    options.create(pending, "", undefined);
-    return new Promise<string | undefined>((_resolve, reject) => {
-      dictationFailed = reject;
-    });
+    composer.mentionDirectory = () =>
+      resolveNewSessionMentionDirectory({ context, agentId: host.agentId, draftOwnerKey: key });
   };
-  composer.mentionDirectory = () =>
-    resolveNewSessionMentionDirectory({ context, agentId: host.agentId, draftOwnerKey: key });
+  configure();
   const draft: PendingChatCreateDraft = {
+    sideChat: {
+      parentSessionKey: host.parentSessionKey,
+      select: (sessionKey) => {
+        if (!drafting) {
+          return;
+        }
+        composer.flushInput?.();
+        const parked = composer.hasInput && pane !== undefined;
+        if (parked) {
+          submit.run = () => {};
+          setDraftAside(context, host.parentSessionKey, { paneId: pane!.id, composer, submit });
+        }
+        setDrafting(false);
+        pane?.select(sessionKey);
+        handle.clear();
+        if (!parked) {
+          composer.dispose();
+        }
+      },
+    },
     focus: { mount: () => owns() && pane?.selected() !== false },
     close: () => {
       if (!drafting) {
@@ -272,7 +340,13 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     });
     options.create(pending, input.text, turn);
   }
-  if (!host.split(key, { splitRight: openPendingSplitPane((next) => (pane = next)) }) || !pane) {
+  const openPendingPane = openPendingSplitPane((next) => (pane = next));
+  const openPane = (page: SplitPanePage) =>
+    (options.foreground || !page.narrow()) && openPendingPane(page);
+  if (
+    !host.split(key, host.takeOver ? { takeOver: openPane } : { splitRight: openPane }) ||
+    !pane
+  ) {
     handle.clear();
     composer.dispose();
     return false;
@@ -299,6 +373,14 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       undefined,
     );
     return true;
+  }
+  const kept = takeSetAside(host, pane);
+  if (kept) {
+    composer.dispose();
+    ({ composer, submit } = kept);
+    submit.run = send;
+    configure();
+    handle.update(draftEntry());
   }
   setDrafting(true);
   openDrafts.set(host.owner, {
@@ -359,11 +441,11 @@ async function create(
   draft: string,
 ): Promise<boolean> {
   const { state, parentSessionKey, agentId, current } = host;
-  const row = current()
+  const loaded = current()
     ? selectedChatSessionRow(state)
     : state.sessionsResult?.sessions.find((candidate) => candidate.key === parentSessionKey);
   const fail = (error: string) => {
-    if (!pendingPane?.fail(error) && current()) {
+    if (!pendingPane?.fail(error) && (host.takeOver?.current() ?? current())) {
       showToast({ severity: "error", message: error });
     }
     return false;
@@ -371,6 +453,14 @@ async function create(
   const message = turn?.message ?? question;
   forking.add(host.owner);
   try {
+    const row =
+      loaded ??
+      (
+        await state.client?.request<{ session: GatewaySessionRow | null }>("sessions.describe", {
+          key: parentSessionKey,
+          agentId,
+        })
+      )?.session;
     const created = await state.sessions.createResult({
       agentId,
       parentSessionKey,
@@ -403,12 +493,14 @@ async function create(
       pendingPane.open(nextDraft, handoff?.restore);
     } else {
       pendingPane?.fail();
-      if (!current()) {
+      if (!(host.takeOver?.current() ?? current())) {
         return created.initialRun.status === "started";
       }
-      opened = host.split(created.key, {
-        splitRight: openSplitPane(nextDraft, handoff?.restore),
-      });
+      const openPane = openSplitPane(nextDraft, handoff?.restore);
+      opened = host.split(
+        created.key,
+        host.takeOver ? { takeOver: openPane } : { splitRight: openPane },
+      );
     }
     if (rejected) {
       showToast({ severity: "error", message: rejected.error });
@@ -421,32 +513,87 @@ async function create(
   }
 }
 
-export function openSideChat(
+async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
+  const loaded = sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey);
+  const client = host.state.client;
+  if (loaded.length || !client) {
+    return loaded;
+  }
+  const result = await client.request<{ sessions?: GatewaySessionRow[] }>("sessions.list", {
+    rowMode: "compact",
+    excludeDock: true,
+    limit: 200,
+    spawnedBy: host.parentSessionKey,
+  });
+  return sideChatsOf(result.sessions, host.parentSessionKey);
+}
+
+export async function openSideChat(
   host: SideChatHost,
   question: string,
   draft: string,
-  images: SideChatInput["attachments"],
+  attachments: SideChatInput["attachments"],
 ): Promise<boolean> {
   if (forking.has(host.owner)) {
-    if (images.length) {
+    if (attachments.length) {
       showToast({ severity: "error", message: t("chat.sendErrors.newSessionLoading") });
     }
-    return Promise.resolve(false);
+    return false;
+  }
+  const { chatMessage } = host.state;
+  const request = Symbol("open side chat");
+  latestOpen.set(host.owner, request);
+  if (
+    !question &&
+    !draft &&
+    !attachments.length &&
+    !host.takeOver &&
+    !openDrafts.get(host.owner)?.isOpen()
+  ) {
+    if (selectedChatSessionRow(host.state)?.createdSurface === "side-chat") {
+      return host.focusComposer?.() ?? true;
+    }
+    const ownsFocus = focusUnchanged(host.focused);
+    const replaced = () => !host.current() || latestOpen.get(host.owner) !== request;
+    let existing: GatewaySessionRow[];
+    try {
+      existing = await findSideChats(host);
+    } catch (error) {
+      if (replaced()) {
+        return false;
+      }
+      throw error;
+    }
+    if (replaced()) {
+      return false;
+    }
+    if (host.state.client) {
+      rememberSideChats(host.context.gateway, host.state.client, host.parentSessionKey, existing);
+    }
+    if (existing[0]) {
+      const opened = host.split(existing[0].key, {
+        splitRight: reopenSplitPane(
+          existing.map((row) => row.key),
+          ownsFocus(),
+          host.state.chatMessage === chatMessage,
+        ),
+      });
+      return opened !== false;
+    }
   }
   const key = isIncognitoSessionKey(host.parentSessionKey)
     ? undefined
     : `agent:${host.agentId}:dashboard:${generateUUID()}`;
-  if (key && !question && !draft && !images.length) {
-    return Promise.resolve(
-      openDraft(host, {
-        key,
-        busy: () => forking.has(host.owner),
-        create: (pane, text, turn) => void create(host, key, pane, text, turn, ""),
-      }),
-    );
+  if (key && !question && !draft && !attachments.length) {
+    return openDraft(host, {
+      key,
+      foreground: host.state.chatMessage === chatMessage,
+      busy: () => forking.has(host.owner),
+      create: (pane, text, turn) => void create(host, key, pane, text, turn, ""),
+    });
   }
-  const input = { text: question, attachments: images, createdAt: Date.now() };
-  const turn = images.length ? prepareTurn(host.context, input) : undefined;
+  const input = { text: question, attachments, createdAt: Date.now() };
+  const turn = attachments.length ? prepareTurn(host.context, input) : undefined;
   const pendingPane = key ? openPending(host, key, input) : undefined;
   return create(host, key, pendingPane, question, turn, draft);
 }

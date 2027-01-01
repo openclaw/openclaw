@@ -74,7 +74,11 @@ export function captureDurableChatAttachments(
       mimeType: attachment.mimeType,
       ...(attachment.origin ? { origin: attachment.origin } : {}),
       ...(attachment.recordedAudio
-        ? { recordedAudio: true, recordingRevision: attachment.recordingRevision }
+        ? {
+            recordedAudio: true,
+            recordingRevision: attachment.recordingRevision,
+            recordingTarget: attachment.recordingTarget,
+          }
         : {}),
       ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
       ...(typeof attachment.sizeBytes === "number" ? { sizeBytes: attachment.sizeBytes } : {}),

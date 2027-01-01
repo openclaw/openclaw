@@ -56,6 +56,7 @@ function QuotaRow(props: {
       <div
         class="context-usage__limit"
         role="progressbar"
+        tabindex={props.runsOut ? 0 : undefined}
         aria-label={props.label}
         aria-valuemin="0"
         aria-valuemax="100"

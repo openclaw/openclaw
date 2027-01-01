@@ -40,6 +40,7 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { logVerbose } from "../../globals.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
@@ -286,11 +287,12 @@ export async function saveModelProviderApiKey(params: {
     !keyExists || reactivatesKey || !config.auth?.profiles?.[profileId]
       ? await captureBillingRoutesBeforeAuthStoreWrite(config)
       : undefined;
+  const credential: AuthProfileCredential = { type: "api_key", provider, key };
   await withCurrentCredentials(async () => {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
       profileId,
-      credential: { type: "api_key", provider, key },
+      credential,
       agentDir,
       preserveApiKeyMetadata: true,
       resetFailureState: true,
@@ -360,7 +362,29 @@ export async function saveModelProviderApiKey(params: {
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
+  let orderWarning: string | undefined;
+  if (params.keepSharedKey && !agentOnly && accounts.hasExplicitOrder) {
+    const after = {
+      cfg: savedConfig,
+      provider,
+      store: { ...store, profiles: { ...store.profiles, [profileId]: credential } },
+    };
+    try {
+      const binding = resolveProviderEntryApiKeyProfileReference(after);
+      const order = resolveAuthProfileOrderWithMetadata({ ...after, readinessMode: "read-only" });
+      if (
+        order.hasExplicitOrder &&
+        !order.profileIds.includes(profileId) &&
+        !(binding.kind === "profile" && binding.profileId === profileId)
+      ) {
+        orderWarning = "The account order leaves out this key, so it won't be used automatically.";
+      }
+    } catch {
+      logVerbose("Could not check the account order after saving the API key.");
+    }
+  }
   const warning = [
+    orderWarning,
     agentOnly && (!saved || ownerDir === undefined)
       ? `Saved for ${params.agentId} only.`
       : undefined,
