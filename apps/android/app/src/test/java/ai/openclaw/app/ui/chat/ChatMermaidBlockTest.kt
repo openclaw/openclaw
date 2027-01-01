@@ -78,7 +78,7 @@ class ChatMermaidBlockTest {
   @Test
   fun jsonOpensAsATreeAndKeepsItsOriginalSource() {
     val source = """{"title": "Open \u0022studio\"", "note": null, "cover": {"image": "Sunset.jpg"}, "steps": ["Draft", "Ship"]}"""
-    val broken = """{"title": """
+    val broken = listOf("""{"title": """, """{"token": YOUR_TOKEN}""")
     val code = mutableStateOf(source)
     composeRule.setContent {
       ClawDesignTheme { key(code.value) { ChatCodeReader(code.value, "json", onQuote = null, onDismiss = {}) } }
@@ -100,8 +100,12 @@ class ChatMermaidBlockTest {
     }
     composeRule.onNodeWithText("Raw").performClick()
     composeRule.onNodeWithText(source).assertIsDisplayed()
-    composeRule.runOnIdle { code.value = broken }
-    composeRule.onNodeWithText("Tree").assertDoesNotExist()
-    composeRule.onNodeWithText(broken.trimEnd()).assertIsDisplayed()
+    composeRule.onNodeWithText("Tree").performClick()
+    composeRule.onNodeWithText("0: Draft").assertExists()
+    broken.forEach { text ->
+      composeRule.runOnIdle { code.value = text }
+      composeRule.onNodeWithText("Tree").assertDoesNotExist()
+      composeRule.onNodeWithText(text.trimEnd()).assertIsDisplayed()
+    }
   }
 }

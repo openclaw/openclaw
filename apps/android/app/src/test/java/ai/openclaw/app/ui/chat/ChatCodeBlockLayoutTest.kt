@@ -100,16 +100,18 @@ class ChatCodeBlockLayoutTest {
 
   @Test
   fun anOpenReaderSurvivesTheReplyBecomingHistory() {
-    val code = (1..40).joinToString("\n") { "step $it" }
+    val steps = mutableStateOf(20)
     val live = mutableStateOf(true)
     val readers = ChatReaders()
     show {
       CompositionLocalProvider(LocalChatReaders provides readers) {
         readers.Sheet()
+        val code = (1..steps.value).joinToString("\n") { "step $it" }
         key(live.value) { ChatMarkdown("```\n$code\n```", ClawTheme.colors.text, isStreaming = live.value) }
       }
     }
-    click("Show all 40 lines")
+    click("Show all 20 lines")
+    composeRule.runOnIdle { steps.value = 40 }
     composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(39)
     visibleGlyph("step 40")
     composeRule.runOnIdle { live.value = false }

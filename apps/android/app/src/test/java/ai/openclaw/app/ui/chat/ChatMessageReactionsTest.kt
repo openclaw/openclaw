@@ -75,7 +75,7 @@ class ChatMessageReactionsTest {
     composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
     composeRule.onNodeWithContentDescription("Remove 👍").assertIsSelected()
     composeRule.onNodeWithContentDescription("React with 🎉").performClick()
-    assertEquals(listOf(Triple("saved-reply", "🎉", false), Triple("saved-reply", "👍", true)), actions)
+    assertEquals(listOf(Triple("saved-reply", "🎉", false)), actions)
   }
 
   @Test

@@ -232,8 +232,8 @@ internal fun ChatMessageList(
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
         ) { openFullMessage, loadedMessage ->
-          // Decided once at opening, so nothing collapses while it is being read.
-          val newestAtOpening = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
+          // Decided once at opening, so nothing collapses while it is being read, not even the first reply of a new chat.
+          val newestAtOpening = remember(fullMessageOwner, messages.isNotEmpty()) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
             val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
             ChatBubble(
