@@ -34,6 +34,7 @@ import {
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
+import { captureSessionActiveSteerTarget } from "../../config/sessions/session-active-steer.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -61,10 +62,7 @@ import {
   getSessionControllerInjectionPredecessors,
   resolveSessionControllerInjectionSignal,
 } from "../../sessions/session-controller.mailbox-source.js";
-import {
-  canInjectReplyMessageTarget,
-  captureReplyMessageInjectionTarget,
-} from "../../sessions/session-controller.message-injection.js";
+import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import {
   getRpcSourceIdentity,
@@ -245,10 +243,16 @@ export function createChatSendMessageInjectionStarter(params: {
           resolveSessionControllerInjectionSignal(input, params.abortSignal),
         );
         assertCurrent();
-        const current = captureReplyMessageInjectionTarget(operation);
+        const current = captureSessionActiveSteerTarget({
+          activeRunScopeKey: input.mailbox.owner.id,
+          storePath,
+          sessionKey,
+          agentId,
+          sessionId: operation?.sessionId,
+          runId: activeSteer.runId,
+        });
         if (
           !current ||
-          current.runId !== activeSteer.runId ||
           current[replyMessageInjectionTargetOwner].ownerSettlement !==
             target[replyMessageInjectionTargetOwner].ownerSettlement
         ) {
