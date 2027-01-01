@@ -1176,6 +1176,7 @@ src/infra/directory-watch-host.worker.ts
 src/infra/directory-watch-parent.worker.ts
 src/infra/disk-space.ts
 src/infra/dispatch-wrapper-resolution.ts
+src/infra/device-auth-store.kernel.ts
 src/infra/device-identity-store-options.ts
 src/infra/device-identity-store.ts
 src/infra/device-identity.ts
@@ -2242,6 +2243,7 @@ src/shared/avatar-policy.ts
 src/shared/conversation-ref.ts
 src/shared/dedupe-by-key.ts
 src/shared/deferred.ts
+src/shared/device-auth.ts
 src/shared/detached-async-context.ts
 src/shared/dot-path.ts
 src/shared/effect-authority.ts

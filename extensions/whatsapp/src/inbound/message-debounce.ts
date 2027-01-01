@@ -3,9 +3,12 @@ import {
   type InboundDebounceCreateParams,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit, lookupInboundMessageMetaForTarget } from "../quoted-message.js";
+import { getWhatsAppChannelRuntime } from "../runtime.js";
 import { toWhatsappJid } from "../targets-runtime.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { extractMediaKind, extractMediaLink, projectWhatsAppInboundMessage } from "./extract.js";
@@ -37,6 +40,7 @@ function byReceipt(a: BufferedMessage, b: BufferedMessage) {
 
 export function createWhatsAppInboundMessageDebouncer(options: {
   resolveDebounceMs: () => number | undefined;
+  resolveConfig?: () => OpenClawConfig;
   onMessage: (msg: AdmittedWebInboundCallbackMessage) => Promise<void>;
   shouldDebounce?: (msg: AdmittedWebInboundCallbackMessage) => boolean;
   markRead: (target: WhatsAppReadReceiptTarget | undefined) => Promise<void>;
@@ -79,6 +83,31 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     identitiesOverlap(original.platform.sender, edit.platform.sender);
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     Boolean(msg.event.revision) || (options.shouldDebounce?.(msg) ?? true);
+  const shouldBypassAlbum = async (msg: WhatsAppQueuedInboundMessage): Promise<boolean> => {
+    const text = msg.payload.commandBody ?? msg.payload.body;
+    if (msg.forwarded || !text.includes("/")) {
+      return false;
+    }
+    const cfg = options.resolveConfig?.() ?? {};
+    return Boolean(
+      await getWhatsAppChannelRuntime().commands.hasExecutableCommand?.(text, cfg, {
+        channel: "whatsapp",
+        ...(msg.admission.conversation.kind === "group" && {
+          agentId: resolveAgentRoute({
+            cfg,
+            channel: "whatsapp",
+            accountId: msg.admission.accountId,
+            peer: msg.admission.conversation,
+          }).agentId,
+          groupContext: {
+            Provider: "whatsapp",
+            ChatType: "group",
+            To: msg.platform.recipientJid,
+          },
+        }),
+      }),
+    );
+  };
 
   const applyBufferedEdits = async (entries: BufferedMessage[]) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
@@ -490,19 +519,19 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         }
       }
     }
-    if (
-      !album &&
-      !input.event.revision &&
-      !input.payload.media &&
-      !input.payload.body.includes("/")
-    ) {
+    if (!album && !input.event.revision && !input.payload.media) {
       for (const [albumKey, batch] of pendingKeys) {
         if (!batch.albumMembers || batch.senderKey !== senderKey(input)) {
           continue;
         }
         const members = [...batch.albumMembers.values()];
         const photo = members.find((member) => !member.album?.header);
-        if (photo && buildKey(photo) === key && !(await shouldHoldFlush(members))) {
+        if (
+          photo &&
+          buildKey(photo) === key &&
+          !(await shouldBypassAlbum(input)) &&
+          !(await shouldHoldFlush(members))
+        ) {
           await debouncer.flushKey(albumKey);
         }
       }
