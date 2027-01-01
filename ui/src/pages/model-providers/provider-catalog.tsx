@@ -452,24 +452,6 @@ export function ProviderCatalog(props: {
               name: t("modelProviders.accessTitle"),
             })}
           />
-          <Show when={props.retrySetup}>
-            {(retry) => (
-              <InlineAlert tone="warning" role="alert">
-                <p>{t("modelProviders.catalog.localUnavailable")}</p>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  aria-label={t("modelProviders.actionNamed", {
-                    action: t("common.retry"),
-                    name: t("modelProviders.catalog.localModels"),
-                  })}
-                  onClick={() => retry()()}
-                >
-                  {t("common.retry")}
-                </button>
-              </InlineAlert>
-            )}
-          </Show>
           <Show when={props.setup}>{(setup) => <ActivationNotices {...setup()} />}</Show>
           <Show when={popular().length}>
             <h3>
@@ -555,6 +537,24 @@ export function ProviderCatalog(props: {
             )}
           </Show>
         </div>
+        <Show when={props.retrySetup}>
+          {(retry) => (
+            <InlineAlert tone="warning" role="alert">
+              <p>{t("modelProviders.catalog.localUnavailable")}</p>
+              <button
+                type="button"
+                class="btn btn--sm"
+                aria-label={t("modelProviders.actionNamed", {
+                  action: t("common.retry"),
+                  name: t("modelProviders.catalog.localModels"),
+                })}
+                onClick={() => retry()()}
+              >
+                {t("common.retry")}
+              </button>
+            </InlineAlert>
+          )}
+        </Show>
       </div>
       <Show when={props.active && !wizardOpen() && Boolean(manual())}>
         <ModelDialog

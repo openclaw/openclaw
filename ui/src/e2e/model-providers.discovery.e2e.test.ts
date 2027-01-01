@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { capability } from "../test-helpers/model-providers.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -97,17 +98,37 @@ suite.define(() => {
       const module = controlUiE2eBuiltModuleRequest(
         "ui/src/pages/model-setup/model-setup-page.tsx",
       );
-      await page.route(module, (route) => route.abort("failed"));
+      const failSetup = Promise.withResolvers<void>();
+      await page.route(module, async (route) => {
+        await failSetup.promise;
+        await route.abort("failed");
+      });
       const gateway = await installSetupGateway(page, {
         featureMethods: [rpc.detect],
-        methodResponses: { [rpc.detect]: setup.makeDetection({ setupComplete: true }) },
+        methodResponses: {
+          "models.authStatus": {
+            ts: 1,
+            providers: [],
+            providerCapabilities: [capability("openai", { quickApiKeySetup: true })],
+          },
+          [rpc.detect]: setup.makeDetection({ setupComplete: true }),
+        },
       });
       await page.goto(suite.server.baseUrl + "settings/model-providers");
       const discover = page.locator("[data-models-add-provider]");
       await discover.click();
+      const account = page.locator('[data-models-catalog-provider="account:openai"] button');
+      await account.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      expect(await account.isEnabled()).toBe(true);
+      const beforeFailure = await account.boundingBox();
+      expect(beforeFailure).not.toBeNull();
+      failSetup.resolve();
       const error = /Couldn’t complete the request/u;
       const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
       await expect.poll(() => toast.count()).toBe(1);
+      await page.getByRole("button", { name: "Retry: Local models", exact: true }).waitFor();
+      expect(await account.boundingBox()).toEqual(beforeFailure);
       expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
       expect(await page.getByRole("dialog", { name: "Add a provider" }).count()).toBe(1);
       await page.locator("[data-models-catalog-search]").waitFor();
