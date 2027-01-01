@@ -180,10 +180,16 @@ describe("ClawRouter plugin", () => {
     const oauthDetails = { error_code: oauthCode };
     expect(classify({ code: oauthCode })).toBe("route_unavailable");
     for (const error of [{ code: oauthCode }, { details: oauthDetails }]) {
-      for (const prefix of ["", "403 ", "403: "]) {
-        expect(classify({ code: "403", errorMessage: prefix + JSON.stringify({ error }) })).toBe(
-          "route_unavailable",
-        );
+      for (const [prefix, suffix] of [
+        ["", ""],
+        ["403 ", ""],
+        ["403: ", ""],
+        ["403 ", "; Retry-After: 7 seconds"],
+        ["403 ", "; Retry-After: 5e-7 seconds"],
+      ]) {
+        expect(
+          classify({ code: "403", errorMessage: prefix + JSON.stringify({ error }) + suffix }),
+        ).toBe("route_unavailable");
       }
     }
     for (const overrides of [

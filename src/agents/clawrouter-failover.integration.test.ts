@@ -57,11 +57,11 @@ it.each([
     "upstream OAuth policy",
     403,
     "oauth_not_allowed_for_organization",
-    "OAuth authentication is not allowed for this organization",
+    "OAuth authentication is not allowed for this organization. ".repeat(12),
     false,
     "route_unavailable",
   ],
-  ["revoked router key", 403, "proxy_key_revoked", "API key revoked", true, "auth_permanent"],
+  ["revoked router key", 403, "proxy_key_revoked", "proxy key is revoked", true, "auth"],
   ["router budget", 402, "budget_exhausted", "proxy key budget is exhausted", true, "billing"],
   ["router authentication", 401, "invalid_api_key", "Invalid API key", true, "auth"],
 ] as const)(
@@ -104,6 +104,7 @@ it.each([
                 reply.writeHead(status, {
                   "content-type": "application/json",
                   ...(native ? { "x-clawrouter-error-code": code } : {}),
+                  ...(upstreamOAuth ? { "retry-after": "7" } : {}),
                 });
                 const error = upstreamOAuth
                   ? { type, message, details: { error_code: code } }

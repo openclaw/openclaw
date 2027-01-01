@@ -69,14 +69,16 @@ const UPSTREAM_SPEND_CODES = new Set([
   "project_spend_limit_exceeded",
 ]);
 
+function stripRetryTiming(message: string): string {
+  return message.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
+}
+
 function isUpstreamSpendDenial(code: string | undefined, message: string): boolean {
   if (code && code !== "429" && code !== "rate_limit_error") {
     return UPSTREAM_SPEND_CODES.has(code);
   }
   try {
-    const envelope = message
-      .replace(/^429(?:\s+|:\s*)/, "")
-      .replace(/; Retry-After: (?:\d+(?:\.\d+)?|Infinity) seconds$/, "");
+    const envelope = stripRetryTiming(message).replace(/^429(?:\s+|:\s*)/, "");
     const body = readRecord(JSON.parse(envelope));
     const error = readRecord(body?.error);
     if (typeof error?.code === "string") {
@@ -417,7 +419,9 @@ export default defineSingleProviderPluginEntry({
           if (code === undefined || code === String(status)) {
             try {
               const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403(?:\s+|:\s*)/;
-              const body = readRecord(JSON.parse(errorMessage.replace(prefix, "")));
+              const body = readRecord(
+                JSON.parse(stripRetryTiming(errorMessage).replace(prefix, "")),
+              );
               const error = readRecord(body?.error);
               const errorCode = error?.code ?? readRecord(error?.details)?.error_code;
               if (typeof errorCode === "string" && routeCodes.includes(errorCode)) {
