@@ -76,6 +76,7 @@ import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.VoiceWakePreferences
+import ai.openclaw.app.voice.VoiceWakeWordsSave
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -703,8 +704,7 @@ class MainViewModel internal constructor(
   val voiceWakeStatusText: StateFlow<String> = runtimeState(initial = "Off") { it.voiceWakeStatusText }
   val voiceWakeLastTriggeredCommand: StateFlow<String?> =
     runtimeState(initial = null) { it.voiceWakeLastTriggeredCommand }
-  val voiceWakeWordsSaving: StateFlow<Boolean> = runtimeState(initial = false) { it.voiceWakeWordsSaving }
-  val voiceWakeWordsNoticeText: StateFlow<String?> = runtimeState(initial = null) { it.voiceWakeWordsNoticeText }
+  internal val voiceWakeWordsSave: StateFlow<VoiceWakeWordsSave?> = runtimeState(initial = null) { it.voiceWakeWordsSave }
   val appearanceTextScale: StateFlow<AppearanceTextScale> = prefs.appearanceTextScale
   val appearanceThemeMode: StateFlow<AppearanceThemeMode> = prefs.appearanceThemeMode
   val appearanceThemeFamily: StateFlow<AppearanceThemeFamily> = prefs.appearanceThemeFamily
@@ -1503,6 +1503,8 @@ class MainViewModel internal constructor(
   fun setVoiceWakeEnabled(enabled: Boolean): Unit = ensureRuntime().setVoiceWakeEnabled(enabled)
 
   fun setVoiceWakeWords(values: List<String>): Unit = ensureRuntime().setVoiceWakeWords(values)
+
+  internal fun acknowledgeVoiceWakeWordsSave(): Unit = ensureRuntime().acknowledgeVoiceWakeWordsSave()
 
   fun refreshVoiceWakePermission(): Unit = ensureRuntime().refreshVoiceWakePermission()
 
