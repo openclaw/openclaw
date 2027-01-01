@@ -34,7 +34,8 @@ function plutil(input, ...args) {
 }
 function write(file, value) {
   if (!native) {
-    return writeFileSync(file, serialize(value));
+    writeFileSync(file, serialize(value));
+    return;
   }
   const { expiresAt, ...body } = value;
   const json = JSON.stringify(body, (_, item) =>
@@ -89,7 +90,8 @@ const doc =
       }
     : { OpenClawTests: target, OpenClawLogicTests: logic };
 if (format !== "0") {
-  doc.__xctestrun_metadata__ = { FormatVersion: Number(format) };
+  const metadata = "__xctestrun_metadata__";
+  doc[metadata] = { FormatVersion: Number(format) };
 }
 write(path.join(products, "OpenClaw_iphonesimulator.xctestrun"), doc);
 
@@ -355,6 +357,7 @@ function command(args, { env, timeout, killSignal } = {}) {
     assert(booted, "Unable to lookup in current state: Shutdown");
     return args.at(-1) === "app" ? app : data;
   }
+  return undefined;
 }
 
 let error = null;

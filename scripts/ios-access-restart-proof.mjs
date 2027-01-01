@@ -15,6 +15,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
+const runMetadataKey = "__xctestrun_metadata__";
 const restartTest = "GatewayAccessRestartTests/testAcknowledgedSignOutSurvivesProcessRestart";
 
 function requireProof(valid, message) {
@@ -124,7 +125,7 @@ function selectRun(products, files) {
       continue;
     }
     const doc = files.readRun(path.join(products, name));
-    const version = doc.__xctestrun_metadata__?.FormatVersion ?? 1;
+    const version = doc[runMetadataKey]?.FormatVersion ?? 1;
     requireProof(version === 1 || version === 2, "Unsupported generated test run format");
     if (version === 1) {
       if (isDictionary(doc.OpenClawTests)) {
