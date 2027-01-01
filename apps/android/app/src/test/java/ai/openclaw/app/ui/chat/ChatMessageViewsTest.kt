@@ -36,7 +36,9 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -1089,18 +1091,35 @@ class ChatMessageViewsTest {
 
   @Test
   @Config(shadows = [HiddenMagnifier::class])
-  fun holdingCodeSelectsItWithoutOpeningTheMessageMenu() {
+  fun holdingCodeOrALinkCopiesItWithoutOpeningTheMessageMenu() {
     val pagedCode = (1..300).joinToString("\n") { "step $it" }
+    val opened = mutableListOf<String>()
+    val uriHandler =
+      object : UriHandler {
+        override fun openUri(uri: String) {
+          opened += uri
+        }
+      }
     composeRule.setContent {
-      ClawDesignTheme {
-        ChatMessageActionHost(text = "An answer", onReply = {}) {
-          ChatMarkdown(
-            "Run this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
-            textColor = ClawTheme.colors.text,
-          )
+      CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+        ClawDesignTheme {
+          ChatMessageActionHost(text = "An answer", onReply = {}) {
+            ChatMarkdown(
+              "[Release guide](https://example.com/guide)\n\nRun this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
+              textColor = ClawTheme.colors.text,
+            )
+          }
         }
       }
     }
+
+    val link = composeRule.onNodeWithText("Release guide", useUnmergedTree = true)
+    link.performTouchInput { longClick(centerLeft + Offset(4f, 0f)) }
+    composeRule.onNodeWithText("Select text").assertDoesNotExist()
+    assertEquals("https://example.com/guide", clipboardText())
+    assertEquals(emptyList<String>(), opened)
+    link.performTouchInput { click(centerLeft + Offset(4f, 0f)) }
+    composeRule.runOnIdle { assertEquals(listOf("https://example.com/guide"), opened) }
 
     composeRule.onNodeWithText("restic backup photos", useUnmergedTree = true).performTouchInput { longClick(centerLeft + Offset(4f, 0f)) }
     composeRule.onNodeWithText("Select text").assertDoesNotExist()
@@ -1117,7 +1136,11 @@ class ChatMessageViewsTest {
   @OptIn(ExperimentalTestApi::class)
   private fun copySelection(): String {
     composeRule.onAllNodes(isRoot())[0].performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
-    return composeRule.runOnIdle {
+    return clipboardText()
+  }
+
+  private fun clipboardText(): String =
+    composeRule.runOnIdle {
       RuntimeEnvironment
         .getApplication()
         .getSystemService(ClipboardManager::class.java)
@@ -1127,7 +1150,6 @@ class ChatMessageViewsTest {
         ?.toString()
         .orEmpty()
     }
-  }
 }
 
 @Implements(Magnifier::class)
