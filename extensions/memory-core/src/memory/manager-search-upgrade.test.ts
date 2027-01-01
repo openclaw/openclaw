@@ -109,11 +109,16 @@ async function publishIndex(
   }
   return dbPath;
 }
-it.each(["unchanged", "endpoint", "sources", "scope"])(
+it.each(["unchanged", "paused-chats", "endpoint", "sources", "scope"])(
   "rebuilds only an exact predecessor on ordinary search (settings %s)",
   async (change) => {
     const requested = "embedding@desk";
-    const settings = { model: requested, cacheEnabled: true, vectorEnabled: false };
+    const settings = {
+      model: requested,
+      cacheEnabled: true,
+      vectorEnabled: false,
+      ...(change === "paused-chats" ? { rememberAcrossConversations: true } : {}),
+    };
     const cfg = fixture.createConfig(settings);
     const create = embeddings.createEmbeddingProvider;
     let upgraded = false;
@@ -165,7 +170,7 @@ it.each(["unchanged", "endpoint", "sources", "scope"])(
       });
       const manager = await fixture.getFreshManager(currentConfig, "default");
       const hits = await manager.search("alpha");
-      if (change !== "unchanged") {
+      if (change !== "unchanged" && change !== "paused-chats") {
         expect(manager.status().custom?.indexIdentity).toMatchObject({
           status: "mismatched",
           owner: "configuration",
@@ -204,13 +209,17 @@ it.each(["unchanged", "endpoint", "sources", "scope"])(
   },
 );
 
-it.each([256, 384])(
-  "rebuilds a previously ignored %i-wide setting before the first query",
-  async (width) => {
+it.each([
+  { width: 256, rememberAcrossConversations: true },
+  { width: 384, rememberAcrossConversations: false },
+])(
+  "rebuilds a previously ignored $width-wide setting before the first query (recall: $rememberAcrossConversations)",
+  async ({ width, rememberAcrossConversations }) => {
     const cfg = fixture.createConfig({
       outputDimensionality: width,
       cacheEnabled: true,
       vectorEnabled: false,
+      rememberAcrossConversations,
     });
     let declared: number | undefined;
     const create = embeddings.createEmbeddingProvider;
