@@ -1,4 +1,5 @@
 import type {
+  AssistantHistoryMessage,
   AssistantMessage,
   AssistantMessageEvent,
   ImageContent,
@@ -91,6 +92,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
   transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
 
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+
+  onResponseCompleted?: (message: AssistantHistoryMessage) => Promise<void> | void;
 
   shouldStopAfterTurn?: (context: ShouldStopAfterTurnContext) => boolean | Promise<boolean>;
 

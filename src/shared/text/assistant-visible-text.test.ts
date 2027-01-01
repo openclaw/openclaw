@@ -223,6 +223,10 @@ describe("sanitizeAssistantVisibleText", () => {
 
 it.each([
   ["Tool call: read {\nThe total is 42.", "The total is 42."],
+  ['Tool call: read\n\n{"total":42}', '{"total":42}'],
+  ["Tool call: read\r\n \t\r\n[1, 2]", "[1, 2]"],
+  ['Tool call: read\n{"path":"internal"}\nDone.', "Done."],
+  ['Tool call: read arguments:\n\n{"path":"internal"}\nDone.', "Done."],
   ['Tool result: {"items": [\n  "internal value",\nThe total is 42.', "The total is 42."],
   ['Tool result: [\n  {"path":"internal.txt"},\nDone.', "Done."],
   ['Tool result: [\n  "internal value",\nThe total is 42.', "The total is 42."],

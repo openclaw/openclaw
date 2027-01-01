@@ -1,21 +1,15 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import { runAgentLoop as runCoreAgentLoop } from "../../packages/agent-core/src/agent-loop.js";
 import {
   Agent as CoreAgent,
   type AgentOptions as CoreAgentOptions,
 } from "../../packages/agent-core/src/agent.js";
 import type { CompactionSettings } from "../../packages/agent-core/src/index.js";
 import type { AgentCoreRuntimeDeps } from "../../packages/agent-core/src/runtime-deps.js";
-import type {
-  CompleteSimpleFn,
-  StreamFn,
-  AssistantHistoryMessage,
-} from "../../packages/llm-core/src/index.js";
+import type { CompleteSimpleFn, StreamFn } from "../../packages/llm-core/src/index.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { runPluginStreamConsumer } from "../plugins/plugin-instance-scope.js";
 import { PluginCapabilityRemovedError } from "../plugins/removed-capability-error.js";
-import { createSdkCompletionStream } from "./agent-core-completions.js";
 import { completeSimple, streamSimple } from "./llm.js";
 
 export const openClawAgentCoreRuntime = {
@@ -36,47 +30,13 @@ export const openClawAgentCoreRuntime = {
     streamSimple(model, context, options)) satisfies StreamFn,
 } satisfies AgentCoreRuntimeDeps;
 
-type CompletionObserver = {
-  onResponseCompleted?: (message: AssistantHistoryMessage) => Promise<void> | void;
-};
-export type AgentOptions = CoreAgentOptions & CompletionObserver;
 export class Agent extends CoreAgent {
-  constructor(options: AgentOptions = {}) {
-    const { onResponseCompleted, ...rest } = options;
-    super({ runtime: openClawAgentCoreRuntime, ...rest });
-    if (onResponseCompleted) {
-      this.subscribe(createSdkCompletionStream(onResponseCompleted));
-    }
+  constructor(options: CoreAgentOptions = {}) {
+    super({ runtime: openClawAgentCoreRuntime, ...options });
   }
 }
 
-type LoopArguments = Parameters<typeof runCoreAgentLoop>;
-export async function runAgentLoop(
-  prompts: LoopArguments[0],
-  context: LoopArguments[1],
-  config: LoopArguments[2] & CompletionObserver,
-  emit: LoopArguments[3],
-  signal?: LoopArguments[4],
-  streamFn?: LoopArguments[5],
-  runtime?: LoopArguments[6],
-) {
-  if (!config.onResponseCompleted) {
-    return runCoreAgentLoop(prompts, context, config, emit, signal, streamFn, runtime);
-  }
-  const observe = createSdkCompletionStream(config.onResponseCompleted);
-  return runCoreAgentLoop(
-    prompts,
-    context,
-    config,
-    async (event) => {
-      await emit(event);
-      await observe(event);
-    },
-    signal,
-    streamFn,
-    runtime,
-  );
-}
+export { runAgentLoop } from "../../packages/agent-core/src/index.js";
 export { streamProxy } from "../agents/runtime/proxy.js";
 export type { ProxyAssistantMessageEvent, ProxyStreamOptions } from "../agents/runtime/proxy.js";
 
@@ -140,6 +100,7 @@ export type {
   AgentEvent,
   AgentMessage,
   AfterToolCallContext,
+  AgentOptions,
   AgentState,
   AgentTool,
   AgentToolProgress,

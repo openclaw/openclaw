@@ -201,10 +201,45 @@ export async function runAgentLoopContinue(
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
 }
 
+function settledProviderResponse(
+  messages: AgentMessage[],
+  start: number,
+  message: AssistantMessage,
+  terminal: boolean,
+): AssistantMessage {
+  const parts = messages.slice(start).filter((part) => part.role === "assistant");
+  if (parts.length === 1 && !message.content.some((block) => block.type === "toolCall")) {
+    return message;
+  }
+  const content = parts.flatMap((part) => part.content);
+  const completed = {
+    ...message,
+    content,
+    openclawSplitAnswer: true as const,
+    ...(terminal ? { openclawToolTurnEnded: true as const } : {}),
+  };
+  if (
+    completed.stopReason === "stop" &&
+    completed.endTurn === false &&
+    !completed.openclawToolTurnEnded &&
+    content.some((block) => block.type === "toolCall" && !block.async)
+  ) {
+    completed.stopReason = "toolUse";
+  }
+  if (parts.some((part) => "openclawDisplayContent" in part)) {
+    const display = parts.flatMap((part) => {
+      const projected = "openclawDisplayContent" in part ? part.openclawDisplayContent : undefined;
+      return Array.isArray(projected) ? projected : part.content;
+    });
+    return Object.assign(completed, { openclawDisplayContent: display });
+  }
+  return completed;
+}
+
 async function runLoop(
   state: { context: AgentContext },
   newMessages: AgentMessage[],
-  initialConfig: AgentLoopConfig & { toolRepeatState: ToolRepeatState },
+  { onResponseCompleted, ...initialConfig }: AgentLoopConfig & { toolRepeatState: ToolRepeatState },
   signal: AbortSignal | undefined,
   emit: AgentEventSink,
   streamFn?: StreamFn,
@@ -379,6 +414,7 @@ async function runLoop(
 
       const toolPlan: ToolPlanState = { executionStarted: false, launches: [] };
       const streamedSteering = createStreamedSteeringConfig(config);
+      const responseStart = newMessages.length;
       const streamed = await streamAgentResponse(
         state.context,
         turnTaint.streamConfig(config),
@@ -465,8 +501,8 @@ async function runLoop(
         await settleFailedAnswer(streamed.commitAnswer, message, error);
         throw error;
       }
+      const terminal = executedToolBatch?.terminate === true && !streamed.continuationRequired;
       if (streamed.commitAnswer) {
-        const terminal = executedToolBatch?.terminate && !streamed.continuationRequired;
         if (!terminal) {
           const recovering =
             toolRepeatState.recovery?.pendingGuidance &&
@@ -504,6 +540,11 @@ async function runLoop(
       turnOpen = false;
       if (executedToolBatch?.fatal) {
         throw executedToolBatch.fatal.error;
+      }
+      if (onResponseCompleted) {
+        await onResponseCompleted(
+          settledProviderResponse(newMessages, responseStart, message, terminal),
+        );
       }
       if (message.stopReason === "aborted" && (!executedToolBatch?.repeatStop || signal?.aborted)) {
         if (signal?.aborted && runtime?.isLocalError?.(signal.reason)) {

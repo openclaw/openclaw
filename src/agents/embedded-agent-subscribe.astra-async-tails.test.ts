@@ -2003,15 +2003,17 @@ it.each(
     '"Result": [Guide](https://example.test/)',
     '"Result": {not a JSON object}.',
     '"Result": "42" is the answer.',
-  ].flatMap((expected, index) =>
-    [0, 1].flatMap((attempts) =>
-      [false, true].map((enforce) => ({ expected, index, attempts, enforce })),
+  ]
+    .map((expected) => ({ source: "Tool call: read {\n" + expected, expected }))
+    .concat({ source: 'Tool call: read\n\n{"total":42}', expected: '{"total":42}' })
+    .flatMap(({ source, expected }, index) =>
+      [0, 1].flatMap((attempts) =>
+        [false, true].map((enforce) => ({ source, expected, index, attempts, enforce })),
+      ),
     ),
-  ),
 )(
-  "preserves prose after a malformed trace in delivery and saved Chat (case=$index, recovery=$attempts, tagged=$enforce)",
-  async ({ expected, attempts, enforce }) => {
-    const source = "Tool call: read {\n" + expected;
+  "preserves the answer after a trace in delivery and saved Chat (case=$index, recovery=$attempts, tagged=$enforce)",
+  async ({ source, expected, attempts, enforce }) => {
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "trace-answer",

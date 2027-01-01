@@ -513,7 +513,7 @@ function stripStructuredTracePayloads(
     }
     const from = match.index + match[0].length - line.length + head[0].length;
     const prefix =
-      /^(?:[ \t]*[\w.-]+)?\s*(?:(?:args|arguments|parameters|input)\s*[:=]\s*)?(?=$|\{|\[\s*(?:[[{"\d-]|true\b|false\b|null\b))/i.exec(
+      /^(?:[ \t]*[\w.-]+)?(?:\s*(?:args|arguments|parameters|input)\s*[:=]\s*|[ \t]*(?:\r?\n[ \t]*)?)(?=$|\{|\[\s*(?:[[{"\d-]|true\b|false\b|null\b))/i.exec(
         text.slice(from),
       );
     if (!prefix) {

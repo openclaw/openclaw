@@ -302,35 +302,95 @@ it("keeps an unpublished tool prefix out of the response callback on a sink fail
   expect(completed).toEqual([]);
 });
 
-it("continues a saved tool-use completion only with the matching result", async () => {
-  const saved: AgentMessage[] = [];
-  const executed: string[] = [];
-  const tools = [makeTool("read", executed)];
-  const agent = new Agent({
-    initialState: { model, tools },
-    streamFn: createTurnSequenceStream([[makeCall("read", "lookup")]]),
-    prepareNextTurnWithContext: () => ({ stop: true }),
-    onResponseCompleted: (message) => {
-      saved.push(structuredClone(message));
-    },
-  });
-  agent.subscribe((event) => {
-    if (event.type === "message_end" && event.message.role !== "assistant") {
-      saved.push(structuredClone(event.message));
-    }
-  });
-  await agent.prompt("Read.");
-  expect(saved.at(-1)).toMatchObject({ role: "assistant", stopReason: "toolUse" });
-  const reopen = (messages: AgentMessage[]) =>
-    new Agent({
-      initialState: { model, tools, messages },
-      streamFn: createTurnSequenceStream([[{ type: "text", text: "Done." }]]),
+it.each([false, true])(
+  "reopens a saved synchronous tool response (terminal=%s)",
+  async (terminal) => {
+    const saved: AgentMessage[] = [];
+    const executed: string[] = [];
+    const tools = [
+      {
+        ...makeTool("read"),
+        execute: async () => {
+          executed.push("read");
+          return { content: [], details: {}, terminate: terminal };
+        },
+      },
+    ];
+    const requests: Message[][] = [];
+    const agent = new Agent({
+      initialState: { model, tools },
+      streamFn: createTurnSequenceStream([[makeCall("read", "lookup")]], requests),
+      prepareNextTurnWithContext: terminal ? undefined : () => ({ stop: true }),
+      onResponseCompleted: (message) => {
+        saved.push(structuredClone(message));
+      },
     });
-  await expect(
-    reopen(saved.filter((row) => row.role !== "toolResult")).continue(),
-  ).rejects.toMatchObject({ code: "openclaw_transcript_not_continuable" });
-  const resumed = reopen(saved);
-  await resumed.continue();
-  expect(resumed.state.messages.at(-1)).toMatchObject({ content: [{ text: "Done." }] });
-  expect(executed).toEqual(["read"]);
-});
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 0 });
+    agent.subscribe((event) => {
+      if (event.type === "message_end" && event.message.role !== "assistant") {
+        saved.push(structuredClone(event.message));
+      }
+    });
+    await agent.prompt("Read.");
+    expect(saved.at(-1)).toMatchObject({ role: "assistant", stopReason: "toolUse" });
+    const reopen = (messages: AgentMessage[]) =>
+      new Agent({
+        initialState: { model, tools, messages },
+        streamFn: createTurnSequenceStream([[{ type: "text", text: "Done." }]], requests),
+      });
+    await expect(
+      reopen(saved.filter((row) => row.role !== "toolResult")).continue(),
+    ).rejects.toMatchObject({ code: "openclaw_transcript_not_continuable" });
+    const resumed = reopen(saved);
+    if (terminal) {
+      expect.soft(saved.at(-1)).toMatchObject({ openclawToolTurnEnded: true });
+      await expect
+        .soft(resumed.continue())
+        .rejects.toMatchObject({ code: "openclaw_transcript_not_continuable" });
+      expect(requests).toHaveLength(1);
+    } else {
+      await resumed.continue();
+      expect(resumed.state.messages.at(-1)).toMatchObject({ content: [{ text: "Done." }] });
+      expect(requests).toHaveLength(2);
+    }
+    expect(executed).toEqual(["read"]);
+  },
+);
+
+it.each([0, 1])(
+  "keeps the repeat stop on the lifecycle stream only (recovery=%i)",
+  async (attempts) => {
+    const completed: AgentMessage[] = [];
+    const requests: Message[][] = [];
+    const executed: string[] = [];
+    const notices: string[] = [];
+    const agent = new Agent({
+      initialState: { model, tools: [makeTool("read", executed)] },
+      streamFn: createTurnSequenceStream(
+        Array.from({ length: 20 + attempts }, (_, i) => [makeCall("read", String(i))]),
+        requests,
+      ),
+      onResponseCompleted: (message) => {
+        completed.push(message);
+      },
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
+    agent.subscribe((event) => {
+      if (
+        (event.type === "message_end" || event.type === "turn_end") &&
+        event.message.role === "assistant" &&
+        event.message.errorCode === "tool_repeat_limit"
+      ) {
+        notices.push(event.type);
+      }
+    });
+    await agent.prompt("Read.");
+    expect(notices).toEqual(["message_end", "turn_end"]);
+    expect(requests).toHaveLength(20 + attempts);
+    expect(executed).toHaveLength(19);
+    expect(completed).toHaveLength(requests.length);
+    expect(completed).not.toContainEqual(
+      expect.objectContaining({ errorCode: "tool_repeat_limit" }),
+    );
+  },
+);

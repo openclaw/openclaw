@@ -115,8 +115,11 @@ subscribers before the tool starts, and the loop awaits their callbacks.
 For one complete assistant record per provider response, use
 the `onResponseCompleted` callback in `Agent` options or `runAgentLoop` config. These separate completion callbacks retain the tool calls and
 text without changing incremental delivery. They run after tool settlement, not
-at the pre-execution stop point. Keep tool-result records too; the SDK puts
-completed calls before their results for replay.
+at the pre-execution stop point. Host notices such as `tool_repeat_limit` stay on
+the lifecycle stream and do not create provider records. Keep tool-result records
+too; the SDK puts completed calls before their results for replay. A completion
+with `openclawToolTurnEnded: true` stays closed when you reopen it, even if the
+provider omitted `endTurn`.
 
 - With [tool-loop recovery](/tools/loop-detection#automatic-recovery), an
   unfinished completion has `endTurn: false`; it is not the final answer.

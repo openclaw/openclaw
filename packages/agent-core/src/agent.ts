@@ -91,6 +91,7 @@ export interface AgentOptions {
   getApiKey?: NonNullable<AgentLoopConfig["getApiKey"]>;
   onPayload?: SimpleStreamOptions["onPayload"];
   onResponse?: SimpleStreamOptions["onResponse"];
+  onResponseCompleted?: AgentLoopConfig["onResponseCompleted"];
   beforeToolCall?: NonNullable<AgentLoopConfig["beforeToolCall"]>;
   resolveDeferredTool?: AgentLoopConfig["resolveDeferredTool"];
   afterToolCall?: NonNullable<AgentLoopConfig["afterToolCall"]>;
@@ -121,6 +122,7 @@ export class Agent {
   private readonly followUpQueue: PendingMessageQueue;
   private toolRepeatState?: ToolRepeatState;
   private readonly toolInterruptions = new ToolInterruptions();
+  private readonly onResponseCompleted?: AgentOptions["onResponseCompleted"];
 
   public convertToLlm: NonNullable<AgentOptions["convertToLlm"]>;
   public transformContext?: NonNullable<AgentOptions["transformContext"]>;
@@ -181,6 +183,7 @@ export class Agent {
     this.getApiKey = options.getApiKey;
     this.onPayload = options.onPayload;
     this.onResponse = options.onResponse;
+    this.onResponseCompleted = options.onResponseCompleted;
     providerToolResultObserver.copy(options, this);
     this.beforeToolCall = options.beforeToolCall;
     this.resolveDeferredTool = options.resolveDeferredTool;
@@ -480,6 +483,7 @@ export class Agent {
       sessionId: this.sessionId,
       onPayload: this.onPayload,
       onResponse: this.onResponse,
+      onResponseCompleted: this.onResponseCompleted,
       transport: this.transport,
       thinkingBudgets: this.thinkingBudgets,
       maxRetryDelayMs: this.maxRetryDelayMs,
