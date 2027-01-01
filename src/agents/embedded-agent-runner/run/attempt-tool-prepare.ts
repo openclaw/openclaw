@@ -286,6 +286,18 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
+  const audioScope = attempt.config?.tools?.media?.audio?.scope;
+  const videoSoundDenied =
+    audioScope &&
+    (await import("../../../media-understanding/resolve.js")).resolveScopeDecision({
+      scope: audioScope,
+      ctx: {
+        Surface: attempt.messageChannel,
+        Provider: attempt.messageProvider,
+        ChatType: attempt.chatType,
+        SessionKey: attempt.sessionKey,
+      },
+    }) === "deny";
   const audioEnabled = attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
   const onReadAudio = createReadAudioReceiver(
     params.runAbortController.signal,
@@ -452,6 +464,19 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         ...buildConversationContext(),
         onReadAudio,
+        videoView:
+          attempt.model.input?.includes("image") &&
+          (attempt.model.api === "openai-responses" ||
+            attempt.model.api === "openai-chatgpt-responses")
+            ? {
+                owner: params.runAbortController.signal,
+                onAudio: createReadAudioReceiver(
+                  params.runAbortController.signal,
+                  !videoSoundDenied,
+                  "pending",
+                ),
+              }
+            : undefined,
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,

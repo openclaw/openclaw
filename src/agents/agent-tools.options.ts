@@ -97,6 +97,7 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  videoView?: Parameters<typeof import("./tools/video-view-tool.js").createVideoViewTool>[0];
   onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
   sessionSendPermissionPolicy?: PreparedSessionPermissionPolicy;
   exactToolGrant?: import("../shared/tool-grant.js").ExactToolGrant;

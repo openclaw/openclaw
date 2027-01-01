@@ -5,6 +5,7 @@ import {
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
   PROVIDER_STATE_SOURCE,
+  transportMedia,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
@@ -567,6 +568,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     profileId,
     privateOutcomes,
   );
+  const transport = transportMedia(attempt.model.api);
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
   const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
   if (audio === "recording") {
@@ -622,7 +624,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
-        supportsNativeVideo: providerInput?.includes("video"),
+        videoViewOwner: input.abortSignal,
+        blockVideoFrames: input.settingsManager.getBlockImages(),
+        // A model declaration cannot add video blocks to the Responses wire format.
+        supportsNativeVideo:
+          transport?.audio === "responses" && !transport.video
+            ? false
+            : providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,

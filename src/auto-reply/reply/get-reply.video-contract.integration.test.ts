@@ -1,0 +1,398 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { installPrivateUpdateHandoffStore } from "../../../test/helpers/private-update-handoff-store.js";
+import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
+import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
+import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
+import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveSystemBin } from "../../infra/resolve-system-bin.js";
+import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { reserveTestPortListener } from "../../test-utils/port-claims.js";
+import { getReplyFromConfig } from "./get-reply.js";
+
+beforeEach(bindSessionMcpRuntimeTestScheduler);
+afterEach(async () => {
+  await disposeAllSessionMcpRuntimes();
+  await resetPreparedModelRuntimeSnapshotsForTest();
+});
+
+const ffmpeg = resolveSystemBin("ffmpeg", { trust: "standard" });
+const ffprobe = resolveSystemBin("ffprobe", { trust: "standard" });
+
+/** Answers each request with the next scripted video_view call, then with text. */
+async function converse(options: {
+  allow: boolean;
+  scopeProbe?: string;
+  removeAfterFirst?: boolean;
+  quoted?: boolean;
+  forwarded?: boolean;
+  input: ("text" | "image" | "audio" | "video")[];
+  turns: { text: string; call?: Record<string, unknown> }[];
+}): Promise<string[]> {
+  return await withOpenClawTestState(
+    {
+      label: "video-view",
+      env: { OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1", OPENCLAW_TEST_FAST: undefined },
+    },
+    async (state) => {
+      installPrivateUpdateHandoffStore(state.root);
+      const requests: string[] = [];
+      let call: Record<string, unknown> | undefined;
+      const server = await reserveTestPortListener({
+        offsets: [0],
+        createListener: () =>
+          createServer((request, reply) => {
+            const chunks: Buffer[] = [];
+            request.on("data", (chunk: Buffer) => chunks.push(chunk));
+            request.on("end", () => {
+              const body = Buffer.concat(chunks).toString("utf8");
+              requests.push(body);
+              const ref = /source_ref=([0-9a-f]+)/.exec(body)?.[1];
+              const args = ref && call ? { source_ref: ref, ...call } : undefined;
+              call = undefined;
+              const { response } = providerResponse({
+                api: "openai-responses",
+                model: "viewer",
+                id: `resp_${requests.length}`,
+                messageId: `msg_${requests.length}`,
+                text: args ? "" : "ok",
+                calls: args ? [{ id: `call_${requests.length}`, name: "video_view" }] : [],
+              });
+              reply.writeHead(200, { "content-type": "text/event-stream" });
+              // The shared fixture always emits empty tool arguments.
+              const input = JSON.stringify(JSON.stringify(args ?? {}));
+              void response.text().then((text) => reply.end(text.replaceAll('"{}"', input)));
+            });
+          }),
+      });
+      try {
+        const address = server.listener.address();
+        if (!address || typeof address === "string") {
+          throw new Error("Expected a TCP listener");
+        }
+        const cfg: OpenClawConfig = {
+          agents: {
+            entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
+            defaults: { skipBootstrap: true, model: { primary: "local/viewer" } },
+          },
+          models: {
+            providers: {
+              local: {
+                baseUrl: `http://${address.address}:${address.port}/v1`,
+                apiKey: "synthetic-key",
+                agentRuntime: { id: "openclaw" },
+                api: "openai-responses",
+                models: [
+                  {
+                    id: "viewer",
+                    name: "viewer",
+                    api: "openai-responses",
+                    reasoning: false,
+                    input: options.input,
+                    contextWindow: 128_000,
+                    maxTokens: 1024,
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  },
+                ],
+              },
+            },
+          },
+          plugins: { enabled: false, slots: { memory: "none" } },
+          skills: { load: { watch: false } },
+          tools: { profile: "minimal", ...(options.allow ? { alsoAllow: ["video_view"] } : {}) },
+        };
+        if (options.scopeProbe && options.scopeProbe !== "allowed") {
+          cfg.tools = {
+            ...cfg.tools,
+            media: {
+              audio: {
+                scope:
+                  options.scopeProbe === "other-channel"
+                    ? { rules: [{ action: "deny", match: { channel: "telegram" } }] }
+                    : { default: "deny" },
+              },
+            },
+          };
+        }
+        const cases = {
+          channel: { channel: "discord" },
+          direct: { chatType: "direct" },
+          key: { keyPrefix: "discord:123" },
+        } as const;
+        if (options.scopeProbe && Object.hasOwn(cases, options.scopeProbe)) {
+          const match = cases[options.scopeProbe as keyof typeof cases];
+          cfg.tools = {
+            ...cfg.tools,
+            media: { audio: { scope: { rules: [{ action: "deny", match }] } } },
+          };
+        }
+        if (options.scopeProbe === "asr-off") {
+          cfg.tools = { ...cfg.tools, media: { audio: { enabled: false } } };
+        }
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        const inbound = path.join(state.stateDir, "media", "inbound");
+        await fs.mkdir(inbound, { recursive: true });
+        const file = path.join(inbound, "clip.mp4");
+        const args =
+          "-v error -f lavfi -i color=red:s=96x64:d=2:r=8 -f lavfi -i color=blue:s=96x64:d=2:r=8 " +
+          "-f lavfi -i sine=frequency=440:duration=4 -filter_complex [0:v][1:v]concat=n=2:v=1:a=0[v] " +
+          "-map [v] -map 2:a -c:v mpeg4 -c:a aac";
+        await promisify(execFile)(ffmpeg!, [...args.split(" "), file]);
+        let total = 0;
+        for (const [index, turn] of options.turns.entries()) {
+          if (index === 1 && options.removeAfterFirst) {
+            cfg.tools = { profile: "minimal", deny: ["video_view"] };
+            await state.writeConfig(cfg);
+            setRuntimeConfigSnapshot(cfg);
+          }
+          call = turn.call;
+          const clip = {
+            path: file,
+            contentType: "video/mp4",
+            kind: "video" as const,
+
+            ...(options.quoted ? { source: "quote" as const } : {}),
+          };
+          await getReplyFromConfig(
+            {
+              Body: turn.text,
+              RawBody: turn.text,
+              CommandBody: turn.text,
+              ...(options.forwarded
+                ? { ForwardedFrom: "Fixture sender", ForwardedFromId: "456" }
+                : {}),
+              From: "discord:123",
+              To: "discord:123",
+              Provider: options.forwarded ? "telegram" : "discord",
+              Surface: "discord",
+              OriginatingChannel: "discord",
+              OriginatingTo: "discord:123",
+              SenderId: "123",
+              ChatType: "direct",
+              CommandAuthorized: true,
+              MessageSid: String(index),
+              SessionKey: "agent:main:discord:123",
+              media: index === 0 ? [clip] : [],
+            },
+            {},
+            cfg,
+          );
+          // A busy session queues the turn, so its requests can follow the returned reply.
+          total += turn.call ? 2 : 1;
+          await vi.waitFor(() => expect(requests).toHaveLength(total), 30_000);
+          expect(await waitForSessionRunIdle("agent:main:discord:123", 30_000)).toBe(true);
+        }
+        return requests;
+      } finally {
+        server.listener.closeAllConnections();
+        await server.releaseListener();
+        await server.claim.release();
+      }
+    },
+  );
+}
+
+const count = (request: string, part: string) => request.split(part).length - 1;
+
+it.skipIf(!ffmpeg || !ffprobe).each([
+  { quoted: false, allow: true },
+  { quoted: true, allow: true },
+  { quoted: true, allow: false },
+  { quoted: false, allow: false },
+])(
+  "media contract: quoted=$quoted allowed=$allow",
+  async ({ quoted, allow }) => {
+    const requests = await converse({
+      allow,
+      quoted,
+      input: ["text", "image", "audio"],
+      turns: [{ text: "what happens?" }],
+    });
+    expect(requests).toHaveLength(1);
+    const ref = requests[0]!.includes("source_ref=");
+
+    expect(ref).toBe(allow);
+  },
+  120000,
+);
+it.skipIf(!ffmpeg || !ffprobe).each([false, true])(
+  "history wire: quoted=%s",
+  async (quoted) => {
+    const requests = await converse({
+      allow: true,
+      quoted,
+      input: ["text", "image", "audio"],
+      turns: [
+        { text: "What color is visible at second 3?", call: { show: "frames", start: 3 } },
+        { text: "Repeat the answer in one word." },
+        { text: "Now listen to the first second.", call: { show: "sound", start: 0, end: 1 } },
+      ],
+    });
+    type Part = { type: string; input_audio?: { format: string; data: string } };
+    const audio = requests.map((request) => {
+      const body: { input: Array<{ content?: Part[] | string; output?: Part[] | string }> } =
+        JSON.parse(request);
+      return body.input
+        .flatMap((item) =>
+          Array.isArray(item.content)
+            ? item.content
+            : Array.isArray(item.output)
+              ? item.output
+              : [],
+        )
+        .filter((part) => part.type === "input_audio");
+    });
+    const frames = requests.map((r) => count(r, "data:image/png"));
+
+    expect(requests).toHaveLength(5);
+    expect(requests[0]).toContain("source_ref=");
+    expect(requests[1]).toContain("about 3.0s");
+    expect.soft(frames).toEqual([0, 1, 0, 0, 0]);
+    expect(audio.map((a) => a.length)).toEqual([0, 0, 0, 0, 1]);
+    expect(audio[4]![0]!.input_audio!.format).toBe("wav");
+    expect(Buffer.from(audio[4]![0]!.input_audio!.data, "base64").subarray(0, 4).toString()).toBe(
+      "RIFF",
+    );
+    expect(requests.every((r) => !r.includes("data:video/"))).toBe(true);
+  },
+  120000,
+);
+it("history isolation: only old video frames leave the outgoing request", async () => {
+  const { materializeProviderContext } =
+    await import("../../agents/embedded-agent-runner/run/images.js");
+  const result = (toolName: string, id: string) => ({
+    role: "toolResult" as const,
+    toolName,
+    toolCallId: id,
+    isError: false,
+    timestamp: 1,
+    content: [
+      { type: "text" as const, text: id },
+      { type: "image" as const, mimeType: "image/png", data: "AA==" },
+    ],
+  });
+  const old = result("video_view", "earlier");
+  const other = result("read", "unrelated");
+  const current = result("video_view", "now");
+  const messages = [
+    old,
+    other,
+    { role: "user" as const, content: "next question", timestamp: 2 },
+    current,
+  ];
+  const before = structuredClone(messages);
+  const out = await materializeProviderContext({
+    context: { messages },
+    workspaceDir: process.cwd(),
+    supportsNativeAudio: true,
+  });
+  expect(out.messages).toEqual([
+    { ...old, content: old.content.slice(0, 1) },
+    other,
+    messages[2],
+    current,
+  ]);
+  expect(messages).toEqual(before);
+});
+it.skipIf(!ffmpeg || !ffprobe)(
+  "image-only refuses sound explicitly",
+  async () => {
+    const requests = await converse({
+      allow: true,
+      input: ["text", "image"],
+      turns: [{ text: "What do you hear?", call: { show: "sound" } }],
+    });
+    const last = requests.at(-1)!;
+    expect(last).toContain("current model cannot hear sound");
+    expect(last).not.toContain('"input_audio"');
+  },
+  120000,
+);
+it.skipIf(!ffmpeg || !ffprobe)(
+  "removing video_view drops previous frames",
+  async () => {
+    const requests = await converse({
+      allow: true,
+      removeAfterFirst: true,
+      input: ["text", "image"],
+      turns: [{ text: "What color?", call: { show: "frames", start: 3 } }, { text: "Repeat it." }],
+    });
+    const frames = requests.map((r) => count(r, "data:image/png"));
+    const tools = requests.map(
+      (r) => JSON.parse(r).tools?.some((t: { name: string }) => t.name === "video_view") ?? false,
+    );
+    expect(tools).toEqual([true, true, false]);
+    expect(frames).toEqual([0, 1, 0]);
+  },
+  120000,
+);
+it.skipIf(!ffmpeg || !ffprobe)(
+  "forwarded video supplies frames only on request",
+  async () => {
+    const requests = await converse({
+      allow: true,
+      forwarded: true,
+      input: ["text", "image"],
+      turns: [{ text: "What color?", call: { show: "frames", start: 3 } }],
+    });
+    expect(requests.map((r) => count(r, "data:image/png"))).toEqual([0, 1]);
+  },
+  120000,
+);
+it
+  .skipIf(!ffmpeg || !ffprobe)
+  .each(["allowed", "audio-denied", "frames-only", "other-channel"] as const)(
+  "video audio policy: %s",
+  async (mode) => {
+    const show = mode === "frames-only" ? "frames" : "sound";
+    const requests = await converse({
+      allow: true,
+      scopeProbe: mode,
+      input: ["text", "image", "audio"],
+      turns: [
+        {
+          text: show === "frames" ? "What color?" : "What sound?",
+          call: { show, start: 0, end: 1 },
+        },
+      ],
+    });
+    const last = requests.at(-1)!;
+    const observed = {
+      requests: requests.length,
+      ref: requests[0]?.includes("source_ref="),
+      audio: last.includes('"type":"input_audio"'),
+      frame: last.includes("data:image/png"),
+      result: last.includes("function_call_output"),
+    };
+
+    expect(observed.result).toBe(true);
+    expect(observed.audio).toBe(mode === "allowed" || mode === "other-channel");
+    expect(observed.frame).toBe(mode === "frames-only");
+  },
+  120000,
+);
+it.skipIf(!ffmpeg || !ffprobe).each(["channel", "direct", "key", "asr-off"])(
+  "video audio rule: %s",
+  async (mode) => {
+    const requests = await converse({
+      allow: true,
+      scopeProbe: mode,
+      input: ["text", "image", "audio"],
+      turns: [{ text: "What sound?", call: { show: "sound", start: 0, end: 1 } }],
+    });
+    const last = requests.at(-1)!;
+    const sent = last.includes('"type":"input_audio"');
+    const denied = last.includes("Audio is disabled for this chat");
+    expect(sent).toBe(mode === "asr-off");
+    expect(denied).toBe(mode !== "asr-off");
+  },
+  120000,
+);

@@ -53,6 +53,12 @@ Git worktree.
 | Sandboxed                           | The sandbox filesystem only                                                                                                       |
 | Unsandboxed, without workspace-only | Also other host files, when tool policy allows `read`                                                                             |
 
+## Inspect an attached video
+
+Allow `video_view` for a compatible image-capable Responses model to inspect a video available in the conversation, including a quoted video. The Gateway needs local `ffmpeg` and `ffprobe`. The model can request up to eight frames or up to 30 seconds of sound per call. Sound requires an audio-capable model. If `tools.media.audio.scope` denies audio in this chat, the tool can still return frames but cannot extract sound. Disabling automatic transcription alone does not block sound.
+
+The Gateway decodes the requested part locally and sends the result to the reply provider. Later turns keep the text, not the extracted frames or audio. Ask about a specific time to inspect another part while the attachment is still available.
+
 ## Provider capability matrix
 
 These pages list the providers for each capability:

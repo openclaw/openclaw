@@ -56,6 +56,12 @@ export function wrapStreamFnWithMessageTransform(
               (fact) => fact.nativeAudio === true,
             ),
       );
+    // Previously returned frames must still be filtered after the tool is removed.
+    handoff.required =
+      nextContext.tools?.some((tool) => tool.name === "video_view") ||
+      nextContext.messages.some(
+        (message) => message.role === "toolResult" && message.toolName === "video_view",
+      );
     return streamFn(model, nextContext, {
       ...options,
       [PROVIDER_CONTEXT_HANDOFF]: handoff,

@@ -55,6 +55,7 @@ import {
   MAX_IMAGE_INPUT_BYTES,
   sanitizeImageBlocks,
 } from "../../tool-images.js";
+import { prepareVideoView } from "../../tools/video-view-tool.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
@@ -591,6 +592,9 @@ type PromptMediaOptions = {
   supportsNativeAudio?: boolean;
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
+  videoViewOwner?: AbortSignal;
+  blockVideoFrames?: boolean;
+  videoView?: ReturnType<typeof prepareVideoView>;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -741,6 +745,21 @@ async function materializePromptMediaMessages(
       beforeHistory = undefined;
     }
     const message = messages[index];
+    // Keep the tool's text in history, but only send frames in the turn that requested them.
+    if (
+      options.provider &&
+      index < activeUserIndex &&
+      message?.role === "toolResult" &&
+      message.toolName === "video_view" &&
+      Array.isArray(message.content) &&
+      message.content.some((block) => block.type === "image")
+    ) {
+      hydrated ??= messages.slice();
+      hydrated[index] = {
+        ...message,
+        content: message.content.filter((block) => block.type !== "image"),
+      };
+    }
     if (message?.role !== "user") {
       continue;
     }
@@ -824,6 +843,26 @@ async function materializePromptMediaMessages(
         } else if (options.provider && fact.nativeAudio) {
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
+          const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+          if (options.videoView && uri && !fact.unresolvedThisTurn) {
+            projected.push(
+              options.videoView(uri, async (signal) => {
+                const loaded = await loadMediaFromRef(
+                  { raw: uri, type: "media-uri", resolved: uri },
+                  { ...options, signal, maxBytes: MAX_VIDEO_BYTES },
+                  "Video attachment",
+                  true,
+                );
+                if (loaded?.kind !== "video" || loaded.buffer.length > MAX_VIDEO_BYTES) {
+                  throw new Error(
+                    "This video is no longer available or is over 16 MB. Ask for a new or shorter clip.",
+                  );
+                }
+                return loaded.buffer;
+              }),
+            );
+            continue;
+          }
           projected.push(
             options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
@@ -901,12 +940,20 @@ export async function materializeProviderContext(
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
   },
 ): Promise<ProviderContext> {
-  const owner = params.supportsNativeAudio && params.readAudioOwner;
+  const videoView =
+    params.videoViewOwner &&
+    params.supportsNativeVideo !== true &&
+    params.context.tools?.some((tool) => tool.name === "video_view")
+      ? prepareVideoView(params.videoViewOwner, params.blockVideoFrames)
+      : undefined;
+  const owner =
+    params.supportsNativeAudio && (params.readAudioOwner ?? (videoView && params.videoViewOwner));
   let insertions: ReturnType<typeof projectReadAudio>;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],
     {
       ...params,
+      videoView,
       model: { input: ["text", "image"] },
       provider: true,
     },
