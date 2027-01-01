@@ -97,7 +97,9 @@ it.each(["missing", "replaced", "retained", "refused"])(
   async (state) => {
     const f = setup();
     const initial = await admitSandboxSkillRuntime(f.input);
-    if (initial.kind !== "bundled") throw new Error("Expected a bundled runtime");
+    if (initial.kind !== "bundled") {
+      throw new Error("Expected a bundled runtime");
+    }
     const verify = f.input.verifyExisting;
     const failure = new Error("Verification refused");
     if (state === "replaced") {
