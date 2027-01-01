@@ -74,7 +74,7 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
     data: {
       ordinaryQuestion: true,
       url: `ask/${encodeURIComponent(id)}`,
-      vapidPublicKey: "publisher-a",
+      gatewayId: "gateway-a",
     },
     close: vi.fn(),
   });
@@ -94,7 +94,7 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
   const { client, request } = gatewayClient();
   request.mockImplementation(async (method, params?: unknown) => {
     if (method === "push.web.preferences.get") {
-      return { vapidPublicKey: "publisher-a" };
+      return { gatewayId: "gateway-a" };
     }
     if (!params || typeof params !== "object" || !("id" in params)) {
       throw new Error("Unexpected request");
@@ -141,26 +141,26 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
 });
 
 it.each([
-  { name: "sanitized ID", id: "backup\ncount", tag: "backup\\u{A}count", publisher: "publisher-a" },
-  { name: "truncated ID", id: "q".repeat(81), tag: "q".repeat(80), publisher: "publisher-a" },
-  { name: "Gateway switch", id: "foreign", tag: "foreign", publisher: "publisher-b" },
-])("preserves a pending question alert across $name", async ({ id, tag, publisher }) => {
+  { name: "sanitized ID", id: "backup\ncount", tag: "backup\\u{A}count", gatewayId: "gateway-a" },
+  { name: "truncated ID", id: "q".repeat(81), tag: "q".repeat(80), gatewayId: "gateway-a" },
+  { name: "Gateway switch", id: "foreign", tag: "foreign", gatewayId: "gateway-b" },
+])("preserves a pending question alert across $name", async ({ id, tag, gatewayId }) => {
   vi.stubGlobal("Notification", { permission: "granted" });
   const pending = {
     tag: `openclaw-question-${tag}`,
     data: {
       ordinaryQuestion: true,
       url: `ask/${encodeURIComponent(id)}`,
-      vapidPublicKey: publisher,
+      gatewayId,
     },
     close: vi.fn(),
   };
   const settled = {
     tag: "openclaw-question-settled",
-    data: { ordinaryQuestion: true, url: "ask/settled", vapidPublicKey: "publisher-a" },
+    data: { ordinaryQuestion: true, url: "ask/settled", gatewayId: "gateway-a" },
     close: vi.fn(),
   };
-  const notifications = publisher === "publisher-a" ? [pending, settled] : [pending];
+  const notifications = gatewayId === "gateway-a" ? [pending, settled] : [pending];
   const registered = Object.assign(registration(existingSubscription()), {
     getNotifications: vi.fn(async (options?: GetNotificationOptions) =>
       notifications.filter((notification) => !options?.tag || notification.tag === options.tag),
@@ -170,7 +170,7 @@ it.each([
   const current = gatewayClient();
   current.request.mockImplementation(async (method, params?: unknown) => {
     if (method === "push.web.preferences.get") {
-      return { vapidPublicKey: "publisher-a" };
+      return { gatewayId: "gateway-a" };
     }
     if (method !== "question.get" || !params || typeof params !== "object" || !("id" in params)) {
       throw new Error("Unexpected request");
@@ -178,7 +178,7 @@ it.each([
     if (params.id === "settled") {
       return { question: { status: "answered" } };
     }
-    if (publisher === "publisher-a" && params.id === id) {
+    if (gatewayId === "gateway-a" && params.id === id) {
       return { question: { status: "pending" } };
     }
     throw new GatewayRequestError({
@@ -190,18 +190,18 @@ it.each([
   const previous = gatewayClient();
   previous.request.mockImplementation(async (method) =>
     method === "push.web.preferences.get"
-      ? { vapidPublicKey: "publisher-b" }
+      ? { gatewayId: "gateway-b" }
       : { question: { status: "pending" } },
   );
   const fixture = createApplicationGateway(
     createApplicationGatewaySnapshot({
       phase: "connected",
-      client: publisher === "publisher-a" ? current.client : previous.client,
+      client: gatewayId === "gateway-a" ? current.client : previous.client,
     }),
   );
   const runtime = createWebPushCapabilityRuntime({ gateway: fixture.gateway, publish: () => {} });
   try {
-    if (publisher !== "publisher-a") {
+    if (gatewayId !== "gateway-a") {
       await vi.waitFor(() => expect(previous.request).toHaveBeenCalledWith("question.get", { id }));
       notifications.push(settled);
       fixture.gateway.connection.gatewayUrl = "ws://other-gateway.example.test";
@@ -211,7 +211,7 @@ it.each([
     }
     await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
     expect(pending.close).not.toHaveBeenCalled();
-    if (publisher === "publisher-a") {
+    if (gatewayId === "gateway-a") {
       expect(current.request).toHaveBeenCalledWith("question.get", { id });
       fixture.publishEvent(gatewayEventFrame("question.resolved", { id, status: "answered" }));
       await vi.waitFor(() => expect(pending.close).toHaveBeenCalledOnce());

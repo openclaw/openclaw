@@ -29,7 +29,7 @@ export type WebPushSubscriptionState = WebPushReconcileResult["state"] | "unknow
 
 export type WebPushPreferencesResult = {
   durableIdentity: boolean;
-  vapidPublicKey?: string;
+  gatewayId?: string;
   user: WebPushNotificationPreferences;
   device: WebPushDevicePreferences;
   effective: WebPushNotificationPreferences & { enabled: boolean; label: string };
@@ -233,8 +233,8 @@ export function createWebPushCapabilityRuntime(params: {
             !isRecord(data) ||
             data.ordinaryQuestion !== true ||
             typeof data.url !== "string" ||
-            typeof data.vapidPublicKey !== "string" ||
-            !data.vapidPublicKey
+            typeof data.gatewayId !== "string" ||
+            !data.gatewayId
           ) {
             return [];
           }
@@ -246,7 +246,7 @@ export function createWebPushCapabilityRuntime(params: {
             const id = decodeURIComponent(encodedId);
             return resolvedId !== undefined && resolvedId !== id
               ? []
-              : [{ notification, id, vapidPublicKey: data.vapidPublicKey }];
+              : [{ notification, id, gatewayId: data.gatewayId }];
           } catch {
             return [];
           }
@@ -261,8 +261,8 @@ export function createWebPushCapabilityRuntime(params: {
       }
       const owner = await getWebPushPreferences(client, subscription);
       await Promise.all(
-        notifications.map(async ({ notification, id, vapidPublicKey }) => {
-          if (owner.vapidPublicKey !== vapidPublicKey) {
+        notifications.map(async ({ notification, id, gatewayId }) => {
+          if (owner.gatewayId !== gatewayId) {
             return;
           }
           const resolved =

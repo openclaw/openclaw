@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import pLimit from "p-limit";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import {
   isWebPushQuietHours,
   normalizeWebPushDisplayLabel,
@@ -120,6 +121,9 @@ export function createWebPushNotificationDestination(
         const publish = async (summary?: { value: string | undefined }) => {
           stage = "sender";
           const sender = await limitPreparation(prepareWebPushNotificationSender);
+          const gatewayId = intent.question
+            ? (await limitPreparation(loadOrCreateProcessDeviceIdentityAsync)).deviceId
+            : undefined;
           stage = "authority";
           const preparedIcon =
             intent.category === "human-mentioned"
@@ -285,7 +289,7 @@ export function createWebPushNotificationDestination(
                         payload: {
                           title: group.title,
                           body: group.body,
-                          ...(intent.question ? { ordinaryQuestion: true } : {}),
+                          ...(intent.question ? { ordinaryQuestion: true, gatewayId } : {}),
                           ...(group.icon ? { icon: group.icon } : {}),
                           tag: intent.tag,
                           renotify: false,

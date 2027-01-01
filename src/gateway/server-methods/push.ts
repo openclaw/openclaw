@@ -9,6 +9,7 @@ import {
   validateWebPushUnsubscribeParams,
   validateWebPushVapidPublicKeyParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import {
   clearApnsRegistrationIfCurrent,
   loadApnsRegistration,
@@ -353,7 +354,7 @@ export const pushHandlers = {
         const storedUser = currentProfileId
           ? await getCanonicalUserPreferences(currentProfileId, [WEB_PUSH_USER_PREFERENCES_KEY])
           : undefined;
-        const vapid = await resolveVapidKeys(undefined, { readOnly: true });
+        const identity = await loadDeviceIdentityIfPresentAsync();
         authorized.assertCurrent();
         if (currentProfileId && storedUser?.profileId !== currentProfileId) {
           throw new Error("Web Push requester profile changed");
@@ -365,7 +366,7 @@ export const pushHandlers = {
           true,
           {
             durableIdentity: Boolean(currentProfileId),
-            vapidPublicKey: vapid?.publicKey,
+            gatewayId: identity?.deviceId,
             user,
             device: subscription.devicePreferences,
             effective: resolveEffectiveWebPushPreferences({

@@ -329,10 +329,7 @@ describe("resolveVapidKeys", () => {
   });
 
   it("generates one durable SQLite VAPID identity", async () => {
-    expect(await resolveVapidKeys(tmpDir, { readOnly: true })).toBeUndefined();
-    expect(generateVAPIDKeys).not.toHaveBeenCalled();
     const keys = await resolveVapidKeys(tmpDir);
-    expect(await resolveVapidKeys(tmpDir, { readOnly: true })).toEqual(keys);
     expect(keys).toEqual({
       ...generatedVapidKeys,
       subject: "https://openclaw.ai",
@@ -851,20 +848,6 @@ describe("sending", () => {
         agent: expect.any(https.Agent),
       },
     );
-  });
-
-  it("binds only ordinary question payloads to the existing publisher identity", async () => {
-    const selected = await registerSubscription("https://push.example.com/questions");
-    const send = await prepareWebPushNotificationSender(tmpDir);
-    const question = { title: "Question", ordinaryQuestion: true, url: "ask/backup-count" };
-    const other = { title: "Agent finished" };
-    await send({ subscriptions: [selected], payload: question });
-    await send({ subscriptions: [selected], payload: other });
-    expect(JSON.parse(String(sendNotification.mock.calls[0]?.[1]))).toEqual({
-      ...question,
-      vapidPublicKey: generatedVapidKeys.publicKey,
-    });
-    expect(sendNotification.mock.calls[1]?.[1]).toBe(JSON.stringify(other));
   });
 
   it("keeps proxied delivery on the global agent the proxy routes", async () => {

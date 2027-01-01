@@ -1,8 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import { normalizeWebPushNotificationPreferences } from "../../infra/push-web-preferences.js";
-import { registerWebPushSubscription, resolveVapidKeys } from "../../infra/push-web.js";
+import { registerWebPushSubscription } from "../../infra/push-web.js";
 import * as preferences from "../../state/user-preferences.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
@@ -27,7 +28,7 @@ it("runs web-push preference get and set without preparing SQLite on the calling
     keys: { p256dh: ["synthetic", "p256dh"].join("-"), auth: ["synthetic", "auth"].join("-") },
     binding: { deviceId: "browser-device", userProfileId: profileId },
   });
-  const { publicKey } = await resolveVapidKeys();
+  const { deviceId: gatewayId } = await loadOrCreateProcessDeviceIdentityAsync();
   const native = vi.spyOn(DatabaseSync.prototype, "prepare");
   const order: string[] = [];
   const respond = vi.fn(() => order.push("response"));
@@ -96,7 +97,7 @@ it("runs web-push preference get and set without preparing SQLite on the calling
   });
   expect(respond.mock.calls.at(-1)).toMatchObject([
     true,
-    { durableIdentity: true, vapidPublicKey: publicKey, user: { detailLevel: "detailed" } },
+    { durableIdentity: true, gatewayId, user: { detailLevel: "detailed" } },
     undefined,
   ]);
   expect(native).not.toHaveBeenCalled();

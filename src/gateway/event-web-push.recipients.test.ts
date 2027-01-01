@@ -1,7 +1,9 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
@@ -190,6 +192,9 @@ it("uses one summary for detailed browsers and the identified copy for others", 
 it.each([true, false])(
   "keeps only ordinary questions deliverable until their deadline (%s)",
   async (ordinary) => {
+    if (ordinary) {
+      await loadOrCreateProcessDeviceIdentityAsync();
+    }
     setBrowsers(askingBrowser("laptop"));
     const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
     askQuestion(delivery, ordinary);
@@ -201,9 +206,33 @@ it.each([true, false])(
       expect(ttl).toBeLessThanOrEqual(15 * 60);
     } else {
       expect(ttl).toBe(300);
+      expect(mocks.send.mock.calls[0]![0].payload).not.toHaveProperty("gatewayId");
     }
   },
 );
+
+it("distinguishes Gateway state identities when VAPID keys are shared", async () => {
+  vi.stubEnv("OPENCLAW_VAPID_PUBLIC_KEY", "shared-test-public-key");
+  vi.stubEnv("OPENCLAW_VAPID_PRIVATE_KEY", "shared-test-private-key");
+  onTestFinished(() => vi.unstubAllEnvs());
+  const gatewayIds: unknown[] = [];
+  for (let index = 0; index < 2; index++) {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const identity = await loadOrCreateProcessDeviceIdentityAsync();
+      mocks.send.mockClear();
+      mocks.publicationFinished.mockClear();
+      setBrowsers(askingBrowser("laptop"));
+      askQuestion(createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]));
+      await vi.waitFor(() => expect(mocks.publicationFinished).toHaveBeenCalledOnce());
+      expect(mocks.send).toHaveBeenCalledOnce();
+      const gatewayId = mocks.send.mock.calls[0]![0].payload.gatewayId;
+      expect(gatewayId).toBeTypeOf("string");
+      expect(gatewayId).toBe(identity.deviceId);
+      gatewayIds.push(gatewayId);
+    });
+  }
+  expect(gatewayIds[0]).not.toBe(gatewayIds[1]);
+});
 
 it("keeps incognito questions limited to a browser currently approved as admin", async () => {
   const { canReceiveSessionEvent } =
