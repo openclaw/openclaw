@@ -126,6 +126,28 @@ struct StatusMenuSummariesTests {
         }
     }
 
+    @Test func `global menu previews follow the listed owner even with a warm cache`() async throws {
+        try await self.withFixture { fixture in
+            _ = try await fixture.control.request(method: "health")
+            await fixture.sessions.refresh()
+            let item = NSMenuItem()
+            let response = try JSONDecoder().decode(
+                OpenClawChatSessionsListResponse.self,
+                from: Data(#"{"sessions":[{"key":"global","kind":"global","agentId":"work"}]}"#.utf8))
+            var row = try #require(SessionLoader.rows(
+                from: response.sessions, defaults: SessionDefaults(model: "fixture", contextTokens: 100)).first)
+            for owner in ["work", "main", "work"] {
+                row.agentId = owner
+                fixture.sessions.configureSessionItem(item, row: row)
+                let submenu = try #require(item.submenu)
+                try await self.withRenderedPreviews(in: submenu) { view in
+                    try await self.expectPreviewText("Reply from \(owner)", in: view)
+                }
+            }
+            #expect(fixture.requests.value.filter { $0.method == "chat.history" }.count == 2)
+        }
+    }
+
     @Test(arguments: ["unchanged", "reconnect", "replacement", "failed-replacement"])
     func `session previews never reuse another Gateway history`(_ transition: String) async throws {
         try await self.withFixture { fixture in
@@ -544,6 +566,13 @@ private final class UsageGatewayFixture {
                     {"path":"/synthetic/\#(owner)/sessions.json","sessions":[
                     {"key":"main","displayName":"Gateway \#(owner)","kind":"direct"}]}
                     """#
+                case "chat.history":
+                    let agent = requestParams?["agentId"] as? String ?? "absent"
+                    let reply = #"{"role":"assistant","content":[{"type":"text","text":"Reply from \#(agent)"}]}"#
+                    let tool = #"{"role":"toolResult","content":[{"type":"text","text":"Tool result"}]}"#
+                    let limit = requestParams?["limit"] as? Int ?? 200
+                    let rows = ([reply] + Array(repeating: tool, count: 10)).suffix(limit).joined(separator: ",")
+                    payload = #"{"sessionKey":"global","messages":[\#(rows)]}"#
                 case "sessions.preview":
                     if previewFails.value {
                         let response = #"""

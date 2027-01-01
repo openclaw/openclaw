@@ -32,7 +32,7 @@ final class SessionPreviewCache {
     static let shared = SessionPreviewCache()
 
     private let now: @Sendable () -> Date
-    private var entries: [String: (
+    private var entries: [OpenClawChatSessionTarget: (
         snapshot: SessionMenuPreviewSnapshot, updatedAt: Date, lease: GatewayConnection.ServerLease)] = [:]
 
     init(now: @escaping @Sendable () -> Date = { Date() }) {
@@ -41,10 +41,11 @@ final class SessionPreviewCache {
 
     func cachedSnapshot(
         for sessionKey: String,
+        agentId: String? = nil,
         gateway: GatewayConnection,
         maxAge: TimeInterval? = nil) -> (snapshot: SessionMenuPreviewSnapshot, lease: GatewayConnection.ServerLease)?
     {
-        guard let entry = self.entries[sessionKey] else { return nil }
+        guard let entry = self.entries[.init(sessionKey: sessionKey, agentID: agentId)] else { return nil }
         guard gateway.serverLeaseMatchesCurrentRoute(entry.lease),
               maxAge.map({ self.now().timeIntervalSince(entry.updatedAt) < $0 }) ?? true else { return nil }
         return (entry.snapshot, entry.lease)
@@ -53,11 +54,12 @@ final class SessionPreviewCache {
     func store(
         snapshot: SessionMenuPreviewSnapshot,
         for sessionKey: String,
+        agentId: String? = nil,
         gateway: GatewayConnection,
         lease: GatewayConnection.ServerLease)
     {
         guard !Task.isCancelled, gateway.serverLeaseMatchesCurrentRoute(lease) else { return }
-        self.entries[sessionKey] = (snapshot, self.now(), lease)
+        self.entries[.init(sessionKey: sessionKey, agentID: agentId)] = (snapshot, self.now(), lease)
     }
 }
 
@@ -225,9 +227,9 @@ enum SessionMenuPreviewLoader {
         guard !keys.isEmpty else { return }
         do {
             let (payload, lease) = try await self.requestPreview(keys: keys, maxItems: maxItems, gateway: gateway)
-            for entry in payload.previews {
+            for entry in payload {
                 cache.store(
-                    snapshot: self.snapshot(from: entry, maxItems: maxItems),
+                    snapshot: entry.snapshot,
                     for: entry.key,
                     gateway: gateway,
                     lease: lease)
@@ -243,12 +245,14 @@ enum SessionMenuPreviewLoader {
     @MainActor
     static func load(
         sessionKey: String,
+        agentId: String? = nil,
         maxItems: Int,
         gateway: GatewayConnection = .shared,
         cache: SessionPreviewCache = .shared) async -> SessionMenuPreviewSnapshot
     {
         if let cached = cache.cachedSnapshot(
             for: sessionKey,
+            agentId: agentId,
             gateway: gateway,
             maxAge: cacheMaxAgeSeconds),
             gateway.serverLeaseMatchesCurrentRoute(cached.lease)
@@ -258,17 +262,17 @@ enum SessionMenuPreviewLoader {
 
         do {
             let (payload, lease) = try await self.requestPreview(
-                keys: [sessionKey], maxItems: maxItems, gateway: gateway)
-            let entry = payload.previews.first(where: { $0.key == sessionKey }) ?? payload.previews.first
-            let snapshot = entry.map { self.snapshot(from: $0, maxItems: maxItems) }
+                keys: [sessionKey], agentId: agentId, maxItems: maxItems, gateway: gateway)
+            let entry = payload.first(where: { $0.key == sessionKey }) ?? payload.first
+            let snapshot = entry?.snapshot
                 ?? SessionMenuPreviewSnapshot(items: [], status: .error("Preview unavailable"))
-            cache.store(snapshot: snapshot, for: sessionKey, gateway: gateway, lease: lease)
+            cache.store(snapshot: snapshot, for: sessionKey, agentId: agentId, gateway: gateway, lease: lease)
             guard gateway.serverLeaseMatchesCurrentRoute(lease) else { throw CancellationError() }
             return snapshot
         } catch is CancellationError {
             return SessionMenuPreviewSnapshot(items: [], status: .loading)
         } catch {
-            if let fallback = cache.cachedSnapshot(for: sessionKey, gateway: gateway),
+            if let fallback = cache.cachedSnapshot(for: sessionKey, agentId: agentId, gateway: gateway),
                gateway.serverLeaseMatchesCurrentRoute(fallback.lease)
             {
                 return fallback.snapshot
@@ -283,8 +287,10 @@ enum SessionMenuPreviewLoader {
 
     private static func requestPreview(
         keys: [String],
+        agentId: String? = nil,
         maxItems: Int,
-        gateway: GatewayConnection) async throws -> (OpenClawSessionsPreviewPayload, GatewayConnection.ServerLease)
+        gateway: GatewayConnection) async throws
+        -> ([(key: String, snapshot: SessionMenuPreviewSnapshot)], GatewayConnection.ServerLease)
     {
         let boundedItems = self.normalizeMaxItems(maxItems)
         let timeoutMs = Int(self.previewTimeoutSeconds * 1000)
@@ -298,13 +304,36 @@ enum SessionMenuPreviewLoader {
                     } else {
                         try await gateway.acquireServerLease()
                     }
+                    if keys == ["global"], let agentId {
+                        let request = OpenClawChatGatewayRequests.history(
+                            sessionKey: "global",
+                            agentID: agentId,
+                            limit: 1000,
+                            maxChars: self.previewMaxChars,
+                            timeoutMs: timeoutMs)
+                        let data = try await gateway.request(request, ifCurrentServerLease: lease)
+                        let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: data)
+                        var items: [SessionPreviewItem] = []
+                        for (index, raw) in (history.messages ?? []).reversed().enumerated() {
+                            let message = try GatewayPayloadDecoding.decode(raw, as: OpenClawChatMessage.self)
+                            let role = PreviewRole(rawValue: message.role.lowercased()) ?? .other
+                            guard role == .user || role == .assistant else { continue }
+                            let text = ChatMessageVisibleText.visibleText(in: message)
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !text.isEmpty else { continue }
+                            items.append(SessionPreviewItem(id: "global-\(index)", role: role, text: text))
+                            if items.count == boundedItems { break }
+                        }
+                        let snapshot = SessionMenuPreviewSnapshot(items: items, status: items.isEmpty ? .empty : .ready)
+                        return ([("global", snapshot)], lease)
+                    }
                     let payload = try await gateway.sessionsPreview(
                         keys: keys,
                         limit: boundedItems,
                         maxChars: self.previewMaxChars,
                         timeoutMs: timeoutMs,
                         ifCurrentServerLease: lease)
-                    return (payload, lease)
+                    return (payload.previews.map { ($0.key, self.snapshot(from: $0, maxItems: maxItems)) }, lease)
                 })
         }
     }

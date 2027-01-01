@@ -115,6 +115,7 @@ final class StatusMenuSessions: NSObject {
         }
         if let cached = self.previewCache.cachedSnapshot(
             for: row.key,
+            agentId: submenu.agentId,
             gateway: self.control.gateway,
             maxAge: SessionMenuPreviewLoader.cacheMaxAgeSeconds)
         {
@@ -150,6 +151,7 @@ final class StatusMenuSessions: NSObject {
             from: rows,
             mainSessionKey: WorkActivityStore.shared.mainSessionKey)
             .prefix(6)
+            .filter { $0.key != "global" || $0.agentId == nil }
             .map(\.key)
         guard !keys.isEmpty else { return }
         self.prewarmTask?.cancel()
@@ -419,7 +421,7 @@ extension StatusMenuSessions {
         // Both retained views show the same ten messages; one load owns their refresh.
         self.previewTasks[id] = Task { [weak self] in
             let snapshot = await SessionMenuPreviewLoader.load(
-                sessionKey: sessionKey, maxItems: 10, gateway: gateway, cache: cache)
+                sessionKey: sessionKey, agentId: menu.agentId, maxItems: 10, gateway: gateway, cache: cache)
             // A cancelled task must not clear or paint over its replacement after reopening.
             guard !Task.isCancelled, let self else { return }
             self.previewTasks[id] = nil
