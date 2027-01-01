@@ -121,8 +121,12 @@ describe("gateway startup trace", () => {
         ).rejects.toThrow("startup interrupted");
         interrupted.close();
         interrupted.close();
+        recordGatewayBootRestart({ kind: "crash" }, Date.now());
+        createGatewayStartupTrace(log).close();
         await waitForDiagnosticEventsDrained();
-        expect(roots.size).toBe(tracing ? 3 : 2);
+        expect([...roots.values()].map(({ kind }) => kind)).toEqual(
+          tracing ? ["first_start", "manual", "config", "crash"] : ["first_start", "manual"],
+        );
         const child = (name: string, kind: string) => ({
           name,
           trusted: tracing,

@@ -92,7 +92,7 @@ export function takeGatewayStartupDiagnostic() {
     phases = undefined;
     if (
       !pending ||
-      (milestone === "close" && !pending.length) ||
+      (milestone === "close" && !hasDiagnosticTracePropagationConsumer()) ||
       !areDiagnosticsEnabledForProcess()
     ) {
       return;
