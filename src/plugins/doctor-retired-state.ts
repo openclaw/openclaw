@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
 import type { PluginDoctorStateMigration } from "./doctor-contract-module.js";
 
@@ -125,6 +124,7 @@ export function defineRetiredPluginStateMigration(params: {
           await fs.rename(source, kept);
           moved.push(kept);
         } catch (error) {
+          const { formatErrorMessage } = await import("../infra/errors.js");
           left.push(`${source} (${formatErrorMessage(error)})`);
         }
       }

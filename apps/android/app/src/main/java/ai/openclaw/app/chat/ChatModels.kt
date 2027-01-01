@@ -54,6 +54,7 @@ data class ChatMessage(
   val provenance: ChatMessageProvenance? = null,
   val transcriptMarker: ChatTranscriptMarker? = null,
   val senderLabel: String? = null,
+  val submittedContext: List<ChatSubmittedContext> = emptyList(),
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
@@ -225,6 +226,7 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
   @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
+  @kotlinx.serialization.Transient val nodePermission: ChatNodePermission? = null,
 )
 
 @Serializable

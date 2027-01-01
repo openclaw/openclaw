@@ -1,29 +1,22 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.GatewayModelSummary
-import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMentionCandidate
-import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.VoiceNoteRecorderState
-import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
-import ai.openclaw.app.providerDisplayName
-import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.ui.design.ClawActionButton
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.ProviderBrandIcon
 import ai.openclaw.app.ui.localizedUppercase
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -38,9 +31,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.interaction.Interaction
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,8 +49,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,35 +57,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.GppMaybe
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Policy
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -111,9 +81,7 @@ import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -121,8 +89,6 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -134,9 +100,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -146,7 +110,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -154,7 +117,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal enum class ChatComposerPrimaryAction {
@@ -210,7 +172,6 @@ internal fun minimumChatInputHeight(): Dp {
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
-  onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
   compactHeight: Boolean,
@@ -268,7 +229,6 @@ internal fun ChatComposer(
   talkStarting: Boolean,
   onFixConnection: () -> Unit,
   onRetryConnection: () -> Unit,
-  onOpenProvidersModels: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
@@ -301,13 +261,6 @@ internal fun ChatComposer(
       ComposerWarning(shareImportNotice) {
         IconButton(onClick = onDismissShareImportNotice, modifier = Modifier.size(32.dp)) {
           Icon(Icons.Default.Close, contentDescription = nativeString("Dismiss attachment warning"))
-        }
-      }
-    }
-    if (modelUnavailableMessage != null) {
-      ComposerWarning(modelUnavailableMessage) {
-        TextButton(onClick = onOpenProvidersModels) {
-          Text(nativeString("Providers"))
         }
       }
     }
@@ -382,7 +335,7 @@ internal fun ChatComposer(
         (compactHeight && offlineNotice != ChatOfflineNoticeKind.None)
     ComposerSurface(
       radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
-      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
+      modifier = Modifier.weight(1f).testTag("chat-composer-surface"),
     ) {
       ChatComposerFrame(
         expanded = expanded,
@@ -842,592 +795,6 @@ internal fun ComposerWarning(
       modifier = Modifier.weight(1f),
     )
     action()
-  }
-}
-
-internal data class ChatEffortPosition(
-  val optionIndex: Int,
-  val fraction: Float?,
-) {
-  val anchored: Boolean
-    get() = fraction != null
-}
-
-internal fun chatEffortStopFractions(optionCount: Int): List<Float> =
-  when {
-    optionCount <= 0 -> emptyList()
-    optionCount == 1 -> listOf(1f)
-    else -> List(optionCount) { index -> index.toFloat() / (optionCount - 1) }
-  }
-
-internal fun resolveChatEffortPosition(
-  selectedId: String,
-  options: List<ChatThinkingLevelOption>,
-): ChatEffortPosition {
-  val normalizedSelected = selectedId.trim().lowercase(Locale.US)
-  val selectedIndex = options.indexOfFirst { it.id.trim().lowercase(Locale.US) == normalizedSelected }
-  val stopFractions = chatEffortStopFractions(options.size)
-  val fraction =
-    when {
-      selectedIndex < 0 -> null
-      normalizedSelected == "off" -> 0f
-      else -> stopFractions[selectedIndex]
-    }
-  return ChatEffortPosition(optionIndex = selectedIndex, fraction = fraction)
-}
-
-internal fun chatEffortVisualFraction(
-  fraction: Float,
-  layoutDirection: LayoutDirection,
-): Float = if (layoutDirection == LayoutDirection.Rtl) 1f - fraction else fraction
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ChatEffortSliderControl(
-  options: List<ChatThinkingLevelOption>,
-  selectedId: String,
-  enabled: Boolean,
-  onPreviewChange: (String?) -> Unit = {},
-  onSelect: (String) -> Unit,
-) {
-  val languageTag = currentAppLanguage().languageTag
-  val selectedPosition = resolveChatEffortPosition(selectedId, options)
-  var previewing by remember(selectedId, options, enabled) { mutableStateOf(false) }
-  val sliderState =
-    remember(selectedId, options, enabled) {
-      SliderState(
-        value = selectedPosition.optionIndex.coerceAtLeast(0).toFloat(),
-        steps = (options.size - 2).coerceAtLeast(0),
-        valueRange = 0f..options.lastIndex.coerceAtLeast(0).toFloat(),
-      )
-    }
-  var active by remember(sliderState) { mutableStateOf(true) }
-
-  fun resetPreview() {
-    sliderState.value = selectedPosition.optionIndex.coerceAtLeast(0).toFloat()
-    previewing = false
-    onPreviewChange(null)
-  }
-  val interactionSource =
-    remember(sliderState) {
-      val delegate = MutableInteractionSource()
-      object : MutableInteractionSource by delegate {
-        // Material finishes both releases and cancellations. Foundation emits
-        // Cancel first; observe it synchronously rather than racing a collector.
-        override suspend fun emit(interaction: Interaction) {
-          if (interaction is DragInteraction.Cancel) resetPreview()
-          delegate.emit(interaction)
-        }
-
-        override fun tryEmit(interaction: Interaction): Boolean {
-          if (interaction is DragInteraction.Cancel) resetPreview()
-          return delegate.tryEmit(interaction)
-        }
-      }
-    }
-  DisposableEffect(sliderState) {
-    onDispose {
-      active = false
-      resetPreview()
-    }
-  }
-  sliderState.onValueChange = { value ->
-    if (active && enabled) {
-      sliderState.value = value
-      previewing = true
-      onPreviewChange(options.getOrNull(sliderState.value.roundToInt())?.id)
-    }
-  }
-  sliderState.onValueChangeFinished = {
-    if (active && enabled && previewing) {
-      options.getOrNull(sliderState.value.roundToInt())?.let { option ->
-        if (!option.id.equals(selectedId, ignoreCase = true)) onSelect(option.id)
-      }
-    }
-    resetPreview()
-  }
-  val sliderIndex = sliderState.value.roundToInt()
-  val previewOption = if (previewing) options.getOrNull(sliderIndex) else null
-  val selectedLabel =
-    chatThinkingOptionLabel(
-      previewOption ?: options.getOrNull(selectedPosition.optionIndex) ?: ChatThinkingLevelOption(selectedId, selectedId),
-      languageTag,
-    )
-
-  Column {
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(nativeString("Effort"), style = ClawTheme.type.label.copy(fontWeight = FontWeight.SemiBold))
-      Text(selectedLabel, style = ClawTheme.type.label, color = ClawTheme.colors.primary)
-    }
-    // Material treats two endpoints as continuous; use explicit choices for binary
-    // profiles and unknown selections so accessibility can reach every option.
-    if (options.size > 2 && selectedPosition.anchored) {
-      Slider(
-        state = sliderState,
-        enabled = enabled,
-        interactionSource = interactionSource,
-        modifier =
-          Modifier.padding(horizontal = 20.dp).semantics {
-            contentDescription = nativeString("Thinking")
-            stateDescription = selectedLabel
-          },
-        thumb = {
-          Box(
-            Modifier
-              .size(width = 28.dp, height = 20.dp)
-              .background(
-                color = if (enabled) ClawTheme.colors.text else ClawTheme.colors.textSubtle,
-                shape = RoundedCornerShape(10.dp),
-              ),
-          )
-        },
-        track = { state -> ChatEffortSliderTrack(state, options.size, enabled) },
-      )
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Text(nativeString("Faster"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        Text(nativeString("Smarter"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-      }
-    } else {
-      options.forEachIndexed { index, option ->
-        val optionSelected = selectedPosition.optionIndex == index
-        Surface(
-          onClick = { if (!optionSelected) onSelect(option.id) },
-          enabled = enabled,
-          modifier = Modifier.fillMaxWidth().heightIn(min = ClawTheme.spacing.touchTarget).semantics { selected = optionSelected },
-          color = Color.Transparent,
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(chatThinkingOptionLabel(option, languageTag), style = ClawTheme.type.body)
-            if (optionSelected) Icon(Icons.Default.Check, contentDescription = nativeString("Selected"))
-          }
-        }
-      }
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChatEffortSliderTrack(
-  state: SliderState,
-  optionCount: Int,
-  enabled: Boolean,
-) {
-  val activeFraction = (state.value / (optionCount - 1)).coerceIn(0f, 1f)
-  val inactiveColor = ClawTheme.colors.text.copy(alpha = if (enabled) 0.07f else 0.04f)
-  val activeColor = ClawTheme.colors.text.copy(alpha = if (enabled) 0.18f else 0.08f)
-  val dotColor = ClawTheme.colors.text.copy(alpha = if (enabled) 0.28f else 0.12f)
-  Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
-    val cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
-    drawRoundRect(color = inactiveColor, cornerRadius = cornerRadius)
-    if (activeFraction > 0f) {
-      val activeWidth = size.width * activeFraction
-      drawRoundRect(
-        color = activeColor,
-        topLeft = Offset(x = if (layoutDirection == LayoutDirection.Rtl) size.width - activeWidth else 0f, y = 0f),
-        size = Size(width = activeWidth, height = size.height),
-        cornerRadius = cornerRadius,
-      )
-    }
-    val dotRadius = 2.dp.toPx()
-    chatEffortStopFractions(optionCount).forEach { fraction ->
-      val visualFraction = chatEffortVisualFraction(fraction, layoutDirection)
-      drawCircle(color = dotColor, radius = dotRadius, center = Offset(size.width * visualFraction, size.height / 2f))
-    }
-  }
-}
-
-@Composable
-internal fun ChatEffortControls(
-  admit: () -> Boolean,
-  modelRef: String?,
-  selectionGeneration: Long,
-  options: List<ChatThinkingLevelOption>,
-  selectedId: String,
-  thinkingSupported: Boolean,
-  thinkingLevelEnabled: Boolean,
-  fastMode: Boolean,
-  fastModeEnabled: Boolean,
-  onPreviewChange: (String?) -> Unit,
-  onSelect: (String) -> Unit,
-  onFastModeChange: (Boolean) -> Unit,
-) {
-  val thinkingOptions = if (thinkingSupported) options else emptyList()
-  Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-    if (thinkingOptions.isNotEmpty()) {
-      // Geometry belongs to the native opening. Only the gesture subtree may
-      // restart when the model/selection changes; detaching the sheet revokes it.
-      key(modelRef, selectionGeneration) {
-        ChatEffortSliderControl(
-          options = thinkingOptions,
-          selectedId = selectedId,
-          enabled = thinkingLevelEnabled,
-          onPreviewChange = { if (it == null || admit()) onPreviewChange(it) },
-          onSelect = { if (admit()) onSelect(it) },
-        )
-      }
-    }
-    if (thinkingOptions.isNotEmpty()) {
-      HorizontalDivider(color = ClawTheme.colors.border, modifier = Modifier.padding(top = 14.dp))
-    }
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Icon(Icons.Default.Bolt, contentDescription = null, tint = ClawTheme.colors.primary, modifier = Modifier.size(20.dp))
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(nativeString("Fast mode"), style = ClawTheme.type.body.copy(fontWeight = FontWeight.Medium))
-        Text(
-          nativeString("Faster responses, higher usage of limits."),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-      Switch(
-        checked = fastMode,
-        onCheckedChange = { if (admit()) onFastModeChange(it) },
-        enabled = fastModeEnabled,
-        modifier = Modifier.semantics { contentDescription = nativeString("Fast mode") },
-      )
-    }
-  }
-}
-
-@Composable
-internal fun ChatModelPickerContent(
-  models: List<GatewayModelSummary>,
-  favorites: Set<String>,
-  selectedModelLabel: String,
-  selectedModelRef: String?,
-  defaultModelRef: String?,
-  modelSelectionLocked: Boolean,
-  selectionEnabled: Boolean,
-  effortControls: (@Composable () -> Unit)?,
-  admit: () -> Boolean,
-  onSelect: (String?) -> Unit,
-  onOpenProviders: (String) -> Unit,
-  onToggleFavorite: (String) -> Unit,
-) {
-  var query by remember { mutableStateOf("") }
-  var expandedProviders by remember { mutableStateOf(emptySet<String>()) }
-  val defaultModel = models.firstOrNull { it.providerQualifiedRef() == defaultModelRef }
-
-  val search = remember(models) { ChatModelSearch(models) }
-  val matchingModels = remember(search, query) { search.search(query) }
-  LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 8.dp)) {
-    effortControls?.let { controls -> item(key = "effort") { controls() } }
-    if (!modelSelectionLocked && !selectionEnabled) return@LazyColumn
-    item {
-      if (modelSelectionLocked) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(selectedModelLabel, style = ClawTheme.type.label)
-          Text(nativeString("Model selection is locked for this session."), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        }
-      } else {
-        BasicTextField(
-          value = query,
-          onValueChange = { if (admit()) query = it },
-          modifier =
-            Modifier
-              .padding(8.dp)
-              .fillMaxWidth()
-              .heightIn(min = 44.dp)
-              .background(ClawTheme.colors.surface, RoundedCornerShape(6.dp))
-              .border(1.dp, ClawTheme.colors.border, RoundedCornerShape(6.dp))
-              .semantics { contentDescription = nativeString("Search models") },
-          textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
-          cursorBrush = SolidColor(ClawTheme.colors.accent),
-          singleLine = true,
-          decorationBox = { editor ->
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              Icon(Icons.Default.Search, contentDescription = null, tint = ClawTheme.colors.textSubtle, modifier = Modifier.size(18.dp))
-              Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text(nativeString("Search models"), color = ClawTheme.colors.textSubtle, style = ClawTheme.type.body)
-                editor()
-              }
-            }
-          },
-        )
-      }
-    }
-    if (modelSelectionLocked) return@LazyColumn
-
-    matchingModels.groupBy { it.provider }.entries.sortedBy { if (query.isBlank() && it.key == defaultModel?.provider) 0 else 1 }.forEach { (provider, entries) ->
-      val expanded = query.isNotBlank() || provider in expandedProviders
-      item(key = "provider-$provider") {
-        Surface(
-          onClick = { if (admit()) expandedProviders = if (expanded) expandedProviders - provider else expandedProviders + provider },
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 8.dp)
-              .heightIn(min = ClawTheme.spacing.touchTarget)
-              .semantics { stateDescription = if (expanded) nativeString("Expanded") else nativeString("Collapsed") },
-          color = Color.Transparent,
-          contentColor = ClawTheme.colors.textMuted,
-        ) {
-          Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProviderBrandIcon(provider, size = 18.dp)
-            Text(providerDisplayName(provider), style = ClawTheme.type.label)
-            Text(entries.size.toString(), style = ClawTheme.type.caption)
-            Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(14.dp))
-          }
-        }
-      }
-      if (expanded) {
-        itemsIndexed(entries.sortedBy { if (query.isBlank() && it.providerQualifiedRef() == defaultModelRef) 0 else 1 }, key = { _, model -> model.providerQualifiedRef() }) { _, model ->
-          val ref = model.providerQualifiedRef()
-          val isDefault = ref == defaultModelRef
-          ChatModelPickerRow(
-            model = model,
-            pinned = ref in favorites,
-            selected = ref == selectedModelRef,
-            isDefault = isDefault,
-            onSelect = { if (admit()) onSelect(ref) },
-            onOpenProviders = { if (admit()) onOpenProviders(ref) },
-            onToggleFavorite = { if (admit()) onToggleFavorite(ref) },
-          )
-        }
-      }
-    }
-    if (query.isNotBlank() && matchingModels.isEmpty()) {
-      item { Text(nativeString("No matching models"), modifier = Modifier.padding(12.dp), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) }
-    }
-    item {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = { if (admit()) onSelect(null) }) { Text(nativeString("Default model")) }
-      }
-    }
-  }
-}
-
-@Composable
-private fun ChatModelPickerRow(
-  model: GatewayModelSummary,
-  pinned: Boolean,
-  selected: Boolean,
-  isDefault: Boolean,
-  onSelect: () -> Unit,
-  onOpenProviders: () -> Unit,
-  onToggleFavorite: () -> Unit,
-) {
-  val action = chatModelPickerAction(model)
-  val unavailable = model.available == false
-  val availabilityLabel =
-    if (!unavailable) {
-      null
-    } else {
-      when (model.unavailableReason) {
-        GatewayModelUnavailableReason.MissingAuth,
-        GatewayModelUnavailableReason.AuthFailed,
-        -> nativeString("Authentication needed")
-
-        GatewayModelUnavailableReason.Cooldown, null -> nativeString("Unavailable")
-      }
-    }
-  Surface(
-    onClick = {
-      when (action) {
-        ChatModelPickerAction.Select -> onSelect()
-        ChatModelPickerAction.OpenProviders -> onOpenProviders()
-        ChatModelPickerAction.Disabled -> Unit
-      }
-    },
-    enabled = action != ChatModelPickerAction.Disabled,
-    modifier =
-      Modifier
-        .padding(horizontal = 8.dp)
-        .fillMaxWidth()
-        .heightIn(min = ClawTheme.spacing.touchTarget)
-        .semantics { this.selected = selected },
-    shape = RoundedCornerShape(8.dp),
-    color = if (selected) ClawTheme.colors.surfacePressed else Color.Transparent,
-    contentColor = if (unavailable) ClawTheme.colors.textMuted else ClawTheme.colors.text,
-  ) {
-    Row(
-      modifier = Modifier.padding(start = 12.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text(
-            text = model.name,
-            style = ClawTheme.type.body.copy(fontWeight = FontWeight.Medium),
-            color = if (unavailable) ClawTheme.colors.textMuted else ClawTheme.colors.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-          )
-          if (isDefault) Text(nativeString("Default"), style = ClawTheme.type.captionSmall, color = ClawTheme.colors.textSubtle)
-        }
-        Text(
-          text = listOfNotNull(providerDisplayName(model.provider), model.runtimeName, availabilityLabel).joinToString(" · "),
-          style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
-          color = if (unavailable) ClawTheme.colors.warning else ClawTheme.colors.textMuted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        if (model.supportsTools == false) {
-          Text(nativeString("Chat only. This model cannot use tools."), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        }
-        val capabilities =
-          listOfNotNull(
-            nativeString("Images").takeIf { model.supportsVision },
-            nativeString("Audio").takeIf { model.supportsAudio },
-            nativeString("Video").takeIf { model.supportsVideo },
-            nativeString("Documents").takeIf { model.supportsDocuments },
-          )
-        if (capabilities.isNotEmpty()) {
-          Text(capabilities.joinToString(" · "), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        }
-      }
-      if (selected) Icon(Icons.Default.Check, contentDescription = nativeString("Selected"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(18.dp))
-      IconButton(onClick = onToggleFavorite, enabled = !unavailable) {
-        Icon(
-          imageVector = if (pinned) Icons.Default.Star else Icons.Default.StarBorder,
-          contentDescription = if (pinned) nativeString("Unpin model") else nativeString("Pin model"),
-          tint = if (pinned) ClawTheme.colors.primary else ClawTheme.colors.textMuted,
-        )
-      }
-    }
-  }
-}
-
-internal data class ChatPermissionOption(
-  val mode: ChatPermissionMode?,
-  val label: String,
-  val description: String,
-)
-
-internal fun chatPermissionOptions(): List<ChatPermissionOption> =
-  listOf(
-    ChatPermissionOption(null, nativeString("Policy default"), nativeString("Follow the agent's configured policy.")),
-    ChatPermissionOption(
-      ChatPermissionMode.ReadOnly,
-      nativeString("Read only"),
-      nativeString("Read-only access; native tool approval rules still apply."),
-    ),
-    ChatPermissionOption(
-      ChatPermissionMode.Guarded,
-      nativeString("Guarded"),
-      nativeString("Human review for requests beyond the session's access."),
-    ),
-    ChatPermissionOption(
-      ChatPermissionMode.Workspace,
-      nativeString("Workspace"),
-      nativeString("AI review, with human fallback, for additional access."),
-    ),
-    ChatPermissionOption(
-      ChatPermissionMode.Full,
-      nativeString("Full access"),
-      nativeString("Run without approval prompts, subject to host and tool policy."),
-    ),
-  )
-
-internal fun chatPermissionModeLabel(mode: ChatPermissionMode?): String = chatPermissionOptions().first { it.mode == mode }.label
-
-internal fun canSelectChatPermissionMode(
-  mode: ChatPermissionMode?,
-  canSelectFull: Boolean,
-): Boolean = mode != ChatPermissionMode.Full || canSelectFull
-
-@Composable
-internal fun ChatPermissionIcon(
-  mode: ChatPermissionMode?,
-  contentDescription: String?,
-  modifier: Modifier = Modifier,
-) {
-  val icon =
-    when (mode) {
-      null -> Icons.Default.Security
-      ChatPermissionMode.ReadOnly -> Icons.Default.GppMaybe
-      ChatPermissionMode.Guarded -> Icons.Default.Policy
-      ChatPermissionMode.Workspace -> Icons.Default.AdminPanelSettings
-      ChatPermissionMode.Full -> Icons.Default.Shield
-    }
-  Icon(icon, contentDescription = contentDescription, modifier = modifier)
-}
-
-@Composable
-internal fun ChatPermissionPicker(
-  selectedMode: ChatPermissionMode?,
-  canSelectFull: Boolean,
-  enabled: Boolean = true,
-  onBack: () -> Unit,
-  onSelect: (ChatPermissionMode?) -> Unit,
-) {
-  val options = chatPermissionOptions()
-  LazyColumn(
-    modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
-    contentPadding = PaddingValues(bottom = 24.dp),
-  ) {
-    item {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TextButton(onClick = onBack) { Text(nativeString("Back")) }
-        Text(
-          text = nativeString("Permissions"),
-          style = ClawTheme.type.label.copy(fontWeight = FontWeight.SemiBold),
-          modifier = Modifier.padding(start = 4.dp),
-        )
-      }
-      HorizontalDivider(color = ClawTheme.colors.border)
-    }
-    itemsIndexed(options, key = { _, option -> option.mode?.wireValue ?: "policy-default" }) { _, option ->
-      val selected = option.mode == selectedMode
-      val selectable = canSelectChatPermissionMode(option.mode, canSelectFull)
-      Surface(
-        onClick = { onSelect(option.mode) },
-        enabled = enabled && selectable,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp).semantics { this.selected = selected },
-        color = Color.Transparent,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          ChatPermissionIcon(mode = option.mode, contentDescription = null, modifier = Modifier.size(18.dp))
-          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-              text = option.label,
-              style = ClawTheme.type.body.copy(fontWeight = FontWeight.Medium),
-            )
-            Text(
-              text = option.description,
-              style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
-              color = ClawTheme.colors.textMuted,
-            )
-            if (!selectable) {
-              Text(
-                text = nativeString("You don’t have permission to turn on Full access."),
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.warning,
-              )
-            }
-          }
-          when {
-            !selectable -> Icon(Icons.Default.Lock, contentDescription = nativeString("Requires operator.admin"))
-            selected -> Icon(Icons.Default.Check, contentDescription = nativeString("Selected"))
-          }
-        }
-      }
-    }
   }
 }
 

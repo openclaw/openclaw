@@ -11,6 +11,8 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.chat.parseChatNodePermission
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -771,4 +773,27 @@ class ChatTimelineTest {
       content = listOf(ChatMessageContent(type = "text", text = text)),
       timestampMs = null,
     )
+
+  @Test
+  fun nodePermissionStaysInItsTurnUntilThePersonAnswers() {
+    val details = Json.parseToJsonElement("""{"permissionMissing":{"nodeId":"mac","nodeName":"Workshop","command":"screen.snapshot","capabilities":["screenRecording"],"state":"denied"}}""")
+    val permission = checkNotNull(parseChatNodePermission(details))
+    val refused =
+      listOf(
+        ChatMessage(id = "ask", role = "user", content = listOf(ChatMessageContent(text = "Take a screenshot")), timestampMs = 1),
+        ChatMessage(
+          id = "refused",
+          role = "toolResult",
+          content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("call", "computer", null, "blocked", true, nodePermission = permission))),
+          timestampMs = 2,
+        ),
+      )
+
+    fun shown(messages: List<ChatMessage>): List<String?> {
+      val items = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null).items
+      return items.filterIsInstance<ChatTimelineItem.NodePermission>().map { it.permission.nodeName }
+    }
+    assertEquals(listOf("Workshop"), shown(refused))
+    assertEquals(emptyList<String>(), shown(refused + ChatMessage(id = "again", role = "user", content = listOf(ChatMessageContent(text = "I allowed it")), timestampMs = 3)))
+  }
 }

@@ -185,6 +185,8 @@ internal fun ChatMessageList(
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
+  nodePermissionRetryEnabled: Boolean = false,
+  onRetryNodePermission: (String) -> Unit = {},
   browser: @Composable (Dp) -> Unit,
   detailsExpanded: Boolean,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
@@ -383,12 +385,23 @@ internal fun ChatMessageList(
                         )
                       }
                       key(fullMessageOwner, selectionGeneration) {
+                        val sentMessage: @Composable () -> Unit =
+                          if (item.message.submittedContext.isEmpty()) {
+                            messageBubble
+                          } else {
+                            {
+                              Column {
+                                ChatSubmittedContextCard(item.message.submittedContext)
+                                messageBubble()
+                              }
+                            }
+                          }
                         val answer = sideAnswers[item.message.id]
                         if (answer == null) {
-                          messageBubble()
+                          sentMessage()
                         } else {
                           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            messageBubble()
+                            sentMessage()
                             val label = nativeString("Side answer")
                             ChatBubbleContainer(
                               user = false,
@@ -453,6 +466,10 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.TurnRecapSummary -> {
                       ChatTurnRecapRow(item.recap)
+                    }
+
+                    is ChatTimelineItem.NodePermission -> {
+                      ChatNodePermissionNotice(item.permission, nodePermissionRetryEnabled, onRetryNodePermission)
                     }
 
                     is ChatTimelineItem.SystemNotice -> {

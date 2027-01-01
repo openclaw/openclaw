@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
+import ai.openclaw.app.chat.ChatCompaction
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
@@ -11,6 +12,7 @@ import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatPermissionMode
@@ -45,7 +47,6 @@ import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gateway.gatewayProxyDestination
-import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.systemagent.SystemAgentChatState
 import ai.openclaw.app.ui.GatewayConnectPlan
@@ -73,7 +74,9 @@ import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkFailureNotice
+import ai.openclaw.app.voice.TalkPresentation
 import ai.openclaw.app.voice.VoiceWakePreferences
+import ai.openclaw.app.voice.VoiceWakeWordsSave
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -670,14 +673,14 @@ class MainViewModel internal constructor(
   internal val gatewayConnectionHandoff: StateFlow<GatewayConnectionHandoff> =
     runtimeState(initial = GatewayConnectionHandoff()) { it.gatewayConnectionHandoff }
   val pairedGateways: StateFlow<List<GatewayRegistryEntry>> = prefs.gatewayRegistry.entries
-  private val pendingTalkSetupMessageMutable = MutableStateFlow<NativeText?>(null)
-  val pendingTalkSetupMessage: StateFlow<NativeText?> = pendingTalkSetupMessageMutable
   val activeGatewayStableId: StateFlow<String?> = prefs.gatewayRegistry.activeStableId
+  private val talkSetupCheckMutable = MutableStateFlow<TalkSetupCheck?>(null)
+  internal val talkSetupCheck: StateFlow<TalkSetupCheck?> = talkSetupCheckMutable
   val connectedGatewayStableIds: StateFlow<List<String>> = prefs.gatewayRegistry.connectedStableIds
 
   init {
     viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-      activeGatewayStableId.drop(1).collect { pendingTalkSetupMessageMutable.value = null }
+      activeGatewayStableId.drop(1).collect { talkSetupCheckMutable.value = null }
     }
   }
 
@@ -701,8 +704,7 @@ class MainViewModel internal constructor(
   val voiceWakeStatusText: StateFlow<String> = runtimeState(initial = "Off") { it.voiceWakeStatusText }
   val voiceWakeLastTriggeredCommand: StateFlow<String?> =
     runtimeState(initial = null) { it.voiceWakeLastTriggeredCommand }
-  val voiceWakeWordsSaving: StateFlow<Boolean> = runtimeState(initial = false) { it.voiceWakeWordsSaving }
-  val voiceWakeWordsNoticeText: StateFlow<String?> = runtimeState(initial = null) { it.voiceWakeWordsNoticeText }
+  internal val voiceWakeWordsSave: StateFlow<VoiceWakeWordsSave?> = runtimeState(initial = null) { it.voiceWakeWordsSave }
   val appearanceTextScale: StateFlow<AppearanceTextScale> = prefs.appearanceTextScale
   val appearanceThemeMode: StateFlow<AppearanceThemeMode> = prefs.appearanceThemeMode
   val appearanceThemeFamily: StateFlow<AppearanceThemeFamily> = prefs.appearanceThemeFamily
@@ -724,6 +726,7 @@ class MainViewModel internal constructor(
   val talkModeSpeaking: StateFlow<Boolean> = runtimeState(initial = false) { it.talkModeSpeaking }
   val talkAwaitingAgent: StateFlow<Boolean> = runtimeState(initial = false) { it.talkAwaitingAgent }
   val talkModeStatusText: StateFlow<String> = runtimeState(initial = "Off") { it.talkModeStatusText }
+  internal val talkPresentation: StateFlow<TalkPresentation> = runtimeState(initial = TalkPresentation()) { it.talkPresentation }
   internal val talkFailureNotice: StateFlow<TalkFailureNotice?> = runtimeState(initial = null) { it.talkFailureNotice }
 
   val chatSessionKey: StateFlow<String> = runtimeState(initial = "main") { it.chat.sessionKey }
@@ -754,6 +757,7 @@ class MainViewModel internal constructor(
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  internal val chatModelFailure: StateFlow<ChatModelFailure?> = runtimeState(initial = null) { it.chat.modelFailure }
   val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }
   val chatModelDiscoveryRetrying: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.modelDiscoveryRetrying }
   val chatHealthOk: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.healthOk }
@@ -1351,6 +1355,14 @@ class MainViewModel internal constructor(
     setChatDraft(ChatDraft(text = text, placement = ChatDraftPlacement.AfterExisting, owner = owner))
   }
 
+  /** Sends [text] as the next message from the person who tapped, or returns it to the draft if refused. */
+  internal fun sendChatFollowUp(
+    text: String,
+    owner: ChatComposerOwner,
+  ) {
+    pendingAssistantAutoSendMutable.compareAndSet(null, PendingAssistantAutoSend(text, owner))
+  }
+
   /** Claims an assistant prompt before sending so Compose effect restarts cannot dispatch it twice. */
   internal fun dispatchPendingAssistantAutoSend(
     pending: PendingAssistantAutoSend,
@@ -1416,12 +1428,26 @@ class MainViewModel internal constructor(
 
   internal fun acknowledgeTalkModeFailure(notice: TalkFailureNotice): Unit = ensureRuntime().acknowledgeTalkModeFailure(notice)
 
-  fun showTalkSetupMessage(message: NativeText) {
-    pendingTalkSetupMessageMutable.value = message
+  internal fun isLocalMicrophoneInUse(): Boolean = ensureRuntime().isLocalMicrophoneInUse()
+
+  internal suspend fun checkTalkSetup(): GatewayTalkSetupReadiness = ensureRuntime().checkTalkSetup()
+
+  internal fun requireTalkSetup() {
+    talkSetupCheckMutable.value = TalkSetupCheck.Needed
   }
 
-  fun dismissTalkSetupMessage(message: NativeText) {
-    pendingTalkSetupMessageMutable.update { if (it === message) null else it }
+  internal fun clearTalkSetupCheck() {
+    talkSetupCheckMutable.value = null
+  }
+
+  internal fun repeatTalkSetupCheck() {
+    if (talkSetupCheckMutable.value == TalkSetupCheck.Checking) return
+    talkSetupCheckMutable.value = TalkSetupCheck.Checking
+    viewModelScope.launch {
+      val result = if (checkTalkSetup().launch.requiresSetup) TalkSetupCheck.Needed else TalkSetupCheck.Ready
+      // A Gateway change clears the check, so a late answer cannot describe the new Gateway.
+      talkSetupCheckMutable.compareAndSet(TalkSetupCheck.Checking, result)
+    }
   }
 
   internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().chat.selectedTalkTarget()
@@ -1500,6 +1526,8 @@ class MainViewModel internal constructor(
   fun setVoiceWakeEnabled(enabled: Boolean): Unit = ensureRuntime().setVoiceWakeEnabled(enabled)
 
   fun setVoiceWakeWords(values: List<String>): Unit = ensureRuntime().setVoiceWakeWords(values)
+
+  internal fun acknowledgeVoiceWakeWordsSave(): Unit = ensureRuntime().acknowledgeVoiceWakeWordsSave()
 
   fun refreshVoiceWakePermission(): Unit = ensureRuntime().refreshVoiceWakePermission()
 
@@ -2036,6 +2064,12 @@ class MainViewModel internal constructor(
     chatConnectorsState.value = ChatConnectorCatalog.Loading
     chatConnectorsJob = viewModelScope.launch { chatConnectorsState.value = ensureRuntime().chat.loadSessionConnectors(sessionKey) }
   }
+
+  fun resolveChatModelSignIn(provider: String): Unit = ensureRuntime().chat.resolveModelSignIn(provider)
+
+  internal suspend fun loadChatContextReport(session: ChatSessionEntry): JsonObject? = ensureRuntime().chat.loadContextReport(session)
+
+  internal suspend fun compactChatSession(sessionKey: String): ChatCompaction = ensureRuntime().chat.compactSession(sessionKey).also { if (it == ChatCompaction.Done) refreshChatSessions(limit = 100) }
 
   fun toggleModelFavorite(ref: String): Unit = prefs.toggleModelFavorite(ref)
 
