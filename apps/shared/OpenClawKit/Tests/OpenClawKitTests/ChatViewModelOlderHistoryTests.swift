@@ -957,6 +957,137 @@ struct ChatViewModelOlderHistoryTests {
         #expect(visible.map(\.id) == before + reader.messages.map(\.id))
     }
 
+    @Test(arguments: [true, false], [true, false]) @MainActor
+    func `bounded newest pages keep previously displayed history`(deltaReset: Bool, overlaps: Bool) async throws {
+        try await self.checkBoundedHistory(deltaReset: deltaReset, overlaps: overlaps, reload: false)
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func `loading the same chat preserves verified history after a reconnect`(deltaReset: Bool) async throws {
+        try await self.checkBoundedHistory(deltaReset: deltaReset, overlaps: false, reload: true)
+    }
+
+    @MainActor
+    private func checkBoundedHistory(deltaReset: Bool, overlaps: Bool, reload: Bool) async throws {
+        let rows = (1...7).map { historyRow("message \($0)", id: "m\($0)", seq: $0) }
+        let first = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: Array(rows[0..<3]),
+            thinkingLevel: "off",
+            deltaCursor: deltaReset ? "delta" : nil,
+            hasMore: false)
+        let boundary = overlaps ? 2 : 4
+        let latest = historyPage(Array(rows[boundary...]), olderCursor: "gap")
+        let (log, model) = self.fixture(
+            newest: [first, latest],
+            older: [
+                "delta": OpenClawChatHistoryPayload(
+                    sessionKey: "main", sessionId: "sess-main", messages: nil, thinkingLevel: nil, kind: "reset"),
+                "gap": historyPage(Array(rows[..<boundary])),
+            ])
+        defer { model.detachTransport() }
+        try #require(await model.refreshHistoryAfterRun().applied)
+        let originalIDs = model.messages.map(\.id)
+        if reload {
+            model.load()
+            await model.bootstrapTask?.value
+        } else {
+            try #require(await model.refreshHistoryAfterRun().applied)
+        }
+        #expect(Self.texts(model) == (1...7).map { "message \($0)" })
+        #expect(Array(model.messages.prefix(3).map(\.id)) == originalIDs)
+        #expect(model.historyOlderCursor == nil)
+        #expect(await log.cursors == (deltaReset ? ["delta", "gap"] : ["gap"]))
+    }
+
+    @Test @MainActor
+    func `a large catch-up backfills each gap page before publishing the refreshed range`() async throws {
+        let rows = (1...290).map { historyRow("message \($0)", id: "m\($0)", seq: $0) }
+        let (log, model) = self.fixture(
+            newest: [historyPage(Array(rows.prefix(30))), historyPage(Array(rows.suffix(200)), olderCursor: "gap")],
+            older: [
+                "gap": historyPage(Array(rows[30..<90]), olderCursor: "start"),
+                "start": historyPage(Array(rows.prefix(30))),
+            ])
+        defer { model.detachTransport() }
+        try #require(await model.refreshHistoryAfterRun().applied)
+        let originalIDs = model.messages.map(\.id)
+        try #require(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == (1...290).map { "message \($0)" })
+        #expect(Array(model.messages.prefix(30).map(\.id)) == originalIDs)
+        #expect(await log.cursors == ["gap", "start"])
+        #expect(model.historyOlderCursor == nil)
+    }
+
+    @Test(arguments: ["cycle", "session", "denied"]) @MainActor
+    func `an unverified gap never publishes partial history`(failure: String) async throws {
+        let rows = (1...7).map { historyRow("message \($0)", id: "m\($0)", seq: $0) }
+        let older = Array(rows.prefix(4))
+        let log = OlderHistoryCursorLog()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard let cursor else {
+                let read = await log.nextNewestRead()
+                return read == 0
+                    ? historyPage(Array(rows.prefix(2)))
+                    : historyPage(Array(rows.suffix(3)), olderCursor: "gap")
+            }
+            await log.append(cursor)
+            if failure == "denied" {
+                if cursor == "gap" { return historyPage(Array(older.suffix(2)), olderCursor: "next") }
+                throw GatewayResponseError(
+                    method: "chat.history", code: "FORBIDDEN", message: "Access denied", details: nil)
+            }
+            if failure == "session" {
+                return OpenClawChatHistoryPayload(
+                    sessionKey: "main",
+                    sessionId: "another-session",
+                    messages: older,
+                    thinkingLevel: "off",
+                    hasMore: false)
+            }
+            return historyPage(older, olderCursor: "gap")
+        })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        try #require(await model.refreshHistoryAfterRun().applied)
+        let originalIDs = model.messages.map(\.id)
+        let result = await model.refreshHistoryAfterRun()
+        if failure == "denied" {
+            #expect(!result.applied)
+            #expect((result.error as? GatewayResponseError)?.deniesChatHistory == true)
+            #expect(await log.cursors == ["gap", "next"])
+            #if os(macOS)
+            #expect(model.messages.map(\.id) == originalIDs)
+            #endif
+            #expect(!Self.texts(model).contains("message 3"))
+            #expect(!Self.texts(model).contains("message 5"))
+        } else {
+            #expect(result.applied)
+            #expect(Self.texts(model) == (5...7).map { "message \($0)" })
+            #expect(await log.cursors == ["gap"])
+            #expect(model.historyOlderCursor == "gap")
+        }
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func `a replacement or complete newest page never backfills old rows`(newSession: Bool) async throws {
+        let first = historyPage([historyRow("one", id: "m1", seq: 1)])
+        let latest = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: newSession ? "another-session" : "sess-main",
+            messages: [historyRow("new", id: "m2", seq: 2)],
+            thinkingLevel: "off",
+            olderCursor: newSession ? "unavailable" : nil,
+            hasMore: newSession)
+        let (log, model) = self.fixture(newest: [first, latest], older: [:])
+        defer { model.detachTransport() }
+        try #require(await model.refreshHistoryAfterRun().applied)
+        try #require(await model.refreshHistoryAfterRun().applied)
+        #expect(Self.texts(model) == ["new"])
+        #expect(await log.cursors.isEmpty)
+    }
+
     @Test @MainActor
     func `newest page refresh keeps prepended rows and their boundary`() async {
         let (log, model) = self.fixture(
@@ -976,7 +1107,7 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test(arguments: [true, false])
-    @MainActor func `newest page retains loaded history only when its window overlaps`(overlaps: Bool) async {
+    @MainActor func `newest page discards a disjoint range when the gap cannot be restored`(overlaps: Bool) async {
         let (log, model) = self.fixture(
             newest: [
                 historyPage(
@@ -1011,7 +1142,7 @@ struct ChatViewModelOlderHistoryTests {
         let expected = overlaps ? ["one", "two", "three", "four", "five", "six"] : ["seven"]
         #expect(Self.texts(model) == expected)
         #expect(model.historyOlderCursor == (overlaps ? "page-0" : "page-3"))
-        #expect(await log.cursors == ["page-1"])
+        #expect(await log.cursors == (overlaps ? ["page-1"] : ["page-1", "page-3"]))
     }
 
     @Test(arguments: [[1, 2, 3], [2, 3], [4]]) @MainActor

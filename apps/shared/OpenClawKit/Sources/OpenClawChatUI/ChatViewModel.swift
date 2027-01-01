@@ -758,6 +758,7 @@ public final class OpenClawChatViewModel {
     }
 
     var historyDeltaCursor: String?
+    @ObservationIgnored var historyPresentedSessionID: String?
     var latestAppliedHistoryCursorRequestID: UInt64 = 0
     var historyCursorGeneration: UInt64 = 0
     var historyDeltaMessageIDs: Set<UUID> = []
@@ -1755,6 +1756,7 @@ extension OpenClawChatViewModel {
         self.sideQuestionIDsByReplyID.removeAll()
         resetOutboxPresentationForSessionSwitch()
         self.sessionId = nil
+        self.historyPresentedSessionID = nil
         self.clearStreamingActivity()
         self.clearProgressCard()
         self.updateActiveSessionRunWithoutChatSnapshot(false)

@@ -587,6 +587,191 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun cursorlessRefreshRestoresPreviouslyVisibleRows() = checkBoundedRefresh(deltaReset = false)
+
+  @Test
+  fun resetRefreshRestoresPreviouslyVisibleRows() = checkBoundedRefresh(deltaReset = true)
+
+  @Test
+  fun cursorlessReconnectRestoresPreviouslyVisibleRows() = checkBoundedRefresh(deltaReset = false, reconnect = true)
+
+  @Test
+  fun resetReconnectRestoresPreviouslyVisibleRows() = checkBoundedRefresh(deltaReset = true, reconnect = true)
+
+  @Test
+  fun cursorlessRefreshRestoresOverlappingVisibleRows() = checkBoundedRefresh(deltaReset = false, overlaps = true)
+
+  @Test
+  fun resetRefreshRestoresOverlappingVisibleRows() = checkBoundedRefresh(deltaReset = true, overlaps = true)
+
+  private enum class NewestReplacement { Complete, AnotherSession }
+
+  @Test
+  fun completeReplacementDoesNotKeepPreviouslyVisibleRows() = checkBoundedRefresh(deltaReset = true, overlaps = true, replacement = NewestReplacement.Complete)
+
+  @Test
+  fun changedSessionDoesNotKeepPreviouslyVisibleRows() = checkBoundedRefresh(deltaReset = true, overlaps = true, replacement = NewestReplacement.AnotherSession)
+
+  @Test
+  fun deniedGapDoesNotPublishPartialHistory() = checkBoundedRefresh(deltaReset = true, denyGap = true)
+
+  private fun checkBoundedRefresh(
+    deltaReset: Boolean,
+    reconnect: Boolean = false,
+    overlaps: Boolean = false,
+    replacement: NewestReplacement? = null,
+    denyGap: Boolean = false,
+  ) = runTest {
+    var refreshed = false
+    val reads = mutableListOf<String?>()
+
+    fun rows(range: IntRange) = range.joinToString(",") { positioned("m$it", it) }
+    val hello =
+      GatewayHelloSummary(
+        serverName = null,
+        remoteAddress = null,
+        serverVersion = "1",
+        mainSessionKey = null,
+        updateAvailable = null,
+        authRole = "operator",
+        authScopes = listOf("operator.admin"),
+        authRoleAllowsAdmin = true,
+        bootId = "boot",
+        recoveryScope = "operator",
+        appliedConfigHash = "config",
+      )
+    val controller =
+      backgroundScope.createChatController { method, params ->
+        if (method != "chat.history") {
+          emptyChatGatewayResponse(method)
+        } else {
+          val cursor =
+            chatControllerTestJson
+              .parseToJsonElement(requireNotNull(params))
+              .jsonObject["cursor"]
+              ?.jsonPrimitive
+              ?.content
+          reads += cursor
+          when (cursor) {
+            null -> {
+              if (refreshed) {
+                when (replacement) {
+                  NewestReplacement.Complete -> page(rows(3..7), """, "hasMore":false""")
+                  NewestReplacement.AnotherSession -> page(rows(3..7), """, "olderCursor":"gap"""", sid = "another")
+                  null -> pageWithOlder("gap", rows((if (overlaps) 3 else 5)..7))
+                }
+              } else {
+                val cursorField = if (deltaReset) ", \"deltaCursor\":\"delta\"" else ""
+                page(rows(1..3), """, "hasMore":false, "sessionInfo":{"sessionId":"physical"}$cursorField""")
+              }
+            }
+
+            "delta" -> {
+              """{"kind":"reset"}"""
+            }
+
+            "gap" -> {
+              if (denyGap) throw GatewayRequestRejected(ErrorShape("FORBIDDEN", "access denied"))
+              page(rows(1..4), """, "hasMore":false""")
+            }
+
+            else -> {
+              error("Unexpected cursor $cursor")
+            }
+          }
+        }
+      }
+    controller.onOperatorHello(hello)
+    controller.load(key)
+    runCurrent()
+    assertEquals(listOf("m1", "m2", "m3"), controller.messages.value.map { it.entryId })
+    val originalIds = controller.messages.value.map { it.id }
+    reads.clear()
+    refreshed = true
+    if (reconnect) {
+      controller.onDisconnected("test")
+      controller.onOperatorHello(hello)
+      controller.onGatewayConnected()
+    } else {
+      controller.invalidate()
+    }
+    runCurrent()
+    if (denyGap) {
+      val current = controller.messages.value.map { it.entryId }
+      assertTrue(current.isEmpty() || current == listOf("m1", "m2", "m3"))
+      assertEquals(listOf("delta", null, "gap"), reads)
+      return@runTest
+    }
+    if (replacement != null) {
+      assertEquals((3..7).map { "m$it" }, controller.messages.value.map { it.entryId })
+      assertEquals(listOf("delta", null), reads)
+      return@runTest
+    }
+    assertEquals("History reads: $reads", (1..7).map { "m$it" }, controller.messages.value.map { it.entryId })
+    assertEquals(
+      originalIds,
+      controller.messages.value
+        .take(3)
+        .map { it.id },
+    )
+    val expectedReads = (if (deltaReset) listOf("delta", null) else listOf(null)) + if (overlaps) emptyList() else listOf("gap")
+    assertEquals(expectedReads, reads)
+    assertTrue(controller.historyPaging.value.olderComplete)
+  }
+
+  @Test
+  fun overlappingRefreshKeepsNewCursorWhenHeldBoundaryWasUnknown() =
+    runTest {
+      var refreshed = false
+      val reads = mutableListOf<String?>()
+      val controller =
+        backgroundScope.createChatController { method, raw ->
+          if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+          val cursor =
+            chatControllerTestJson
+              .parseToJsonElement(requireNotNull(raw))
+              .jsonObject["cursor"]
+              ?.jsonPrimitive
+              ?.content
+          reads += cursor
+          when (cursor) {
+            null -> {
+              if (refreshed) {
+                pageWithOlder("earlier", positioned("m3", 3), positioned("m4", 4))
+              } else {
+                page(listOf(positioned("m2", 2), positioned("m3", 3)).joinToString(","))
+              }
+            }
+
+            "earlier" -> {
+              page(listOf(positioned("m1", 1), positioned("m2", 2)).joinToString(","), """, "hasMore":false""")
+            }
+
+            else -> {
+              error("Unexpected cursor $cursor")
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      assertEquals(listOf("m2", "m3"), controller.messages.value.map { it.entryId })
+      assertFalse(controller.historyPaging.value.hasOlder)
+      assertFalse(controller.historyPaging.value.olderComplete)
+      reads.clear()
+      refreshed = true
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf("m2", "m3", "m4"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.hasOlder)
+      assertEquals(listOf(null), reads)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(listOf("m1", "m2", "m3", "m4"), controller.messages.value.map { it.entryId })
+      assertEquals(listOf(null, "earlier"), reads)
+      assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
   fun deltaResetRestoresOnlyFreshRowsFromTheOverlappingTranscript() =
     runTest {
       var tail = page(row("tail"), """, "olderCursor":"old-page", "deltaCursor":"old-delta"""")
