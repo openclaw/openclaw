@@ -439,17 +439,10 @@ it("delivers admitted instructions without a folder and bounds optional metadata
   const flatMarkdown = markdown
     .replace("Workspace procedure", description)
     .replace("# Guide", `# ${"h".repeat(255)}🦞`);
-  const oversizedName = "n".repeat(129);
-  await fs.writeFile(
-    path.join(directory, "oversized-name.md"),
-    markdown.replace("description:", `name: ${oversizedName}\ndescription:`),
-  );
-  const oversizedFile = path.join(directory, "oversized-file.md");
-  await fs.writeFile(oversizedFile, markdown + "x".repeat(1024 * 1024));
   const config = {
     skills: {
       load: { watch: false },
-      limits: { maxSkillsInPrompt: 0, maxSkillFileBytes: 2 * 1024 * 1024 },
+      limits: { maxSkillsInPrompt: 0 },
     },
   };
   const names = process.platform === "win32" ? ["healthy"] : ["aux", "healthy"];
@@ -469,8 +462,6 @@ it("delivers admitted instructions without a folder and bounds optional metadata
   });
   releases.push(() => closeSkillsWatchers(true));
   expect(snapshot.resolvedSkills).toEqual([]);
-  expect(snapshot.discoverySkills?.some((skill) => skill.name === oversizedName)).toBe(true);
-  expect(snapshot.discoverySkills?.some((skill) => skill.filePath === oversizedFile)).toBe(true);
   const manualFile = path.join(directory, "manual-guide.md");
   await fs.writeFile(manualFile, markdown);
   expect(
@@ -484,16 +475,6 @@ it("delivers admitted instructions without a folder and bounds optional metadata
   await fs.rm(directory, { recursive: true });
   const initial = (await prepare(snapshot))!;
   expect(initial.skills.map((skill) => skill.name)).toEqual(names);
-  await expect(
-    prepare(snapshot, [{ name: oversizedName, path: path.join(directory, "oversized-name.md") }]),
-  ).rejects.toMatchObject(
-    invalidBundle(/skill="n{129}".*Required skill name is unsupported by the worker/s),
-  );
-  await expect(
-    prepare(snapshot, [{ name: "oversized-file", path: oversizedFile }]),
-  ).rejects.toMatchObject(
-    invalidBundle(/skill="oversized-file".*Skill bundle exceeds file [(]1 MiB[)]/s),
-  );
   for (const skill of initial.skills) {
     expect(skill.sourcePath).toBeUndefined();
     expect(skill.description).toBe("x".repeat(1023));
@@ -508,6 +489,58 @@ it("delivers admitted instructions without a folder and bounds optional metadata
     expect(await read(skill.filePath)).toBe(flatMarkdown);
   }
 });
+
+it.each(["flat", "directory"])(
+  "skips invalid automatic %s skills but rejects explicit selections",
+  async (layout) => {
+    releases.push(() => closeSkillsWatchers(true));
+    const directory = path.join(workspace, "agents");
+    const oversizedName = "n".repeat(129);
+    const inputs = [
+      { file: "healthy", name: "healthy", content: markdown },
+      {
+        file: "oversized-name",
+        name: oversizedName,
+        content: markdown.replace("description:", `name: ${oversizedName}\ndescription:`),
+      },
+      { file: "oversized-file", name: "oversized-file", content: markdown + "x".repeat(1048576) },
+    ];
+    const selections = [];
+    for (const input of inputs) {
+      const file = path.join(
+        directory,
+        layout === "flat" ? `${input.file}.md` : path.join(input.file, "SKILL.md"),
+      );
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, input.content);
+      selections.push({ name: input.name, path: file });
+    }
+    for (const maxSkillsInPrompt of [undefined, 0]) {
+      const config = {
+        skills: { limits: { maxSkillsInPrompt, maxSkillFileBytes: 2 * 1024 * 1024 } },
+      };
+      const snapshot = await buildSkillSnapshot(workspace, {
+        entries: loadSkillRootRecords({
+          dir: directory,
+          source: "openclaw-extra",
+          markdownFiles: layout === "flat",
+          config,
+        }),
+        config,
+        watch: false,
+      });
+      expect(snapshot.discoverySkills).toHaveLength(3);
+      expect(snapshot.resolvedSkills).toHaveLength(maxSkillsInPrompt === 0 ? 0 : 3);
+      expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual(["healthy"]);
+      await expect(prepare(snapshot, [selections[1]!])).rejects.toMatchObject(
+        invalidBundle(/Required skill name is unsupported by the worker/),
+      );
+      await expect(prepare(snapshot, [selections[2]!])).rejects.toMatchObject(
+        invalidBundle(layout === "flat" ? /Skill bundle exceeds file/ : /too-large/),
+      );
+    }
+  },
+);
 
 it("names an unavailable explicit skill and root", async () => {
   await writeSkill("visible");
