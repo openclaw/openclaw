@@ -36,6 +36,7 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
 
 export type ProcessGatewayAllowlistResult = {
   preparedLaunch?: PreparedGatewayLaunch;
+  settleLaunch?: (outcome: "allow" | "binding-changed" | "run-aborted" | "spawn-failed") => void;
   execCommandOverride?: string;
   allowWithoutEnforcedCommand?: boolean;
   revalidateBeforeExecution?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;

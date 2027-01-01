@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
@@ -29,34 +30,14 @@ type ProcessExecPolicyRegistry =
   | null
   | undefined;
 
-function findAgentExecPolicies(
-  config: OpenClawConfig | undefined,
-  agentId: string | undefined,
-): ToolExecPolicyConfigEntry[] | undefined {
-  const normalizedTarget = agentId?.trim().toLowerCase();
-  if (!normalizedTarget) {
-    return undefined;
-  }
-  const entries = config?.agents?.entries;
-  if (!entries || typeof entries !== "object") {
-    return undefined;
-  }
-  for (const [id, entry] of Object.entries(entries)) {
-    if (!entry || typeof entry !== "object") {
-      continue;
-    }
-    if (id.trim().toLowerCase() === normalizedTarget) {
-      return entry.tools?.exec?.policies;
-    }
-  }
-  return undefined;
-}
-
 export function resolveConfiguredProcessExecPolicies(
   config: OpenClawConfig | undefined,
   agentId?: string,
 ): ToolExecPolicyConfigEntry[] {
-  const agentPolicies = findAgentExecPolicies(config, agentId);
+  const agentPolicies =
+    config && agentId?.trim()
+      ? readAgentConfigEntry(config, agentId)?.tools?.exec?.policies
+      : undefined;
   const raw = agentPolicies ?? config?.tools?.exec?.policies;
   if (!Array.isArray(raw) || raw.length === 0) {
     return [];

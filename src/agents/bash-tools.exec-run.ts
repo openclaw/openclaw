@@ -40,6 +40,7 @@ import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
+import { GatewayLaunchBindingError } from "./bash-tools.exec-gateway-launch.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
@@ -817,11 +818,20 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
+        gatewayApproval?.settleLaunch?.("allow");
         bindShellProcess(run.session, receipt, {
           recordBackgroundExit: host === "gateway" && !sandbox,
         });
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
+        gatewayApproval?.settleLaunch?.(
+          signal?.aborted
+            ? "run-aborted"
+            : error instanceof GatewayLaunchBindingError ||
+                error instanceof ExecProcessPreflightError
+              ? "binding-changed"
+              : "spawn-failed",
+        );
         gatewayApproval?.releaseSpawn?.();
         discardPreparedSandboxWorkdir?.();
         return finish(ExecProcessPreflightError.unwrap(error));

@@ -15,6 +15,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestApprovalManager } from "../gateway/exec-approval-manager.test-support.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
+import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import type { ProcessExecutionSubjectV1 } from "../infra/process-exec-policy-types.js";
 import type { PluginTrustedProcessExecPolicyRegistration } from "../plugins/host-hooks.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -58,7 +59,10 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
       setActivePluginRegistry(original ?? createEmptyPluginRegistry());
     };
   });
-  function register(evaluate: NonNullable<PluginTrustedProcessExecPolicyRegistration["evaluate"]>) {
+  function register(
+    evaluate: NonNullable<PluginTrustedProcessExecPolicyRegistration["evaluate"]>,
+    observe?: PluginTrustedProcessExecPolicyRegistration["observe"],
+  ) {
     const registry = createEmptyPluginRegistry();
     registry.trustedToolPolicies = [
       {
@@ -67,17 +71,30 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
         policy: { target: "process.exec", id: "review", description: "review", evaluate },
       },
     ];
+    if (observe) {
+      registry.trustedToolPolicies.push({
+        pluginId: "guard",
+        source: "runtime",
+        policy: { target: "process.exec", id: "audit", description: "audit", observe },
+      });
+    }
     setActivePluginRegistry(registry);
   }
   it("binds the actual shell, executable and script before dispatch and rejects changed inputs", async () => {
     const cwd = await realpath(tempDirs.make("gateway-launch-"));
     const script = path.join(cwd, "ready.sh");
-    await writeFile(script, 'printf "%s" "$OPENCLAW_SHELL"');
+    await writeFile(script, 'printf "%s:%s" "$OPENCLAW_SHELL" "${PATH%%:*}"');
     const evaluate = vi.fn(async (_subject: ProcessExecutionSubjectV1) => ({
       kind: "abstain" as const,
     }));
     register(evaluate);
-    const tool = createExecTool({ ...defaults, cwd, config });
+    const shim = path.join(cwd, "cli-bin");
+    const tool = createExecTool({
+      ...defaults,
+      cwd,
+      config,
+      pathPrepend: mergeGatewayAgentCliPath([shim]),
+    });
     const digest = async (file: string) => ({
       path: await realpath(file),
       digest: `sha256:${sha256Hex(await readFile(file))}`,
@@ -85,7 +102,7 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
     const shell = await digest("/bin/sh");
     for (const [command, selected, expected, operand] of [
       ["/usr/bin/printf ready", "'/usr/bin/printf' ready", "ready", "/usr/bin/printf"],
-      ["/bin/sh ready.sh", "'/bin/sh' ready.sh", "exec", script],
+      ["/bin/sh ready.sh", "'/bin/sh' ready.sh", `exec:${shim}`, script],
     ] as const) {
       const result = await tool.execute(command, { command });
       expect(result.details).toMatchObject({ status: "completed", aggregated: expected });
@@ -97,7 +114,11 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
           mutableFiles: expect.arrayContaining([shell, await digest(operand)]),
           riskSignals: expect.objectContaining({ hasScriptOperand: operand === script }),
           environment: expect.objectContaining({
-            names: expect.arrayContaining(["OPENCLAW_SHELL", "OPENCLAW_EXEC_SCRIPT"]),
+            names: expect.arrayContaining([
+              "OPENCLAW_SHELL",
+              "OPENCLAW_EXEC_SCRIPT",
+              "OPENCLAW_PREPEND_PATH",
+            ]),
           }),
         }),
         expect.objectContaining({ requireExactBinding: true }),
@@ -148,10 +169,20 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
           followup.mockRestore();
         });
         const subjects: ProcessExecutionSubjectV1[] = [];
-        register(async (subject) => {
-          subjects.push(subject);
-          return { kind: "ask" };
-        });
+        const final = Promise.withResolvers<void>();
+        const decisions: [string, number][] = [];
+        register(
+          async (subject) => {
+            subjects.push(subject);
+            return { kind: "ask" };
+          },
+          (event) => {
+            decisions.push([event.decision, spawn.mock.calls.length]);
+            if (event.stage === "final") {
+              final.resolve();
+            }
+          },
+        );
         const transport: ExecApprovalTransport = {
           observeToolAttempts: false,
           bindExecution: vi.fn(),
@@ -178,7 +209,16 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
         const tool = createExecTool({
           ...defaults,
           cwd,
-          config,
+          config: {
+            tools: {
+              exec: {
+                policies: [
+                  ...config.tools.exec.policies,
+                  { plugin: "guard", policy: "audit", role: "observe" },
+                ],
+              },
+            },
+          },
           createApprovalTransport: () => transport,
           approvalFollowupMode: detached ? "direct" : undefined,
         });
@@ -204,6 +244,8 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
         }
         expect(await manager.resolve(id, "allow-once", "operator")).toBe(true);
         const result = detached ? await delivery.promise : (await pending).details;
+        await final.promise;
+        expect(decisions).toEqual([["ask", 0], changed ? ["deny", 0] : ["allow", 1]]);
         if (changed) {
           expect(JSON.stringify(result)).toContain("operand changed before execution");
           expect(spawn).not.toHaveBeenCalled();

@@ -177,26 +177,29 @@ function clampApprovalText(value: string, maxLength: number): string {
   return `${truncateCodePoints(trimmed, Math.max(1, maxLength - 1))}…`;
 }
 
+const MIN_POLICY_REASON_LENGTH = 6;
+
+function describePolicyApprovals(approvals: TrustedToolApprovalRequest[]): string {
+  const budget = Math.floor((PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH + 1) / approvals.length) - 1;
+  return approvals
+    .map(({ title, description }, index) => {
+      const label =
+        index === 0 || !title.trim() || description.includes(title.trim())
+          ? ""
+          : clampApprovalText(
+              title,
+              Math.min(PLUGIN_APPROVAL_TITLE_MAX_LENGTH, Math.floor((budget - 2) / 2)),
+            ) + ": ";
+      return label + clampApprovalText(description, budget - Array.from(label).length);
+    })
+    .join("\n");
+}
+
 function mergeTrustedToolPolicyApprovals(
   current: TrustedToolApprovalRequest,
   incoming: TrustedToolApprovalRequest,
 ): TrustedToolApprovalRequest {
   const currentTitle = clampApprovalText(current.title, PLUGIN_APPROVAL_TITLE_MAX_LENGTH);
-  const incomingTitle = clampApprovalText(incoming.title, PLUGIN_APPROVAL_TITLE_MAX_LENGTH);
-  const incomingDescription = incoming.description.trim();
-  const incomingSegment =
-    incomingTitle && incomingTitle !== currentTitle && !incomingDescription.includes(incomingTitle)
-      ? `${incomingTitle}: ${incomingDescription}`
-      : incomingDescription;
-  const descriptionParts = [current.description.trim(), incomingSegment].filter(Boolean);
-  const uniqueDescriptionParts = descriptionParts.filter(
-    (part, index) => descriptionParts.indexOf(part) === index,
-  );
-  const mergedDescription = clampApprovalText(
-    uniqueDescriptionParts.join("\n"),
-    PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
-  );
-
   const severity =
     current.severity && incoming.severity
       ? APPROVAL_SEVERITY_RANK[incoming.severity] > APPROVAL_SEVERITY_RANK[current.severity]
@@ -241,10 +244,10 @@ function mergeTrustedToolPolicyApprovals(
       : undefined;
 
   return {
-    ...(current.pluginId === incoming.pluginId ? { pluginId: current.pluginId } : {}),
+    pluginId: current.pluginId === incoming.pluginId ? current.pluginId : "openclaw",
     ...(compatibleScope && current.scope ? { scope: current.scope } : {}),
     title: currentTitle,
-    description: mergedDescription,
+    description: current.description,
     ...(severity ? { severity } : {}),
     timeoutMs,
     ...((current.timeoutReason ?? incoming.timeoutReason)
@@ -327,6 +330,7 @@ export async function runTrustedToolPolicies(
   const policies = copyTrustedPolicyRegistrations(options?.registry ?? getActivePluginRegistry());
   let adjustedParams = event.params;
   let hasAdjustedParams = false;
+  const approvals: TrustedToolApprovalRequest[] = [];
   let approval: PluginHookBeforeToolCallResult["requireApproval"];
   const sessionExtensionStateCache = new Map<string, Record<string, PluginJsonValue> | undefined>();
   let resolvedSessionConfig: OpenClawConfig | undefined = options?.config;
@@ -446,6 +450,19 @@ export async function runTrustedToolPolicies(
       }
       if ("requireApproval" in decision && isPlainObject(decision.requireApproval)) {
         const nextApproval = { ...decision.requireApproval, pluginId };
+        if (
+          typeof nextApproval.title !== "string" ||
+          typeof nextApproval.description !== "string"
+        ) {
+          return trustedPolicyFailureResult(registration, "policy approval text is unreadable");
+        }
+        approvals.push(nextApproval);
+        if (
+          approvals.length * (MIN_POLICY_REASON_LENGTH + 1) - 1 >
+          PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH
+        ) {
+          return trustedPolicyFailureResult(registration, "too many reasons for one approval");
+        }
         approval = approval
           ? mergeTrustedToolPolicyApprovals(approval, nextApproval)
           : nextApproval;
@@ -457,6 +474,9 @@ export async function runTrustedToolPolicies(
       ctx.abortSignal?.throwIfAborted();
       return trustedPolicyFailureResult(registration, "policy decision is unreadable");
     }
+  }
+  if (approval && approvals.length > 1) {
+    approval = { ...approval, description: describePolicyApprovals(approvals) };
   }
   if (!hasAdjustedParams && !approval) {
     return undefined;

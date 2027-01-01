@@ -150,6 +150,7 @@ describe("trusted-tool-policy silent-drop fix & target: process.exec", () => {
         { toolName: "read" },
         { registry },
       );
+      expect(result?.requireApproval?.pluginId).toBe(owner === "first" ? "first" : "openclaw");
       expect(result?.requireApproval?.allowedDecisions?.includes("allow-always")).toBe(compatible);
       expect(result?.requireApproval?.scope).toEqual(
         compatible ? { kind: "external-post", visibility: "public", target: "one" } : undefined,
@@ -235,6 +236,10 @@ describe("trusted-tool-policy silent-drop fix & target: process.exec", () => {
     );
     expect(result?.requireApproval?.title.length).toBeLessThanOrEqual(80);
     expect(result?.requireApproval?.description.length).toBeLessThanOrEqual(512);
+    expect(result?.requireApproval?.description).toContain("Policy 2: BBB");
+    expect(result?.requireApproval?.description).toContain("Policy 3: Final note");
+    expect(result?.requireApproval?.description).toContain("Extra note");
+    expect(result?.requireApproval?.pluginId).toBe("openclaw");
     expect(result?.requireApproval?.timeoutMs).toBe(120_000);
     expect(result?.requireApproval?.allowedDecisions).toEqual(["allow-once", "deny"]);
 

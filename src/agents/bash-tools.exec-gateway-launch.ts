@@ -24,6 +24,8 @@ import {
 import { usesShellSnapshot } from "./shell-snapshot.js";
 import type { getShellConfig } from "./shell-utils.js";
 
+export class GatewayLaunchBindingError extends Error {}
+
 export type PreparedGatewayLaunch = NonNullable<Awaited<ReturnType<typeof prepareGatewayLaunch>>>;
 
 export async function prepareGatewayLaunch(
@@ -48,7 +50,6 @@ export async function prepareGatewayLaunch(
     params.secretEgressBindings ||
     params.durable ||
     params.githubProfileDir ||
-    params.pathPrepend?.length ||
     !path.isAbsolute(params.workdir) ||
     !plan?.ok ||
     plan.groups.length !== 1 ||
@@ -117,6 +118,8 @@ export async function prepareGatewayLaunch(
     execCommand: command,
     workdir: params.workdir,
     env: execShellRuntimeEnv(params.env),
+    shellPathBaseline: params.shellPathBaseline,
+    pathPrepend: params.pathPrepend,
     usePty: false,
     shellConfig: shell,
   });
@@ -171,6 +174,7 @@ export async function prepareGatewayLaunch(
     spec,
     binding,
     contentBinding,
+    cwdSnapshot: captured.snapshot,
     reviewed,
     revalidate: async () => {
       const drift = await resolveGatewayExecApprovalDrift({
@@ -180,13 +184,13 @@ export async function prepareGatewayLaunch(
         env: spec.env,
       });
       if (drift) {
-        throw new Error(drift);
+        throw new GatewayLaunchBindingError(drift);
       }
       if (
         resolveExecLaunchEnv(spec.env, false) !== spec.env ||
         !isDeepStrictEqual(child, childInvocation())
       ) {
-        throw new Error("Gateway launch inputs changed before execution");
+        throw new GatewayLaunchBindingError("Gateway launch inputs changed before execution");
       }
     },
   };

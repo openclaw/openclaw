@@ -75,6 +75,7 @@ import {
 } from "./bash-tools.exec-approval-request.js";
 import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
 import {
+  GatewayLaunchBindingError,
   prepareGatewayLaunch,
   type PreparedGatewayLaunch,
 } from "./bash-tools.exec-gateway-launch.js";
@@ -593,14 +594,30 @@ async function evaluateGatewayAllowlist(
     return undefined;
   };
 
+  const admitLaunch = (): ProcessGatewayAllowlistResult => {
+    if (!preparedLaunch && !processExecPolicyAsked) {
+      audit.emit("allow");
+      return {};
+    }
+    return {
+      preparedLaunch,
+      settleLaunch: (outcome) => {
+        if (outcome === "allow") {
+          audit.emit("allow");
+        } else {
+          audit.emit("deny", outcome);
+        }
+      },
+    };
+  };
+
   if (bypassApprovals) {
     const denial = await applyRestrictions("allow");
     if (denial) {
       return denial;
     }
     if (!processExecPolicyAsked) {
-      audit.emit("allow");
-      return preparedLaunch ? { preparedLaunch, execCommandOverride: preparedLaunch.command } : {};
+      return { ...admitLaunch(), execCommandOverride: preparedLaunch?.command };
     }
   }
 
@@ -734,18 +751,23 @@ async function evaluateGatewayAllowlist(
       audit.emit("deny", "binding-unavailable");
       return deny(reason);
     }
+    const approvalCwd = approvedCwdSnapshot ?? preparedLaunch?.cwdSnapshot;
+    const captured = approvalCwd
+      ? { ok: true as const, snapshot: approvalCwd }
+      : await captureApprovedCwdSnapshot(params.workdir);
+    if (!captured.ok) {
+      audit.emit("deny", "binding-unavailable");
+      return deny(captured.message);
+    }
     const approvalContext = {
       binding: mutableFileBinding,
-      cwdSnapshot: approvedCwdSnapshot,
+      cwdSnapshot: captured.snapshot,
       command: params.command,
       cwd: params.workdir,
       env: params.env,
     };
     const resolveApprovalDrift = () => resolveGatewayExecApprovalDrift(approvalContext);
-    const revalidateBeforeExecution =
-      approvedCwdSnapshot || mutableFileBinding.operands.length > 0
-        ? () => revalidateGatewayExecApprovalBinding(approvalContext)
-        : undefined;
+    const revalidateBeforeExecution = () => revalidateGatewayExecApprovalBinding(approvalContext);
     const authorizationCandidates = reviewPlan?.ok
       ? reviewPlan.groups.flatMap((group) => group.candidates)
       : [];
@@ -862,7 +884,7 @@ async function evaluateGatewayAllowlist(
           return {
             execCommandOverride: approvedEnforcedCommand,
             assertCurrent,
-            ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
+            revalidateBeforeExecution,
           };
         }
         case "deny": {
@@ -1033,7 +1055,7 @@ async function evaluateGatewayAllowlist(
         execCommandOverride,
         allowWithoutEnforcedCommand: execCommandOverride === undefined,
         assertCurrent,
-        ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
+        revalidateBeforeExecution,
       };
     }
     audit.emit("ask");
@@ -1183,13 +1205,12 @@ async function evaluateGatewayAllowlist(
         throw error;
       }
       params.signal?.throwIfAborted();
-      audit.emit("allow");
       return {
-        preparedLaunch,
+        ...admitLaunch(),
         execCommandOverride: approvalDecision.execCommandOverride,
         allowWithoutEnforcedCommand: approvalDecision.execCommandOverride === undefined,
         assertCurrent,
-        ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
+        revalidateBeforeExecution,
       };
     }
 
@@ -1308,6 +1329,9 @@ async function evaluateGatewayAllowlist(
             if (params.signal?.aborted) {
               return { status: "run-aborted" as const };
             }
+            if (error instanceof GatewayLaunchBindingError) {
+              return { status: "operand-drift" as const, message: error.message };
+            }
             if (error === finalBindingDeniedError && finalBindingDenied) {
               return { status: "operand-drift" as const, message: finalBindingDenied };
             }
@@ -1413,10 +1437,8 @@ async function evaluateGatewayAllowlist(
       params.workdir,
     ),
   });
-  audit.emit("allow");
-
   return {
-    preparedLaunch,
+    ...admitLaunch(),
     execCommandOverride: preparedLaunch?.command ?? enforcedCommand,
     assertCurrent,
     ...(approvedCwdSnapshot
