@@ -1463,6 +1463,27 @@ it.each(["final", "progress", "block"] as const)(
   },
 );
 
+it("keeps retired task rows off a stopped text-only final after rotation", async () => {
+  const card = createNativeStreamSession();
+  const answer = { ...createNativeStreamSession(), stoppedBySlack: false };
+  startSlackStreamMock.mockResolvedValueOnce(card).mockResolvedValueOnce(answer);
+
+  await dispatchNativeProgressScenario([approval("inspect"), await humanReplyCheckpoint()], {
+    finalPayload: null,
+    replies: [
+      textReply(FINAL_REPLY_TEXT),
+      checkpoint(async () => {
+        expectMockCallArgFields(startSlackStreamMock, 1, { text: FINAL_REPLY_TEXT, chunks: [] });
+        answer.stoppedBySlack = true;
+      }),
+    ],
+  });
+
+  expect(stopSlackStreamMock).toHaveBeenCalledOnce();
+  expect(mockRecord(stopSlackStreamMock).session).toBe(card);
+  expectNoCalls(appendSlackStreamMock, deliverRepliesMock);
+});
+
 it("rotates a top-level native stream when a later human enters through Slack ingress", async () => {
   const { createSlackSystemEventTestHarness } =
     await import("../events/system-event-test-harness.js");

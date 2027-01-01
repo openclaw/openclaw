@@ -25,10 +25,7 @@ import {
 import { createSlackDraftStream } from "../../draft-stream.js";
 import { formatSlackError } from "../../errors.js";
 import { SLACK_TEXT_LIMIT } from "../../limits.js";
-import {
-  buildSlackProgressTextBlocks,
-  buildSlackStoppedProgressChunks,
-} from "../../progress-blocks.js";
+import { buildSlackProgressTextBlocks } from "../../progress-blocks.js";
 import { applyAppendOnlyStreamUpdate } from "../../stream-mode.js";
 import { appendSlackStream } from "../../streaming.js";
 import { resolveExplicitSlackProgressTitle } from "./dispatch-helpers.js";
@@ -318,7 +315,7 @@ export function createSlackProgressRuntime(runtimeParams: {
   const buildNativeProgressCompletionChunks = nativeStream.buildCompletionChunks;
   const terminalChunks = (outcome?: AgentRunTerminalOutcome, delivered = false) => {
     if (delivery.streamSession?.stoppedBySlack) {
-      return buildSlackStoppedProgressChunks(nativeStream.snapshot, explicitProgressTitle);
+      return nativeStream.buildStoppedChunks();
     }
     if (nativeStream.completionSent) {
       return undefined;

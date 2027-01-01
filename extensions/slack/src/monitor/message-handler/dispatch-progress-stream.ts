@@ -9,6 +9,7 @@ import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
 import { formatSlackError } from "../../errors.js";
 import {
   buildSlackProgressStreamChunks,
+  buildSlackStoppedProgressChunks,
   reconcileSlackNativeTaskChunks,
   resolveSlackNativeLineTaskId,
   resolveSlackReasoningTaskIndex,
@@ -701,6 +702,16 @@ export function createSlackNativeProgressStream(params: {
     commitNarration,
     planCompletion,
     buildCompletionChunks,
+    buildStoppedChunks() {
+      if (
+        !snapshotSession ||
+        snapshotSession !== delivery.streamSession ||
+        (!snapshot.planTitle && snapshot.tasks.size === 0)
+      ) {
+        return undefined;
+      }
+      return buildSlackStoppedProgressChunks(snapshot, params.explicitTitle);
+    },
     send,
     reset() {
       snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
