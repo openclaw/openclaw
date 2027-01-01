@@ -79,7 +79,7 @@ function captureOwnerAgentSource(
   caller: NonNullable<NonNullable<typeof params.client>["internal"]>["agentToolCaller"],
 ) {
   if (!caller?.workerMessageOwner) {
-    return;
+    return undefined;
   }
   const source = captureOwnerRelaySource(params.admittedOperatorAuthority, caller);
   if (source.kind !== "gateway" && source.kind !== "local-owner") {
