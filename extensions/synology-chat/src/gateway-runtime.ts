@@ -238,7 +238,7 @@ async function deliverSynologyReply(
       ),
     );
   let visibleReplySent = false;
-  let partialTextError: unknown;
+  let partialError: unknown;
   if (payload.text) {
     try {
       visibleReplySent = await sendText(payload.text);
@@ -246,7 +246,7 @@ async function deliverSynologyReply(
         if (!isFinal) {
           return { visibleReplySent };
         }
-        partialTextError = createChannelPartialDeliveryError(
+        partialError = createChannelPartialDeliveryError(
           new Error("Synology Chat did not accept the reply text"),
           { visibleReplySent: true, content: "" },
         );
@@ -255,7 +255,7 @@ async function deliverSynologyReply(
       if (!isChannelPartialDeliveryError(error)) {
         throw error;
       }
-      partialTextError = error;
+      partialError = error;
       visibleReplySent = true;
     }
   }
@@ -276,19 +276,28 @@ async function deliverSynologyReply(
     }
   }
   if (attachmentFailed) {
+    let noticeSent = false;
+    let noticeError: unknown;
     try {
-      const noticeSent = await sendText(ATTACHMENT_FAILURE_NOTICE, async () =>
+      noticeSent = await sendText(ATTACHMENT_FAILURE_NOTICE, async () =>
         target.signal?.throwIfAborted(),
       );
-      visibleReplySent ||= noticeSent;
     } catch (error) {
-      if (!target.signal?.aborted) {
-        throw error;
-      }
+      noticeError = error;
     }
+    if (!noticeSent && !target.signal?.aborted) {
+      if (!visibleReplySent && noticeError) {
+        throw noticeError;
+      }
+      partialError ??= createChannelPartialDeliveryError(
+        noticeError ?? new Error("Synology Chat did not accept the attachment failure notice"),
+        { visibleReplySent: true, content: payload.text ?? "" },
+      );
+    }
+    visibleReplySent ||= noticeSent;
   }
-  if (partialTextError && visibleReplySent) {
-    throw partialTextError;
+  if (partialError && visibleReplySent) {
+    throw partialError;
   }
   return { visibleReplySent };
 }

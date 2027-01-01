@@ -327,7 +327,7 @@ describe("Synology channel wiring integration", () => {
       payload: object,
       options: {
         load?: (file: string, signal?: AbortSignal) => void;
-        sendText?: (text: string) => { messageIds: string[] } | false | void;
+        sendText?: (text: string) => { messageIds: string[] } | false | void | Promise<never>;
         beforeNotice?: () => void;
         abortSignal?: AbortSignal;
         kind?: "block" | "final";
@@ -463,6 +463,51 @@ describe("Synology channel wiring integration", () => {
       expect(posts).toEqual(scenario.sent);
       expect(isChannelPartialDeliveryError(outcome)).toBe(true);
       expect(outcome).toMatchObject({ deliveryResult: { visibleReplySent: true, content: "" } });
+    });
+
+    it.each([
+      { name: "the text", payload: { text: "Hi.", mediaUrls: ["chart"] }, sent: ["Hi.", notice] },
+      {
+        name: "another file",
+        payload: { mediaUrls: ["chart", "map"] },
+        sent: [file("map"), notice],
+      },
+    ])(
+      "reports a reply partial when $name arrives but the notice fails",
+      async ({ payload, sent }) => {
+        for (const failNotice of [
+          () => false as const,
+          () => Promise.reject(new Error("offline")),
+        ]) {
+          const { posts, outcome } = await deliverReply(payload, {
+            sendText: (text) => (text === "Hi." ? undefined : failNotice()),
+            load: (name) => {
+              if (name === "chart") {
+                throw new Error("unavailable");
+              }
+            },
+          });
+          expect(posts).toEqual(sent);
+          expect(isChannelPartialDeliveryError(outcome)).toBe(true);
+          expect(outcome).toMatchObject({
+            deliveryResult: { visibleReplySent: true, content: "text" in payload ? "Hi." : "" },
+          });
+        }
+      },
+    );
+
+    it("reports nothing sent when the only file fails and the notice is refused", async () => {
+      const { posts, outcome } = await deliverReply(
+        { mediaUrls: ["chart"] },
+        {
+          sendText: () => false,
+          load: () => {
+            throw new Error("unavailable");
+          },
+        },
+      );
+      expect(posts).toEqual([notice]);
+      expect(outcome).toEqual({ visibleReplySent: false });
     });
 
     it("leaves a streamed reply to the final one when its text is refused", async () => {
