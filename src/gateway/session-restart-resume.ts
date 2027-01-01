@@ -71,10 +71,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
-import {
-  registerWaitingRestartTurn,
-  type RestartStopPolicy,
-} from "../sessions/session-restart-waiting-turns.js";
+import { registerWaitingRestartTurn } from "../sessions/session-restart-waiting-turns.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -360,7 +357,7 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
 
 type PendingRestartTurn = {
   stop: AbortController;
-  policy?: RestartStopPolicy;
+  clearQueued: boolean;
   retryStop?: () => Promise<void>;
   finish: (error?: unknown) => void;
 };
@@ -374,7 +371,7 @@ function registerPendingRestartTurn(
   const stop = new AbortController();
   const finished = createDeferredCore();
   void finished.promise.catch(() => {});
-  const pendingTurn: PendingRestartTurn = { stop, finish };
+  const pendingTurn: PendingRestartTurn = { stop, clearQueued: false, finish };
   const unregister = registerWaitingRestartTurn(
     {
       agentId: parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
@@ -384,9 +381,7 @@ function registerPendingRestartTurn(
       runId: restartTurnRunId(entry),
       stop: async (policy) => {
         // Concurrent Stop requests may broaden the scope, never narrow it.
-        if (!pendingTurn.policy || pendingTurn.policy === "run" || policy === "clear") {
-          pendingTurn.policy = policy;
-        }
+        pendingTurn.clearQueued ||= policy === "clear";
         stop.abort(new Error("The interrupted turn was stopped."));
         await (pendingTurn.retryStop?.() ?? finished.promise);
       },
@@ -1403,7 +1398,7 @@ async function resumeRestartStore(
         try {
           const queued = queuedByKey.get(sessionKey);
           const cleared =
-            turn.policy === "clear" &&
+            turn.clearQueued &&
             result &&
             (await clearSavedInputs(sessionKey, result.queueSessionId));
           if (queued && !cleared) {
@@ -1556,7 +1551,7 @@ async function resumeRestartStore(
             }
             const queued = queuedByKey.get(sessionKey);
             if (
-              pendingTurn?.policy === "clear" &&
+              pendingTurn?.clearQueued &&
               result &&
               "queueSessionId" in result &&
               (await clearSavedInputs(sessionKey, result.queueSessionId))
@@ -1567,11 +1562,11 @@ async function resumeRestartStore(
             pendingTurn?.finish();
             if (
               queued ||
-              (pendingTurn?.stop.signal.aborted && (!result || pendingTurn.policy === "run"))
+              (pendingTurn?.stop.signal.aborted && (!result || !pendingTurn.clearQueued))
             ) {
-              // Acknowledge Stop first. Replay stays inside this session's ordered
-              // work. A run-only stop can leave a completed helper awaiting delivery
-              // even before the helper has staged a queued input.
+              // A completed helper can owe an earlier turn a result before it stages
+              // a queued input. Restore its custody after acknowledging Stop, even
+              // when the preserved queue has no row to replay.
               admitted ??= await admit(signal);
               if (queued) {
                 await replayQueuedInputs(queued, admitted.custody, isHuman);

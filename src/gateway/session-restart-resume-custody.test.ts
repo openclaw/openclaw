@@ -81,7 +81,7 @@ const MISSING_SOURCE_NOTICE =
 
 it.each([
   { requester: "preserved", ended: false, correction: false },
-  { requester: "run only without a row", ended: false, correction: false },
+  { requester: "preserved without a row", ended: false, correction: false },
   { requester: "generic marker", ended: false, correction: false },
   { requester: "replaced terminal run", ended: false, correction: false },
   { requester: "missed during discovery", ended: false, correction: false },
@@ -149,8 +149,8 @@ it.each([
           ...(current ? { createdActor: current.entry.createdActor } : {}),
         };
         replaceSessionEntrySync(target, entry);
-        const runOnly = requester === "run only without a row";
-        const withoutRow = runOnly || requester === "replaced without a row";
+        const unstaged = requester === "preserved without a row";
+        const withoutRow = unstaged || requester === "replaced without a row";
         const replacedTerminal = requester === "replaced terminal run";
         const generic = requester === "generic marker" || replacedTerminal;
         const missed = requester === "missed during discovery";
@@ -175,7 +175,7 @@ it.each([
             },
           });
         }
-        const stopped = requester === "preserved" || failedPeer || replaced || runOnly || clear;
+        const stopped = requester === "preserved" || failedPeer || replaced || unstaged || clear;
         if (stopped) {
           replaceSessionEntrySync(target, {
             ...entry,
@@ -440,11 +440,9 @@ it.each([
                 expect(scan).toHaveBeenCalledTimes(4);
                 scan.mockImplementation(readOrphans);
               }
-              expect(stop.stop(clear || replaced ? "clear" : runOnly ? "run" : "session")).toBe(
-                true,
-              );
+              expect(stop.stop(clear || replaced ? "clear" : undefined)).toBe(true);
               await stop.settle();
-              if (clear || runOnly) {
+              if (clear || unstaged) {
                 const saved = await readSessionEntryReadOnlyInWorker(target);
                 expect(saved).toBeDefined();
                 expect(saved?.resumeAfterRestart).toBeUndefined();

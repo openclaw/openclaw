@@ -191,9 +191,9 @@ it.each(["original", "captured before outage", "replacement", "replacement befor
           authority.mockClear();
           await vi.waitFor(() => expect(capture().turns).toHaveLength(0));
           expect(authority).not.toHaveBeenCalled();
-          expect(stop.stop("run")).toBe(false);
+          expect(stop.stop()).toBe(false);
         } else {
-          expect(stop.stop("run")).toBe(true);
+          expect(stop.stop()).toBe(true);
           await stop.settle();
         }
         expect(loadExactSessionEntry(target)!.entry.resumeAfterRestart).toEqual(

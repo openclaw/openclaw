@@ -309,7 +309,7 @@ it("leaves saved follow-ups intact for a run-specific dormant Stop", async () =>
     await stopSession(childKey, respond, abortContext(), { runId: childRunId }, stopAdmin);
     await fixture.settle();
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
-    expect(stop).toHaveBeenCalledExactlyOnceWith("run");
+    expect(stop).toHaveBeenCalledExactlyOnceWith("preserve");
   } finally {
     unregister();
   }
@@ -352,7 +352,7 @@ it("drains the dormant restart turn on archive without clearing a different run"
     });
     await fixture.settle();
     expect(result.aborted).toBe(true);
-    expect(matching.stop).toHaveBeenCalledExactlyOnceWith("session");
+    expect(matching.stop).toHaveBeenCalledExactlyOnceWith("preserve");
     expect(other.stop).not.toHaveBeenCalled();
   } finally {
     other.unregister();
@@ -382,7 +382,7 @@ it.each([
     await fixture.settle();
     expect(respond.mock.calls[0]?.[0]).toBe(true);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
-    expect(stop).toHaveBeenCalledExactlyOnceWith(clear ? "clear" : "session");
+    expect(stop).toHaveBeenCalledExactlyOnceWith(clear ? "clear" : "preserve");
     expect(queued.input.abortSignal.aborted).toBe(clear);
     expect(Boolean(queued.input.paused)).toBe(mode === "pause");
     if (mode === "pause") {

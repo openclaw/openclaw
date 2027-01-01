@@ -472,11 +472,9 @@ export function prepareChatSessionAbort(
         if (
           !hasUnauthorizedOwner &&
           waitingTurns.stop(
-            params.stopSource === "client-run"
-              ? "run"
-              : isCommandStop && isLifecycleAbort && !keepQueued
-                ? "clear"
-                : "session",
+            params.stopSource !== "client-run" && isCommandStop && isLifecycleAbort && !keepQueued
+              ? "clear"
+              : "preserve",
           )
         ) {
           result.aborted = true;
