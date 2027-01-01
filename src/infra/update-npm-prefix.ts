@@ -59,22 +59,29 @@ export function resolveNpmGlobalPrefixLayoutFromPrefix(prefix: string): NpmGloba
   };
 }
 
+export async function resolveNpmCliPath(
+  command: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  const executable = resolveExecutablePath(command, { env });
+  const cli = executable
+    ? process.platform === "win32"
+      ? path.join(path.dirname(executable), "node_modules", "npm", "bin", "npm-cli.js")
+      : await fs.realpath(executable).catch(() => path.resolve(executable))
+    : undefined;
+  return cli && path.basename(cli) === "npm-cli.js" && (await pathExists(cli)) ? cli : undefined;
+}
+
 export async function probeNpmGlobalPrefix(
   runCommand: CommandRunner,
   timeoutMs: number,
   command = "npm",
   diagnostics: string[] = [],
 ): Promise<NpmGlobalPrefixLayout | null> {
-  const executable = resolveExecutablePath(command);
-  const cli = executable
-    ? process.platform === "win32"
-      ? path.join(path.dirname(executable), "node_modules", "npm", "bin", "npm-cli.js")
-      : await fs.realpath(executable).catch(() => path.resolve(executable))
-    : null;
-  const cliUrl =
-    cli && path.basename(cli) === "npm-cli.js" && (await pathExists(cli))
-      ? resolveRuntimeDependencyEntrypointUrlFromDirectory("npm", path.dirname(cli))
-      : undefined;
+  const cli = await resolveNpmCliPath(command);
+  const cliUrl = cli
+    ? resolveRuntimeDependencyEntrypointUrlFromDirectory("npm", path.dirname(cli))
+    : undefined;
   const argv = cliUrl
     ? [process.execPath, fileURLToPath(cliUrl), "prefix", "-g"]
     : [command, "prefix", "-g"];

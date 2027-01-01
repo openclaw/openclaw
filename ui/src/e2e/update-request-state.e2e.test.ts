@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createUpdateRunFixture as createRun } from "../test-helpers/update-run.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -117,4 +118,130 @@ suite.define(() => {
       );
     },
   );
+
+  it("shows the finished update after the connection drops before the reply", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const updateAvailable = {
+          channel: "stable",
+          currentVersion: "1.0.0",
+          latestVersion: "2.0.0",
+        } as const;
+        const now = Date.now();
+        const finishedRun = (runId: string, before: string, version: string, age: number) =>
+          createRun({
+            runId,
+            phase: "finished",
+            status: "succeeded",
+            createdAtMs: now - age,
+            updatedAtMs: now - age + 1_000,
+            finishedAtMs: now - age + 1_000,
+            target: { channel: "stable", kind: "package", version },
+            before: { version: before },
+            after: { version },
+            steps: (
+              [
+                "requested",
+                "staging",
+                "validating",
+                "activating",
+                "restarting",
+                "verifying",
+              ] as const
+            ).map((step) => ({ step, status: "completed" as const })),
+          });
+        const previous = finishedRun(
+          "00000000-0000-4000-8000-000000000001",
+          "0.9.0",
+          "1.0.0",
+          86_400_000,
+        );
+        const current = finishedRun("00000000-0000-4000-8000-000000000002", "1.0.0", "2.0.0", 0);
+        const gateway = await installMockGateway(page, {
+          updateAvailable,
+          featureMethods: ["update.run", "update.status"],
+          methodResponses: { "update.status": { updateAvailable, lastRun: previous } },
+        });
+        const capture = async (name: string) => {
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              animations: "disabled",
+              path: path.join(suite.artifactDir, name + ".png"),
+            });
+          }
+        };
+        await page.goto(suite.server.baseUrl + "settings/updates");
+        await page
+          .locator(".updates-timeline")
+          .getByRole("button", { name: "Update and restart", exact: true })
+          .click();
+        const modal = page.locator("openclaw-modal-dialog");
+        await gateway.deferNext("update.run");
+        await modal.getByRole("button", { name: "Update and restart", exact: true }).click();
+        await gateway.waitForRequest("update.run");
+
+        await gateway.setMethodResponse("update.status", {
+          __mockError: { code: "UNAVAILABLE", message: "Synthetic status read failed." },
+        });
+        await gateway.closeLatest(1001, "mock Gateway restart");
+        await gateway.setOnline(false);
+        await modal.getByText("Reconnecting").first().waitFor();
+        await capture("lost-reply-disconnected");
+        await modal.getByRole("button", { name: "Updating…", exact: true }).waitFor();
+
+        await gateway.setOnline(true);
+        const checkStatus = modal.getByRole("button", { name: "Check status", exact: true });
+        await checkStatus.waitFor();
+        await capture("lost-reply-read-failed");
+        await gateway.setMethodResponse("update.status", { lastRun: current });
+        await checkStatus.click();
+        await modal
+          .locator(`[data-run-id="${current.runId}"][data-run-status="succeeded"]`)
+          .waitFor();
+        await modal.getByText("OpenClaw updated to 2.0.0.").first().waitFor();
+        await capture("lost-reply-reconnected");
+        expect(await gateway.getRequests("update.run")).toHaveLength(1);
+      },
+    );
+  });
+
+  it("names the next step when the Gateway never comes back", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const updateAvailable = {
+          channel: "stable",
+          currentVersion: "1.0.0",
+          latestVersion: "2.0.0",
+        } as const;
+        const gateway = await installMockGateway(page, {
+          updateAvailable,
+          featureMethods: ["update.run", "update.status"],
+          methodResponses: { "update.status": { updateAvailable } },
+        });
+        await page.clock.install();
+        await page.goto(suite.server.baseUrl + "settings/updates");
+        await page
+          .locator(".updates-timeline")
+          .getByRole("button", { name: "Update and restart", exact: true })
+          .click();
+        const modal = page.locator("openclaw-modal-dialog");
+        await gateway.deferNext("update.run");
+        await modal.getByRole("button", { name: "Update and restart", exact: true }).click();
+        await gateway.waitForRequest("update.run");
+        await gateway.closeLatest(1001, "mock Gateway restart");
+        await gateway.setOnline(false);
+        await modal.getByRole("button", { name: "Updating…", exact: true }).waitFor();
+        await page.clock.fastForward(301_000);
+        await modal.getByText("openclaw gateway status --deep").first().waitFor();
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          await page.screenshot({
+            animations: "disabled",
+            path: path.join(suite.artifactDir, "lost-reply-not-back.png"),
+          });
+        }
+      },
+    );
+  });
 });

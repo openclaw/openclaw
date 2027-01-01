@@ -440,18 +440,37 @@ describe("launchd process ancestry guards", () => {
     expectServiceCalls("print");
   });
 
-  it("parks directly when the refusing process is the LaunchAgent job PID without a plist", async () => {
+  const SCRATCH = { OPENCLAW_STATE_DIR: "/tmp/scratch-gateway" };
+
+  it.each([
+    ["an ancestor Gateway", "ancestor", SCRATCH],
+    ["an ancestor Gateway with the same state folder", "ancestor", {}],
+    ["an earlier run of the service", "coalition", SCRATCH],
+  ] as const)(
+    "does not park the service from a second Gateway in %s",
+    async (_name, via, extra) => {
+      setGatewayPlist(undefined, { HOME: ENV.HOME! });
+      if (via === "ancestor") {
+        getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      } else {
+        nativeServiceMembership.mockReturnValue("inside");
+      }
+
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue({ ...ENV, ...extra });
+      await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(false);
+
+      expect(state.launchctlCalls.map(([command]) => command)).not.toContain("disable");
+      expect(park).not.toHaveBeenCalled();
+    },
+  );
+
+  it("parks the job itself without a plist", async () => {
     state.printOutput = ["state = running", `pid = ${process.pid}`].join("\n");
     getSelfAndAncestorPidsSync.mockReturnValue(new Set([process.pid]));
-
     using _ = vi.spyOn(process, "env", "get").mockReturnValue(ENV);
     await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(true);
-
     expectServiceCalls("print", "disable");
-    expect(park).toHaveBeenCalledWith({
-      env: ENV,
-      waitForPid: process.pid,
-    });
+    expect(park).toHaveBeenCalledWith({ env: ENV, waitForPid: process.pid });
   });
 
   it.each([
@@ -465,6 +484,8 @@ describe("launchd process ancestry guards", () => {
       { HOME: "/tmp/scratch-home", OPENCLAW_STATE_DIR: "/tmp/scratch-home/.openclaw" },
     ],
     ["matching settings", ENV],
+    ["inherited wrapper", { ...ENV, OPENCLAW_WRAPPER: "/tmp/wrapper" }],
+    ["inherited launcher marker", { ...ENV, OPENCLAW_LAUNCHER_IPC: "1" }],
   ] as const)(
     "refuses to park a parent LaunchAgent from a descendant (%s)",
     async (_case, descendantEnv) => {
@@ -559,6 +580,7 @@ describe("LaunchAgent service membership", () => {
 
   it("re-enables the LaunchAgent when the maintenance handoff cannot spawn", async () => {
     state.printOutput = ["state = running", `pid = ${process.pid}`].join("\n");
+    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, process.pid]));
     state.disableCode = 0;
     park.mockReturnValueOnce({
       ok: true,
@@ -569,7 +591,7 @@ describe("LaunchAgent service membership", () => {
     await expect(parkCurrentLaunchAgentForMaintenance()).rejects.toThrow(
       "helper failed to spawn; restored launchd enable state",
     );
-    expectServiceCalls(["print"], ["disable"], ["enable"]);
+    expectServiceCalls("print", "disable", "enable");
   });
 
   it("hands plist reload off when current LaunchAgent needs rewritten paths", async () => {

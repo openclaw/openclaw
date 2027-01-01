@@ -43,8 +43,6 @@ function runsLauncher(entry: string, forwarded: string | null, launcher: string)
   ) {
     return true;
   }
-  // A converted global package forwards via the generated entry itself, without
-  // a checkout marker. Compare the exact loaded entry, not its sibling script.
   const stub = gitReleaseForwardingEntry(launcher);
   const stat = fs.statSync(entry, { throwIfNoEntry: false });
   return (
@@ -60,8 +58,6 @@ function separateGateway(prefix: string, trialConfig: string | undefined, env?: 
   if (!trialConfig || !state || !config || !path.isAbsolute(state) || !path.isAbsolute(config)) {
     return false;
   }
-  // Bootstrap can change the child's selectors after the launcher cached them.
-  // Only exclude the trial when the loaded job pins both paths and they still agree.
   try {
     const selection = resolveLauncherConfig();
     return Boolean(
@@ -109,7 +105,6 @@ export async function canParkReleaseLauncher(serviceTarget: string, pid: number,
     return false;
   }
   const trial = await readTrial(prefix);
-  // The first rollback can select the original checkout outside releases/.
   if (!serving) {
     const slot = gitReleaseSlot(prefix);
     if (

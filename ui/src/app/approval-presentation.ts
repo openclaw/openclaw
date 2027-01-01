@@ -1,4 +1,3 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { PluginApprovalPresentationScope } from "../../../packages/gateway-protocol/src/schema/approvals.ts";
 import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
@@ -67,11 +66,6 @@ export function approvalHostLabel(host: string | null | undefined): string | und
     default:
       return host ?? undefined;
   }
-}
-
-export function compactApprovalCommand(command: string): string {
-  const singleLine = command.replace(/\s+/g, " ").trim();
-  return singleLine.length > 64 ? `${truncateUtf16Safe(singleLine, 61)}…` : singleLine;
 }
 
 export function formatApprovalDecisionShortcut(decision: ExecApprovalDecision) {

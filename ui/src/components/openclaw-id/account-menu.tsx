@@ -16,7 +16,7 @@ import type {
   OpenClawIdSignedIn,
   OpenClawIdStatusResult,
 } from "../../lib/openclaw-id/types.ts";
-import { openClawIdUiError, type OpenClawIdErrorContext } from "../../lib/openclaw-id/ui-error.ts";
+import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
 import { accessPageHref } from "../../pages/access/access-location.ts";
@@ -26,6 +26,7 @@ import { Icon, type IconName } from "../solid/icon.tsx";
 import type { MenuEntry } from "../solid/menu.tsx";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import { clawNameFromHostname } from "./claw-name.ts";
+import { openDialog } from "./open-dialog.ts";
 
 registerEnglishCatalog(registerOpenClawIdEnglish);
 const VALUE_PREFIX = "openclaw-id:";
@@ -216,6 +217,16 @@ function keyAttentionEntries(
 }
 
 function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
+  if (status.status.unlinkPending && status.status.reason) {
+    return statusRow(
+      "unlink-pending",
+      status.status.reason,
+      "alertTriangle",
+      undefined,
+      undefined,
+      true,
+    );
+  }
   if (status.status.state !== "standby" || (status.link.version === 2 && !status.link.linked)) {
     return null;
   }
@@ -280,7 +291,8 @@ export function openClawIdMenuEntries(
       (status.channel === "local_operator" && canManageDevices))
       ? [renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor")]
       : [];
-  const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
+  const standbyWarning =
+    status.channel === "local_operator" || status.status.unlinkPending ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
     const items = remoteSetupEntries(status);
     const setup: MenuEntry[] = items.length
@@ -455,7 +467,7 @@ export function openClawIdMenuEntries(
         status.channel === "local_operator" &&
         status.link.linked &&
         status.status.state !== "keys_refused" &&
-        status.status.state !== "standby"
+        !standbyWarning
           ? undefined
           : "sidebar-openclaw-id__card",
       items: card,
@@ -521,16 +533,6 @@ export function openClawIdSignOutEntries(status: OpenClawIdStatusResult | null):
         },
       ]
     : [];
-}
-
-function openDialog(open: () => Promise<unknown>, context: OpenClawIdErrorContext = "open") {
-  open().catch((error: unknown) =>
-    showToast({
-      severity: "error",
-      message: openClawIdUiError(error, context).message,
-      durationMs: 12_000,
-    }),
-  );
 }
 
 function startMakeReachable(

@@ -168,6 +168,7 @@ type CanvasSidebarContent = {
 
 export type FilePreviewSource = {
   path: string;
+  sizeBytes?: number;
   absolutePath?: string;
   root?: string;
   artifactId?: string;

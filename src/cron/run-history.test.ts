@@ -9,6 +9,7 @@ import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { cronQuietTriggerDetail, cronRunLogEntryToDetail } from "./run-history-detail.js";
 import {
+  cronRunHistoryMatchesQuery,
   projectCronRunHistoryPage,
   selectCronRunHistoryPage,
   type ReadCronRunHistoryPageOptions,
@@ -146,6 +147,29 @@ function outcome(storeKey: string, receipt: string): CronRunHistoryWrite {
     }),
   };
 }
+
+it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited job names for %s",
+  (jobId) => {
+    const records = [historyRecord("run", { jobId })];
+    const options = { storeKey: "store", jobNameById: {} };
+    const [entry] = projectCronRunHistoryPage(records, options).entries;
+    expect.soft(entry).not.toHaveProperty("jobName");
+    for (const query of ["native code", "object"]) {
+      expect.soft(cronRunHistoryMatchesQuery(entry!, query, options.jobNameById)).toBe(false);
+      expect.soft(projectCronRunHistoryPage(records, { ...options, query }).total).toBe(0);
+    }
+  },
+);
+
+it.each(["backup-job", "toString"])("searches and attaches the own name for %s", (jobId) => {
+  const jobNameById = { [jobId]: "Nightly Backup" };
+  const records = [historyRecord("run", { jobId })];
+  const options = { storeKey: "store", jobNameById, query: "nightly backup" };
+  expect(projectCronRunHistoryPage(records, options).entries).toMatchObject([
+    { jobId, jobName: "Nightly Backup" },
+  ]);
+});
 
 it("matches Greek sigma variants in job names in memory and SQLite", () =>
   withHistoryDatabase((db, storeKey) => {
@@ -292,6 +316,38 @@ it("retains history across worker reads, isolates stores, and recovers only an e
       { runId: "third", summary: "Fresh delivery result", deliveryStatus: "delivered" },
     ]);
     await expectResult(result);
+  }));
+
+it("includes legacy delivery confirmations before paging cron history", () =>
+  withHistoryDatabase((db, storeKey) => {
+    const entries: Partial<CronRunLogEntry>[] = [
+      { runId: "legacy", delivered: true },
+      { runId: "current", deliveryStatus: "delivered" },
+      { runId: "local", deliveryStatus: "not-requested" },
+      { runId: "explicit", delivered: true, deliveryStatus: "unknown" },
+    ];
+    for (const [i, entry] of entries.entries()) {
+      recordCronRunInDatabase(db, {
+        ...outcome(storeKey, String(i)),
+        endedAt: 20 + i,
+        detail: outcomeDetail(storeKey, entry),
+      });
+    }
+    const { records } = readCronRunHistoryCandidatesInDatabase(db, storeKey, "job");
+    const page = projectCronRunHistoryPage(records, {
+      storeKey,
+      deliveryStatus: "delivered",
+      limit: 1,
+      offset: 1,
+    });
+    expect(page.total).toBe(2);
+    expect(runIds(page.entries)).toEqual(["legacy"]);
+    expect(page.entries[0]?.deliveryStatus).toBe("delivered");
+    const unknown = projectCronRunHistoryPage(records, { storeKey, deliveryStatus: "unknown" });
+    expect(runIds(unknown.entries)).toEqual(["explicit"]);
+    expect(unknown.entries[0]?.deliveryStatus).toBe("unknown");
+    const local = projectCronRunHistoryPage(records, { storeKey, deliveryStatus: "not-requested" });
+    expect(runIds(local.entries)).toEqual(["local"]);
   }));
 
 it("pages large history without reading off-page payloads or changing completion order", () =>

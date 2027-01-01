@@ -26,9 +26,9 @@ afterEach(() => {
 function loadedJob(
   pid: number,
   entry: string,
-  options: { workingDirectory?: string; stateDir?: string; config?: string } = {},
+  options: { wrapper?: string; workingDirectory?: string; stateDir?: string; config?: string } = {},
 ) {
-  const node = path.resolve("node");
+  const node = options.wrapper ?? path.resolve("node");
   const stdout = [
     `${service} = {`,
     `\tpath = ${path.resolve("ai.openclaw.gateway.plist")}`,
@@ -36,6 +36,9 @@ function loadedJob(
     `\tpid = ${pid}`,
     `\tprogram = ${node}`,
     ...(options.workingDirectory ? [`\tworking directory = ${options.workingDirectory}`] : []),
+    ...(options.wrapper
+      ? ["\tenvironment = {", `\t\tOPENCLAW_WRAPPER => ${options.wrapper}`, "\t}"]
+      : []),
     ...(options.stateDir && options.config
       ? [
           "\tenvironment = {",
@@ -46,7 +49,7 @@ function loadedJob(
       : []),
     "\targuments = {",
     `\t\t${node}`,
-    `\t\t${entry}`,
+    ...(options.wrapper ? [] : [`\t\t${entry}`]),
     "\t\tgateway",
     "\t}",
     "}",
@@ -75,6 +78,16 @@ it("accepts only a bound CLI respawn from the job PID", async () => {
   await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
   bound.mockReturnValue(parent);
   await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(true);
+});
+
+it("parks a wrapper child only for the configured wrapper loaded by launchd", async () => {
+  const wrapper = path.resolve("gateway-wrapper");
+  loadedJob(parent, wrapper, { wrapper });
+  vi.spyOn(lifetime, "getCliParentPid").mockReturnValue(undefined);
+  child({ HOME: path.resolve("."), OPENCLAW_WRAPPER: wrapper }, false);
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(true);
+  child({ HOME: path.resolve("."), OPENCLAW_WRAPPER: path.resolve("different-wrapper") }, false);
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
 });
 
 async function release() {
@@ -131,7 +144,6 @@ it("leaves a matching trial running to roll back on exit 78", async () => {
   env.OPENCLAW_CONFIG_PATH = path.join(state, "other.json");
   await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
   env.OPENCLAW_STATE_DIR = path.join(state, "other");
-  // Bootstrap can change the child's selectors after the parent chose a trial.
   await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
   await writeTrial({ ...trial, phase: "committed" }, prefix);
   await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(true);

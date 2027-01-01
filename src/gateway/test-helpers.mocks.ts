@@ -246,6 +246,7 @@ vi.mock("../infra/tailscale.js", async () => {
       opts?: { timeoutMs?: number; cacheTtlMs?: number; errorTtlMs?: number },
     ) => {
       testTailscaleWhois.calls.push({ ip, opts });
+      await testTailscaleWhois.gate;
       return testTailscaleWhois.value;
     },
   };

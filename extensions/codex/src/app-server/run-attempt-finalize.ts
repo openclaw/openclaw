@@ -1,4 +1,8 @@
 import {
+  checkPluginRuntimeRefreshPending,
+  reportAgentHarnessUnconsumedUserInput,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
   buildEmbeddedForegroundPromptContext,
   embeddedAgentLog,
   formatErrorMessage,
@@ -135,7 +139,9 @@ export async function finalizeCodexAttempt(
     const result = activeProjector.buildResult(toolBridge.telemetry, {
       yieldDetected: toolState.yieldDetected,
       readRetainedNativeCommands,
-      steeringMessages: params.pluginRuntimeRefreshPending?.() ? steeringMessages : undefined,
+      steeringMessages: checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, false)
+        ? steeringMessages
+        : undefined,
     });
     result.cyberAccessProgram = requestRuntime.cyberAccessProgram;
     result.cyberAccessProgramFallback = requestRuntime.cyberAccessProgramFallback;
@@ -333,10 +339,14 @@ export async function finalizeCodexAttempt(
     };
     const beforeMirror = projectTerminalOutcome();
     if (beforeMirror.turnSucceeded) {
-      state.pluginRefreshAtCompletion = Boolean(params.pluginRuntimeRefreshPending?.());
+      state.pluginRefreshAtCompletion = checkPluginRuntimeRefreshPending(
+        params.pluginRuntimeRefreshPending,
+        false,
+      );
     }
+    const deferAnswer = state.pluginRefreshAtCompletion || state.unconsumedUserInput.size > 0;
     const provisionalAnswer =
-      state.pluginRefreshAtCompletion &&
+      deferAnswer &&
       terminalAssistantSource &&
       beforeMirror.completedTurnStatus === "completed" &&
       !state.localCompletionRequested;
@@ -387,13 +397,13 @@ export async function finalizeCodexAttempt(
       Promise.race([mirrorFinal(part), graceCutoff]);
     if (projectionDrained && isSettlementActive() && !state.settlementWarning) {
       mirrorOutcome = await Promise.race([
-        mirrorFinal(state.pluginRefreshAtCompletion ? "work" : undefined),
+        mirrorFinal(deferAnswer ? "work" : undefined),
         graceCutoff,
         degradedSettlement.then(() => unavailableMirror),
       ]);
     }
     if (state.settlementWarning && !runAbortController.signal.aborted) {
-      mirrorOutcome = await mirrorWithinGrace(state.pluginRefreshAtCompletion ? "work" : undefined);
+      mirrorOutcome = await mirrorWithinGrace(deferAnswer ? "work" : undefined);
       if (mirrorOutcome === unavailableMirror) {
         trajectoryRecorder?.recordEvent("turn.settlement_persistence_unavailable", {
           pendingStage: "transcript/mirror",
@@ -428,13 +438,14 @@ export async function finalizeCodexAttempt(
       const succeeded =
         !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
       state.pluginRefreshAtCompletion =
-        succeeded && Boolean(params.pluginRuntimeRefreshPending?.());
+        succeeded && checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, false);
       const canSettleAnswer = () =>
         isSettlementActive() &&
         !runAbortController.signal.aborted &&
         projectTerminalOutcome().turnSucceeded;
       if (
         !state.pluginRefreshAtCompletion &&
+        state.unconsumedUserInput.size === 0 &&
         (projectionDrained || state.settlementWarning) &&
         canSettleAnswer()
       ) {
@@ -506,6 +517,7 @@ export async function finalizeCodexAttempt(
     const { assistantTranscriptOwned, assistantTranscriptIdempotencyKey, terminalAnchor } =
       mirrorOutcome;
     const settledTurnFinalizationEligible =
+      state.unconsumedUserInput.size === 0 &&
       result.assistantTexts.every((text) => !text.trim()) &&
       result.messagesSnapshot.some((message) => message.role === "toolResult") &&
       (!finalPromptError || activeProjector.settledTurnFailureFinalizationAllowed);
@@ -526,6 +538,7 @@ export async function finalizeCodexAttempt(
       completedTurnSource:
         providerRefusal ||
         state.pluginRefreshAtCompletion ||
+        state.unconsumedUserInput.size > 0 ||
         (provisionalAnswer && !assistantTranscriptOwned)
           ? undefined
           : terminalAnchor,
@@ -639,6 +652,7 @@ export async function finalizeCodexAttempt(
     const terminalAssistantItemId = assistantTranscriptIdempotencyKey ?? terminalSourceKey;
     if (
       !state.pluginRefreshAtCompletion &&
+      state.unconsumedUserInput.size === 0 &&
       (!provisionalAnswer ||
         (turnSucceeded &&
           !resourceState.nativeSettlementExpired &&
@@ -695,6 +709,9 @@ export async function finalizeCodexAttempt(
         : {}),
       systemPromptReport,
     });
+    if (turnSucceeded && state.unconsumedUserInput.size > 0) {
+      reportAgentHarnessUnconsumedUserInput([...state.unconsumedUserInput.values()]);
+    }
     if (settledTurnFinalizationEligible) {
       await params.onSettledTurn?.(finalizedResult, async () => {
         const continuedPrompt = params.suppressNextUserMessagePersistence

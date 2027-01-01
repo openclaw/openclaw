@@ -153,8 +153,6 @@ export function resolveGitReleaseEntrypointForForwardingTree(
   const resolved = path.resolve(entrypoint);
   const dir = path.dirname(resolved);
   const entry = path.basename(resolved);
-  // A converted checkout can still be started via dist/entry as well as dist/index.
-  // Resolve the same entrypoints the Gateway accepts before checking its marker.
   const tree =
     entry === runtimeProcessExternalPackageEntrypoints.cliLauncher
       ? dir

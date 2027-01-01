@@ -116,6 +116,45 @@ suite.define(() => {
     },
   );
 
+  it("does not approve a request in a chat the previous one still covers", async () => {
+    const key = "agent:main:covered";
+    const { page, gateway, request } = await openChat(
+      {
+        sessionKey: activeSessionKey,
+        sessions: [
+          { key: activeSessionKey, label: "Main", kind: "direct", updatedAt: 1_000 },
+          { key, label: "Covered chat", kind: "direct", updatedAt: 2_000 },
+        ],
+      },
+      true,
+    );
+    await request("covered", "echo covered", Date.now(), key);
+    await gateway.deferNext("chat.startup", { sessionKey: key });
+    await gateway.deferNext("chat.history", { sessionKey: key });
+    await page.getByRole("button", { name: "Expand sidebar" }).tap();
+    await page.evaluate(() => {
+      const now = performance.now();
+      performance.now = () => now;
+    });
+    await page.locator(`.nav-drawer [data-session-key="${key}"] a`).first().tap();
+    await page.locator('.nav-drawer[aria-hidden="true"]').waitFor({ state: "attached" });
+    const covering = page.locator("[data-outgoing]");
+    const allow = page
+      .locator('.agent-chat__mobile-approval [data-approval-id="covered"]')
+      .getByRole("button", { name: "Allow once", exact: true });
+    await allow.waitFor();
+    const opacity = () =>
+      page
+        .locator(".chat-pane-cache__pane--visible")
+        .evaluate((pane) => getComputedStyle(pane).opacity);
+    expect(await covering.count()).toBe(1);
+    expect(await opacity()).toBe("0");
+    await allow.tap({ force: true });
+    await covering.waitFor({ state: "detached" });
+    expect(await opacity()).toBe("1");
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+  });
+
   it("returns keyboard focus to the Chat composer when the approval opener expires", async () => {
     const context = await suite.newBrowserContext({
       viewport: { height: 800, width: 1200 },

@@ -38,7 +38,10 @@ import { resolveAgentConfig } from "./agent-scope-config.js";
 import { persistAgentSession } from "./command/attempt-execution.shared.js";
 import { finishAgentCommandCleanup } from "./command/cleanup.js";
 import { createCompactionSessionIdReporter } from "./command/compaction-accounting.js";
-import { emitIngressModelUsageDiagnostic } from "./command/ingress-diagnostics.js";
+import {
+  captureIngressRunTrace,
+  emitIngressModelUsageDiagnostic,
+} from "./command/ingress-diagnostics.js";
 import { prepareCommandForegroundRun } from "./command/maintenance.js";
 import { resolveEmbeddedModelSelection } from "./command/model-selection.js";
 import { finalizeEmbeddedAgentCommand } from "./command/post-run.js";
@@ -78,6 +81,10 @@ import { clearRotatedSessionMetadata } from "./session-reset-metadata.js";
 import { measureAgentStartup } from "./startup-timing.js";
 
 const log = createSubsystemLogger("agents/agent-command");
+
+function isIncognitoCommand(prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>) {
+  return prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(prepared.sessionKey);
+}
 
 async function agentCommandInternal(
   prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>,
@@ -176,8 +183,7 @@ async function agentCommandInternalOwned(
     acpResolution,
     manifestMetadataSnapshot,
   } = preparedContext;
-  const isIncognito =
-    prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(sessionKey);
+  const isIncognito = isIncognitoCommand(prepared);
   const diagnosticError = (error: unknown) =>
     formatErrorMessage(isIncognito ? "Incognito agent error." : error);
   let lifecycleGeneration = opts.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(runId);
@@ -691,15 +697,17 @@ async function agentCommandFromIngressInternal(
       );
       try {
         const preparedAgentDir = prepared.agentDir;
-        const run = async () =>
-          await agentCommandInternal(
-            prepared,
-            { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
-            ingressRuntime,
-            deps,
-            true,
+        const run = () =>
+          captureIngressRunTrace(prepared.runId, () =>
+            agentCommandInternal(
+              prepared,
+              { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
+              ingressRuntime,
+              deps,
+              true,
+            ),
           );
-        const result = generation
+        const { result, trace } = generation
           ? await run()
           : await withAgentPluginRegistry({
               config: prepared.cfg,
@@ -708,7 +716,13 @@ async function agentCommandFromIngressInternal(
             });
 
         if (result && preparedAgentDir) {
-          await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+          try {
+            await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir, trace);
+          } catch {
+            if (!isIncognitoCommand(prepared)) {
+              log.warn("Could not report usage for the completed turn.");
+            }
+          }
         }
         return result;
       } finally {

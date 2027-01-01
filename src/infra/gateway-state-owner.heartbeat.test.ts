@@ -366,9 +366,13 @@ it.each([65_000, -5_000])(
   },
 );
 
-it.each([65_000, -5_000] as const)(
-  "refuses expired custody after %s without synchronous filesystem recovery",
-  async (age) => {
+it.each([
+  [65_000, true],
+  [-5_000, true],
+  [-900, false],
+] as const)(
+  "checks custody at heartbeat age %s without synchronous filesystem recovery (refused=%s)",
+  async (age, refused) => {
     const { workers, ready, beats } = observeHeartbeatWorkers();
     const { gateway } = await acquireGateway("openclaw-owner-parent-gap-");
     try {
@@ -376,7 +380,11 @@ it.each([65_000, -5_000] as const)(
       Atomics.store(beats[0]!, 0, BigInt(Date.now() - age));
       const open = vi.spyOn(fs, "openSync");
       const stat = vi.spyOn(fs, "lstatSync");
-      expect(() => gateway.assertCurrent()).toThrow("renewal is overdue");
+      if (refused) {
+        expect(() => gateway.assertCurrent()).toThrow("renewal is overdue");
+      } else {
+        expect(() => gateway.assertCurrent()).not.toThrow();
+      }
       expect(open).not.toHaveBeenCalled();
       expect(stat).not.toHaveBeenCalled();
       open.mockRestore();
@@ -431,15 +439,19 @@ it.each([
   },
 );
 
-it("bounds persistent EIO renewal failures without losing healthy custody", async () => {
+it.each([0, 900])("bounds persistent EIO renewal after a clock step of %s ms", async (step) => {
   const { rootPath, locks } = lockFixture("openclaw-owner-heartbeat-io-");
   vi.spyOn(fs, "futimesSync").mockImplementation(() => {
     throw Object.assign(new Error("synthetic EIO renewing owner"), { code: "EIO" });
   });
   {
-    await using runtime = await startRuntime(locks);
+    vi.useFakeTimers();
+    await using runtime = await startRuntime(locks, {
+      clock: "epoch",
+      seed: BigInt(Date.now() + step),
+    });
     const initialBeat = Atomics.load(runtime.lastBeat, 0);
-    vi.advanceTimersByTime(59_999);
+    vi.advanceTimersByTime(59_999 + step);
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(1);
     const events = runtime.readEvents();

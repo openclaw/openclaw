@@ -4,7 +4,11 @@ import {
   getSelfAndAncestorPidsSync,
   inspectSelfAndAncestorPidsSync,
 } from "../infra/restart-stale-pids.js";
-import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
+import {
+  probeLaunchAgentState,
+  readLoadedLaunchAgentState,
+  resolveLaunchAgentGuiDomain,
+} from "./launchd-runtime.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
 import {
   inspectServiceProcessMembershipSync,
@@ -26,11 +30,15 @@ export function isCurrentProcessLaunchdServiceLabel(
 }
 
 export async function isCurrentProcessInsideLaunchdService(label: string): Promise<boolean> {
+  return (await readEnclosingLaunchdServicePid(label)) !== undefined;
+}
+
+export async function readEnclosingLaunchdServicePid(label: string): Promise<number | undefined> {
   const probe = await probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`);
   if (probe.state === "running" && probe.runtime.pid !== undefined) {
     const ancestors = getSelfAndAncestorPidsSync();
     if (ancestors.has(probe.runtime.pid)) {
-      return true;
+      return probe.runtime.pid;
     }
     const block = resolveServiceProcessMembershipBlock(
       inspectServiceProcessMembershipSync(probe.runtime.pid, "darwin"),
@@ -38,21 +46,19 @@ export async function isCurrentProcessInsideLaunchdService(label: string): Promi
       "darwin",
     );
     if (block === "inside-gateway-service") {
-      return true;
+      return probe.runtime.pid;
     }
     if (block) {
       throw new ServiceInspectionError(block);
     }
-    return false;
+    return undefined;
   }
   if (probe.state === "unknown" || probe.state === "running") {
     throw new ServiceInspectionError("service-membership-unverified");
   }
-  return false;
+  return undefined;
 }
 
-// Stopping a service from anywhere inside its process tree is unsafe. Disabling it
-// for maintenance needs the opposite proof: this invocation is the managed Gateway.
 export async function canParkCurrentLaunchAgent(serviceTarget: string): Promise<boolean> {
   const probe = await probeLaunchAgentState(serviceTarget);
   if (probe.state === "unknown" || (probe.state === "running" && !probe.runtime.pid)) {
@@ -70,12 +76,22 @@ export async function canParkCurrentLaunchAgent(serviceTarget: string): Promise<
   if (respawned && pid === parent) {
     return true;
   }
-  if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.connected || !process.send) {
+  const wrapper = normalizeOptionalString(process.env.OPENCLAW_WRAPPER);
+  const launcherIpc = process.env.OPENCLAW_LAUNCHER_IPC === "1";
+  if (!launcherIpc && wrapper && pid === parent) {
+    const loaded = await readLoadedLaunchAgentState(process.env);
+    return (
+      loaded.launchAgent?.target === serviceTarget &&
+      loaded.runtime?.pid === pid &&
+      loaded.command?.programArguments[0] === wrapper &&
+      loaded.command.environment?.OPENCLAW_WRAPPER === wrapper &&
+      process.ppid === parent
+    );
+  }
+  if (!launcherIpc || !process.connected || !process.send) {
     return false;
   }
 
-  // Runtime recovery may relay the resident launcher's IPC through one bound
-  // parent. Neither a deeper descendant nor a shared launchd coalition owns it.
   if (pid !== parent) {
     if (!respawned || parent <= 1) {
       return false;

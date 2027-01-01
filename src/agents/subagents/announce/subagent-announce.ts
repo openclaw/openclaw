@@ -115,7 +115,7 @@ function buildAnnounceReplyInstruction(params: {
   const quietEnding = params.completedOk
     ? ` If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly ${SILENT_REPLY_TOKEN}: that settles this completion quietly.`
     : "";
-  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
+  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Address that update to the user of this conversation directly, in second person, never as an internal orchestration note about them, and follow the conversation's normal reply rules: if replies there must go through the message tool, send the update with it.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
 }
 
 type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDisplayKey"> & {
@@ -235,6 +235,7 @@ async function runSubagentAnnounceFlowBound(
     let requesterDepth = await getSubagentDepthFromSessionStoreInWorker(targetRequesterSessionKey, {
       cfg: getRuntimeConfig(),
       agentId: targetRequesterAgentId,
+      lineageOnly: true,
     });
     const requesterIsInternalSession = () =>
       requesterDepth >= 1 || isCronSessionKey(targetRequesterSessionKey);
@@ -281,7 +282,7 @@ async function runSubagentAnnounceFlowBound(
               : undefined,
           })) > 0
         ) {
-          return "undelivered";
+          return "awaiting_descendants";
         }
       }
 
@@ -421,6 +422,7 @@ async function runSubagentAnnounceFlowBound(
             {
               cfg: getRuntimeConfig(),
               agentId: targetRequesterAgentId,
+              lineageOnly: true,
             },
           );
           requesterIsSubagent = requesterIsInternalSession();
@@ -628,6 +630,7 @@ export async function deliverSubagentStallNotice(params: {
       (await getSubagentDepthFromSessionStoreInWorker(requesterSessionKey, {
         cfg: getRuntimeConfig(),
         agentId: requesterAgentId,
+        lineageOnly: true,
       })) >= 1 || isCronSessionKey(requesterSessionKey);
     const requesterSessionOrigin = normalizeDeliveryContext(params.requesterOrigin);
     return await deliverSubagentAnnouncement({

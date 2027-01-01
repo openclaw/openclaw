@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptNotContinuableError } from "../../packages/agent-core/src/errors.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { createAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -562,6 +563,20 @@ describe("runWithModelFallback", () => {
         ),
     ],
     ["transcript continuation", () => new TranscriptNotContinuableError("assistant")],
+    [
+      "transcript projection rebuild",
+      () => new SessionTranscriptProjectionUnavailableError("synthetic-session"),
+    ],
+    [
+      "transcript projection rebuild inside a provider-looking wrapper",
+      () =>
+        Object.assign(
+          new Error("provider request failed", {
+            cause: new SessionTranscriptProjectionUnavailableError("synthetic-session"),
+          }),
+          { status: 503 },
+        ),
+    ],
     [
       "abortable client disconnect",
       async () => {
@@ -1454,13 +1469,15 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
-  it("falls back normally when a provider wraps its own timeout as AbortError(cause: TimeoutError) WITHOUT the abortable() marker", async () => {
-    const unmarkedAbortError = namedError(
+  it.each([
+    AbortSignal.abort().reason,
+    namedError(
       "AbortError",
       "aborted",
       namedError("TimeoutError", "provider request timed out after 60s"),
-    );
-    const run = recoverAfter(unmarkedAbortError);
+    ),
+  ])("falls back after a provider abort without a caller stop: %s", async (error) => {
+    const run = recoverAfter(error);
 
     const result = await runWithModelFallback({
       provider: "anthropic",

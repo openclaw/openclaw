@@ -40,6 +40,7 @@ import type { LeaseSigner, RegistrationOwner } from "./registration-lease.js";
 import { createResetRelay, type CeremonyRelay } from "./reset-relay.js";
 import { resetSchedulePreview } from "./reset-schedule-preview.js";
 import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-channel-owner.js";
+import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 export type LocalSetup = {
   clawId: string;
   generation: string;
@@ -78,9 +79,10 @@ export async function createLiveAuthority(
   inputs: LiveAuthorityInputs,
   stateDir: string,
   active: () => boolean,
-  onReduced: (id: string) => Promise<void>,
+  onReduced: (id: string, activeGrantIds?: ReadonlySet<string>) => Promise<void>,
   scheduler: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
+  stopPredecessorWork?: ClientRecoveryTrustSource["stopPredecessorWork"],
 ) {
   let initialRead = readStartup;
   const scopeDigest = await ownerScopeDigest();
@@ -216,6 +218,7 @@ export async function createLiveAuthority(
     };
   }
   const source: ClientRecoveryTrustSource = {
+    stopPredecessorWork,
     exclusiveRegistration: registration,
     binding: {
       inputs: () => (attempt && currentSetup(attempt) ? attempt.input : null),
@@ -505,7 +508,7 @@ export async function createLiveAuthority(
       nodePeerKeys: projected.nodePeerKeys.toSorted(),
     };
     const peers = [...rows.ownerPeerKeys, ...rows.memberPeerKeys, ...rows.nodePeerKeys];
-    if (!peers.length || peers.includes(serverKey) || new Set(peers).size !== peers.length) {
+    if (peers.includes(serverKey) || new Set(peers).size !== peers.length) {
       return null;
     }
     const { clawId, generation } = binding;
@@ -568,6 +571,9 @@ export async function createLiveAuthority(
               return current.isCurrent() && current.peers.some((key) => key === peerKey)
                 ? authority.currentV2Peer(peerKey)
                 : undefined;
+            },
+            person(recorded: OpenClawIdTunnelPrincipal) {
+              return current.isCurrent() ? authority.currentV2Person(recorded) : undefined;
             },
             isCurrent: current.isCurrent,
           };

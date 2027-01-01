@@ -17,6 +17,7 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -34,6 +35,7 @@ import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { collectUnreadSteers, localQueueRows, splitUnreadSteers } from "./chat-unread-steers.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
@@ -49,7 +51,7 @@ import { getTranscriptState, type ChatThreadProps } from "./components/chat-thre
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
-import { chatFailureRunId } from "./run-lifecycle.ts";
+import { canRetryChatRun, chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   workspaceResultConflictFromTranscript,
@@ -62,7 +64,6 @@ export type ChatProps = Omit<
   | "runActive"
   | "runWorking"
   | "runFinalizing"
-  | "runFinishing"
   | "startupLabel"
   | "fallbackModel"
   | "fallbackWaiting"
@@ -75,7 +76,6 @@ export type ChatProps = Omit<
   | "queuedMessageAction"
   | "onRetryQueuedMessage"
   | "onDismissPendingInput"
-  | "onSteerNow"
   | "onFocusComposer"
   | "commentAttachments"
   | "commentsDisabled"
@@ -190,14 +190,21 @@ export function createChatViewFrame(
       )
     : undefined;
   const pendingInputs = props.historyState ? getChatPendingInputs(props.historyState) : undefined;
+  const queuedInputs = pendingInputs ? pageOrderedQueuedInputs(pendingInputs) : [];
   const displayedPendingInputs = pendingInputs
     ? [
         ...pendingInputs.page.items.filter(
-          (input) => !input.queued && !isPendingInputDismissHidden(pendingInputs, input.id),
+          (input) =>
+            !input.queued &&
+            !isPendingInputDismissHidden(pendingInputs, input.id) &&
+            !queuedInputs.some((queued) => queued.id === input.id),
         ),
-        ...pageOrderedQueuedInputs(pendingInputs),
+        ...queuedInputs,
       ]
     : undefined;
+  const { read, unread } = splitUnreadSteers(props.messages, props);
+  const inputDisplay = selectChatInputDisplay(read, props.queue, displayedPendingInputs ?? []);
+  const steers = collectUnreadSteers(unread, inputDisplay.pendingInputs, props.runId);
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
   const openSelectionComment = async (
     selection: ChatSelectionSource,
@@ -285,7 +292,9 @@ export function createChatViewFrame(
   );
   const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
   const threadMessages = createMemo(() => {
-    const { messages, workspaceConflict } = presentation?.() ?? props;
+    const current = presentation?.() ?? props;
+    const { workspaceConflict } = current;
+    const messages = splitUnreadSteers(current.messages, current).read;
     const activeRef = workspaceConflict?.stagedResultRef;
     // The live card exposes recovery for this receipt; restore its audit row on dismissal.
     return activeRef
@@ -297,7 +306,7 @@ export function createChatViewFrame(
   });
   const failureActionsRunId = props.runActive
     ? undefined
-    : chatFailureRunId(props.runError, props.selectedSession);
+    : chatFailureRunId(props.runError, props.selectedSession, props.messages);
   const failureReceipt = createMemo(() => {
     const runId = props.runError ? props.runError.runId : failureActionsRunId;
     if (runId) {
@@ -319,12 +328,15 @@ export function createChatViewFrame(
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
-    pendingInputs: displayedPendingInputs,
+    pendingInputs: steers.length
+      ? displayedPendingInputs?.filter(
+          (input) => !steers.some((steer) => steer.runId === input.runId),
+        )
+      : displayedPendingInputs,
     canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
     runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
-    runFinishing: props.startupStatus?.phase === "finishing",
     get startupLabel() {
       return startupLabel();
     },
@@ -338,6 +350,11 @@ export function createChatViewFrame(
     },
     readUsageLimitDetails,
     failureActionsRunId,
+    get onRetryRun() {
+      return failureActionsRunId && canRetryChatRun(threadMessages(), failureActionsRunId)
+        ? props.onRetryRun
+        : undefined;
+    },
     failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
@@ -353,10 +370,6 @@ export function createChatViewFrame(
     onRetryQueuedMessage: props.connected && canCompose ? props.onQueueRetry : undefined,
     onDiscardQueuedMessage: props.onDiscardQueuedMessage ?? props.onQueueRemove,
     onDismissPendingInput: dismissPendingInput,
-    onSteerNow:
-      props.connected && props.canSteerNow && historyState
-        ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
-        : undefined,
     resolveHomeAgentSelection:
       props.canSend && !props.suggestionComposer
         ? (sourceNode) => {
@@ -408,14 +421,10 @@ export function createChatViewFrame(
   } satisfies Partial<ChatThreadProps>);
   questionState.transcriptRenderContext.onAsyncQuestionSubmit = props.onAsyncQuestionSubmit;
   questionState.transcriptRenderContext.onAsyncQuestionDiscard = asyncQuestions.discard;
-  const inputDisplay = selectChatInputDisplay(
-    props.messages,
-    props.queue,
-    displayedPendingInputs ?? [],
-  );
   const displayQueue = [
     ...buildPendingInputQueueItems(
       [
+        ...steers,
         ...inputDisplay.queuedInputs,
         ...(displayedPendingInputs?.filter(
           (input) => input.state === "cancelled" && input.endCause === "revoked",
@@ -423,8 +432,13 @@ export function createChatViewFrame(
       ],
       pendingInputs?.cancelling,
     ),
-    ...inputDisplay.queue,
+    ...localQueueRows(inputDisplay.queue, unread).filter(
+      (item) => !pendingInputs?.cancelling?.has(item.id),
+    ),
   ];
+  const hiddenPausedCount = queuedInputs.filter(
+    (input) => input.paused && !isRealUserInput(input.message),
+  ).length;
   const historyLoadState = props.historyState
     ? getChatHistoryLoadState(props.historyState)
     : undefined;
@@ -443,6 +457,10 @@ export function createChatViewFrame(
   return {
     approvalSourceSession,
     pendingInputs,
+    onSteerNow:
+      props.connected && props.canSteerNow && historyState
+        ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
+        : undefined,
     asyncQuestions,
     openImmediateImage,
     attachmentDropHandlers,
@@ -450,6 +468,7 @@ export function createChatViewFrame(
     threadProps,
     failureReceipt,
     displayQueue,
+    hiddenPausedCount,
     historyLoadState,
     historyFailed,
     get transcriptEmpty() {
