@@ -329,7 +329,8 @@ export async function prepareLoginOperation(params: {
   let payload = params.payload;
   let inspectionSegments: readonly ExecCommandSegment[] | undefined;
   let preparedOperand: SystemRunApprovalFileOperand | null | undefined;
-  if (params.host === "node" && !hasPosixLoginStartup(argv)) {
+  const nestedLogin = params.host === "node" && !hasPosixLoginStartup(argv);
+  if (nestedLogin) {
     const command = extractShellCommandFromArgv(argv);
     if (!command || !isPosixScriptShell(unwrapArgvForMutableOperand(argv).argv[0] ?? "")) {
       return undefined;
@@ -368,9 +369,17 @@ export async function prepareLoginOperation(params: {
           }
           preparedOperand = file.snapshot;
         }
-        inspectionSegments = segmentsForInspection(
-          await inspectShellPayload(inline, argv, cwd, env, params.authorizationPlan),
+        const segments = await inspectShellPayload(
+          inline,
+          argv,
+          cwd,
+          env,
+          params.authorizationPlan,
         );
+        inspectionSegments = segmentsForInspection(segments);
+        if (inspectionSegments.some(hasSegmentLoginStartup)) {
+          payload = { kind: "segments", segments };
+        }
       }
     }
   }
@@ -406,6 +415,7 @@ export async function prepareLoginOperation(params: {
       cwd,
       env,
       shellCommand: true,
+      loginPayload: true,
     });
     if (!inspected.ok) {
       return inspected;
@@ -424,11 +434,25 @@ export async function prepareLoginOperation(params: {
       normalizeSystemRunEnvEntries(params.overrides).toSorted(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0,
       ),
-      prepared.binding.operands.map((operand) => [
-        operand.executable && operand.invocationPath,
-        operand.snapshot.path,
-        operand.snapshot.sha256,
-      ]),
+      prepared.binding.operands
+        .filter((operand, index, operands) => {
+          if (operand.executable) {
+            return operand.invocationPath !== null;
+          }
+          const launcher = operands[index - 1];
+          return (
+            !nestedLogin ||
+            !launcher?.executable ||
+            launcher.snapshot.path !== operand.snapshot.path ||
+            launcher.snapshot.sha256 !== operand.snapshot.sha256 ||
+            operand.snapshot.argvIndex !== unwrapArgvForMutableOperand(operand.argv).baseIndex
+          );
+        })
+        .map((operand) => [
+          operand.executable && operand.invocationPath,
+          operand.snapshot.path,
+          operand.snapshot.sha256,
+        ]),
       ...(nodePty ? ["pty"] : []),
     ]),
   );
@@ -730,10 +754,10 @@ export type SystemRunMutableFileBinding = {
         }
       | {
           kind: "identity";
-          snapshot: { argvIndex: number; path: string; sha256?: never };
+          snapshot: { argvIndex: number; path: string | null; sha256?: never };
           executable: true;
           literalArgv: boolean;
-          invocationPath: string;
+          invocationPath: string | null;
         }
     )
   >;
@@ -946,6 +970,7 @@ async function prepareMutableFileBindingsForArgv(params: {
           cwd: params.cwd,
           env: params.env,
           shellCommand: true,
+          loginPayload: true,
         });
         if (!inspected.ok) {
           return inspected;
@@ -1088,6 +1113,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   shellCommand: boolean;
+  loginPayload?: boolean;
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   for (const segment of params.segments) {
@@ -1123,14 +1149,43 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         external.push(await resolveExternalLauncher([name], params));
       }
     }
-    const primary = powerShellFile ? undefined : segment.resolution?.execution;
+    let primary = powerShellFile ? undefined : segment.resolution?.execution;
+    if (params.loginPayload && primary && !looksLikeExplicitPathToken(primary.rawExecutable)) {
+      primary = await resolveExternalLauncher([primary.rawExecutable], params);
+    }
     for (const execution of [...external, primary]) {
       if (!execution) {
         continue;
       }
+      const pathSearch = !looksLikeExplicitPathToken(execution.rawExecutable)
+        ? {
+            path:
+              resolveEnvironmentValue(params.env, "PATH") ??
+              resolveEnvironmentValue(process.env, "PATH") ??
+              "",
+            pathExt:
+              resolveEnvironmentValue(params.env, "PATHEXT") ??
+              resolveEnvironmentValue(process.env, "PATHEXT") ??
+              ".EXE;.CMD;.BAT;.COM",
+          }
+        : undefined;
+      const lookup = {
+        executable: true as const,
+        literalArgv: !params.shellCommand,
+        argv: execution === primary ? [...segment.argv] : [execution.rawExecutable],
+        pathSearch,
+      };
       const resolvedExecutable = execution.resolvedRealPath ?? execution.resolvedPath;
       if (!resolvedExecutable) {
         if (execution === primary && !isPosixScriptShell(execution.rawExecutable)) {
+          if (params.loginPayload) {
+            operands.push({
+              ...lookup,
+              kind: "identity",
+              invocationPath: null,
+              snapshot: { argvIndex: 0, path: null },
+            });
+          }
           continue;
         }
         return {
@@ -1154,25 +1209,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       } catch {
         return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
       }
-      const pathSearch = !looksLikeExplicitPathToken(execution.rawExecutable)
-        ? {
-            path:
-              resolveEnvironmentValue(params.env, "PATH") ??
-              resolveEnvironmentValue(process.env, "PATH") ??
-              "",
-            pathExt:
-              resolveEnvironmentValue(params.env, "PATHEXT") ??
-              resolveEnvironmentValue(process.env, "PATHEXT") ??
-              ".EXE;.CMD;.BAT;.COM",
-          }
-        : undefined;
-      const identity = {
-        executable: true as const,
-        literalArgv: !params.shellCommand,
-        argv: execution === primary ? [...segment.argv] : [execution.rawExecutable],
-        invocationPath,
-        pathSearch,
-      };
+      const identity = { ...lookup, invocationPath };
       if (await pathLooksMutableForShellPayload(resolvedExecutable)) {
         const snapshot = await snapshotFileOperandAtPath({ argvIndex: 0, filePath: realPath });
         if (!snapshot.ok) {
@@ -1332,6 +1369,9 @@ export async function revalidateSystemRunMutableFileBinding(params: {
     );
     const resolvedPath =
       resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
+    if (!resolvedPath && operand.snapshot.path === null) {
+      continue;
+    }
     if (
       !resolvedPath ||
       (await isAmbiguousShellScriptPath(resolution?.execution.rawExecutable ?? "", params.cwd)) ||

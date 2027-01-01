@@ -320,7 +320,12 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       { command: "node -p 17 && command /bin/bash -l ./direct.sh", strict: true },
       { command: "node -p 17 && /bin/bash -l ./direct.sh", strict: true },
     ].flatMap(({ command, strict = false, pathHelper = false }) =>
-      (strict ? ["script", "directory", "none"] : ["script", "none"]).map((change) => ({
+      (strict
+        ? ["script", "directory", "none"]
+        : pathHelper
+          ? ["script", "create", "none"]
+          : ["script", "none"]
+      ).map((change) => ({
         command,
         strict,
         pathHelper,
@@ -341,13 +346,15 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       const workdir = path.join(root, "work");
       fs.mkdirSync(workdir);
       const script = pathHelper ? path.join(binDir, "report") : path.join(workdir, "direct.sh");
-      fs.writeFileSync(script, "#!/bin/sh\necho original\n", { mode: 0o755 });
+      if (change !== "create") {
+        fs.writeFileSync(script, "#!/bin/sh\necho original\n", { mode: 0o755 });
+      }
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
         if (method === "exec.approval.request") {
           return { status: "accepted", id: "mixed-login" };
         }
-        if (change === "script") {
-          fs.writeFileSync(script, "echo changed");
+        if (change === "script" || change === "create") {
+          fs.writeFileSync(script, "echo changed", { mode: 0o755 });
         } else if (change === "directory") {
           fs.renameSync(workdir, path.join(root, "old"));
           fs.mkdirSync(workdir);
@@ -372,6 +379,11 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       );
       expect(spawn).toHaveBeenCalledTimes(change === "none" ? 1 : 0);
       expect(result.details.status).toBe(change === "none" ? "completed" : "failed");
+      if (change === "create") {
+        const retry = await makeTool("ask").execute("fresh-login-call", { command, workdir });
+        expect(retry.details.status).toBe("completed");
+        expect(spawn).toHaveBeenCalledTimes(1);
+      }
       if (change !== "none") {
         expect(result.content[0]).toMatchObject({
           text: expect.stringContaining(

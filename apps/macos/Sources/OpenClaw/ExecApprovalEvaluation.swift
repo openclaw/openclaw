@@ -249,7 +249,15 @@ enum ExecLoginApproval {
             else { continue }
             guard nested.count == 1, !target.isEmpty else { return [] }
             let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
-            return outer.isEmpty ? [] : outer + target
+            guard !outer.isEmpty else { return [] }
+            guard depth == 0, let login = target.last?.argv, self.applies(to: login) else { return outer + target }
+            var payload: [ExecCommandResolution] = []
+            for words in ExecCommandResolution.loginPayloadCommands(login) {
+                let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
+                guard !executables.isEmpty else { return [] }
+                payload.append(contentsOf: executables.filter { $0.resolvedPath != nil })
+            }
+            return outer + payload + target
         }
         return nil
     }

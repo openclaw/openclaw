@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import {
+  prepareLoginOperation,
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
 } from "../infra/system-run-approval-binding.js";
@@ -695,14 +696,38 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "binds a login helper selected on PATH outside the working directory before review",
+  it.runIf(process.platform === "darwin")(
+    "agrees with the Mac companion on the ordered launchers for a nested login",
     async () => {
+      const cwd = "/private/tmp";
+      const stat = fs.statSync(cwd, { bigint: true });
+      stat.dev = 17n;
+      stat.ino = 9_007_199_254_740_993n;
+      stat.birthtimeNs = 1_731_000_000_987_654_321n;
+      const prepared = await prepareLoginOperation({
+        host: "node",
+        argv: ["/bin/sh", "-c", "/bin/bash -lc '/bin/echo ok'"],
+        env: { PATH: "/usr/bin:/bin" },
+        cwd,
+        approvedCwdSnapshot: { cwd, stat },
+        overrides: { Z: "2", A: "1" },
+        agentId: "main",
+        nodeId: "node-1",
+      });
+      expect(prepared).toMatchObject({
+        ok: true,
+        operation: "14d206bdecebcacea77a18991aa9b4f654665e0a53365f05f5408b1113a7c588",
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["report ok", "/bin/bash -lc 'report ok'"])(
+    "binds a login helper selected on PATH outside the working directory before review for %s",
+    async (rawCommand) => {
       const cwd = createFixtureDir("login-work-");
       const bin = createFixtureDir("login-bin-");
       const helper = path.join(bin, "report");
       fs.writeFileSync(helper, "#!/bin/sh\necho one\n", { mode: 0o755 });
-      const rawCommand = "report ok";
       const prepare = async () => {
         const result = await buildSystemRunApprovalPlan(
           { command: ["/bin/sh", "-lc", rawCommand], rawCommand, cwd, agentId: "main" },

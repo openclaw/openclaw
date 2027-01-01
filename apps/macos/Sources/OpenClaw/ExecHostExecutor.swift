@@ -174,7 +174,8 @@ enum ExecHostExecutor {
                     guard let expected = context.loginOperation else { return true }
                     return ExecLoginApproval.operation(
                         command: executionCommand,
-                        launchers: context.allowlistResolutions,
+                        launchers: ExecLoginApproval.launchers(
+                            command: executionCommand, cwd: approvedCwdSnapshot.path, env: env) ?? [],
                         directory: approvedCwdSnapshot,
                         env: request.env,
                         agentId: context.agentId,

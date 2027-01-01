@@ -239,6 +239,13 @@ struct ExecCommandResolution {
         return Array(words)
     }
 
+    static func loginPayloadCommands(_ command: [String]) -> [[String]] {
+        let flags = ExecShellWrapperParser.posixInlineFlags
+        guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true),
+              let steps = self.splitShellCommandChain(text) else { return [] }
+        return steps.map { self.unwrappingShellDispatch(self.tokenizeShellWords($0)) }
+    }
+
     static func literalShellScriptArgv(_ command: [String], allowDispatch: Bool) -> [String]? {
         let flags = ExecShellWrapperParser.posixInlineFlags
         guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true),

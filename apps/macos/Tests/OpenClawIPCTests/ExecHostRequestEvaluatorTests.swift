@@ -49,7 +49,8 @@ struct ExecHostRequestEvaluatorTests {
         {
             ExecLoginApproval.operation(
                 command: argv,
-                launchers: ExecLoginApproval.launchers(command: argv, cwd: "/private/tmp", env: [:]) ?? [],
+                launchers: ExecLoginApproval.launchers(
+                    command: argv, cwd: "/private/tmp", env: ["PATH": "/usr/bin:/bin"]) ?? [],
                 directory: ExecApprovalCwdSnapshot(
                     path: "/private/tmp",
                     device: 17,
@@ -60,10 +61,12 @@ struct ExecHostRequestEvaluatorTests {
                 nodeId: node)
         }
         #expect(operation(command) == "a375fee10c51000297ce5ad1083387cbb015d40e81120216adcb3db86145cb4e")
+        #expect(operation(["/bin/sh", "-c", "/bin/bash -lc '/bin/echo ok'"]) ==
+            "14d206bdecebcacea77a18991aa9b4f654665e0a53365f05f5408b1113a7c588")
         #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
-            "58ce84685743865efc6a85c5fc8dcf26b0929786e3e61be6b06d8700b22c6add")
+            "c069b4ba521b40b860c23406c847ee75b0d17675924ccfe885090da5b57da0eb")
         #expect(operation(["/bin/sh", "-c", "/usr/bin/env /bin/bash -lc 'echo ok'"]) ==
-            "4d66f8a6e747fd83f6671d1142b597b21e734846da1993a48e209271c25969f6")
+            "1082b888c4b57766c8b9ce2be3347a749b081f6003c97f38bc0d72f9dc97f7cb")
         for prefix in ["command", "command -p --", "exec --"] {
             #expect(operation(["/bin/sh", "-c", "\(prefix) /bin/bash -lc true"]) != nil)
         }
@@ -71,7 +74,7 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation(["command", "/bin/bash", "-lc", "true"]) == nil)
         let nested = ["/bin/sh", "-c", "/bin/sh -c '/bin/bash -lc true'"]
         #expect(ExecLoginApproval.launchers(command: nested, cwd: "/", env: [:])?.map(\.rawExecutable) ==
-            ["/bin/sh", "/bin/sh", "/bin/bash"])
+            ["/bin/sh", "true", "/bin/sh", "/bin/bash"])
         #expect(operation(["/bin/sh", "-c", "/bin/sh -c '/bin/echo ok'"]) == nil)
         #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
         let wrapped = ["/usr/bin/env"] + command
@@ -163,8 +166,7 @@ struct ExecHostRequestEvaluatorTests {
 
     @Test(arguments: ["direct", "nested", "inline", "nested-inline", "nested-dispatch"])
     func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("report.sh")
         let shell = dir.appendingPathComponent("bash")
@@ -204,7 +206,7 @@ struct ExecHostRequestEvaluatorTests {
     }
 
     @Test func `cancelled login reviews do not issue a script identity`() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = temporaryDirectoryForTests().appendingPathComponent(UUID().uuidString)
         try Data("echo report".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let command = ["/bin/bash", "-l", file.path]
