@@ -153,7 +153,9 @@ describe("canonical anonymous HTTP entry", () => {
 
     const returnPath = target.options.pathname + (target.options.search ?? "");
     const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: returnPath })}`;
-    expect((await request(instance, entry + "&probe=1")).res.statusCode).toBe(401);
+    const probe = await request(instance, entry + "&probe=1");
+    expect(probe.res.statusCode).toBe(200);
+    expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
     const app = await request(instance, entry);
     expect(app.res.statusCode).toBe(200);
     expect(app.getBody()).toContain("<openclaw-app>");
@@ -187,7 +189,9 @@ describe("canonical anonymous HTTP entry", () => {
     expect(privateChat.getBody()).toContain('data-gateway-path="/control"');
     expect(privateChat.getBody()).not.toContain("Published answer");
     const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: requestPath })}`;
-    expect((await request(instance, `${entry}&probe=1`)).res.statusCode).toBe(401);
+    const probe = await request(instance, `${entry}&probe=1`);
+    expect(probe.res.statusCode).toBe(200);
+    expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
     const app = await request(instance, entry);
     expect(app.res.statusCode).toBe(200);
     expect(app.getBody()).toContain("<openclaw-app>");
@@ -212,7 +216,9 @@ describe("canonical anonymous HTTP entry", () => {
     expect(privateChat.getBody()).toContain('data-gateway-path="/control"');
     expect(privateChat.getBody()).not.toContain("Published answer");
     const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: recoveryPath })}`;
-    expect((await request(instance, `${entry}&probe=1`)).res.statusCode).toBe(401);
+    const probe = await request(instance, `${entry}&probe=1`);
+    expect(probe.res.statusCode).toBe(200);
+    expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
     const app = await request(instance, entry);
     expect(app.res.statusCode).toBe(200);
     expect(app.getBody()).toContain("<openclaw-app>");
@@ -249,7 +255,9 @@ describe("canonical anonymous HTTP entry", () => {
       expect(response.getBody()).toContain('data-gateway-path="/control"');
       expect(response.getBody()).not.toContain("<openclaw-app>");
       const entry = `/control/__openclaw__/session-entry?path=${encodeURIComponent(route)}`;
-      expect((await request(instance, `${entry}&probe=1`)).res.statusCode).toBe(401);
+      const probe = await request(instance, `${entry}&probe=1`);
+      expect(probe.res.statusCode).toBe(200);
+      expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
       const app = await request(instance, entry);
       expect(app.res.statusCode).toBe(200);
       expect(app.getBody()).toContain("<openclaw-app>");

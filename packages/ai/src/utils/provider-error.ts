@@ -420,7 +420,7 @@ export function projectProviderError(
         : null;
     }
     recordProviderMessageVerdict(projection, verdict);
-    return rememberProviderFailure(projection, failure);
+    return rememberProviderFailure(projection, failure, error);
   } catch {
     return {
       stopReason: signal?.aborted ? "aborted" : "error",

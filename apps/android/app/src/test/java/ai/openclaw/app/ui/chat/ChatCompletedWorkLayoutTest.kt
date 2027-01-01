@@ -193,7 +193,6 @@ class ChatCompletedWorkLayoutTest {
               talkActive = false,
               showSidebarButton = true,
               onOpenSidebar = {},
-              onToggleTalk = {},
               onOpenDashboard = {},
               onOpenGatewaySettings = {},
             )
@@ -436,7 +435,7 @@ class ChatCompletedWorkLayoutTest {
     assertions.checkSucceeds {
       composeRule.onNodeWithText(FIRST_FINAL).assertIsDisplayed()
       composeRule.onNodeWithText(SECOND_FINAL).assertIsDisplayed()
-      composeRule.onAllNodes(hasText("Read 1 file") and hasClickAction()).assertCountEquals(2)
+      composeRule.onAllNodes(hasText("Read files") and hasClickAction()).assertCountEquals(2)
     }
   }
 
@@ -578,7 +577,7 @@ class ChatCompletedWorkLayoutTest {
         toolResult("read-error", "read", "", isError = true),
       ),
     )
-    composeRule.onNode(activityLine).assert(hasText("2 failed", substring = true)).performClick()
+    composeRule.onNode(activityLine).assert(hasText("Read files, commands · 2 failed")).performClick()
     composeRule.onNodeWithText("Command could not finish.", useUnmergedTree = true).assertDoesNotExist()
     step("Exec").assert(hasText(nativeString("Failed"))).performClick()
     composeRule.onNodeWithText("Command could not finish.").assertIsDisplayed()
@@ -596,13 +595,22 @@ class ChatCompletedWorkLayoutTest {
         toolResult("command-ok", "exec", "Command succeeded.", isError = false),
       ),
     )
-    composeRule.onNode(activityLine).assert(hasText("Read 1 file, ran 1 command")).performClick()
+    composeRule.onNode(activityLine).assert(hasText("Read files, ran commands")).performClick()
     composeRule.onNodeWithText("failed", substring = true, ignoreCase = true, useUnmergedTree = true).assertDoesNotExist()
     step("Read").performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
+    press("Close")
+    showToolResults(
+      listOf(toolResult("unknown", "exec", "Retained output", isError = false)),
+      Json.parseToJsonElement("""[{"messageId":"unknown","items":[{"itemId":"tool:unknown","toolCallId":"unknown","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""") as JsonArray,
+    )
+    composeRule.onNode(activityLine).assert(hasText("Commands"))
   }
 
-  private fun showToolResults(results: List<JsonObject>) {
+  private fun showToolResults(
+    results: List<JsonObject>,
+    activity: JsonArray? = null,
+  ) {
     val history = Json.parseToJsonElement(HISTORY).jsonObject
     val expectedEntryIds =
       results.map {
@@ -614,7 +622,7 @@ class ChatCompletedWorkLayoutTest {
           .content
       }
     // No later answer: exercise the retained failure rows through the real timeline owner.
-    historyResponse = JsonObject(history + ("messages" to JsonArray(results))).toString()
+    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + (activity?.let { mapOf("activity" to it) } ?: emptyMap())).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.
     val historyRefresh =

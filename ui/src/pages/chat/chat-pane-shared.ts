@@ -32,14 +32,19 @@ export type SplitPaneRestore = {
   dictate?: boolean;
 };
 export type PendingSplitPane = {
+  id: string;
+  hasPane: (paneId: string) => boolean;
   visible: () => boolean;
   activate: () => void;
   selected: () => boolean;
   isOpen: () => boolean;
   open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
   close: () => void;
+  select: (sessionKey: string) => void;
 };
 export type SplitPanePage = {
+  forget: (paneId: string, sessionKey: string) => void;
+  focus: (paneId: string, sessionKey: string) => void;
   context: () => ApplicationContext;
   paneId: string;
   sourceSessionKey: string;
@@ -57,6 +62,8 @@ export type SplitPanePage = {
 export type PaneSessionChangeOptions = {
   replace?: boolean;
   splitRight?: (page: SplitPanePage) => boolean;
+  /** Take over this pane instead of opening one beside it. */
+  takeOver?: (page: SplitPanePage) => boolean;
 };
 const PANE_SESSION_HANDOFF_LIMIT = 4;
 

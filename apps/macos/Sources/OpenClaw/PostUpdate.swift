@@ -8,6 +8,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class PostUpdateModel {
+    nonisolated static let gatewayUpdateFailureTitle = String(localized: "Gateway update needs help")
+
     enum Phase: Equatable {
         case checking
         case updating
@@ -144,13 +146,31 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
     static let supportURL = URL(string: "https://community.openclaw.ai/")!
 
     let model = PostUpdateModel()
-    private var receipt: PostAppUpdateReceipt?
+    private var receipt: PostAppUpdateReceipt? {
+        didSet {
+            if self.task != nil, (oldValue?.needsRuntimeRecovery ?? false) != self.isRecoveringRuntime {
+                GatewayProcessManager.shared.refreshEnvironmentStatus(force: true)
+            }
+        }
+    }
+
     private var supersededCanonicalCheckpoint: PostAppUpdateReceipt?
     private var window: NSWindow?
-    private var task: Task<Void, Never>?
+    private var task: Task<Void, Never>? {
+        didSet {
+            if self.receipt?.needsRuntimeRecovery == true {
+                GatewayProcessManager.shared.refreshEnvironmentStatus(force: true)
+            }
+        }
+    }
+
     private var retryNodeMigration = false
     private var retryCoreRepair = false
     private var migrationOnlyLaunchCheck = false
+
+    var isRecoveringRuntime: Bool {
+        self.task != nil && self.receipt?.needsRuntimeRecovery == true
+    }
 
     @discardableResult
     func startIfNeeded(profile: AppProfile = .current) -> Bool {
@@ -954,7 +974,7 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         self.model.phase = .failed
         self.model.title = connectionMode == .remote
             ? String(localized: "Finishing your OpenClaw update")
-            : String(localized: "Gateway update needs help")
+            : PostUpdateModel.gatewayUpdateFailureTitle
         self.model.message = message
         self.model.details = details
     }

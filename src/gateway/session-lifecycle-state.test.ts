@@ -164,7 +164,11 @@ describe("session lifecycle state", () => {
       ...runningEntry,
       lifecycleRunId: "predecessor",
       activeWriterRunId: "successor",
-      resumeAfterRestart: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+      resumeAfterRestart: {
+        sourceRunId: "predecessor",
+        traceparent: "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01",
+        operatorSource: { kind: "unavailable", reason: "no-source" },
+      },
     } as const;
     const operatorSource = {
       kind: "channel-owner",
@@ -185,7 +189,9 @@ describe("session lifecycle state", () => {
     const started = projectSessionLifecyclePatch(entry, start).patch;
     const marker = { sourceRunId: "successor", operatorSource, sourcePolicy };
     expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
-    const successor = { ...entry, ...started };
+    expect(started?.resumeAfterRestart).not.toHaveProperty("traceparent");
+    const traceparent = "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01";
+    const successor = { ...entry, ...started, resumeAfterRestart: { ...marker, traceparent } };
     const completed = projectSessionLifecyclePatch(successor, {
       ...start,
       event: lifecycleEvent({ phase: "end", stopReason: "end_turn" }, { runId: "successor" }),
@@ -205,7 +211,7 @@ describe("session lifecycle state", () => {
     expect(stopped).toMatchObject({
       status: "killed",
       lastRunId: "successor",
-      resumeAfterRestart: marker,
+      resumeAfterRestart: { ...marker, traceparent },
     });
   });
 
