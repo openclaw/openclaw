@@ -4,6 +4,7 @@ import { collectErrorGraphCandidates, readErrorCauses } from "../infra/errors.js
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import type { Model } from "../llm/types.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
 import {
   containsSecretSentinel,
@@ -41,20 +42,22 @@ function refuseProxyKey(): never {
   );
 }
 
-export function bindSecretEgressProxyKey(model: Model, apiKey: string) {
+export function bindSecretEgressProxyKey(model: ProviderRuntimeModel, apiKey: string) {
   const env = process.env;
+  const egress = model.compat?.secretEgress;
   if (
-    model.provider !== "google" ||
-    (apiKey !== env.GEMINI_API_KEY && apiKey !== env.GOOGLE_API_KEY) ||
+    !(egress?.apiKeyEnv instanceof Set) ||
     !looksLikeSecretSentinel(apiKey) ||
+    ![...egress.apiKeyEnv].some((name) => apiKey === env[name]) ||
     resolveSecretSentinel(apiKey) !== undefined
   ) {
     return undefined;
   }
   const base = URL.parse(model.baseUrl);
   const proxyUrl = env.HTTPS_PROXY;
+  const header = egress.apiKeyHeader;
   if (
-    model.api !== "google-interactions" ||
+    !header ||
     base?.protocol !== "https:" ||
     base.port ||
     !proxyUrl ||
@@ -75,11 +78,11 @@ export function bindSecretEgressProxyKey(model: Model, apiKey: string) {
       if (
         URL.parse(url)?.origin !== base.origin ||
         !shouldUseEnvHttpProxyForUrl(url) ||
-        headers.get("x-goog-api-key") !== marker
+        headers.get(header) !== marker
       ) {
         refuseProxyKey();
       }
-      headers.set("x-goog-api-key", apiKey);
+      headers.set(header, apiKey);
       return {
         mode: "explicit-proxy",
         proxyUrl,

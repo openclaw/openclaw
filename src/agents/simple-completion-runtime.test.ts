@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { streamGoogleInteractions } from "../../packages/ai/src/providers/google-interactions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createSecretEgressProxyEnvironment } from "../secrets/egress-proxy/environment.js";
 import { looksLikeSecretSentinel, resolveSecretSentinel } from "../secrets/sentinel.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
@@ -495,6 +496,10 @@ describe("Google Interactions with a Gateway exec key", () => {
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
   });
   const url = model.baseUrl + "/interactions?alt=sse";
+  const secretEgress = {
+    apiKeyEnv: new Set(["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
+    apiKeyHeader: "x-goog-api-key",
+  };
 
   afterEach(restoreMocksAndEnvs);
 
@@ -511,17 +516,25 @@ ae1TcSwCIQDpDUa1U6Q9FcHei4D5eVSkU3T0yMpkujGmXdlMHwYBPA==
 -----END CERTIFICATE-----`;
   const proxyUrl = "http://openclaw:fixture@127.0.0.1:9000";
 
-  async function prepare(source: "inherited" | "configured" = "inherited") {
+  async function prepare(
+    source: "inherited" | "configured" = "inherited",
+    compat: ProviderRuntimeModel["compat"] = { secretEgress },
+  ) {
+    const envName = source === "configured" ? "GOOGLE_API_KEY" : "GEMINI_API_KEY";
     vi.stubEnv("GOOGLE_API_KEY", undefined);
-    vi.stubEnv("GEMINI_API_KEY", key);
-    hoisted.resolveModelAsyncMock.mockResolvedValue({ model, ...modelStores() });
+    vi.stubEnv("GEMINI_API_KEY", undefined);
+    vi.stubEnv(envName, key);
+    hoisted.resolveModelAsyncMock.mockResolvedValue({
+      model: { ...model, compat },
+      ...modelStores(),
+    });
     hoisted.getApiKeyForModelMock.mockImplementation(getApiKeyForModelCore);
     const metadataSnapshot = createPluginMetadataSnapshotFixture({
       plugins: [
         {
           id: "google",
           providers: ["google"],
-          setup: { providers: [{ id: "google", envVars: ["GEMINI_API_KEY"] }] },
+          setup: { providers: [{ id: "google", envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] }] },
         },
       ],
     });
@@ -536,7 +549,7 @@ ae1TcSwCIQDpDUa1U6Q9FcHei4D5eVSkU3T0yMpkujGmXdlMHwYBPA==
                   google: {
                     baseUrl: model.baseUrl,
                     models: [],
-                    apiKey: { source: "env", provider: "default", id: "GEMINI_API_KEY" },
+                    apiKey: { source: "env", provider: "default", id: envName },
                   },
                 },
               },
@@ -571,6 +584,26 @@ ae1TcSwCIQDpDUa1U6Q9FcHei4D5eVSkU3T0yMpkujGmXdlMHwYBPA==
     vi.stubEnv("no_proxy", undefined);
     return vi.spyOn(transport, "fetchWithProviderHttpGuard");
   }
+
+  it.each([
+    ["no declaration", {}],
+    [
+      "a different key",
+      { secretEgress: { ...secretEgress, apiKeyEnv: new Set(["OTHER_API_KEY"]) } },
+    ],
+  ] as const)("keeps the original credential with %s on Google Interactions", async (_, compat) => {
+    mockProxy();
+    const prepared = await prepare("inherited", compat);
+    expect(prepared.auth.apiKey).toBe(key);
+  });
+
+  it("refuses a protected key when the plugin declares no compatible header", async () => {
+    mockProxy();
+    await expect(
+      prepare("inherited", { secretEgress: { apiKeyEnv: secretEgress.apiKeyEnv } }),
+    ).rejects.toThrow(/secret egress proxy.*view_image/);
+    expect(hoisted.setRuntimeApiKeyMock).not.toHaveBeenCalled();
+  });
 
   it.each(["inherited", "configured"] as const)(
     "restores the %s key on the authenticated Google request",
