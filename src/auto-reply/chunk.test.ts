@@ -457,10 +457,32 @@ describe("chunkMarkdownText", () => {
     ]);
   });
 
-  it("starts with code when literal backticks are longer than a message", () => {
-    const [first] = chunkMarkdownText(`\`\`\`md\n${"`".repeat(9_000)}x\n\`\`\``, 4_000);
+  it.each([
+    ["at the top level", "", "", []],
+    ["in a list", "- Run:\n\n  ", "", ["- Run:\n"]],
+    ["behind four spaces in a list", "- Run:\n\n  ", "  ", ["- Run:\n"]],
+  ])(
+    "keeps literal backticks that are longer than a message as code %s",
+    (_name, before, ownIndent, sentBefore) => {
+      const indent = before ? "  " : "";
+      const text = `${before}\`\`\`md\n${indent}${ownIndent}${"`".repeat(4_004)}x\n${indent}next\n${indent}\`\`\``;
 
-    expect(first).toBe(`\`\`\`md\n${"`".repeat(3_990)}\n\`\`\``);
+      expect(chunkMarkdownText(text, 4_000)).toEqual([
+        ...sentBefore,
+        `\`\`\`md\n${ownIndent}\`\`\n\`\`\``,
+        `\`\`\`md\n    ${"`".repeat(3_986)}\n\`\`\``,
+        `\`\`\`md\n${"`".repeat(16)}x\nnext\n\`\`\``,
+      ]);
+    },
+  );
+
+  it("sends every literal backtick when they fill several messages", () => {
+    expect(chunkMarkdownText(`\`\`\`md\n${"`".repeat(9_000)}x\n\`\`\``, 4_000)).toEqual([
+      "```md\n``\n```",
+      `\`\`\`md\n    ${"`".repeat(3_986)}\n\`\`\``,
+      `\`\`\`md\n    ${"`".repeat(3_986)}\n\`\`\``,
+      `\`\`\`md\n${"`".repeat(1_026)}x\n\`\`\``,
+    ]);
   });
 
   it.each(["length", "newline"] as const)(
