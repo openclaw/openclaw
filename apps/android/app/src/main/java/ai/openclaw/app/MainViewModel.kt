@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatHistory
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatHistoryPart
@@ -1859,7 +1860,7 @@ class MainViewModel internal constructor(
 
   internal fun trackChatSubagents(): Unit = ensureRuntime().chat.trackSubagents()
 
-  internal suspend fun readChatSubagent(sessionKey: String): List<ChatMessage> = ensureRuntime().chat.readSubagentTranscript(sessionKey)
+  internal suspend fun readChatSubagent(sessionKey: String): ChatHistory = ensureRuntime().chat.readSubagentTranscript(sessionKey)
 
   internal suspend fun stopChatSubagent(child: ChatSubagent): Unit = ensureRuntime().chat.stopSubagent(child)
 

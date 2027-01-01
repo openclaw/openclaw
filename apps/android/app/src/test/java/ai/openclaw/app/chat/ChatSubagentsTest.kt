@@ -26,7 +26,7 @@ class ChatSubagentsTest {
           """"key":"agent:main:subagent:links","label":"Check links","status":"running","hasActiveRun":true,"activeRunIds":["run-links"],"startedAt":1""",
           """"key":"agent:main:subagent:cover","label":"Review cover","status":"done","hasActiveSubagentRun":true,"startedAt":2""",
           """"key":"agent:main:subagent:dates","label":"Check dates","status":"queued","subagentRunState":"active","startedAt":3""",
-          """"key":"agent:main:subagent:titles","label":"Check titles","status":"done","startedAt":4,"runtimeMs":18000""",
+          """"key":"agent:main:subagent:titles","label":"Check titles","status":"done","lastRunId":"titles-done","startedAt":4,"runtimeMs":18000""",
           """"key":"agent:main:subagent:swarm","status":"running","swarmGroupId":"swarm:main:one","startedAt":5""",
         ).joinToString(",") { "{$it,\"spawnedBy\":\"agent:main:main\"}" }
       val controller =
@@ -58,7 +58,14 @@ class ChatSubagentsTest {
         listOf("Check links" to ChatSubagentState.Working, "Review cover" to ChatSubagentState.Waiting, "Check dates" to ChatSubagentState.Queued, "Check titles" to ChatSubagentState.Done),
         roster.map { it.name to it.state },
       )
-      controller.stopSubagent(roster.first())
+      assertEquals("titles-done", roster.last().runId)
+      controller.stopSubagent(roster.last())
+      val working = roster.first()
+      val receipt = ChatSubagentCompletion("previous", working.key, "Review notes").subagent(working)
+      assertEquals(ChatSubagent(working.key, "Review notes", ChatSubagentState.Done, "previous"), receipt)
+      controller.stopSubagent(receipt)
+      controller.stopSubagent(working.copy(runId = null))
+      controller.stopSubagent(working)
       assertEquals(listOf("""{"key":"agent:main:subagent:links","runId":"run-links"}"""), stops)
     }
 

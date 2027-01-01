@@ -1,9 +1,12 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatHistory
 import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatSubagentState
+import ai.openclaw.app.chat.ChatSwarmDot
 import ai.openclaw.app.chat.ChatSwarmDotStatus
 import ai.openclaw.app.chat.ChatSwarmGroup
 import ai.openclaw.app.chat.ChatSwarmPhase
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,18 +107,34 @@ internal fun ChatSubagentsSheet(
   groups: List<ChatSwarmGroup>,
   canStop: Boolean,
   onStop: suspend (ChatSubagent) -> Unit,
-  readTranscript: suspend (String) -> List<ChatMessage>,
+  readTranscript: suspend (String) -> ChatHistory,
 ) {
   val group = route.groupId?.let { id -> groups.firstOrNull { it.groupId == id } }
-  val child = route.child?.let { opened -> children.firstOrNull { it.key == opened.key } ?: opened }
-  var confirming by rememberSaveable(child?.key) { mutableStateOf(false) }
-  var stopping by remember(child?.key) { mutableStateOf(false) }
-  var stopFailed by remember(child?.key) { mutableStateOf(false) }
+  val opened = route.child
+  var observedRun by remember(opened?.key, opened?.runId) { mutableStateOf<String?>(null) }
+  val selectedRun = opened?.runId ?: observedRun
+  val row =
+    when {
+      opened == null || opened.state.finished -> opened
+      group != null -> group.phases.firstNotNullOfOrNull { phase -> phase.workers.firstOrNull { it.key == opened.key } }?.asSubagent()
+      route.groupId != null -> null
+      else -> children.firstOrNull { it.key == opened.key }
+    }
+  val child =
+    when {
+      row == null || opened == null -> null
+      row.runId != null && row.runId != selectedRun -> null
+      !opened.state.finished && row.startedAt != opened.startedAt -> null
+      row.runId == null && !row.state.finished -> row.copy(runId = selectedRun)
+      else -> row
+    }
+  var confirming by rememberSaveable(child?.key, child?.runId) { mutableStateOf(false) }
+  var stopping by remember(child?.key, child?.runId) { mutableStateOf(false) }
+  var stopFailed by remember(child?.key, child?.runId) { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
-  val stoppable = child != null && canStop && !child.state.finished
-  // The group can finish and leave the list while its sheet is open.
-  if (route.groupId != null && group == null && child == null) {
-    LaunchedEffect(Unit) { onRoute(null) }
+  val stoppable = child != null && canStop && !child.state.finished && !child.runId.isNullOrBlank()
+  if ((route.groupId != null && group == null) || (opened != null && child == null)) {
+    LaunchedEffect(route) { onRoute(if (route.list || group != null) route.copy(child = null) else null) }
     return
   }
   ChatTaskSheet(
@@ -166,7 +186,15 @@ internal fun ChatSubagentsSheet(
       }
 
       child != null -> {
-        SubagentDetail(child, readTranscript)
+        key(child.key, child.runId) {
+          SubagentDetail(child, readTranscript) { runId ->
+            if (selectedRun == null) {
+              observedRun = runId
+            } else if (runId != selectedRun) {
+              onRoute(if (route.list || group != null) route.copy(child = null) else null)
+            }
+          }
+        }
       }
 
       group != null -> {
@@ -243,16 +271,37 @@ private const val WRITING_REFRESH_MS = 2_000L
 @Composable
 private fun SubagentDetail(
   child: ChatSubagent,
-  readTranscript: suspend (String) -> List<ChatMessage>,
+  readTranscript: suspend (String) -> ChatHistory,
+  onActiveRun: (String) -> Unit,
 ) {
   var attempt by remember(child.key) { mutableIntStateOf(0) }
   var messages by remember(child.key) { mutableStateOf<List<ChatMessage>?>(null) }
   var failed by remember(child.key) { mutableStateOf(false) }
   LaunchedEffect(child.key, child.state, attempt) {
     failed = false
+    if (child.state.finished && child.runId.isNullOrBlank()) {
+      messages = emptyList()
+      return@LaunchedEffect
+    }
     while (true) {
       try {
-        messages = readTranscript(child.key)
+        val history = readTranscript(child.key)
+        val writing = history.inFlightRun?.takeUnless { child.state.finished }
+        if (writing != null && writing.runId != child.runId) {
+          onActiveRun(writing.runId)
+          return@LaunchedEffect
+        }
+        val rows =
+          child.runId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { id -> history.messages.filter { it.runId == id } }
+            .orEmpty()
+        messages =
+          if (writing == null || writing.text.isBlank()) {
+            rows
+          } else {
+            rows + ChatMessage(id = "writing:${writing.runId}", role = "assistant", content = listOf(ChatMessageContent(text = writing.text)), timestampMs = null, runId = writing.runId)
+          }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
@@ -289,7 +338,7 @@ private fun SubagentDetail(
       }
 
       shown.isEmpty() -> {
-        SheetNote(nativeString("No messages yet"))
+        SheetNote(if (child.state.finished) nativeString("No output") else nativeString("No messages yet"))
       }
     }
   }
@@ -324,7 +373,7 @@ private fun SwarmPhases(
             },
           ) {
             phase.workers.forEach { worker ->
-              val child = ChatSubagent(worker.key, worker.label, worker.status.subagentState())
+              val child = worker.asSubagent()
               SwarmWorkerRow(child) { onOpen(child) }
             }
           }
@@ -421,6 +470,8 @@ private fun swarmSummary(
     if (failed > 0) nativeString("\$count failed", failed) else null,
     if (done > 0) nativeString("\$count done", done) else null,
   ).joinToString(" · ")
+
+private fun ChatSwarmDot.asSubagent() = ChatSubagent(key, label, status.subagentState(), runId)
 
 private fun ChatSwarmDotStatus.subagentState(): ChatSubagentState =
   when (this) {

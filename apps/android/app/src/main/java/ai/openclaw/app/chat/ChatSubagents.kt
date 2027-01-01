@@ -45,17 +45,16 @@ data class ChatSubagentCompletion(
   val outcome: String? = null,
 ) {
   internal fun subagent(row: ChatSubagent?): ChatSubagent {
+    val current = row?.takeIf { it.key == sessionKey && it.runId == runId }
     val state =
       when (outcome) {
         null -> ChatSubagentState.Done
         "failed" -> ChatSubagentState.Failed
         "timeout" -> ChatSubagentState.TimedOut
         "killed", "interrupted" -> ChatSubagentState.Stopped
-        else -> row?.state ?: ChatSubagentState.Working
+        else -> ChatSubagentState.Done
       }
-    // A child can run again later; its newer run must not rewrite this receipt.
-    val current = row?.takeIf { it.state == state }
-    return ChatSubagent(sessionKey, label ?: row?.name ?: nativeString("Unnamed subagent"), state, runId, current?.startedAt, current?.runtimeMs, row?.model, row?.modelProvider)
+    return ChatSubagent(sessionKey, label ?: current?.name ?: nativeString("Unnamed subagent"), state, runId, current?.startedAt, current?.runtimeMs, current?.model, current?.modelProvider)
   }
 }
 
@@ -82,7 +81,7 @@ internal fun chatSubagents(rows: List<ChatSessionEntry>): List<ChatSubagent> =
         key = row.key,
         name = row.subagentName(),
         state = state,
-        runId = row.activeRunIds?.singleOrNull(),
+        runId = if (state.finished) row.lastRunId else row.activeRunIds?.singleOrNull(),
         startedAt = row.startedAt,
         runtimeMs = row.runtimeMs ?: row.endedAt?.let { end -> row.startedAt?.let { end - it } }.takeIf { state.finished },
         model = row.model,

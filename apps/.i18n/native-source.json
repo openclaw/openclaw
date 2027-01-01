@@ -6517,6 +6517,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSubagentsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.e504139c3324adf2","source":"Loading messages"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSubagentsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.11305d0fe0a374de","source":"No finished subagents"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSubagentsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.f4b9c07c4032246b","source":"No messages yet"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSubagentsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.4aa44d65e292caca","source":"No output"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSubagentsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.d3540584dfb6801e","source":"No subagents running"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSubagentsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.89a2d1d8de63a6cc","source":"Running"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatSubagentsSheet.kt","kind":"ui-call","surface":"android","id":"native.android.80741c1ad8caf49d","source":"Stop subagent"},

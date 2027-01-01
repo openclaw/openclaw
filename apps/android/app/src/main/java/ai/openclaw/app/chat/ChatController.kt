@@ -5976,23 +5976,22 @@ class ChatController internal constructor(
   }
 
   /** Reads what one child was asked and answered so far, without selecting its chat. */
-  internal suspend fun readSubagentTranscript(sessionKey: String): List<ChatMessage> {
+  internal suspend fun readSubagentTranscript(sessionKey: String): ChatHistory {
     val params =
       buildJsonObject {
         put("sessionKey", JsonPrimitive(sessionKey))
         put("limit", JsonPrimitive(SUBAGENT_TRANSCRIPT_LIMIT))
       }
-    val history = parseHistory(requestGateway("chat.history", params.toString()), sessionKey, previousMessages = emptyList())
-    val writing = history.inFlightRun?.takeIf { it.text.isNotBlank() } ?: return history.messages
-    return history.messages + ChatMessage(id = "writing:${writing.runId}", role = "assistant", content = listOf(ChatMessageContent(text = writing.text)), timestampMs = null, runId = writing.runId)
+    return parseHistory(requestGateway("chat.history", params.toString()), sessionKey, previousMessages = emptyList())
   }
 
   /** Stops only this child. The row changes when the Gateway confirms it. */
   internal suspend fun stopSubagent(child: ChatSubagent) {
+    if (child.state.finished || child.runId.isNullOrBlank()) return
     val params =
       buildJsonObject {
         put("key", JsonPrimitive(child.key))
-        child.runId?.let { put("runId", JsonPrimitive(it)) }
+        put("runId", JsonPrimitive(child.runId))
       }
     requestGateway("sessions.abort", params.toString())
     refreshSwarmSessions()
@@ -9270,6 +9269,7 @@ class ChatController internal constructor(
       swarmPhaseRank = obj["swarmPhaseRank"].asLongOrNull()?.toInt(),
       swarmLog = obj["swarmLog"].asStringOrNull()?.trim(),
       status = obj["status"].asStringOrNull()?.trim(),
+      lastRunId = obj.nonBlankString("lastRunId"),
       lastRunError = obj["lastRunError"].asStringOrNull()?.trim(),
       startedAt = obj["startedAt"].asLongOrNull(),
       endedAt = obj["endedAt"].asLongOrNull(),
@@ -10752,6 +10752,7 @@ internal fun mergeChatSessionEntry(
     swarmPhaseRank = next.swarmPhaseRank ?: existing.swarmPhaseRank,
     swarmLog = next.swarmLog ?: existing.swarmLog,
     status = if (next.hasRunMetadata) next.status else existing.status,
+    lastRunId = if (next.hasRunMetadata) next.lastRunId else next.lastRunId ?: existing.lastRunId,
     lastRunError = if (next.hasRunMetadata) next.lastRunError else existing.lastRunError,
     startedAt = if (next.hasRunMetadata) next.startedAt else existing.startedAt,
     endedAt = if (next.hasRunMetadata) next.endedAt else existing.endedAt,
