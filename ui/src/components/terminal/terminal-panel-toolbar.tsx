@@ -387,6 +387,8 @@ export function TerminalToolbarStatus(props: {
       ? progress
       : undefined;
   };
+  const recoverable = (progress: NonNullable<ReturnType<typeof transfer>>) =>
+    progress.state === "failed" && (progress.retryable || progress.canInsert);
   const transferText = (progress: NonNullable<ReturnType<typeof transfer>>) => {
     const file = progress.fileName;
     if (progress.state === "uploading") {
@@ -397,6 +399,9 @@ export function TerminalToolbarStatus(props: {
       });
     }
     const { reason } = progress;
+    if (reason && progress.completed === 0 && reason.includes(file)) {
+      return reason;
+    }
     const outcome =
       progress.completed === 0
         ? t("terminal.uploadFileFailed", { file })
@@ -447,12 +452,12 @@ export function TerminalToolbarStatus(props: {
                     ? t("terminal.retryUpload")
                     : progress().canInsert
                       ? t("terminal.insertUploadedPaths")
-                      : undefined
+                      : t("common.dismiss")
               }
-              disabled={progress().state === "failed" && !props.state.connected}
+              disabled={recoverable(progress()) && !props.state.connected}
               onAction={() => {
                 const { upload } = props.state;
-                if (progress().state === "uploading") {
+                if (!recoverable(progress())) {
                   upload.cancel();
                 } else if (progress().retryable) {
                   upload.retry();
@@ -461,7 +466,7 @@ export function TerminalToolbarStatus(props: {
                 }
               }}
             />
-            <Show when={progress().state === "failed"}>
+            <Show when={recoverable(progress())}>
               <button
                 class="tp-strip__action"
                 type="button"
