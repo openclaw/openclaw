@@ -6,7 +6,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as nodeFiles from "../../shared/sandbox-node-runtime-files.js";
-import { SANDBOX_NODE_DIRECTORY } from "../../shared/sandbox-node-runtime.js";
+import {
+  SANDBOX_NODE_DIRECTORY,
+  sandboxNodeExecutable,
+} from "../../shared/sandbox-node-runtime.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { runSkillsSyncFilesystem } from "./workspace-skill-sync-files.js";
 
@@ -128,6 +131,51 @@ it.for(["permission", "mismatch", "authority"])(
       ),
     ).resolves.toEqual({ generation: { ok: true, value: undefined } });
     expect(await fs.readFile(path.join(destination, "helper.mjs"), "utf8")).toBe("qualified");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "rejects a retained Node without execute bits before reuse or staging",
+  async () => {
+    const directory = temporary.make("skills-node-permissions-");
+    const { target } = await runSkillsSyncFilesystem(
+      { operation: "prepare", directory },
+      () => {},
+      () => {},
+    );
+    const file = path.join(directory, sandboxNodeExecutable("x64"));
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "unchanged", { mode: 0o555 });
+    await fs.writeFile(path.join(path.dirname(file), "..", "LICENSE"), "notice");
+    const digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+    const verify = (cachedStamp?: string) =>
+      runSkillsSyncFilesystem(
+        { operation: "verify-node", target, arch: "x64", cachedStamp },
+        () => {},
+        () => {},
+      );
+    try {
+      const ready = await verify();
+      if (!ready || !("executable" in ready)) {
+        throw new Error("Expected the initial runtime to verify");
+      }
+      expect(await verify(ready.stamp)).toEqual(ready);
+      expect(digest).toHaveBeenCalledTimes(1);
+      await fs.chmod(file, 0o444);
+      await expect(verify(ready.stamp)).rejects.toThrow("not executable");
+      await expect(verify()).rejects.toThrow("not executable");
+      await expect(
+        runSkillsSyncFilesystem(
+          { operation: "stage-node", target, packageRoot: directory, arch: "x64" },
+          () => {},
+          () => {},
+        ),
+      ).rejects.toThrow("not executable");
+      await fs.chmod(file, 0o555);
+      expect(await verify()).toMatchObject({ executable: ready.executable });
+    } finally {
+      digest.mockRestore();
+    }
   },
 );
 
