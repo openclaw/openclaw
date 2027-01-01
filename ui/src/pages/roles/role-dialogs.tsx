@@ -612,7 +612,17 @@ function DeleteRoleDialog(props: DialogProps) {
     const fallback = catalog().defaultRole;
     return fallback && fallback !== props.role ? fallback : (others()[0]?.name ?? "");
   };
-  const [replacement, setReplacement] = createSignal(() => initialReplacement());
+  const [replacement, setReplacement] = createSignal<{ name: string; valid: boolean }>(
+    (previous) => {
+      if (previous && !previous.valid) {
+        return { name: "", valid: false };
+      }
+      const name = previous?.name ?? initialReplacement();
+      return others().some((entry) => entry.name === name)
+        ? { name, valid: true }
+        : { name: "", valid: false };
+    },
+  );
   const people = () =>
     props.roles
       .profiles()
@@ -622,14 +632,15 @@ function DeleteRoleDialog(props: DialogProps) {
   const self = () => props.roles.selfProfileId();
   const selfAssigned = () =>
     people().some((profile) => profile.role === props.role && profile.id === self());
+  const replacementRole = () => others().find((entry) => entry.name === replacement().name);
   const replacementIsAdmin = () => {
-    const entry = catalog().roles.find((role) => role.name === replacement());
+    const entry = replacementRole();
     return entry ? isAdminRole(entry.definition) : false;
   };
   const blockedBySelf = () => selfAssigned() && !replacementIsAdmin();
   const remove = async () => {
     const role = props.role;
-    const target = replacement();
+    const target = replacement().name;
     const finish = async () => {
       if (
         await props.roles.patch(
@@ -673,17 +684,33 @@ function DeleteRoleDialog(props: DialogProps) {
       danger
       onClose={props.onClose}
       submitLabel={people().length ? t("rolesPage.deleteConfirm") : t("rolesPage.delete")}
-      submitDisabled={!replacement() || !props.roles.peopleLoaded() || blockedBySelf()}
+      submitDisabled={
+        !replacement().valid || !replacementRole() || !props.roles.peopleLoaded() || blockedBySelf()
+      }
       onSubmit={() => void remove()}
     >
-      <label class="field roles-field">
-        <span>{t("rolesPage.deleteMoveTo")}</span>
-        <SettingsSelect
-          value={replacement()}
-          options={others().map((entry) => ({ value: entry.name, label: entry.name }))}
-          onChange={(event) => setReplacement(event.currentTarget.value)}
-        />
-      </label>
+      <Show
+        when={others().length > 0}
+        fallback={
+          <InlineAlert tone="warning" compact role="note">
+            {t("rolesPage.deleteLast")}
+          </InlineAlert>
+        }
+      >
+        <label class="field roles-field">
+          <span>{t("rolesPage.deleteMoveTo")}</span>
+          <SettingsSelect
+            value={replacementRole()?.name ?? ""}
+            options={[
+              { value: "", label: t("rolesPage.deleteChooseReplacement") },
+              ...others().map((entry) => ({ value: entry.name, label: entry.name })),
+            ]}
+            onChange={(event) =>
+              setReplacement(() => ({ name: event.currentTarget.value, valid: true }))
+            }
+          />
+        </label>
+      </Show>
       <Show when={blockedBySelf()}>
         <InlineAlert tone="warning" compact role="note">
           {t("rolesPage.deleteSelfNeedsAdmin")}
