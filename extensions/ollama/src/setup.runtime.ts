@@ -4,10 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  applyAgentDefaultModelPrimary,
-  resolveAgentModelPrimaryValue,
-} from "openclaw/plugin-sdk/provider-onboard";
+import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { WizardCancelledError, type WizardPrompter } from "openclaw/plugin-sdk/setup";
@@ -562,11 +559,14 @@ export async function configureOllamaNonInteractive(params: {
       const provider = params.nextConfig.models?.providers?.ollama;
       const primary =
         provider && resolveOllamaApiBase(readProviderBaseUrl(provider)) === baseUrl
-          ? resolveAgentModelPrimaryValue(params.nextConfig.agents?.defaults?.model)
+          ? (await import("openclaw/plugin-sdk/agent-runtime")).resolveDefaultModelForAgent({
+              cfg: params.nextConfig,
+            })
           : undefined;
-      const availablePrimaryName = primary?.startsWith("ollama/")
-        ? findAvailableOllamaModelName(primary.slice("ollama/".length), modelNames)
-        : undefined;
+      const availablePrimaryName =
+        primary?.provider === "ollama"
+          ? findAvailableOllamaModelName(primary.model, modelNames)
+          : undefined;
       const currentModel = availablePrimaryName
         ? (discoveredModelsByName.get(availablePrimaryName) ??
           models.find((model) => model.name === availablePrimaryName))

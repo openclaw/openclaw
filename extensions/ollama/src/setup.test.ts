@@ -1191,7 +1191,7 @@ describe("Ollama non-interactive onboarding", () => {
     },
     ...[true, false].map((gemma) => ({
       capped: ["llama3.2:latest", "qwen3:4b-instruct", ...(gemma ? ["gemma4:latest"] : [])],
-      primary: "plain-chat",
+      primary: gemma ? "plain-chat" : "fast",
       expected: "plain-chat",
       gemma,
     })),
@@ -1225,6 +1225,12 @@ describe("Ollama non-interactive onboarding", () => {
           ? {}
           : {
               ...previousConfig,
+              agents: {
+                defaults: {
+                  ...previousConfig.agents.defaults,
+                  models: { "ollama/plain-chat": { alias: "fast" } },
+                },
+              },
               models: {
                 providers: {
                   ollama: {
