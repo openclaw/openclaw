@@ -418,15 +418,8 @@ Source: `src/agents/cli-output.ts` (`toCliUsage`).
 
 ### vLLM and SGLang
 
-Both servers cache repeated prompt prefixes on their own. They report cached
-prompt tokens only when started with `--enable-prompt-tokens-details` (vLLM)
-or `--enable-cache-report` (SGLang); OpenClaw then maps
-`prompt_tokens_details.cached_tokens` to `cacheRead`. Without the flag the
-usage payload has no cache counters, so OpenClaw marks cache telemetry
-unavailable and `cacheRead` stays `0` even when the prefix cache hits. See
-[vLLM](/providers/vllm#report-prompt-cache-hits) and [SGLang](/providers/sglang).
-
-Source: `packages/ai/src/transports/openai-transport-shared.ts` (`parseOpenAICompletionsUsage`).
+To see cache hits in `cacheRead`, start [vLLM](/providers/vllm#report-prompt-cache-hits)
+with `--enable-prompt-tokens-details` or [SGLang](/providers/sglang) with `--enable-cache-report`.
 
 ### Other providers
 

@@ -202,12 +202,8 @@ migration.
 
 ### Report prompt-cache hits
 
-vLLM reuses cached prompt prefixes by default, but its usage payload reports
-cached prompt tokens only when the server runs with:
-
-```bash
-vllm serve <model-id> --enable-prompt-tokens-details
-```
+vLLM reuses cached prompt prefixes by default. To report cache hits, add
+`--enable-prompt-tokens-details` to your existing `vllm serve` command.
 
 OpenClaw then maps `usage.prompt_tokens_details.cached_tokens` to `cacheRead`
 and reports the uncached remainder as input. Without the flag, `cacheRead`
