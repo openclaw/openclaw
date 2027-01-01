@@ -64,19 +64,25 @@ export type GatewayAssistantInjectionContext = Pick<
   "getRuntimeConfig" | "broadcast" | "nodeSendToSession"
 >;
 
+export const hasChatInjectFence = (
+  params: Pick<GatewayAssistantInjection, "sessionId" | "expectedLifecycleRevision">,
+) => params.sessionId !== undefined || params.expectedLifecycleRevision !== undefined;
+
+export const chatInjectSessionChangedError = (sessionKey: string) =>
+  errorShape(
+    ErrorCodes.INVALID_REQUEST,
+    `Session "${sessionKey}" changed. Re-read the session before choosing where to inject.`,
+    { details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON } },
+  );
+
 export async function injectGatewayAssistantMessage(
   context: GatewayAssistantInjectionContext,
   params: GatewayAssistantInjection,
   sessionMutationCommitGuard?: () => void,
 ): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
   const rawSessionKey = params.sessionKey;
-  const hasFence = params.sessionId !== undefined || params.expectedLifecycleRevision !== undefined;
-  const changedError = () =>
-    errorShape(
-      ErrorCodes.INVALID_REQUEST,
-      `Session "${rawSessionKey}" changed. Re-read the session before choosing where to inject.`,
-      { details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON } },
-    );
+  const hasFence = hasChatInjectFence(params);
+  const changedError = () => chatInjectSessionChangedError(rawSessionKey);
   const agentIdOverride = normalizeOptionalString(params.agentId);
   const cfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedSessionAgentId(cfg, rawSessionKey, agentIdOverride);

@@ -11,7 +11,11 @@ import { runWithSessionActorStorage } from "../../config/sessions/session-actor-
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { chatVideoUploadLimit } from "../chat-attachment-policy.js";
 import { chatHistoryHandlers } from "./chat-history-handler.js";
-import { injectGatewayAssistantMessage } from "./chat-inject.js";
+import {
+  chatInjectSessionChangedError,
+  hasChatInjectFence,
+  injectGatewayAssistantMessage,
+} from "./chat-inject.js";
 import { chatMessageGetHandlers } from "./chat-message-get-handler.js";
 import { chatPendingInputsDismissHandlers } from "./chat-pending-inputs-dismiss-handler.js";
 import { chatPendingInputsOwnHandlers } from "./chat-pending-inputs-own-handler.js";
@@ -97,7 +101,13 @@ export const chatHandlers: GatewayRequestHandlers = {
       },
     );
     if (!binding) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "session not found"));
+      respond(
+        false,
+        undefined,
+        hasChatInjectFence(params)
+          ? chatInjectSessionChangedError(params.sessionKey)
+          : errorShape(ErrorCodes.INVALID_REQUEST, "session not found"),
+      );
       return;
     }
     try {
