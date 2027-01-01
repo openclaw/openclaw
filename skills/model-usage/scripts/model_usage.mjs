@@ -357,11 +357,15 @@ function main() {
     console.log(help);
     return 0;
   }
-  // Detached copies can run outside OpenClaw's version checks. Require the Node 26
-  // JSON.parse fix before reading a report or launching CodexBar (CVE-2026-143945).
+  // Detached copies can run outside OpenClaw's version checks. Check CVE-2026-143945
+  // before reading a report or launching CodexBar.
   const [major, minor, patch] = process.versions.node.split(".").map(Number);
-  if (!process.versions.bun && major === 26 && (minor < 15 || (minor === 15 && patch < 1))) {
-    console.error("Update Node.js 26 to 26.15.1 or later, or use Node.js 24.24.0+ or Bun.");
+  const affectedLts = major === 26 && (minor < 15 || (minor === 15 && patch < 1));
+  const affectedAlpha = /^27\.0\.0-alpha\.0\.[0-3]\./u.test(process.versions.node);
+  if (!process.versions.bun && (affectedLts || affectedAlpha)) {
+    console.error(
+      "Use a patched runtime for JSON input (Node.js 24.24.0+, 26.15.1+, 27.0.0-alpha.0.4.0+ or Bun).",
+    );
     return 1;
   }
   try {

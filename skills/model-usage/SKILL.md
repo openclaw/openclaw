@@ -42,16 +42,16 @@ node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode all
 node "{baseDir}/scripts/model_usage.mjs" --provider claude --mode all --format json --pretty
 ```
 
-If Node.js is older or absent, use Bun 1.3.3 or later. Start Bun in the installed skill directory so a project’s `bunfig.toml` cannot preload scripts. Keep these flags for file and stdin input to preserve the shell’s CodexBar profile. Pass an absolute path to `--input` or use `-` for stdin.
+If Node.js is older or absent, use Bun 1.3.3 or later. On macOS and Linux, keep the flags below for live, file and stdin input. They ignore project startup scripts and `.env` files while keeping relative paths such as `CODEX_HOME` anchored to your current directory.
 
 ```bash
-bun --cwd "{baseDir}" --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+bun --config=/dev/null --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
 ```
 
 With a normal JIT standalone OpenClaw installation, use the compiled executable's embedded Bun instead. This does not require `node` or `bun` on `PATH`:
 
 ```bash
-BUN_BE_BUN=1 openclaw --cwd "{baseDir}" --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+BUN_BE_BUN=1 openclaw --config=/dev/null --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
 ```
 
 Use this command only with the compiled standalone executable, not an npm launcher; substitute its full path if it is not named `openclaw` on `PATH`. The macOS app supplies its own `bun` to agent commands. Experimental trimmed AOT builds do not provide this general script mode; use a separately available Node.js or Bun runtime with those builds.
@@ -67,7 +67,7 @@ Use this command only with the compiled standalone executable, not an npm launch
 
 - Default: runs `codexbar cost --format json --provider <codex|claude>`.
 - macOS and Linux: use the bundled Homebrew formula installer above for live local usage reads. Linux users can also use CodexBar's [AUR package](https://aur.archlinux.org/packages/codexbar-cli) or [official release tarballs](https://github.com/steipete/CodexBar/releases).
-- Other platforms: use `--input` with exported CodexBar JSON.
+- On other platforms, run Node.js with `--input` and an exported CodexBar JSON file. With Bun on Windows, use `--cwd "{baseDir}"` in place of `--config=/dev/null` and pass an absolute file path or `-` for stdin.
 - File or stdin:
 
 ```bash

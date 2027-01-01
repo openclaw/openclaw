@@ -83,6 +83,9 @@ describe("bundled model-usage helper", () => {
     ["26.15.0", "26.15.1"],
     ["26.15.1", "absent.json"],
     ["26.16.0", "absent.json"],
+    ["27.0.0-alpha.0.3.0", "26.15.1"],
+    ["27.0.0-alpha.0.4.0", "absent.json"],
+    ["27.0.0", "absent.json"],
     ["24.24.0", "absent.json"],
   ] as const)("checks Node %s before reading input", (version, message) => {
     const cwd = createTempDir("model-usage-runtime-");

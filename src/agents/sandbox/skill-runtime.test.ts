@@ -715,6 +715,8 @@ it.skipIf(process.platform !== "linux").for([
       for (const [version, kind] of [
         ["26.15.0", "pending"],
         ["26.15.1", "installed"],
+        ["27.0.0-alpha.0.3.0", "pending"],
+        ["27.0.0-alpha.0.4.0", "installed"],
       ]) {
         await fs.writeFile(
           path.join(root, "observe.cjs"),
