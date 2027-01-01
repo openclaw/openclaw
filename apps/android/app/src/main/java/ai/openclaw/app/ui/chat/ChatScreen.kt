@@ -394,10 +394,11 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
 ) {
-  LaunchedEffect(viewModel, chatUnobscured, talkActive) {
-    if (chatUnobscured && !talkActive) viewModel.monitorActiveReplyConnection()
-  }
   var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
+  val canMonitorReplies = chatUnobscured && !talkActive && liveCameraTarget == null
+  LaunchedEffect(viewModel, canMonitorReplies) {
+    if (canMonitorReplies) viewModel.monitorActiveReplyConnection()
+  }
   var talkStarting by remember { mutableStateOf(false) }
   liveCameraTarget?.let { target ->
     key(target) { LiveCameraDialog(viewModel, target, onDismiss = { liveCameraTarget = null }) }
