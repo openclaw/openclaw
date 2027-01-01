@@ -125,21 +125,23 @@ Palette source of truth: `packages/terminal-core/src/palette.ts`.
 
 ## Screen readers
 
-Interactive prompts, such as select menus and multi-select lists, mark the
-option under the cursor with `●` and the other options with `○`. Many screen
-readers announce both symbols the same way (for example, as "circle"), so the
-focused option can't be identified by ear.
+Single-select prompts mark the focused option with `●` and the other options
+with `○`. Many screen readers say "circle" for both symbols, making it hard
+to tell which option has focus.
 
-On Linux, set `TERM=linux` for the `openclaw` process to switch prompts to
-ASCII markers:
+On Linux, set `TERM=linux` for the `openclaw` process to use these markers:
 
-| Prompt element                 | Default | With `TERM=linux` |
-| ------------------------------ | ------- | ----------------- |
-| Option under the cursor        | `●`     | `>`               |
-| Other options                  | `○`     | (blank)           |
-| Multi-select, cursor           | `◻`     | `[•]`             |
-| Multi-select, checked option   | `◼`     | `[+]`             |
-| Multi-select, unchecked option | `◻`     | `[ ]`             |
+| Prompt element                        | Default | With `TERM=linux` |
+| ------------------------------------- | ------- | ----------------- |
+| Single-select, focused                | `●`     | `>`               |
+| Single-select, unfocused              | `○`     | (blank)           |
+| Multi-select, focused and unchecked   | `◻`     | `[•]`             |
+| Multi-select, checked                 | `◼`     | `[+]`             |
+| Multi-select, unfocused and unchecked | `◻`     | `[ ]`             |
+
+With `TERM=linux`, ordinary multi-selects show `[•]` only when an unchecked
+option has focus. Checked options keep `[+]` whether focused or not.
+Searchable multi-selects may have no distinct focus marker.
 
 Box-drawing lines around prompts also switch to plain ASCII characters.
 
