@@ -569,7 +569,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
   };
   const delivered = output.takeResult(metadata, channels, (source) => {
     params.bridgeDispatch.catalogCalls = undefined;
-    return params.owner.results.retain(source);
+    return params.owner.results.retain(source, params.runtime.hasNetworkContent());
   });
   if (result.status === "completed" && !pending.length && params.bridgeDispatch.catalogCalls) {
     params.onCatalogOnlyCompletion?.(params.bridgeDispatch.catalogCalls);

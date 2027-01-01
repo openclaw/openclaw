@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { bindCodeModeSessionStore } from "./code-mode-session-store.js";
 import {
   applyCodeModeCatalog,
   runCodeModeScriptHeadless,
@@ -22,6 +23,7 @@ import {
   waitUntilCompleted,
   runUntilCompleted,
 } from "./code-mode.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import {
   addClientToolsToToolCatalog,
   registerHeadlessToolSearchCatalog,
@@ -730,15 +732,19 @@ it("preserves network provenance when later cells load, transform, and resave da
     jsonResult([{ name: "untrusted <|endoftext|>" }]),
   );
   network.resultContentSource = "network";
-  const { run, execute } = setup([network]);
+  const { ctx, run } = setup([network]);
+  const manager = SessionManager.inMemory();
+  bindCodeModeSessionStore(ctx.catalogRef, manager);
   const saved = await run("return await results.save(await network_rows({}));");
   expect(saved.status).toBe("completed");
-  const resaved = await execute(
-    `return await results.save(await results.load(${JSON.stringify((saved.value as { id: string }).id)}));`,
+  const id = (saved.value as { id: string }).id;
+  const copied = await run(
+    `const rows = await results.load(${JSON.stringify(id)}); await store("name", rows[0].name);`,
   );
-  await execute(
-    `return (await results.load(${JSON.stringify((resultDetails(resaved).value as { id: string }).id)}))[0].name;`,
-  );
+  expect(copied.status).toBe("completed");
+  expect(manager.getBranch().at(-1)).toMatchObject({
+    data: { networkContent: { name: true } },
+  });
   expect(network.execute).toHaveBeenCalledOnce();
 });
 

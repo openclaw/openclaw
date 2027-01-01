@@ -269,11 +269,15 @@ export async function runBridgeRequest(params: {
           if (sessionStore) {
             await sessionStore.save(values[2], values[0], params.runtime.hasNetworkContent());
           } else {
-            value = params.results.save(values[0]);
+            value = params.results.save(values[0], params.runtime.hasNetworkContent());
           }
         } else if (params.request.method === "resultLoad") {
           if (!sessionStore) {
-            params.reply.settleJson(true, params.results.load(values[0]));
+            const loaded = params.results.load(values[0]);
+            if (loaded.networkContent) {
+              params.runtime.observeNetworkContent(params.parentToolCallId);
+            }
+            params.reply.settleJson(true, loaded.json);
             return;
           }
           const loaded = await sessionStore.load(values[0]);
