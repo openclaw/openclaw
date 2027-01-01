@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createDeferredCore } from "../../../src/shared/deferred.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
@@ -230,9 +231,23 @@ function createSidebarAttentionFocus(
   return {
     async keepRow(target, work) {
       const row = target.closest("[data-approval-id]");
-      const rowIndex = ordered(true).findIndex((element) => row?.contains(element));
+      const inRow = (element: HTMLElement) => row?.contains(element) ?? false;
       const focused = document.activeElement;
-      await work;
+      let rowIndex = ordered(true).findIndex(inRow);
+      const removal = createDeferredCore();
+      const observer = new MutationObserver(() => {
+        if (target.isConnected) {
+          rowIndex = ordered(true).findIndex(inRow);
+        } else {
+          removal.resolve();
+        }
+      });
+      observer.observe(root(), { childList: true, subtree: true });
+      try {
+        await Promise.race([work, removal.promise]);
+      } finally {
+        observer.disconnect();
+      }
       onSettled(() => {
         const current = document.activeElement;
         const moved = current !== focused && current !== document.body;
@@ -240,7 +255,11 @@ function createSidebarAttentionFocus(
           return;
         }
         const remaining = ordered(true);
-        (remaining[Math.min(Math.max(rowIndex, 0), remaining.length - 1)] ?? list())?.focus();
+        const next =
+          remaining.find(inRow) ??
+          remaining[Math.min(Math.max(rowIndex, 0), remaining.length - 1)] ??
+          list();
+        next?.focus();
       });
     },
     add(element, kind = "control") {

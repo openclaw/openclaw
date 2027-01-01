@@ -66,6 +66,7 @@ const elements = {
 
 let primaryAction = null;
 let updateAction = null;
+let discoveryPoll = null;
 let discoveryPending = false;
 let discoverySignature = null;
 let firstRunBuild = null;
@@ -91,6 +92,7 @@ function render({
   dot = "working",
   eyebrow = "DESKTOP COMPANION",
   keepLineBreaks = false,
+  showDiscovery = true,
   showInstall = false,
   title,
 }) {
@@ -120,7 +122,8 @@ function render({
   show(elements.editConnection, false);
   show(elements.welcomeScreen, false);
   show(elements.connectionChoices, false);
-  show(elements.discovery, true);
+  show(elements.discovery, showDiscovery);
+  syncDiscovery();
 }
 
 function renderAction(options, action) {
@@ -281,23 +284,46 @@ function renderGateways(gateways) {
   }
 }
 
+function syncDiscovery() {
+  const hasView = !elements.discovery.classList.contains("hidden") ||
+    !elements.connectionChoices.classList.contains("hidden");
+  if (document.hidden || !hasView) {
+    if (discoveryPoll) {
+      window.clearInterval(discoveryPoll.timer);
+      discoveryPoll = null;
+    }
+  } else if (!discoveryPoll) {
+    discoveryPoll = { timer: window.setInterval(() => void refreshGateways(), 2000) };
+    void refreshGateways();
+  }
+}
+
 async function refreshGateways() {
-  if (discoveryPending) {
+  const poll = discoveryPoll;
+  if (!poll || discoveryPending) {
     return;
   }
   discoveryPending = true;
   try {
     const gateways = await invoke("discover_gateways");
+    if (poll !== discoveryPoll) {
+      return;
+    }
     const signature = JSON.stringify(gateways);
     if (signature !== discoverySignature) {
       discoverySignature = signature;
       renderGateways(gateways);
     }
   } catch {
-    discoverySignature = null;
-    elements.discoveryStatus.textContent = "UNAVAILABLE";
+    if (poll === discoveryPoll) {
+      discoverySignature = null;
+      elements.discoveryStatus.textContent = "UNAVAILABLE";
+    }
   } finally {
     discoveryPending = false;
+    if (poll !== discoveryPoll) {
+      void refreshGateways();
+    }
   }
 }
 
@@ -322,7 +348,9 @@ async function connect(action) {
       if (firstRunBuild?.releaseBuild === false && !bundledRuntimeLabel()) {
         elements.channel.value = "dev";
       }
-      if (!showPendingSetup(snapshot)) renderWelcome();
+      if (!showPendingSetup(snapshot)) {
+        renderWelcome();
+      }
     } else if (snapshot.phase === "remoteError") {
       renderRemoteRetry(snapshot.detail);
     }
@@ -337,9 +365,9 @@ function renderWelcome() {
       "Your personal AI assistant, living wherever you choose. It answers questions, works with your files and apps, and can chat with you wherever you are.",
     dot: "idle",
     eyebrow: "WELCOME",
+    showDiscovery: false,
     title: "Welcome to OpenClaw",
   });
-  show(elements.discovery, false);
   show(elements.welcomeScreen, true);
 }
 
@@ -418,7 +446,9 @@ function syncRemoteAuthentication() {
 
 function showPendingSetup(snapshot) {
   firstRunPhase = snapshot.phase;
-  if (!snapshot.setupError) return false;
+  if (!snapshot.setupError) {
+    return false;
+  }
   show(elements.logWrap, false);
   renderConnectionChoices(snapshot.setupError);
   return true;
@@ -528,11 +558,11 @@ function renderRemoteRetry(message) {
       description: message || "Open Connection Settings to check the remote Gateway.",
       dot: "error",
       eyebrow: "REMOTE GATEWAY",
+      showDiscovery: false,
       title: "Connection needs attention",
     },
     retryRemote,
   );
-  show(elements.discovery, false);
   show(elements.editConnection, true);
 }
 
@@ -634,7 +664,9 @@ async function install() {
     const snapshot = await invoke("install_cli", {
       channel: bundledRuntimeLabel() ? "stable" : elements.channel.value,
     });
-    if (showPendingSetup(snapshot)) return;
+    if (showPendingSetup(snapshot)) {
+      return;
+    }
     elements.logStatus.textContent = "COMPLETE";
   } catch (error) {
     const message = friendlyError(error);
@@ -677,9 +709,13 @@ elements.installButton.addEventListener("click", () => {
 elements.welcomeContinue.addEventListener("click", () => renderConnectionChoices());
 elements.connectionLocal.addEventListener("click", () => selectConnection("local"));
 elements.connectionRemote.addEventListener("click", () => selectConnection("remote"));
-elements.setupBack.addEventListener("click", () =>
-  editingConnection ? closeConnectionSettings() : renderWelcome(),
-);
+elements.setupBack.addEventListener("click", () => {
+  if (editingConnection) {
+    void closeConnectionSettings();
+  } else {
+    renderWelcome();
+  }
+});
 elements.setupContinue.addEventListener("click", () => {
   void continueLocalSetup();
 });
@@ -794,8 +830,6 @@ await listen("updater://error", ({ payload }) => {
   });
 });
 void invoke("updater_ready");
-void refreshGateways();
-window.setInterval(() => void refreshGateways(), 2000);
 
 const mode = new URLSearchParams(window.location.search).get("mode");
 firstRunBuild = await invoke("build_info").catch(() => null);
@@ -810,6 +844,7 @@ if (firstRunBuild?.runtimeFlavor === "jit" || firstRunBuild?.runtimeFlavor === "
   show(elements.runtimeFlavor, true);
   show(elements.runtimeSeparator, true);
 }
+document.addEventListener("visibilitychange", syncDiscovery);
 if (mode === "connectionSettings") {
   await editConnection();
 } else if (mode === "remoteError") {
