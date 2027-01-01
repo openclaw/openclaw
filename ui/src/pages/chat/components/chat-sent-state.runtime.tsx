@@ -1,5 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
@@ -15,11 +15,11 @@ type Settled = {
 
 export function watchSentMessage(
   gateway: ApplicationContext["gateway"] | undefined,
-  message: () => { timestamp?: unknown; content?: unknown } | undefined,
+  message: () => unknown,
 ) {
   const sent = () => readSentTo(message());
   const text = () => {
-    const content = message()?.content;
+    const content = asNullableRecord(message())?.content;
     const first = Array.isArray(content) ? asNullableRecord(content[0]) : null;
     return typeof first?.text === "string" ? first.text : "";
   };
@@ -61,7 +61,8 @@ export function watchSentMessage(
     const second = find(resendRunId(runId));
     const latest = second ?? find(runId);
     const createdAt = reply.sessionCreatedAt;
-    const deleted = createdAt === null || Number(createdAt) > Number(message()?.timestamp);
+    const deleted =
+      createdAt === null || Number(createdAt) > Number(asNullableRecord(message())?.timestamp);
     const next: Settled = {
       runId,
       resent: Boolean(second),
@@ -110,8 +111,8 @@ export function watchSentMessage(
       setResending(false);
     }
   };
-  void read();
-  const stop = gateway?.subscribeEvents(({ event, payload }) => {
+  void untrack(read);
+  const onEvent = ({ event, payload }: { event: string; payload?: unknown }) => {
     const changed = asNullableRecord(payload)?.sessionKey;
     if (
       event === "sessions.changed" &&
@@ -120,7 +121,8 @@ export function watchSentMessage(
     ) {
       void read();
     }
-  });
+  };
+  const stop = gateway?.subscribeEvents((event) => untrack(() => onEvent(event)));
   const action = () => (
     <Show when={canResend()}>
       <button
