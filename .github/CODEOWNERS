@@ -49,6 +49,8 @@
 /scripts/github/security-review-policy.mjs @openclaw/openclaw-secops
 /scripts/github/guard-review.mjs @openclaw/openclaw-secops
 /scripts/github/guard-shared.mjs @openclaw/openclaw-secops
+/scripts/github/schema-floor-guard.mjs @openclaw/openclaw-secops
 /scripts/lib/bounded-response.mjs @openclaw/openclaw-secops
 /scripts/lib/pnpm-lockfile-documents.mjs @openclaw/openclaw-secops
 /scripts/lib/release-version.mjs @openclaw/openclaw-secops
+/scripts/lib/schema-reader-floor-files.mjs @openclaw/openclaw-secops
