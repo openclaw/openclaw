@@ -228,11 +228,15 @@ extension ChatViewModelOutboxTests {
         let transport = OutboxTestTransport(healthy: true)
         let model = await makeOutboxViewModel(transport: transport, outbox: store)
         defer { model.detachTransport() }
+        func waitForOutbox() async {
+            while let task = model.outboxReconciliationTask ?? model.outboxFlushTask {
+                await task.value
+            }
+        }
         func timesAsked(after change: () async -> Void) async -> Int {
             let before = await transport.state.requestedInputIDs.count { $0 == stuck.id }
             await change()
-            await model.outboxFlushTask?.value
-            await model.outboxConfirmationTask?.value
+            await waitForOutbox()
             return await transport.state.requestedInputIDs.count { $0 == stuck.id } - before
         }
         func flush() async -> Int {
@@ -241,7 +245,7 @@ extension ChatViewModelOutboxTests {
         model.load()
         try await waitForOutboxState { model.healthOK && model.hasRestoredOutboxMessages }
         await transport.state.waitForState { $0.requestedInputIDs.contains(stuck.id) }
-        _ = await flush()
+        await waitForOutbox()
         // An older Gateway sends the page without saying whether it has the message.
         #expect(await flush() == 1)
         await transport.state.update { $0.failsRequestedInput = true }
