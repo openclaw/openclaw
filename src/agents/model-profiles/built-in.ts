@@ -80,9 +80,9 @@ const profilesWithReasoningDefault = boundProfiles.flatMap((profile) => {
 export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
   return profilesWithReasoningDefault.some((ancestry) =>
     ancestry.every(
-      ({ appliesTo }) =>
-        (appliesTo?.providers?.includes(provider) ?? true) &&
-        (appliesTo?.runtimes?.includes(runtime) ?? true),
+      (profile) =>
+        (profile.appliesTo?.providers?.includes(provider) ?? true) &&
+        (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
     ),
   );
 }

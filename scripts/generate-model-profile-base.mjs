@@ -1717,7 +1717,6 @@ export async function generateModelProfileModules(
       if (rows.length !== 1 || rows[0].id !== model) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
-      // Catalog defaults must apply to the exact route served by each manifest row.
       const resolved = resolveAgentProfileV2(
         prepared,
         {

@@ -453,6 +453,9 @@ it("registers generated ancestors and applies a bound model's layered request de
         source: "run",
         generatedAt: 0,
         systemPrompt: { chars: 0, projectContextChars: 0, nonProjectContextChars: 0 },
+        injectedWorkspaceFiles: [],
+        skills: { promptChars: 0, entries: [] },
+        tools: { listChars: 0, schemaChars: 0, entries: [] },
         modelProfile: report,
       }),
     ).toEqual(report);
