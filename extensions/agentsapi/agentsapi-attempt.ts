@@ -363,7 +363,7 @@ export async function runAgentsApiAttempt(
         controller.signal,
       );
       assertCurrent();
-      const branch = typeof raw?.getBranch === "function" ? raw.getBranch() : [];
+      const branch = raw.getBranch();
       const checkpoint = findAgentsApiCompletedCheckpoint(branch, remoteSessionId);
       if (checkpoint) {
         historyContext = buildAgentsApiHistoryContext(

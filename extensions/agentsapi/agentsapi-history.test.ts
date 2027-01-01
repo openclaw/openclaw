@@ -163,3 +163,51 @@ it("resumes after a hidden completed checkpoint independently of projected messa
   expect(history).not.toContain("Consumed request");
   expect(history).not.toContain("Private progress");
 });
+
+it("keeps a projected scheduler notice after a hidden checkpoint", () => {
+  const checkpoint = findAgentsApiCompletedCheckpoint(
+    [
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          idempotencyKey: "agentsapi:session-1:turn-1",
+          stopReason: "stop",
+          timestamp: 20,
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          openclawDeliveryMirror: {
+            kind: "plugin-notice",
+            pluginId: "cron",
+            type: "system-notice",
+          },
+          timestamp: 30,
+          content: [{ type: "text", text: "Notice" }],
+        },
+      },
+    ],
+    "session-1",
+  );
+  expect(checkpoint?.after).toEqual(["notice:30"]);
+  const history = buildAgentsApiHistoryContext(
+    [
+      { role: "user", content: "Consumed request", timestamp: 10 },
+      {
+        role: "user",
+        synthetic: true,
+        timestamp: 30,
+        content: [{ type: "text", text: "Projected notice" }],
+      } as AgentMessage,
+    ],
+    "session-1",
+    8192,
+    undefined,
+    checkpoint,
+  );
+  expect(history).toContain("Projected notice");
+  expect(history).not.toContain("Consumed request");
+});

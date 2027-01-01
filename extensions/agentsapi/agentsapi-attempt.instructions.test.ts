@@ -87,7 +87,10 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async () => {
 vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-sessions")>()),
   SessionManager: {
-    openAsync: async () => ({ buildSessionContext: () => ({ messages: [] }) }),
+    openAsync: async () => ({
+      buildSessionContext: () => ({ messages: [] }),
+      getBranch: () => [],
+    }),
     openModelContextAsync: openModelContextAsyncMock,
   },
 }));

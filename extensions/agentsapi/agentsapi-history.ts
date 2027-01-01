@@ -12,7 +12,6 @@ const OMISSION =
 type HistoryRecord = { role: string; text: string };
 export type AgentsApiHistoryCheckpoint = {
   key: string;
-  /** Fingerprints of the active-branch messages strictly after this checkpoint. */
   after: readonly string[];
 };
 
@@ -36,10 +35,31 @@ function isCompletedAssistantCheckpoint(message: unknown, prefix: string): boole
   );
 }
 
+function readMessageTimestamp(message: unknown): number | undefined {
+  const timestamp = isRecord(message) ? message.timestamp : undefined;
+  return typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : undefined;
+}
+
+function isSchedulerNoticeRow(message: Record<string, unknown>): boolean {
+  const mirror = isRecord(message.openclawDeliveryMirror)
+    ? message.openclawDeliveryMirror
+    : undefined;
+  return (
+    message.role === "assistant" &&
+    mirror?.kind === "plugin-notice" &&
+    mirror.pluginId === "cron" &&
+    mirror.type === "system-notice"
+  );
+}
+
 function messageAliases(message: unknown): string[] {
   const record = isRecord(message) ? message : undefined;
   if (!record) {
     return [];
+  }
+  const timestamp = readMessageTimestamp(record);
+  if ((record.synthetic === true || isSchedulerNoticeRow(record)) && timestamp !== undefined) {
+    return [`notice:${timestamp}`];
   }
   const key = savedKey(record);
   if (key) {
@@ -49,7 +69,6 @@ function messageAliases(message: unknown): string[] {
   try {
     return [`body:${role}:${JSON.stringify(record.content ?? null)}`];
   } catch {
-    // A cyclic or otherwise unserializable body cannot identify a transcript row.
     return [];
   }
 }
@@ -114,8 +133,6 @@ export function buildAgentsApiHistoryContext(
     if (exact >= 0) {
       start = exact + 1;
     } else {
-      // The completed checkpoint can be hidden from model context, so locate
-      // its branch suffix by identity instead of assuming timestamp order.
       const after = new Set(completedCheckpoint.after);
       const firstAfter = messages.findIndex((message) =>
         messageAliases(message).some((alias) => after.has(alias)),
