@@ -2,6 +2,7 @@ import path from "node:path";
 import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
+import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import {
   findDecisionReason,
   normalizeDecisionReason,
@@ -33,6 +34,7 @@ import {
   resolveMaxBytes,
   resolveMediaRuntimeTimeoutMs,
   resolveModelEntries,
+  resolveScopeDecision,
 } from "./resolve.js";
 import { trimOutput, type MediaRequestOverrides } from "./runner.entries.js";
 import {
@@ -194,6 +196,39 @@ async function runFileInScope(
   });
 
   try {
+    const [attachment] = attachments;
+    if (
+      params.capability === "image" &&
+      attachment?.path &&
+      !attachment.mime &&
+      !path.extname(attachment.path) &&
+      resolveScopeDecision({ scope: config.scope, ctx }) !== "deny"
+    ) {
+      const entries = resolveModelEntries({ cfg, capability: "image", config, providerRegistry });
+      const maxBytes = entries.length
+        ? Math.max(
+            ...entries.map(({ entry }) =>
+              resolveMaxBytes({ cfg, capability: "image", config, entry }),
+            ),
+          )
+        : resolveMaxBytes({ cfg, capability: "image", config, entry: {} });
+      try {
+        const media = await cache.getBuffer({
+          attachmentIndex: attachment.index,
+          maxBytes,
+          timeoutMs: resolveMediaRuntimeTimeoutMs(params.timeoutMs),
+          signal: execution?.signal,
+        });
+        if (media.classification.class === "image") {
+          attachment.mime = media.mime;
+        }
+      } catch (error) {
+        execution?.signal.throwIfAborted();
+        if (!isMediaUnderstandingSkipError(error)) {
+          throw error;
+        }
+      }
+    }
     const result = await runCapability({
       capability: params.capability,
       cfg,

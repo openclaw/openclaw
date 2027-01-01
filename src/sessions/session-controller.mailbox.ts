@@ -145,6 +145,37 @@ export function resumeSessionControllerMailboxes(target: SessionTarget) {
   }
 }
 
+export function reorderSessionControllerInputs(target: SessionTarget, order: readonly string[]) {
+  const position = (input: SessionControllerInput) => {
+    const index = input.protocolRunId ? order.indexOf(input.protocolRunId) : -1;
+    return index < 0 ? order.length : index;
+  };
+  for (const { mailbox } of findSessionControllerEntries(target.sessionKey, target)) {
+    if (!mailbox) {
+      continue;
+    }
+    const waiting = mailbox.entries.filter(
+      (input) =>
+        (input.phase === "waiting" || input.phase === "preparing") &&
+        !input.claim &&
+        !input.injection,
+    );
+    const slots = waiting.map((input) => ({
+      index: mailbox.entries.indexOf(input),
+      sequence: input.sequence,
+    }));
+    const ordered = waiting.toSorted((a, b) => position(a) - position(b));
+    for (const { index, sequence } of slots) {
+      const input = ordered.shift();
+      if (input) {
+        mailbox.entries[index] = input;
+        input.sequence = sequence;
+      }
+    }
+    mailbox.wake();
+  }
+}
+
 export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
   const mailbox = getExistingSessionControllerMailbox(key, target);
   return (

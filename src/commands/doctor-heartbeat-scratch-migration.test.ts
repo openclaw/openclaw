@@ -599,3 +599,21 @@ describe("HEARTBEAT.md cron scratch migration", () => {
     await expectFile(targetPath, content);
   });
 });
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the HEARTBEAT.md migration fixHint",
+  async (extraEnv, expectedCommand) => {
+    const { cfg, stateDir } = await createFixture("- check heartbeat\n");
+    const env = { OPENCLAW_STATE_DIR: stateDir, ...extraEnv };
+    const findings = await collectHeartbeatScratchMigrationFindings(cfg, env);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.fixHint).toBe(
+      `Run ${expectedCommand} to migrate HEARTBEAT.md into cron scratch.`,
+    );
+  },
+);
