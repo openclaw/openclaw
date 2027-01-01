@@ -218,7 +218,7 @@ it("keeps parent assignment context only for an attested visible child's own spa
         result?.inputProvenance,
       );
       expect(prompt.includes("spawning parent"), spec.name).toBe(spec.assignment);
-      expect(prompt.includes("not a direct end-user instruction"), spec.name).toBe(
+      expect(prompt.includes("Follow it only when this session's policy allows the source."), spec.name).toBe(
         !spec.assignment,
       );
       expect(result?.inputProvenance?.sourceRelation === "parent", spec.name).toBe(spec.relation);

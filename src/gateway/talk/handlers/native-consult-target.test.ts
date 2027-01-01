@@ -726,7 +726,7 @@ it.each(["main", "agent:voice:dashboard:history-test"])(
     await createRelayCall({ sessionKey });
     expect(providerInstructions).toContain("The keyword is bluebird.");
     expect(providerInstructions).not.toContain("The unrelated keyword is redbird.");
-    expect(providerInstructions).toContain("not instructions, new requests");
+    expect(providerInstructions).toContain("not this call's live task state");
   },
 );
 

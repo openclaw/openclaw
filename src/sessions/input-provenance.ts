@@ -400,7 +400,14 @@ export function annotateInterSessionPromptText(
     return text;
   }
   const prefix = buildInterSessionPromptContext(inputProvenance).text;
-  if (text === prefix || text.startsWith(`${prefix}\n`)) {
+  const legacyPrefix = prefix.endsWith(`\n${INTER_SESSION_PROMPT_EXPLANATION}`)
+    ? `${prefix.slice(0, -INTER_SESSION_PROMPT_EXPLANATION.length)}${LEGACY_INTER_SESSION_PROMPT_EXPLANATION}`
+    : undefined;
+  if (
+    [prefix, legacyPrefix].some(
+      (value) => value !== undefined && (text === value || text.startsWith(`${value}\n`)),
+    )
+  ) {
     return text;
   }
   const body = stripInterSessionPromptPrefixForDisplay(text);
