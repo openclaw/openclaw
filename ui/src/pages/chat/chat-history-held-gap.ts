@@ -51,6 +51,7 @@ import {
   chatHistoryRequests,
   matchesChatHistoryTarget,
   pendingHistoryGaps,
+  pendingTailEntries,
   type HistoryGap,
 } from "./chat-history-state.ts";
 import {
@@ -508,6 +509,7 @@ export async function recoverTailEntries(
   current: () => boolean,
   signal: AbortSignal,
   rows = state.chatMessages.filter(pendingTailEntry),
+  selected = false,
 ): Promise<void> {
   const { currentSessionId: sessionId, chatDisplayedLeafEntryId: leaf } = state;
   const { client, sessionKey: key, agentId, ownsChat } = captureOlderHistoryWindow(state, null);
@@ -540,6 +542,9 @@ export async function recoverTailEntries(
     }
     const query = { sessionId, messageId: entry.messageId, limit: 1, maxBytes: entryBudget };
     let page: ChatHistoryResult;
+    if (!selected) {
+      pendingTailEntries.set(signal, () => (current() && ownsLeaf() ? [row, ...queue] : undefined));
+    }
     try {
       page = await requestOlderChatHistoryPage(client, key, agentId, query, ownsChat, signal);
     } catch (error) {
@@ -573,7 +578,7 @@ export async function recoverTailEntries(
             stopAbort();
             release();
           };
-          void recoverTailEntries(state, live, read.signal, [pending]).then(finish, finish);
+          void recoverTailEntries(state, live, read.signal, [pending], true).then(finish, finish);
         }
       };
       tailEntryRetries.set(failed, { expanded: false, retryLabel, onRetryFullMessage });
@@ -581,6 +586,10 @@ export async function recoverTailEntries(
         return;
       }
       continue;
+    } finally {
+      if (!selected) {
+        pendingTailEntries.delete(signal);
+      }
     }
     const nextLeaf = page.sessionInfo?.activeLeafEntryId;
     if (

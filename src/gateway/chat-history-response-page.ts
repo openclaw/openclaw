@@ -8,6 +8,7 @@ import type {
   ChatHistoryResponsePage,
 } from "../config/sessions/session-history-types.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { resolveAssistantMessagePhase } from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { isNormalizedMessageChannel } from "../utils/message-channel-core.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
@@ -110,10 +111,16 @@ function selectChatHistoryResponsePage(
     compactionMetrics,
     maxHistoryBytes,
     responseHistoryBytes = maxHistoryBytes,
+    boundedTail,
     messageId,
   }: Pick<
     ChatHistoryPageParams,
-    "entry" | "compactionMetrics" | "maxHistoryBytes" | "responseHistoryBytes" | "messageId"
+    | "entry"
+    | "compactionMetrics"
+    | "maxHistoryBytes"
+    | "responseHistoryBytes"
+    | "boundedTail"
+    | "messageId"
   >,
   messageSequences: MessageSequences | undefined = historyPage.pagination?.messageSequences ??
     historyPage.anchor?.messageSequences,
@@ -188,6 +195,47 @@ function selectChatHistoryResponsePage(
   const newer: unknown[] = [];
   let cost = 0;
   let byteLimited = false;
+  const retainAnswer = (answer: unknown) => {
+    const isAnswer = (message: unknown) => {
+      const row = asOptionalRecord(message);
+      return (
+        row?.role === "assistant" &&
+        !row.openclawStreamFallback &&
+        row.stopReason !== "toolUse" &&
+        resolveAssistantMessagePhase(row) !== "commentary"
+      );
+    };
+    if (!isAnswer(answer) || older.some(isAnswer)) {
+      return;
+    }
+    const reference = (row: unknown) => {
+      const marker = buildOversizedHistoryPlaceholder(row);
+      return readChatHistoryMessageId(marker) &&
+        readChatHistoryMessageSeq(marker) &&
+        asOptionalRecord(marker["__openclaw"])?.transcriptPosition
+        ? marker
+        : undefined;
+    };
+    const reply = reference(answer);
+    if (!reply) {
+      return;
+    }
+    const remaining = maxCost - messageCost(reply);
+    if (cost > remaining) {
+      for (const [index, row] of older.entries()) {
+        const prompt = asOptionalRecord(row)?.role === "user" && reference(row);
+        if (prompt && cost - messageCost(row) + messageCost(prompt) <= remaining) {
+          older[index] = prompt;
+          cost += messageCost(prompt) - messageCost(row);
+          break;
+        }
+      }
+    }
+    if (cost <= remaining) {
+      older.push(reply);
+      cost += messageCost(reply);
+    }
+  };
   const direction = messageId && historyPage.anchor?.direction;
   const index = direction
     ? direction === "newer"
@@ -254,6 +302,9 @@ function selectChatHistoryResponsePage(
         }
         if (!(cost + group.cost <= maxCost)) {
           byteLimited = true;
+          if (boundedTail && !messageId && older.length) {
+            retainAnswer(group.messages[group.end - 1]);
+          }
           return false;
         }
         for (let cursor = group.start; cursor < group.end; cursor++) {

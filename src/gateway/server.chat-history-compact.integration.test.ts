@@ -373,6 +373,40 @@ test("bounds only the opted-in browser subscription and pages back complete rows
       expect(ui.request).not.toHaveBeenCalled();
     }
   }
+  const pair = [
+    { role: "assistant", content: [text("a".repeat(6144))] },
+    { role: "user", content: [text("b".repeat(4096))] },
+  ];
+  await save(pair);
+  const ordinary = (await subscribe(request, legacy)).page.messages;
+  expect(ordinary.slice(-2)).toMatchObject(pair);
+  const messageId = readChatHistoryMessageId(ordinary.at(-2));
+  assert(messageId);
+  const { page: split, bytes } = await subscribe(request);
+  expect(bytes).toBeLessThan(12000);
+  expect(Buffer.byteLength(JSON.stringify(split.messages))).toBeLessThanOrEqual(8192);
+  expect(split).toMatchObject({
+    messages: [{ __openclaw: { id: messageId, reason: "oversized" } }, pair[1]],
+    nextOffset: 2,
+  });
+  const reopened = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  reopened.request.mockImplementation(read);
+  await hydrate(split, reopened);
+  await vi.waitFor(() => expect(reopened.chatMessages).toEqual(ordinary.slice(-2)));
+  expect(reopened.request.mock.calls).toMatchObject([
+    ["chat.history", { sessionId, messageId, limit: 1 }, expect.anything()],
+  ]);
+  const previous = await read("chat.history", {
+    sessionKey: key,
+    cursor: split.olderCursor,
+    limit: 1,
+  });
+  expect(previous.messages).toEqual(ordinary.slice(-3, -2));
+  const { page: packed } = await subscribe({ maxBytes: 4500 });
+  expect(Buffer.byteLength(JSON.stringify(packed.messages))).toBeLessThanOrEqual(4500);
+  expect(packed.messages.map(readChatHistoryMessageId)).toEqual(
+    ordinary.slice(-2).map(readChatHistoryMessageId),
+  );
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
   ui.request.mockClear().mockResolvedValue(next);

@@ -52,6 +52,7 @@ type ChatHistoryConnection = Pick<ChatState, "client" | "sessions" | "connection
 export type HistoryGap = (host: ChatState, live: () => boolean, stop: AbortSignal) => Promise<void>;
 type PendingGap = () => HistoryGap | undefined;
 export const pendingHistoryGaps = new WeakMap<AbortSignal, PendingGap>();
+export const pendingTailEntries = new WeakMap<AbortSignal, () => object[] | undefined>();
 
 type ChatHistoryLoadState =
   | { phase: "idle" }
@@ -289,7 +290,7 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   if (resume && read && accepted && (load === accepted || selected)) {
     const leaf = state.chatDisplayedLeafEntryId;
     accepted.resumeTail = {
-      selected: selected ? [] : undefined,
+      selected: selected && !pendingTailEntries.has(read.signal) ? [] : undefined,
       gap: pendingHistoryGaps.get(read.signal),
       current: () =>
         requests.historyVersion === version &&

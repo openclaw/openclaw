@@ -49,9 +49,11 @@ import {
   beginHistoryRequest,
   chatHistoryRequests,
   getAcceptedChatHistorySession,
+  matchesChatSendTarget,
   ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
+  pendingTailEntries,
   resetChatHistoryProjection,
   retireInitialChatSnapshot,
   setChatHistoryLoad,
@@ -112,8 +114,9 @@ export function restoreHistoryTail(
   current: () => boolean,
   active?: AbortController,
   gap?: HistoryGap,
+  messages: readonly unknown[] = state.chatMessages,
 ) {
-  const pending = state.chatMessages.filter(tail.pendingTailEntry);
+  const pending = messages.filter(tail.pendingTailEntry);
   const rows = active ? pending : pending.filter((row) => !tail.tailEntryRetries.has(row));
   if (!rows.length && !gap) {
     return undefined;
@@ -326,6 +329,9 @@ export async function hydrateChatHistory(
   const startup = method === "chat.startup";
   const retry = requests.historyLoad.phase === "failed" ? requests.historyLoad : undefined;
   const pendingOwn = requests.ownInputLookup?.current() ? requests.ownInputLookup : undefined;
+  const accepted = requests.acceptedHistory;
+  const interrupted =
+    requests.historyRead && pendingTailEntries.get(requests.historyRead.signal)?.();
   requests.historyRead?.abort();
   const { read, release: releaseRead } = acquireHistoryRead(requests);
   const ownership = beginHistoryRequest(state, client, connectionEpoch, sessionKey, requestAgentId);
@@ -997,6 +1003,20 @@ export async function hydrateChatHistory(
     await fail(err);
     if (!retainedHistory || !continuation) {
       read.abort();
+    }
+    const failed = requests.historyLoad;
+    if (interrupted && accepted && failed.phase === "failed" && failed.resumeEntries) {
+      const current = () =>
+        requests.historyLoad === failed &&
+        requests.acceptedHistory === accepted &&
+        ownsTarget() &&
+        matchesChatSendTarget(state, accepted) &&
+        state.chatDisplayedLeafEntryId === originalLeaf &&
+        !client.offlineRecoveryRetired &&
+        accepted.recoveryScope === client.recoveryScope;
+      if (current()) {
+        void restoreHistoryTail(state, current, undefined, undefined, interrupted);
+      }
     }
     return undefined;
   } finally {

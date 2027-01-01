@@ -249,6 +249,7 @@ export async function handleChatHistoryRequest({
           canonicalKey,
           max,
           maxHistoryBytes,
+          boundedTail,
           responseHistoryBytes: boundedTail ? Math.min(budget, 8192) : budget,
           effectiveMaxChars,
           toolResultMaxChars,

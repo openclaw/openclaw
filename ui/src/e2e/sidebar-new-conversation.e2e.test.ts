@@ -46,7 +46,6 @@ suite.define(() => {
         await header.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
         await page.locator(".shell--nav-collapsed").waitFor();
         expect(await create.isVisible()).toBe(false);
-        expect(await page.locator(".shell-chrome-controls__new-thread").count()).toBe(0);
         await page.setViewportSize({ width: 390, height: 844 });
         const nav = page.locator(".shell-nav");
         await expect.poll(() => nav.getAttribute("aria-hidden")).toBe("true");

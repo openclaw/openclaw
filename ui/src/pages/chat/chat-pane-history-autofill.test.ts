@@ -53,6 +53,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function savedMessageFixture() {
+  const transcriptPosition = { source: "history", rawSeq: 1 };
+  const entry = { id: "entry-1", seq: 1, transcriptPosition };
+  const saved = { ...nativeHistoryMessage(1), __openclaw: entry };
+  const clipped = {
+    ...nativeHistoryMessage(1, "Preview"),
+    __openclaw: { ...entry, truncated: true, reason: "oversized" },
+  };
+  return { saved, clipped };
+}
+
 it.each([
   ["automatic", 1],
   ["Retry", 2],
@@ -61,13 +72,7 @@ it.each([
 ] as const)(
   "keeps Details and branches available during a resumed saved message read (%s)",
   async (mode, count) => {
-    const transcriptPosition = { source: "history", rawSeq: 1 };
-    const entry = { id: "entry-1", seq: 1, transcriptPosition };
-    const saved = { ...nativeHistoryMessage(1), __openclaw: entry };
-    const clipped = {
-      ...nativeHistoryMessage(1, "Preview"),
-      __openclaw: { ...entry, truncated: true, reason: "oversized" },
-    };
+    const { saved, clipped } = savedMessageFixture();
     const pending = Promise.withResolvers<ChatHistoryResult>();
     const retired = Promise.withResolvers<ChatHistoryResult>();
     const lookup = vi.fn<(signal?: AbortSignal) => Promise<ChatHistoryResult>>(
@@ -156,6 +161,53 @@ it.each([
     await vi.waitFor(() => expect(state.chatMessages).toEqual([saved]));
   },
 );
+
+it("restores message Retry when a timed-out refresh interrupts an automatic lookup", async () => {
+  const { saved, clipped } = savedMessageFixture();
+  const stalled = Promise.withResolvers<ChatHistoryResult>();
+  const read = vi
+    .fn<(params: unknown, signal?: AbortSignal) => Promise<ChatHistoryResult>>()
+    .mockReturnValueOnce(stalled.promise)
+    .mockReturnValueOnce(stalled.promise)
+    .mockRejectedValueOnce(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Busy", retryable: true }),
+    )
+    .mockResolvedValue({ sessionId: "current", messages: [saved] });
+  const client = createTestGatewayClient((method, params, options) =>
+    method === "chat.startup"
+      ? { sessionId: "current", messages: [clipped], boundedTail: true }
+      : method === "chat.history"
+        ? read(params, options?.signal)
+        : {},
+  );
+  const { state } = createTestChatPane({ client });
+  await loadChatHistory(state, { startup: true, deferBranches: true });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  useFakeClock();
+  const refresh = loadChatHistory(state, { fresh: true, deferBranches: true });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await refresh;
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  expect(chatHistoryRequests(state).historyLoad).toMatchObject({
+    phase: "failed",
+    retryable: true,
+  });
+  stalled.resolve({ sessionId: "current", messages: [{ ...saved, content: "Stale" }] });
+  await vi.advanceTimersByTimeAsync(1);
+  const row = state.chatMessages[0];
+  assert(pendingTailEntry(row));
+  const action = tailEntryRetries.get(row);
+  assert(action);
+  action.onRetryFullMessage();
+  await vi.waitFor(() => expect(state.chatMessages).toEqual([saved]));
+  const lookup = { sessionId: "current", messageId: "entry-1", limit: 1 };
+  expect(read.mock.calls.map(([params]) => params)).toMatchObject([
+    lookup,
+    expect.not.objectContaining({ messageId: "entry-1" }),
+    lookup,
+    lookup,
+  ]);
+});
 
 it.each(["wheel", "keyboard", "touch"] as const)("pages a bounded tail on %s", async (input) => {
   const { pane, state, thread, request, evaluate, setHeight } = setup();

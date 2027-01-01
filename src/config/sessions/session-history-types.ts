@@ -119,6 +119,7 @@ export type ChatHistoryPageParams = {
   max: number;
   maxHistoryBytes: number;
   responseHistoryBytes?: number;
+  boundedTail?: boolean;
   effectiveMaxChars: number;
   toolResultMaxChars?: number;
   offset: number | undefined;
