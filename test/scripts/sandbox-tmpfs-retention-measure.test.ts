@@ -1,0 +1,209 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mts";
+import {
+  freshTrials,
+  persistentTrials,
+  summarizeFresh,
+  summarizePersistent,
+} from "../../scripts/perf/sandbox-tmpfs-samples.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+function cycle(value: number) {
+  return {
+    stop: { wallMs: value, cliCpuMs: value * 2 },
+    restart: { wallMs: value * 3, cliCpuMs: value * 4 },
+    warm: { wallMs: value * 5, cliCpuMs: value * 6, guestCpuMs: value * 7 },
+  };
+}
+
+it("runs the pause controls first and excludes both from fresh results", () => {
+  const trials = Array.from(freshTrials(5));
+  expect(trials.map(({ label }) => label)).toEqual([
+    "AA1",
+    "AA2",
+    "A1",
+    "B1",
+    "B2",
+    "A2",
+    "A3",
+    "B3",
+    "B4",
+    "A4",
+    "A5",
+    "B5",
+  ]);
+  const rows = trials.map((trial) => {
+    const n = trial.label.startsWith("AA")
+      ? 999
+      : Number(trial.label.slice(1)) + (trial.arm === "A" ? 0 : 10);
+    return { ...trial, ...cycle(n), setup: { guestCpuMs: n } };
+  });
+  const summary = summarizeFresh(rows);
+  expect(summary.A).toMatchObject({
+    setup: { guestCpuMs: { median: 3, p95: 5 } },
+    stop: { cliCpuMs: { median: 6, p95: 10 } },
+  });
+  expect(summary.B).toMatchObject({ warm: { guestCpuMs: { median: 91, p95: 105 } } });
+});
+
+it("balances the persistent groups and slots without blending the two A0 series", () => {
+  const trials = Array.from(persistentTrials(20));
+  expect(trials).toHaveLength(80);
+  expect(
+    trials.slice(0, 8).map(({ pair, group, position, slot }) => [pair, group, position, slot]),
+  ).toEqual([
+    [1, "AA", 0, "A0"],
+    [1, "AA", 1, "A1"],
+    [1, "AB", 0, "A0"],
+    [1, "AB", 1, "B"],
+    [2, "AB", 0, "B"],
+    [2, "AB", 1, "A0"],
+    [2, "AA", 0, "A1"],
+    [2, "AA", 1, "A0"],
+  ]);
+  const rows = trials.map((trial) => {
+    const n = ((trial.pair * 7) % 20) + 1;
+    return { ...trial, ...cycle(n + (trial.group === "AB" ? 100 : 0)) };
+  });
+  const summary = summarizePersistent(rows);
+  expect(summary.AA).toMatchObject({
+    A0: { stop: { wallMs: { median: 10.5, p95: 19 } } },
+    A1: { restart: { wallMs: { median: 31.5, p95: 57 } } },
+  });
+  expect(summary.AB).toMatchObject({
+    A0: { stop: { wallMs: { median: 110.5, p95: 119 } } },
+    B: { warm: { guestCpuMs: { median: 773.5, p95: 833 } } },
+  });
+  expect(() => summarizePersistent(rows.filter(({ slot }) => slot !== "B"))).toThrow(
+    "Missing measurement group",
+  );
+});
+
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+const script = path.resolve("scripts/perf/sandbox-tmpfs-retention-measure.mjs");
+const rootless = process.platform === "linux" && process.getuid?.() !== 0;
+
+function fixture() {
+  const root = dirs.make("tmpfs-retention-");
+  const source = path.join(root, "source");
+  const output = path.join(root, "output");
+  const capture = path.join(root, "capture.json");
+  const command = (name: string, body: string) =>
+    writeFileSync(path.join(root, name), "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
+  mkdirSync(source);
+  const bytes = Buffer.alloc(512 * 1024 + 17, 13);
+  bytes[bytes.length - 1] = 7;
+  writeFileSync(path.join(source, "dependency.tgz"), bytes);
+  writeFileSync(
+    capture,
+    JSON.stringify({
+      argv: ["create", "--name", "original"],
+      extraCreateArgs: [],
+      env: { PNPM_CONFIG_STORE_DIR: "/tmp/openclaw-deps" },
+    }),
+  );
+  command("uname", "echo linux");
+  command("findmnt", "echo btrfs");
+  command(
+    "cp",
+    `[ "$1 $2 $3" = "-a --reflink=always $ROOT/source" ]
+/bin/mkdir -p "$4/node_modules/fixture-dependency"
+echo setup > "$4/setup-runs"
+echo dependency > "$4/node_modules/fixture-dependency/data-0"
+echo modules > "$4/node_modules/.modules.yaml"`,
+  );
+  command(
+    "podman",
+    `[ "$1" = --remote=false ]
+shift
+echo "$*" >> "$ROOT/commands"
+case "$1" in
+ version|image) echo fixture ;;
+ create)
+   [ "$2" = --name ]
+   case "$3" in *-a0) n=1 ;; *-a1) n=2 ;; *-b) n=3 ;; *) exit 10 ;; esac
+   printf '%064d\\n' "$n" ;;
+ inspect)
+   case "$3" in
+    '{{json .Config.Labels}}') echo '{}' ;;
+    '{{json .State}}') echo '{"Paused":false,"Status":"running"}' ;;
+    *) exit 11 ;;
+   esac ;;
+ exec)
+   case "$3" in
+    df)
+     echo 'Mounted Size Used'
+     echo '/tmp 1073741824 0'
+     echo '/var/tmp 268435456 0'
+     echo '/tmp/openclaw-deps 4294967296 0'
+     echo '/run 268435456 0' ;;
+    pnpm|cp) ;;
+    *) exit 12 ;;
+   esac ;;
+ start|rm) ;;
+ stop) echo 'injected stop failure' >&2; exit 13 ;;
+ *) exit 14 ;;
+esac`,
+  );
+  const bun = execFileSync(
+    requirePinnedBun(),
+    ["--no-install", "-e", "process.stdout.write(process.execPath)"],
+    { encoding: "utf8" },
+  );
+  const run = (...args: string[]) =>
+    spawnSync(
+      bun,
+      [
+        "--no-install",
+        script,
+        "--root",
+        output,
+        "--before",
+        capture,
+        "--after",
+        capture,
+        "--image",
+        "fixture",
+        "--persistent",
+        "--source",
+        source,
+        ...args,
+      ],
+      { encoding: "utf8", env: { HOME: root, PATH: root, ROOT: root } },
+    );
+  return { output, run, commands: path.join(root, "commands"), bytes };
+}
+
+describe.runIf(rootless)("rootless tmpfs driver", () => {
+  it("refuses insufficient sample counts before changing the root or contacting Podman", () => {
+    const { output, commands, run } = fixture();
+    const result = run("--pairs", "4");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("--pairs must be an integer of at least five");
+    expect(existsSync(output)).toBe(false);
+    expect(existsSync(commands)).toBe(false);
+  });
+
+  it("hashes the final short chunk and removes all three fixtures after a failed stop", () => {
+    const { output, commands, run, bytes } = fixture();
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("injected stop failure");
+    expect(result.stderr.trimEnd()).toMatch(
+      /\[sandbox-tmpfs-retention-measure\] FAILED \(exit 1\)$/u,
+    );
+    expect(JSON.parse(readFileSync(path.join(output, "identity.json"), "utf8"))).toMatchObject({
+      dependencyArchiveSha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    const lines = readFileSync(commands, "utf8").trim().split("\n");
+    expect(lines.filter((line) => line.startsWith("rm "))).toEqual(
+      [1, 2, 3].map((id) => "rm -f " + String(id).padStart(64, "0")),
+    );
+    expect(existsSync(path.join(output, "samples.jsonl"))).toBe(false);
+    expect(existsSync(path.join(output, "summary.json"))).toBe(false);
+  });
+});

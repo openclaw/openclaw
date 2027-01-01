@@ -17,6 +17,12 @@ import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createPodmanMeasurement, measurementFailed } from "./sandbox-podman-measure.mjs";
+import {
+  freshTrials,
+  persistentTrials,
+  summarizeFresh,
+  summarizePersistent,
+} from "./sandbox-tmpfs-samples.mts";
 
 const read = (file) => readFileSync(file, "utf8");
 const json = (file) => JSON.parse(read(file));
@@ -48,7 +54,6 @@ const capacities = {
   "/tmp/openclaw-deps": 4 * 1024 ** 3,
   "/run": 256 * 1024 ** 2,
 };
-const groups = { AA: ["A0", "A1"], AB: ["A0", "B"] };
 
 function options() {
   const { values } = parseArgs({
@@ -162,27 +167,6 @@ function guestCpu(directory) {
   const usage = /^usage_usec (\d+)$/mu.exec(read(join(directory, "cpu.stat")));
   assert(usage, "Missing cgroup v2 usage_usec");
   return Number(usage[1]) / 1000;
-}
-
-function summarize(rows, phases) {
-  return Object.fromEntries(
-    phases.map((phase) => [
-      phase,
-      Object.fromEntries(
-        Object.keys(rows[0][phase]).map((metric) => {
-          const values = rows.map((row) => row[phase][metric]).toSorted((a, b) => a - b);
-          const center = (values.length - 1) / 2;
-          return [
-            metric,
-            {
-              median: (values[Math.floor(center)] + values[Math.ceil(center)]) / 2,
-              p95: values[Math.ceil(0.95 * values.length) - 1],
-            },
-          ];
-        }),
-      ),
-    ]),
-  );
 }
 
 async function main() {
@@ -404,7 +388,7 @@ async function main() {
   }
 
   const rows = [];
-  const summary = {};
+  let summary;
   if (persistent) {
     const fixtures = {};
     try {
@@ -415,58 +399,43 @@ async function main() {
       ]) {
         fixtures[slot] = await prepare(slot, arm);
       }
-      for (let pair = 1; pair <= pairs; pair++) {
-        const order = (values) => (pair % 2 ? values : values.toReversed());
-        for (const [group, slots] of order(Object.entries(groups))) {
-          for (const [position, slot] of order(slots).entries()) {
-            const fixture = fixtures[slot];
-            const { container, arm, inode } = fixture;
-            await engine(
-              "exec",
-              container,
-              "cp",
-              "-R",
-              "/workspace/store-snapshot/.",
-              "/tmp/openclaw-deps",
-            );
-            const occupied = await mounts(container);
-            assert.deepEqual(occupied, fixture.installed);
-            const pressureBefore = pressure();
-            const { stop, restart, warm, warmOutput } = await cycle(fixture, false);
-            const row = {
-              pair,
-              group,
-              position,
-              slot,
-              arm,
-              container,
-              inode,
-              occupied,
-              stop,
-              restart,
-              warm,
-              warmOutput,
-              hostLoad: loadavg(),
-              pressureBefore,
-              pressureAfter: pressure(),
-            };
-            rows.push(row);
-            appendFileSync(join(root, "samples.jsonl"), stringify(row));
-            await tools.writeSample(stringify({ pair, group, slot, stop, warm }));
-          }
-        }
-      }
-      for (const [group, slots] of Object.entries(groups)) {
-        summary[group] = Object.fromEntries(
-          slots.map((slot) => [
-            slot,
-            summarize(
-              rows.filter((row) => row.group === group && row.slot === slot),
-              ["stop", "restart", "warm"],
-            ),
-          ]),
+      for (const { pair, group, position, slot } of persistentTrials(pairs)) {
+        const fixture = fixtures[slot];
+        const { container, arm, inode } = fixture;
+        await engine(
+          "exec",
+          container,
+          "cp",
+          "-R",
+          "/workspace/store-snapshot/.",
+          "/tmp/openclaw-deps",
         );
+        const occupied = await mounts(container);
+        assert.deepEqual(occupied, fixture.installed);
+        const pressureBefore = pressure();
+        const { stop, restart, warm, warmOutput } = await cycle(fixture, false);
+        const row = {
+          pair,
+          group,
+          position,
+          slot,
+          arm,
+          container,
+          inode,
+          occupied,
+          stop,
+          restart,
+          warm,
+          warmOutput,
+          hostLoad: loadavg(),
+          pressureBefore,
+          pressureAfter: pressure(),
+        };
+        rows.push({ group, slot, stop, restart, warm });
+        appendFileSync(join(root, "samples.jsonl"), stringify(row));
+        await tools.writeSample(stringify({ pair, group, slot, stop, warm }));
       }
+      summary = summarizePersistent(rows);
       save("fixtures", fixtures);
     } finally {
       await tools.removeCaptured();
@@ -505,19 +474,10 @@ async function main() {
         rmSync(workspace, { recursive: true, force: true });
       }
     }
-    await fresh("AA1", "A");
-    await fresh("AA2", "A");
-    for (let pair = 1; pair <= pairs; pair++) {
-      for (const arm of pair % 2 ? "AB" : "BA") {
-        await fresh(arm + pair, arm);
-      }
+    for (const { label, arm } of freshTrials(pairs)) {
+      await fresh(label, arm);
     }
-    for (const arm of "AB") {
-      summary[arm] = summarize(
-        rows.filter((row) => row.arm === arm && !row.label.startsWith("AA")),
-        ["setup", "stop", "restart", "warm"],
-      );
-    }
+    summary = summarizeFresh(rows);
   }
   tools.stop.signal.throwIfAborted();
   save("summary", summary);

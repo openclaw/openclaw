@@ -135,6 +135,10 @@ export const vitestDeclaredInputs = [
     "scripts/validate-release-publish-approval.mjs",
   ],
   ["test/scripts/release-candidate-dispatch.test.ts", "scripts/release-candidate-checklist.mts"],
+  ...[
+    "scripts/perf/sandbox-tmpfs-retention-measure.mjs",
+    "scripts/perf/sandbox-podman-measure.mjs",
+  ].map((input) => ["test/scripts/sandbox-tmpfs-retention-measure.test.ts", input] as const),
   [
     "test/scripts/upgrade-survivor-candidate-identity.test.ts",
     "scripts/e2e/lib/upgrade-survivor/run.sh",
