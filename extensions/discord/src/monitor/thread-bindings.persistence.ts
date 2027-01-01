@@ -87,18 +87,14 @@ export async function commitBindingRecord(params: {
   assertCurrent();
   const now = Date.now();
   const persist =
-    params.persist &&
-    THREAD_BINDINGS_STATE.persistenceAvailable &&
-    !(
-      params.minIntervalMs &&
-      THREAD_BINDINGS_STATE.lastPersistedAtMs > 0 &&
-      now - THREAD_BINDINGS_STATE.lastPersistedAtMs < params.minIntervalMs
-    );
-  if (params.requireDurable && !persist) {
-    throw new Error(
-      "Discord can't save this conversation's route; restart the Gateway and try again",
-    );
-  }
+    params.requireDurable ||
+    (params.persist &&
+      THREAD_BINDINGS_STATE.persistenceAvailable &&
+      !(
+        params.minIntervalMs &&
+        THREAD_BINDINGS_STATE.lastPersistedAtMs > 0 &&
+        now - THREAD_BINDINGS_STATE.lastPersistedAtMs < params.minIntervalMs
+      ));
   if (persist) {
     const records = new Map(BINDINGS_BY_THREAD_ID);
     if (params.next) {
@@ -128,6 +124,7 @@ export async function commitBindingRecord(params: {
         targetCommitted = true;
       }
       assertCurrent();
+      THREAD_BINDINGS_STATE.persistenceAvailable = true;
       THREAD_BINDINGS_STATE.loadedPersistentBindings = records.size > 0;
       THREAD_BINDINGS_STATE.lastPersistedAtMs = now;
     } catch (error) {

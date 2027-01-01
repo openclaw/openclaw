@@ -348,6 +348,39 @@ describe("session binding service", () => {
     expect(service.listBySession(first.targetSessionKey)).toEqual([]);
   });
 
+  it("changes no owner when one of them can't save a change that must be saved", async () => {
+    const calls: string[] = [];
+    for (const channel of ["saves", "memory-only"]) {
+      register({
+        channel,
+        ...(channel === "saves" ? { capabilities: { durable: true } } : {}),
+        bind: async (input) => {
+          calls.push(`bind ${channel}`);
+          return createRecord(input);
+        },
+        unbind: async () => {
+          calls.push(`unbind ${channel}`);
+          return [];
+        },
+      });
+    }
+    const removal = { targetSessionKey: "agent:main:shared", reason: "manual" };
+
+    await expectSessionBindingError(
+      bind(conversation("memory-only"), { requireDurable: true }),
+      "BINDING_CAPABILITY_UNSUPPORTED",
+    );
+    await expectSessionBindingError(
+      service.unbind({ ...removal, requireDurable: true }),
+      "BINDING_CAPABILITY_UNSUPPORTED",
+    );
+    expect(calls).toEqual([]);
+
+    await bind(conversation("saves"), { requireDurable: true });
+    await service.unbind(removal);
+    expect(calls).toEqual(["bind saves", "unbind saves", "unbind memory-only"]);
+  });
+
   it("honors owner scopes for generic touch, detach, and session cleanup", async () => {
     const first = await bind(conversation("workspace"));
     const second = await bind(conversation("teamchat"));

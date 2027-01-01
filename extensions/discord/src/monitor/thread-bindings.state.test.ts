@@ -353,18 +353,32 @@ describe("when the caller requires a saved binding", () => {
   );
 
   it.each(["bind", "unbindId", "unbindSession"] as const)(
-    "refuses %s once an earlier failure left bindings in memory only",
+    "saves %s and later changes once the store recovers from an earlier failure",
     async (operation) => {
       const saved = persistedBinding("agent:main:focus", dm);
-      const rows = installCanonicalRows([saved]);
+      const other = persistedBinding("agent:main:other", { threadId: "thread-2" });
+      const rows = installCanonicalRows([saved, other]);
       const manager = await persistentManager();
       stores.register.mockRejectedValueOnce(new Error("store refused"));
-      await manager.touchThread({ threadId: dm.threadId, at: 200 });
-      await expect(change[operation]()).rejects.toThrow("restart the Gateway");
+      await manager.touchThread({ threadId: "thread-2", at: 200 });
+      expect(rows.get(other.key)).toEqual(other.value);
+
+      const write = operation === "bind" ? stores.register : stores.delete;
+      write.mockRejectedValueOnce(new Error("still refused"));
+      await expect(change[operation]()).rejects.toThrow("still refused");
       expect([rows.get(saved.key), manager.getByThreadId(dm.threadId)]).toEqual([
         saved.value,
-        { ...saved.value, lastActivityAt: 200 },
+        saved.value,
       ]);
+
+      await change[operation]();
+      const target = operation === "bind" ? "agent:main:private:new" : undefined;
+      expect([
+        rows.get(saved.key)?.targetSessionKey,
+        manager.getByThreadId(dm.threadId)?.targetSessionKey,
+      ]).toEqual([target, target]);
+      await manager.bindTarget({ ...replacementTarget, threadId: "thread-2" });
+      expect(rows.get(other.key)?.targetSessionKey).toBe(replacementTarget.targetSessionKey);
     },
   );
 });

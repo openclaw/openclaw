@@ -217,6 +217,15 @@ function assertAdapterSelectionCurrent(
   }
 }
 
+function assertAdapterSavesBindings(adapter: SessionBindingAdapter) {
+  if (!adapter.capabilities?.durable) {
+    throw new SessionBindingError(
+      "BINDING_CAPABILITY_UNSUPPORTED",
+      `Session bindings are not saved for ${adapter.channel}:${adapter.accountId}`,
+    );
+  }
+}
+
 function routableBinding(record: SessionBindingRecord | null): SessionBindingRecord | null {
   if (record?.metadata?.boundBy !== "system") {
     return record;
@@ -505,6 +514,9 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
         `Session binding placement "${placement}" is not supported for ${normalizedConversation.channel}:${normalizedConversation.accountId}`,
       );
     }
+    if (input.requireDurable && adapter) {
+      assertAdapterSavesBindings(adapter);
+    }
     const assertBindingCurrent = () => {
       assertCurrent?.();
       assertAdapterSelectionCurrent(normalizedConversation, adapter);
@@ -636,6 +648,9 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
     const removed: SessionBindingRecord[] = [];
     const captured = { ...input, scope: input.scope ? { ...input.scope } : undefined };
     const adapters = getActiveRegisteredAdapters(captured.scope);
+    if (captured.requireDurable) {
+      adapters.forEach(assertAdapterSavesBindings);
+    }
     for (const adapter of adapters) {
       assertAdapterSelectionCurrent(adapter, adapter);
       if (adapter.unbind) {

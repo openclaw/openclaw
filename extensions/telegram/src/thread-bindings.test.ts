@@ -344,6 +344,27 @@ describe("telegram thread bindings", () => {
     ).toBe(testCase.durable);
   });
 
+  it("refuses a change that must be saved when the account keeps routes in memory", async () => {
+    const accountId = "memory-only";
+    const saved = await createManager({ accountId });
+    const bound = await bind(accountId, "agent:main:subagent:saved");
+    await saved.stop();
+    const manager = await createManager({ accountId, persist: false });
+    const service = getSessionBindingService();
+    const before = manager.listBindings();
+    const rows = await storedBindings();
+    const removal = { scope: bound.conversation, reason: "manual", requireDurable: true };
+    for (const change of [
+      () => bind(accountId, "agent:main:private:new", { requireDurable: true }),
+      () => service.unbind({ ...removal, bindingId: bound.bindingId }),
+      () => service.unbind({ ...removal, targetSessionKey: bound.targetSessionKey }),
+    ]) {
+      await expect(change()).rejects.toThrow("Session bindings are not saved for telegram");
+    }
+    expect(manager.listBindings()).toEqual(before);
+    expect(await storedBindings()).toEqual(rows);
+  });
+
   it("reports an unconfirmed removal as unconfirmed when the caller also loses access", async () => {
     const manager = await createManager({ accountId: "unconfirmed" });
     const bound = await bind(manager.accountId, "agent:main:subagent:unconfirmed");
