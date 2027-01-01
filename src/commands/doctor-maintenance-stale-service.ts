@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { inspectGatewayRestart } from "../cli/daemon-cli/restart-health.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { resolveUpdatedGatewayRestartPort } from "../cli/update-cli/update-command-service-plan.js";
@@ -30,9 +30,9 @@ export function doctorGatewayMaintenanceError(params: {
   detail: string;
   cause?: unknown;
 }): UpdateDoctorError {
-  const restart = formatCliCommand("openclaw gateway restart", params.env);
-  const status = formatCliCommand("openclaw gateway status --deep", params.env);
-  const doctor = formatCliCommand("openclaw doctor --fix", params.env);
+  const restart = formatRecoveryCommand("openclaw gateway restart", params.env);
+  const status = formatRecoveryCommand("openclaw gateway status --deep", params.env);
+  const doctor = formatRecoveryCommand("openclaw doctor --fix", params.env);
   const next = `Run ${status}; resolve the reported failure, then ${doctor} and ${restart}.`;
   const message = `Doctor ${params.phase} failed. ${params.detail} ${next}`;
   const failureFacts = [
