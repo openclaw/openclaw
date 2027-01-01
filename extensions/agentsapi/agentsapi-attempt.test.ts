@@ -212,6 +212,8 @@ describe("Agents API completed reply settlement", () => {
     { usage: 1_250, settlement: 60_000, elapsed: 3_000, limit: 1_250, outcome: "pending" },
     { usage: 120_000, settlement: 8_000, elapsed: 5_000, limit: 1_500, outcome: "cleanup" },
     { usage: 120_000, settlement: undefined, elapsed: 0, limit: 1_250, outcome: "cancel" },
+    { usage: 120_000, settlement: 8_000, elapsed: 0, limit: 0, outcome: "cancel-items" },
+    { usage: 120_000, settlement: 8_000, elapsed: 0, limit: 0, outcome: "cancel-artifacts" },
     { usage: 120_000, settlement: undefined, elapsed: 0, limit: 500, outcome: "ready" },
   ])(
     "settles usage ($outcome, usage=$usage, settlement=$settlement, elapsed=$elapsed)",
@@ -223,6 +225,7 @@ describe("Agents API completed reply settlement", () => {
           ...(settlement === undefined ? {} : { "plugin.agentsapi.settlement": settlement }),
         },
       };
+      const cancelledDuringOutput = outcome === "cancel-items" || outcome === "cancel-artifacts";
       const actual =
         await vi.importActual<typeof import("./agentsapi-session.js")>("./agentsapi-session.js");
       vi.spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
@@ -237,6 +240,9 @@ describe("Agents API completed reply settlement", () => {
       });
       vi.spyOn(AgentsApiClient.prototype, "artifacts").mockImplementation(
         async (_id, _turn, signal) => {
+          if (outcome === "cancel-artifacts") {
+            fixture.controller.abort();
+          }
           if (outcome === "slow-output") {
             vi.advanceTimersByTime(7_000);
           }
@@ -263,10 +269,13 @@ describe("Agents API completed reply settlement", () => {
           async (_id, _signal, _after, latest) =>
             latest ? [] : [createTurn({ id: measured.id }), turn],
         );
-        readItems.mockResolvedValue([
-          { id: "input", type: "message", role: "user", turn_id: turn.id },
-          completedItem,
-        ]);
+        readItems.mockImplementation(async (_id, turnId, signal) => {
+          if (outcome === "cancel-items" && turnId === turn.id) {
+            fixture.controller.abort();
+            signal.throwIfAborted();
+          }
+          return [{ id: "input", type: "message", role: "user", turn_id: turn.id }, completedItem];
+        });
         vi.spyOn(options.client, "subscribe").mockImplementation(async (_id, signal) =>
           (async function* () {
             await submitted.promise;
@@ -285,6 +294,9 @@ describe("Agents API completed reply settlement", () => {
           usageSignal = signal;
           reading.resolve(signal);
           polls++;
+          if (cancelledDuringOutput) {
+            return [measured, { ...turn, usage: counters }];
+          }
           if (polls === 1) {
             return [measured, turn];
           }
@@ -308,6 +320,13 @@ describe("Agents API completed reply settlement", () => {
         });
       });
       const attempt = fixture.run();
+      if (cancelledDuringOutput) {
+        const result = await attempt;
+        expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+        expect(result.attemptUsage).toMatchObject({ input: 22, output: 6, total: 28 });
+        expect(polls).toBe(1);
+        return;
+      }
       const signal = await awaitGateBeforeSettlement(reading.promise, attempt, "No usage request");
       try {
         await vi.advanceTimersByTimeAsync(limit - 1);

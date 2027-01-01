@@ -575,6 +575,7 @@ export async function runAgentsApiAttempt(
         outputFailure = { error, timedOut: collecting.aborted };
       }
     }
+    assertCurrent();
     const turns = await native.readUsageTurns(collecting);
     assertCurrent();
     projection.recordUsage(params.model, turns);

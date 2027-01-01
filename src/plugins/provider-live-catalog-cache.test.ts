@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import { withProviderCatalogDiscoveryBudget } from "./provider-catalog-expiry.js";
 import {
   clearLiveCatalogCacheForTests,
   getCachedLiveCatalogValue,
@@ -57,6 +58,55 @@ describe("live catalog cache lifecycle", () => {
     await read();
     expect(load).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    { newer: "reject", first: "older", expected: "older" },
+    { newer: "reject", first: "newer", expected: "older" },
+    { newer: "skip", first: "older", expected: "older" },
+    { newer: "skip", first: "newer", expected: "older" },
+    { newer: "success", first: "older", expected: "newer" },
+    { newer: "success", first: "newer", expected: "newer" },
+  ] as const)(
+    "retains the newest successful load ($newer, $first resolves first)",
+    async ({ newer, first, expected }) => {
+      const slow = createDeferred<string>();
+      const fast = createDeferred<string>();
+      const load = vi
+        .fn<() => Promise<string>>()
+        .mockReturnValueOnce(slow.promise)
+        .mockReturnValueOnce(fast.promise)
+        .mockResolvedValue("refetched");
+      const read = (budget: number) =>
+        withProviderCatalogDiscoveryBudget(budget, () =>
+          getCachedLiveCatalogValue({
+            keyParts: ["interleaved"],
+            load,
+            shouldCache: (value) => value !== "skip",
+          }),
+        );
+      const previous = read(30_000);
+      const next = read(1_000);
+      const finishNew = async () => {
+        if (newer === "reject") {
+          fast.reject(new Error("list unavailable"));
+          await expect(next).rejects.toThrow("list unavailable");
+        } else {
+          fast.resolve(newer === "skip" ? "skip" : "newer");
+          await expect(next).resolves.toBe(newer === "skip" ? "skip" : "newer");
+        }
+      };
+      if (first === "newer") {
+        await finishNew();
+      }
+      slow.resolve("older");
+      await expect(previous).resolves.toBe("older");
+      if (first === "older") {
+        await finishNew();
+      }
+      await expect(read(750)).resolves.toBe(expected);
+      expect(load).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("lets an admitted load finish without repopulating a closed cache", async () => {
     const completion = createDeferred<string[]>();

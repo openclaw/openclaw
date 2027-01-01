@@ -150,31 +150,35 @@ describe.each(["opencode", "opencode-go"])("%s account model discovery", (provid
     },
   );
 
-  it("isolates pending lists for the same account and reuses completed rows", async () => {
-    setRuntimeTimeoutDefaults({ [listKey]: 1_000 });
-    const observed = transport();
-    const short = catalog(1_000);
-    const long = catalog(30_000);
-    await vi.advanceTimersByTimeAsync(0);
-    const pendingLists = [...observed.lists];
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(observed.metadata).toEqual([9_000]);
-    expect(pendingLists.toSorted((a, b) => a - b)).toEqual([1_000, 30_000]);
-    await expect(short).resolves.toMatchObject({
-      providers: {},
-      outcomes: [{ status: "unavailable" }],
-    });
-    const ready = {
-      provider: { models: [{ id: modelId, name: "From metadata" }] },
-      outcomes: [{ status: "ready" }],
-    };
-    await expect(long).resolves.toMatchObject(ready);
-    const cached = catalog(750);
-    await vi.advanceTimersByTimeAsync(750);
-    await expect(cached).resolves.toMatchObject(ready);
-    expect(observed.lists).toHaveLength(2);
-    expect(observed.metadata).toHaveLength(1);
-  });
+  it.each([false, true])(
+    "isolates pending lists for the same account and reuses completed rows (long first: %s)",
+    async (longFirst) => {
+      setRuntimeTimeoutDefaults({ [listKey]: 1_000 });
+      const observed = transport();
+      const first = catalog(longFirst ? 30_000 : 1_000);
+      const second = catalog(longFirst ? 1_000 : 30_000);
+      const [short, long] = longFirst ? [second, first] : [first, second];
+      await vi.advanceTimersByTimeAsync(0);
+      const pendingLists = [...observed.lists];
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(observed.metadata).toEqual([9_000]);
+      expect(pendingLists.toSorted((a, b) => a - b)).toEqual([1_000, 30_000]);
+      await expect(short).resolves.toMatchObject({
+        providers: {},
+        outcomes: [{ status: "unavailable" }],
+      });
+      const ready = {
+        provider: { models: [{ id: modelId, name: "From metadata" }] },
+        outcomes: [{ status: "ready" }],
+      };
+      await expect(long).resolves.toMatchObject(ready);
+      const cached = catalog(750);
+      await vi.advanceTimersByTimeAsync(750);
+      await expect(cached).resolves.toMatchObject(ready);
+      expect(observed.lists).toHaveLength(2);
+      expect(observed.metadata).toHaveLength(1);
+    },
+  );
   it.each(["api_key", "device_code"] as const)(
     "uses the %s setup caller's list deadline",
     async (kind) => {
