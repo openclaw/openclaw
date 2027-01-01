@@ -92,8 +92,11 @@ function resolveProviderQuery(
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
-  for (const options of layers) {
+  for (const layer of [config, entry]) {
+    if (providerId === "deepgram" && layer?.language?.trim()) {
+      delete query.language;
+    }
+    const options = layer?.providerOptions?.[providerId];
     if (!options) {
       continue;
     }

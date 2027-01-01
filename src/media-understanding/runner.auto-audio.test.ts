@@ -357,7 +357,12 @@ describe("runCapability provider options", () => {
               auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },
             },
             providerOptions: {
-              deepgram: { detectLanguage: false, smart_format: false, punctuate: true },
+              deepgram: {
+                language: "en",
+                detectLanguage: false,
+                smart_format: false,
+                punctuate: true,
+              },
             },
           },
           models: [
@@ -366,6 +371,7 @@ describe("runCapability provider options", () => {
               model: "nova-3",
               capabilities: ["audio"],
               baseUrl: "https://entry.example",
+              language: "es",
               headers: entryHeaders,
               request: {
                 headers: { "X-Entry-Request": "entry" },
@@ -405,11 +411,13 @@ describe("runCapability provider options", () => {
     expect(result.outputs).toMatchObject([{ text: "ok" }]);
     expect({
       baseUrl: seen?.baseUrl,
+      language: seen?.language,
       headers: seen?.headers,
       query: seen?.query,
       request: seen?.request,
     }).toStrictEqual({
       baseUrl: "https://entry.example",
+      language: "es",
       headers: { ...providerHeaders, ...configHeaders, ...entryHeaders },
       query: { detect_language: true, punctuate: false, smart_format: true },
       request: {
