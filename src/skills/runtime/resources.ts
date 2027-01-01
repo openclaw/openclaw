@@ -19,12 +19,7 @@ import {
   WorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import {
-  collectErrorGraphCandidates,
-  extractErrorCode,
-  isMissingPathError,
-  readErrorCauses,
-} from "../../infra/errors.js";
+import { isMissingPathError } from "../../infra/errors.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
@@ -324,7 +319,7 @@ export async function prepareSkillResourceDelivery(
       matchesExplicitSelection(skill, selection),
     );
     const mustDeliver = explicitlySelected || Boolean(pin);
-    if (!Value.Check(metadata.name, skill.name)) {
+    if (!skill.baseDir && !Value.Check(metadata.name, skill.name)) {
       if (mustDeliver) {
         throw contextualizeSkillResourceError(
           skill,
@@ -363,15 +358,6 @@ export async function prepareSkillResourceDelivery(
         });
       }
     } catch (error) {
-      if (
-        !mustDeliver &&
-        collectErrorGraphCandidates(error, readErrorCauses).some(
-          (cause) => extractErrorCode(cause) === "too-large",
-        )
-      ) {
-        log.warn("Skipping oversized automatic skill.", { file: skill.filePath });
-        continue;
-      }
       throw contextualizeSkillResourceError(skill, error);
     }
     library.assertCurrent();
@@ -385,6 +371,7 @@ export async function prepareSkillResourceDelivery(
       continue;
     }
     if (
+      !skill.baseDir &&
       !mustDeliver &&
       files.some(
         (file) =>

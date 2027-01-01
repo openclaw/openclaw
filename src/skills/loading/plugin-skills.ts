@@ -290,8 +290,15 @@ function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenCla
       });
     }
   }
+  const selected = new Set(selectPluginEntries(records).map((entry) => entry.skill.filePath));
   return [
-    ...new Map(selectPluginEntries(records).map((entry) => [entry.skill.filePath, entry])).values(),
+    ...new Map(
+      records.flatMap((record) =>
+        "entry" in record && selected.has(record.filePath)
+          ? [[record.filePath, record.entry] as const]
+          : [],
+      ),
+    ).values(),
   ];
 }
 

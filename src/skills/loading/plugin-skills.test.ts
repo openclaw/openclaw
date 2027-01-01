@@ -22,6 +22,8 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { expandExplicitSkillReferences } from "../discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { findMissingSkillFiles } from "../discovery/missing-files.js";
 import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import { captureWarningLogger } from "./loading.test-support.js";
@@ -351,10 +353,27 @@ describe("resolvePluginSkillRoots", () => {
     const plugin = makePlugin(f.p, {
       format: "bundle",
       bundleFormat: "claude",
-      bundleCapabilities: ["skills"],
+      bundleCapabilities: ["skills", "commands"],
       skills: ["agents"],
     });
     register(plugin);
+    await fs.mkdir(path.join(f.p, ".claude-plugin"));
+    await fs.writeFile(
+      path.join(f.p, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "helper" }),
+    );
+    await fs.mkdir(path.join(f.p, "commands"));
+    await fs.writeFile(
+      path.join(f.p, "commands", "reviewer.md"),
+      "---\ndescription: Existing review command\n---\nExisting command: $ARGUMENTS\n",
+    );
+    const commands = buildWorkspaceSkillCommandSpecs(f.w, { config: f.config });
+    expect(
+      expandExplicitSkillReferences({ text: "/reviewer sample", skillCommands: commands }).body,
+    ).toBe("Existing command: sample");
+    expect(
+      commands.find((command) => command.skillFile === path.join(agents, "reviewer.md"))?.name,
+    ).toBe("reviewer_2");
     expect(inspectSkills(plugin).skillDetails).toEqual([
       { name: "reviewer", description: "Review code" },
     ]);
@@ -503,6 +522,12 @@ describe("resolvePluginSkillRoots", () => {
               content: "Root companion.\n",
             });
           }
+        } else if (directoryRoot === "custom") {
+          expect(inspectSkills(plugin).skillDetails).toContainEqual({
+            name: "reviewer",
+            description: "Secondary",
+          });
+          await expect(readPluginSkill(plugin, "reviewer")).rejects.toThrow("ambiguous");
         }
       }
     },

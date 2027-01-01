@@ -205,12 +205,12 @@ function assembleWorkspaceSkillCommandSpecs(
     used.add(unique);
     return unique;
   };
-  for (const entry of eligible) {
+  const addSkillCommand = (entry: SkillEntry) => {
     if (
       !isSkillUserInvocable(entry) ||
       !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
     ) {
-      continue;
+      return;
     }
     const rawName = entry.skill.name;
     const unique = claimName(rawName);
@@ -263,6 +263,11 @@ function assembleWorkspaceSkillCommandSpecs(
       recordSkillCommandFileHost(spec, fileHost, workspaceDir);
     }
     specs.push(spec);
+  };
+  for (const entry of eligible) {
+    if (entry.skill.baseDir) {
+      addSkillCommand(entry);
+    }
   }
 
   if (
@@ -427,6 +432,11 @@ function assembleWorkspaceSkillCommandSpecs(
           sourceFilePath: filePath,
         }),
       );
+    }
+  }
+  for (const entry of eligible) {
+    if (!entry.skill.baseDir) {
+      addSkillCommand(entry);
     }
   }
   return specs;
