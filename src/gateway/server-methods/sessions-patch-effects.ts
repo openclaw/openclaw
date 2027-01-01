@@ -7,6 +7,8 @@ import type { SessionEntryCommitContext } from "../../config/sessions/session-ac
 import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { resumeSessionControllerMailboxes } from "../../sessions/session-controller.mailbox.js";
 import { triggerSessionPatchHook } from "../session-patch-hooks.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { registerCommittedSessionCategory } from "./session-create-category.js";
@@ -49,6 +51,15 @@ export async function publishSessionPatchEffects(params: {
       sessionKey: target.canonicalKey,
       patch: target.fullPatch,
     });
+    if (target.fullPatch.queuePausedAt === null) {
+      resumeSessionControllerMailboxes(
+        captureSessionTarget({
+          storeScope: target.storePath,
+          sessionKey: target.canonicalKey,
+          agentId: target.targetAgentId,
+        }),
+      );
+    }
     persistSessionPatchModelSelection({
       cfg: params.cfg,
       callerScopes: params.callerScopes,

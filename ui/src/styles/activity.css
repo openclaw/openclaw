@@ -1098,10 +1098,6 @@ openclaw-activity-page {
   display: none;
 }
 
-.activity-feed__session:not(:has(.session-row__fact, .activity-feed__git)) {
-  min-height: 0;
-}
-
 .activity-feed__images {
   display: block;
 }

@@ -7,7 +7,6 @@ import { openSlot } from "../sidebar-layout.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import {
-  captureSessionWorkspaceNavigation,
   clearWorkspaceTimer,
   getSessionWorkspace,
   isCurrentSessionWorkspace,
@@ -58,19 +57,22 @@ async function openSessionWorkspaceFileView(
   sessionWorkspaceForHost(state).publish();
 }
 
-function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
+function revealSessionWorkspaceFile(state: SessionWorkspaceHost, filePath: string) {
+  const path = filePath.replace(/^\.\//, "");
   const workspace = getSessionWorkspace(state);
+  selectSessionWorkspacePreview(state, null, { restoreNavigation: false });
   clearWorkspaceTimer(workspace);
-  const normalizedPath = path.replaceAll("\\", "/");
-  const separator = normalizedPath.lastIndexOf("/");
-  workspace.browserPath = separator > 0 ? normalizedPath.slice(0, separator) : "";
+  const separator = path.lastIndexOf("/");
+  workspace.browserPath = separator > 0 ? path.slice(0, separator) : "";
   workspace.browserSearch = "";
   workspace.filter = "all";
   workspace.tree!.treeVisible = true;
   workspace.tree!.searchOpen = false;
-  workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
-  selectSessionWorkspacePreview(state, null);
-  workspace.activeId = `file:${path}`;
+  if (workspace.mobileNavigation) {
+    workspace.mobileNavigation.expandedGroups.workspace = true;
+  }
+  workspace.activeId = null;
+  workspace.pendingReveal = path;
   loadSessionWorkspace(state, workspace, true);
   sessionWorkspaceForHost(state).publish();
 }
