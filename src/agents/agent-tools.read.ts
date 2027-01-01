@@ -446,7 +446,9 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
     containmentSource?: ApplyPatchContainmentSource;
     bridge?: SandboxFsBridge;
     readPathValidation?: "bridge";
-    resolveOgg?: (uri: string) => Promise<string | undefined>;
+    resolveOgg?: NonNullable<
+      import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"]
+    >["resolveOgg"];
     ownFile?: (resolvedHostPath: string) => Promise<string | undefined>;
   },
 ): AnyAgentTool<TDetails> {
@@ -465,13 +467,15 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
     execute: async (toolCallId, args, signal, onUpdate) => {
       const record = getToolParamsRecord(args);
       let normalizedRecord: Record<string, unknown> | undefined;
+      let recording;
       for (const key of pathParamKeys) {
         const rawFilePath = record?.[key];
         if (typeof rawFilePath !== "string" || !rawFilePath.trim()) {
           continue;
         }
+        recording = await options?.resolveOgg?.(rawFilePath);
         const filePath = await normalizeFileToolPathParam(
-          (await options?.resolveOgg?.(rawFilePath)) ?? rawFilePath,
+          recording?.path ?? rawFilePath,
           options?.resolutionCwd ?? root,
           options?.bridge,
         );
@@ -528,7 +532,8 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
             options.bridge && !legacyBridge ? guardPath : (sandboxResult?.resolved ?? ownPath);
         }
       }
-      return tool.execute(toolCallId, normalizedRecord ?? args, signal, onUpdate);
+      const execute = () => tool.execute(toolCallId, normalizedRecord ?? args, signal, onUpdate);
+      return recording ? recording.run(execute) : execute();
     },
   };
 }

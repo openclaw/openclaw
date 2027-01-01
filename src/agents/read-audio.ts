@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   providerAudioOmissions,
   type AudioContent,
@@ -31,7 +32,6 @@ const attempts = new WeakMap<
     reservation: Allowance;
     active: boolean;
     ogg?: ReadonlyMap<string, string | (() => Promise<string | undefined>)>;
-    verified?: Map<string, string>;
   }
 >();
 const markers = new WeakMap<TextContent, Marker>();
@@ -83,9 +83,16 @@ export function createReadAudioReceiver(
     reservation: { limit: MAX_AUDIO_BYTES, used: 0 },
     active: supportsAudio === true,
     ogg: undefined,
-    verified: undefined,
   };
   attempts.set(owner, attempt);
+  // A verified workspace path belongs to this read, not other calls in the same turn.
+  const reading = new AsyncLocalStorage<{ path: string; uri: string; lookup: unknown }>();
+  const current = (path: string) => {
+    const entry = reading.getStore();
+    return entry?.path === path && attempt.ogg?.get(entry.uri) === entry.lookup
+      ? entry.uri
+      : undefined;
+  };
   const capture = (clip: Clip): TextContent => {
     owner.throwIfAborted();
     if (clip.data.length > remainingBytes(attempt.reservation)) {
@@ -102,9 +109,7 @@ export function createReadAudioReceiver(
     const marker = { text: block.text, reservation: attempt.reservation, bytes: clip.data.length };
     markers.set(block, marker);
     const source =
-      clip.mimeType === "audio/ogg"
-        ? clip.path && (attempt.verified?.get(clip.path) ?? clip.path)
-        : clip.path;
+      clip.mimeType === "audio/ogg" ? clip.path && (current(clip.path) ?? clip.path) : clip.path;
     attempt.clips.set(marker, { ...clip, path: source });
     return block;
   };
@@ -118,11 +123,10 @@ export function createReadAudioReceiver(
       if (!path || owner.aborted || attempt.ogg?.get(uri) !== lookup) {
         throw new Error("Recording is no longer available.");
       }
-      (attempt.verified ??= new Map()).set(path, uri);
-      return path;
+      return { path, run: <T>(read: () => T) => reading.run({ path, uri, lookup }, read) };
     },
     allowsOgg: (path: string) =>
-      !owner.aborted && (attempt.ogg?.get(path) === path || attempt.verified?.has(path) === true),
+      !owner.aborted && (attempt.ogg?.get(path) === path || current(path) !== undefined),
     available: () => attempt.active,
     remainingBytes: () => remainingBytes(attempt.reservation),
   });
@@ -142,7 +146,6 @@ export function projectReadAudio(
   }
   attempt.active = true;
   attempt.ogg = ogg;
-  attempt.verified = undefined;
   if (preserveHistory && attempt.reservation.used > budget.remaining) {
     throw new Error("The recordings exceed the audio input limit. Send fewer recordings together.");
   }

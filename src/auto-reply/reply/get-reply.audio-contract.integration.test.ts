@@ -620,3 +620,38 @@ it("text follow-up does not verify historical recordings", async () => {
     watch.mockRestore();
   }
 });
+
+it("limits workspace verification to the read that requested it", async () => {
+  const { createReadAudioReceiver, projectReadAudio } = await import("../../agents/read-audio.js");
+  const owner = new AbortController().signal;
+  const reader = createReadAudioReceiver(owner, true, true)!;
+  const uri = "media://inbound/note.ogg";
+  const copy = path.join(process.cwd(), "media", "inbound", "note.ogg");
+  const verify = vi.fn(async () => copy);
+  projectReadAudio(
+    { messages: [] },
+    owner,
+    { remaining: 10000 },
+    undefined,
+    false,
+    new Map([[uri, verify]]),
+  );
+  const first = await reader.resolveOgg!(uri);
+  expect(first?.path).toBe(copy);
+  const pending = first!.run(async () => {
+    await Promise.resolve();
+    expect(reader.allowsOgg!(copy)).toBe(true);
+    reader({ path: copy, mimeType: "audio/ogg", data: Buffer.from("synthetic") });
+  });
+  expect(reader.allowsOgg!(copy)).toBe(false);
+  await pending;
+  expect(reader.allowsOgg!(copy)).toBe(false);
+  const second = await reader.resolveOgg!(uri);
+  expect(verify).toHaveBeenCalledTimes(2);
+  expect(() =>
+    second!.run(() => {
+      throw new Error("read failed");
+    }),
+  ).toThrow("read failed");
+  expect(reader.allowsOgg!(copy)).toBe(false);
+});
