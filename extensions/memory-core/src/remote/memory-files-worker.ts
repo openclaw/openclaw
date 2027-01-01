@@ -46,7 +46,6 @@ type FileCommand =
       operation: "inspect";
       filePath: string;
       multimodal?: Parameters<MemoryWorkspaceFiles["inspectFile"]>[2];
-      reportUnreadable?: boolean;
     }
   | {
       operation: "read";
@@ -145,7 +144,13 @@ export async function serveMemoryFiles(options: {
   const workspace = path.resolve(options.workspace);
   let result: unknown;
   let failure:
-    | { message: string; name?: string; code?: string; publication?: "uncertain" | "committed" }
+    | {
+        message: string;
+        name?: string;
+        code?: string;
+        publication?: "uncertain" | "committed";
+        memoryPath?: string;
+      }
     | undefined;
   try {
     switch (request.operation) {
@@ -167,23 +172,9 @@ export async function serveMemoryFiles(options: {
         result = { files, skipped, ...(unreadable.length ? { unreadable } : {}) };
         break;
       }
-      case "inspect": {
-        let unreadable: { path: string; code: string } | undefined;
-        const entry = await buildFileEntry(
-          request.filePath,
-          workspace,
-          request.multimodal,
-          request.reportUnreadable
-            ? (filePath, code) => {
-                unreadable = { path: filePath, code };
-              }
-            : undefined,
-        );
-        result = request.reportUnreadable
-          ? { entry, ...(unreadable ? { unreadable } : {}) }
-          : entry;
+      case "inspect":
+        result = await buildFileEntry(request.filePath, workspace, request.multimodal);
         break;
-      }
       case "read":
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
@@ -212,6 +203,9 @@ export async function serveMemoryFiles(options: {
     failure = {
       message: error instanceof Error ? error.message : String(error),
       ...(error instanceof Error ? { name: error.name } : {}),
+      ...(request.operation === "inspect"
+        ? { memoryPath: path.relative(workspace, request.filePath).replace(/\\/g, "/") }
+        : {}),
       ...(error &&
       typeof error === "object" &&
       "publication" in error &&

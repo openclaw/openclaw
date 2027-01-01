@@ -41,22 +41,6 @@ it("maps workspace paths while preserving configured external Memory roots", asy
 });
 
 it.each([
-  null,
-  { path: "memory/note.md", absPath: remoteNote, hash: "note-hash", mtimeMs: 1, size: 4 },
-])(
-  "accepts an older worker's inspection reply with partial reporting requested: %j",
-  async (entry) => {
-    const f = fixture();
-    f.reply(entry);
-    const unreadable = vi.fn();
-    await expect(f.files.inspectFile(note, "/gateway", undefined, unreadable)).resolves.toEqual(
-      entry ? { ...entry, absPath: note } : null,
-    );
-    expect(unreadable).not.toHaveBeenCalled();
-  },
-);
-
-it.each([
   undefined,
   '{"result":',
   { message: "content changed", name: "MemoryWriteConflictError", code: "CONFLICT" },

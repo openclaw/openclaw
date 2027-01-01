@@ -224,7 +224,7 @@ it("preserves the malformed diary error code across the remote file protocol", a
 });
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "reports unreadable sources only to callers that ask to skip them",
+  "preserves strict reads and reports remote source paths",
   async () => {
     const remote = path.join(fixture.state.workspaceDir, "node");
     const locked = path.join(remote, "memory", "locked");
@@ -264,10 +264,10 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       );
       expect(listed.map((file) => path.basename(file))).toEqual(["note.md"]);
       expect(unreadable.mock.calls).toEqual([["memory/locked", "EACCES"]]);
-      await expect(files.inspectFile(outside, remote)).rejects.toMatchObject({ code: "EACCES" });
-      unreadable.mockClear();
-      await expect(files.inspectFile(outside, remote, undefined, unreadable)).resolves.toBeNull();
-      expect(unreadable.mock.calls).toEqual([["../outside.md", "EACCES"]]);
+      await expect(files.inspectFile(outside, remote)).rejects.toMatchObject({
+        code: "EACCES",
+        memoryPath: "../outside.md",
+      });
     } finally {
       await fs.chmod(locked, 0o755);
       await fs.chmod(outside, 0o600);

@@ -164,12 +164,33 @@ export async function resolveMemorySourceFileEntries(params: {
   const entries = await runWithConcurrency(
     files.map((file) => async () => {
       params.signal?.throwIfAborted();
-      return await (params.files?.inspectFile ?? buildFileEntry)(
-        file,
-        params.workspaceDir,
-        params.settings.multimodal,
-        params.onUnreadableFile,
-      );
+      try {
+        return await (params.files?.inspectFile ?? buildFileEntry)(
+          file,
+          params.workspaceDir,
+          params.settings.multimodal,
+        );
+      } catch (error) {
+        if (
+          !params.onUnreadableFile ||
+          !error ||
+          typeof error !== "object" ||
+          !("code" in error) ||
+          (error.code !== "EACCES" && error.code !== "EPERM")
+        ) {
+          throw error;
+        }
+        const memoryPath = params.files
+          ? "memoryPath" in error && typeof error.memoryPath === "string"
+            ? error.memoryPath
+            : undefined
+          : path.relative(params.workspaceDir, file).replace(/\\/g, "/");
+        if (memoryPath === undefined) {
+          throw error;
+        }
+        params.onUnreadableFile(memoryPath, error.code);
+        return null;
+      }
     }),
     params.concurrency,
   );

@@ -41,7 +41,13 @@ export function createWorkspaceMemoryFileClient(options: {
     assertCurrent?.();
     let response: {
       result: T;
-      error?: { message: string; code?: string; name?: string; publication?: string };
+      error?: {
+        message: string;
+        code?: string;
+        name?: string;
+        publication?: string;
+        memoryPath?: string;
+      };
     };
     try {
       const reply = await options.request(JSON.stringify(request), options.signal, assertCurrent);
@@ -60,6 +66,9 @@ export function createWorkspaceMemoryFileClient(options: {
       throw Object.assign(new Error(response.error.message), {
         ...(response.error.code ? { code: response.error.code } : {}),
         ...(response.error.name ? { name: response.error.name } : {}),
+        ...(typeof response.error.memoryPath === "string"
+          ? { memoryPath: response.error.memoryPath }
+          : {}),
         ...(["uncertain", "committed"].includes(response.error.publication ?? "")
           ? { publication: response.error.publication }
           : {}),
@@ -118,25 +127,12 @@ export function createWorkspaceMemoryFileClient(options: {
       }
       return result.files.map(gateway);
     },
-    async inspectFile(file, _workspace, multimodal, onUnreadableFile) {
-      type Entry = Awaited<ReturnType<MemoryWorkspaceFiles["inspectFile"]>>;
-      const reply = await call<
-        Entry | { entry: Entry; unreadable?: { path: string; code: string } }
-      >({
+    async inspectFile(file, _workspace, multimodal) {
+      const result = await call<Awaited<ReturnType<MemoryWorkspaceFiles["inspectFile"]>>>({
         operation: "inspect",
         filePath: host(file),
         multimodal,
-        ...(onUnreadableFile ? { reportUnreadable: true } : {}),
       });
-      let result: Entry;
-      if (reply && "entry" in reply) {
-        if (reply.unreadable) {
-          onUnreadableFile?.(reply.unreadable.path, reply.unreadable.code);
-        }
-        result = reply.entry;
-      } else {
-        result = reply;
-      }
       return result ? { ...result, absPath: gateway(result.absPath) } : null;
     },
     async readFile({ workspaceDir: _workspace, extraPaths, relPath, ...params }) {

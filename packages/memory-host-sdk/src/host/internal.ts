@@ -516,20 +516,11 @@ export async function listMemoryFiles(
   return deduped;
 }
 
-async function readIndexingFile(
-  params: Parameters<typeof readRegularFile>[0],
-  label: string,
-  onUnreadable?: (code: string) => void,
-) {
+async function readIndexingFile(params: Parameters<typeof readRegularFile>[0], label: string) {
   try {
     return await retryTransientMemoryRead(() => readRegularFile(params), label);
   } catch (error) {
     if (isFileMissingError(error)) {
-      return null;
-    }
-    const code = readErrorCode(error);
-    if (onUnreadable && (code === "EACCES" || code === "EPERM")) {
-      onUnreadable(code);
       return null;
     }
     if (error instanceof FsSafeError && error.code === "path-mismatch") {
@@ -546,7 +537,6 @@ export async function buildFileEntry(
   absPath: string,
   workspaceDir: string,
   multimodal?: MemoryMultimodalSettings,
-  onUnreadableFile?: (relativePath: string, code: string) => void,
 ): Promise<MemoryFileEntry | null> {
   const admission = await statEnumerableMemoryFile(absPath);
   if (!admission) {
@@ -564,7 +554,6 @@ export async function buildFileEntry(
       maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
     },
     modality ? `read multimodal memory file ${absPath}` : `read memory index file ${absPath}`,
-    onUnreadableFile ? (code) => onUnreadableFile(normalizedPath, code) : undefined,
   );
   if (!read) {
     return null;

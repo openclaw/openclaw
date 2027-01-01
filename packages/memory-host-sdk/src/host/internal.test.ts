@@ -677,27 +677,6 @@ describe("memory host SDK package internals", () => {
     }
   });
 
-  it.each(["EACCES", "EPERM", "EIO", "path-mismatch"])(
-    "only skips permission errors when the indexing caller opts in (%s)",
-    async (code) => {
-      const workspace = getTmpDir();
-      const file = path.join(workspace, "note.md");
-      await fs.writeFile(file, "note");
-      const failure = Object.assign(new Error("read failed"), { code });
-      vi.spyOn(fsUtils, "readRegularFile").mockRejectedValue(failure);
-      await expect(buildFileEntry(file, workspace)).rejects.toBe(failure);
-      const unreadable = vi.fn();
-      const read = buildFileEntry(file, workspace, undefined, unreadable);
-      if (code === "EACCES" || code === "EPERM") {
-        await expect(read).resolves.toBeNull();
-        expect(unreadable.mock.calls).toEqual([["note.md", code]]);
-      } else {
-        await expect(read).rejects.toBe(failure);
-        expect(unreadable).not.toHaveBeenCalled();
-      }
-    },
-  );
-
   it.each([
     { kind: "markdown", mutation: "deletion" },
     { kind: "multimodal", mutation: "deletion" },
