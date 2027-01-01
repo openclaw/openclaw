@@ -69,6 +69,7 @@ it("reports actionable corrections for each new profile violation, including unt
     `it('checks YAML', () => expect(parseYaml(input).spec).toEqual({}));
     it('checks class', () => expect(classes).toEqual(['openclaw:demo']));
     it('selects a route', () => expect(resolveModelProfileClasses(input)).toEqual(['caller', 'openclaw:demo']));
+    it('selects into a local variable', () => { const classes = resolveModelProfileClasses(input); expect(classes).toEqual(['caller', 'openclaw:demo']); });
     it('checks actual request', () => { const p = parseYaml(input); expect(buildRequest(p).body).toEqual({}); });`,
   );
   const output = check(1);
@@ -135,6 +136,8 @@ it("distinguishes serialized citations from prompt text and catalog behavior fro
     `metadata: {sources: [{uri: 'https://example.org/model-card', revision: '${"1a".repeat(20)}'}]}\n${behavior}`,
   );
   expect(check(1)).toContain("40-hex revision");
+  write(family, `# ${url}\n${behavior}`);
+  expect(check(1)).toContain("including comments");
 });
 
 it("isolates staged sources and requires pruning without allowing a provider transfer or baseline expansion", () => {
@@ -181,6 +184,8 @@ it("moves existing mirror debt only with a verified rename in the same directory
 });
 
 it("runs the profile guard once in changed, hosted central and full lint plans", () => {
+  const mainPushChecks = fs.readFileSync("scripts/ci-main-push-checks.sh", "utf8");
+  expect(mainPushChecks).toContain('pnpm check:model-profiles-lint "${ratchet_base_args[@]}"');
   const changed = detectChangedLanes([family]);
   const full = detectChangedLanes([family, "package.json"]);
   const hosted = {

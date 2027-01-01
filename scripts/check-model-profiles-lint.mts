@@ -7,7 +7,6 @@ import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   compareRatchetCounts,
-  listRatchetRenames,
   loadRatchetReference,
   loadRatchetSnapshot,
   loadRatchetSources,
@@ -21,7 +20,7 @@ import {
 const baselinePath = "config/model-profiles-lint-baseline.txt";
 const fixes = {
   "no-self-blob-url":
-    "Do NOT cite OpenClaw Git commits or blob URLs in metadata.sources. git log already tracks code provenance; these citations bloat runtime bundles. Omit metadata.sources for OpenClaw-owned defaults or cite only an external primary model card or benchmark URL. Use the URL itself for external pins, not a 40-hex revision field.",
+    "Do NOT cite OpenClaw Git commits or blob URLs in metadata.sources. Remove self-blob links from the entire profile, including comments. git log already tracks code provenance; these citations bloat runtime bundles. Omit metadata.sources for OpenClaw-owned defaults or cite only an external primary model card or benchmark URL. Use the URL itself for external pins, not a 40-hex revision field.",
   "no-empty-profile-spec":
     "Empty shell profiles are forbidden. Bind models directly to their owning family profile until there is a concrete, verified behavioral override.",
   "no-scalar-leaf-wrapper":
@@ -81,7 +80,14 @@ function mirrorTests(file: string, source: string) {
     let mirror = false;
     let behavior = false;
     const staticClasses = new Set<Node>();
+    const computed = new Set<string>();
     traverseFast(callback.body, (call) => {
+      if (call.type === "VariableDeclarator" && call.id.type === "Identifier" && call.init) {
+        const init = call.init.type === "AwaitExpression" ? call.init.argument : call.init;
+        if (init.type === "CallExpression" && !/parse|readFile/iu.test(text(init.callee))) {
+          computed.add(call.id.name);
+        }
+      }
       if (call.type !== "CallExpression") {
         return;
       }
@@ -110,6 +116,7 @@ function mirrorTests(file: string, source: string) {
       ) {
         mirror = true;
       } else if (
+        !computed.has(actual) &&
         !actual.includes("(") &&
         (staticClasses.has(call) || /^(?:classes|classIds?|["']openclaw:)/iu.test(actual))
       ) {
@@ -259,6 +266,33 @@ function findings(title: string, deltas: RatchetCountDelta[]) {
   }));
 }
 
+function exactRenames(root: string, ref: string, staged: boolean) {
+  const parts = execFileSync(
+    "git",
+    [
+      "diff",
+      "--name-status",
+      "-z",
+      "--find-renames=100%",
+      "--diff-filter=R",
+      ...(staged ? ["--cached"] : []),
+      ref,
+      "--",
+      ...inputs,
+    ],
+    { cwd: root, encoding: "utf8" },
+  ).split("\0");
+  const moves: { from: string; to: string }[] = [];
+  for (let index = 0; index + 2 < parts.length; index += 3) {
+    const from = parts[index + 1];
+    const to = parts[index + 2];
+    if (from && to && path.posix.dirname(from) === path.posix.dirname(to)) {
+      moves.push({ from, to });
+    }
+  }
+  return moves;
+}
+
 export function main(root = process.cwd(), argv = process.argv.slice(2)) {
   try {
     const args = parseRatchetArgs(argv);
@@ -285,10 +319,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
         ? reference
         : loadRatchetSnapshot(root, baselinePath, args.staged, parseBaseline);
     if (ref && reference) {
-      for (const { from, to } of listRatchetRenames(root, ref, args.staged, inputs)) {
-        if (path.posix.dirname(from) !== path.posix.dirname(to)) {
-          continue;
-        }
+      for (const { from, to } of exactRenames(root, ref, args.staged)) {
         for (const rule of Object.keys(fixes)) {
           if (rule === "profile-leaf-count-ratchet") {
             continue;
