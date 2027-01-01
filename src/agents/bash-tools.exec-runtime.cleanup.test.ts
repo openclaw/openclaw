@@ -701,6 +701,70 @@ it.each([
   expect(bestEffortTerminate).not.toHaveBeenCalled();
 });
 
+it.each(["stale workspace", "cancelled", "cancel fails"])(
+  "keeps sandbox settlement truthful when the handoff is interrupted: %s",
+  async (mode) => {
+    const scopeKey = "sandbox-interrupted";
+    const terminate = vi.fn(async () => {});
+    if (mode === "cancel fails") {
+      terminate.mockRejectedValueOnce(new Error("scan failed"));
+    }
+    const finalizeExec = vi.fn(async () => {});
+    let cancel: SpawnInput["onCancel"];
+    queueRun(
+      async () => createRunExit(),
+      "",
+      (input) => {
+        cancel = input.onCancel;
+        return {};
+      },
+    );
+    const run = await runTestExecProcess({
+      scopeKey,
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) => ({
+          env,
+          terminate: async () => {},
+          [sandboxSurvivors]: {
+            probe: async () => {
+              if (mode !== "stale workspace") {
+                cancel?.("manual-cancel");
+              }
+              return true;
+            },
+            terminate,
+            retain: () => {
+              if (mode === "stale workspace") {
+                throw new Error("workspace owner changed");
+              }
+              return () => {};
+            },
+          },
+          interrupt: async () => false,
+        }),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+        finalizeExec,
+      },
+    });
+    await expect(run.promise).resolves.toMatchObject({ status: "completed", exitCode: 0 });
+    expect(finalizeExec).toHaveBeenCalledOnce();
+    const groups = listRunningSessions().filter((item) => item.scopeKey === scopeKey);
+    expect(groups.map((group) => group.cleanupUncertain)).toEqual(
+      mode === "cancelled" ? [] : [true],
+    );
+    await stopReleasedProcesses();
+    expect(terminate).toHaveBeenCalledTimes(mode === "cancel fails" ? 2 : 1);
+    expect(listRunningSessions().filter((item) => item.scopeKey === scopeKey)).toEqual([]);
+  },
+);
+
 it("keeps a timed-out worker stoppable when its cleanup scan fails", async () => {
   const bestEffortTerminate = vi.fn(async () => {});
   const terminate = vi.fn(async () => {}).mockRejectedValueOnce(new Error("scan failed"));

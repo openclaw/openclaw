@@ -537,11 +537,11 @@ export async function runExecProcess({
           probeSandboxProcess,
           terminateSandboxProcess,
           earlyTermination !== undefined,
+          () => sandboxTermination !== undefined,
           stopSandboxParent,
           () => {
-            const release = retainSandboxGroup?.();
             terminateSandboxProcess = undefined;
-            return release;
+            return retainSandboxGroup?.();
           },
           (stop) => {
             sandboxTermination = undefined;

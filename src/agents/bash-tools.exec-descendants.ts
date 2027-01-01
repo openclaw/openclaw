@@ -33,6 +33,7 @@ export async function settleSandboxDescendants(
   probe: () => Promise<boolean | undefined>,
   terminate: () => Promise<void>,
   earlyStopFailed: boolean,
+  stopPending: () => boolean,
   stopParent: () => Promise<StopOutcome>,
   handOff: () => (() => void) | undefined,
   onSettled: (stop: () => Promise<StopOutcome>) => void,
@@ -51,13 +52,22 @@ export async function settleSandboxDescendants(
   } catch {
     uncertain = true;
   }
-  if (!earlyStopFailed && (session.requestCancelled || session.cancellationRequested)) {
+  if (
+    !earlyStopFailed &&
+    (session.requestCancelled || session.cancellationRequested || stopPending())
+  ) {
     if ((await stopParent()).status === "stopped") {
       return outcome;
     }
     uncertain = true;
   }
-  const group = adoptSandboxGroup(session, probe, terminate, handOff());
+  let release: ReturnType<typeof handOff>;
+  try {
+    release = handOff();
+  } catch {
+    uncertain = true;
+  }
+  const group = adoptSandboxGroup(session, probe, terminate, release);
   group.cleanupUncertain = uncertain;
   session.survivorGroup = group;
   onSettled(group.adopted!.stop);
