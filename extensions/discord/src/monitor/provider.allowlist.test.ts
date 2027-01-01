@@ -361,6 +361,12 @@ it.each([
   }
   const wrong: string[] = [];
   const otherSettings: string[] = [];
+  const cases: Array<{
+    configured: NonNullable<DiscordGuildEntry["channels"]>;
+    named: NonNullable<DiscordGuildEntry["channels"]>[string][];
+    byName?: NonNullable<DiscordGuildEntry["channels"]>[string];
+    merged?: NonNullable<DiscordGuildEntry["channels"]>[string];
+  }> = [];
   for (const combination of combinations.filter((entries) => entries.length > 0)) {
     for (const reversed of [false, true]) {
       const ordered = combination.map(([key, entry]): [string, object] => {
@@ -389,40 +395,46 @@ it.each([
       );
       const byName = configured[normalizeDiscordSlug(name)] ?? configured[name] ?? configured["*"];
       const merged = named.length > 0 ? Object.assign({}, ...named.toReversed()) : byName;
-      for (const [link, entry] of [
-        ["none", byName],
-        ["another channel", byName],
-        ["this channel", merged],
-      ] as const) {
-        vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async (params) =>
-          params.entries.map((input) =>
-            link === "none"
-              ? { input, resolved: false }
-              : resolvedChannel(input, name, link === "this channel" ? "246" : "468"),
-          ),
-        );
-        const { guildEntries } = await resolve({
-          guildEntries: { "145": { channels: configured } },
-        });
-        const rules = link === "this channel" ? [entry] : [entry, ...named];
-        const expected = everyone.filter((person) =>
-          rules.every(
-            (rule) => rule && rule.enabled !== false && (!rule.users || person === "alice"),
-          ),
-        );
-        const guildInfo = { ...guildEntries?.["145"], id: "145" };
-        for (const [scope, admitted, channelConfig] of admittedPeople(guildInfo, name)) {
-          const shown = settingsOf(channelConfig);
-          if (admitted.length > 0 && shown !== settingsOf(entry)) {
-            otherSettings.push(
-              `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${shown}`,
-            );
-          }
-          if (admitted.join(", ") !== expected.join(", ")) {
-            wrong.push(
-              `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${admitted.join(", ")}`,
-            );
-          }
+      cases.push({ configured, named, byName, merged });
+    }
+  }
+  const guildId = (index: number) => String(1000 + index);
+  for (const link of ["none", "another channel", "this channel"]) {
+    vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async (params) =>
+      params.entries.map((input) =>
+        link === "none"
+          ? { input, resolved: false }
+          : {
+              ...resolvedChannel(input, name, link === "this channel" ? "246" : "468"),
+              guildId: input.split("/")[0],
+            },
+      ),
+    );
+    const { guildEntries } = await resolve({
+      guildEntries: Object.fromEntries(
+        cases.map(({ configured }, index) => [guildId(index), { channels: configured }]),
+      ),
+    });
+    for (const [index, { configured, named, byName, merged }] of cases.entries()) {
+      const entry = link === "this channel" ? merged : byName;
+      const rules = link === "this channel" ? [entry] : [entry, ...named];
+      const expected = everyone.filter((person) =>
+        rules.every(
+          (rule) => rule && rule.enabled !== false && (!rule.users || person === "alice"),
+        ),
+      );
+      const guildInfo = { ...guildEntries?.[guildId(index)], id: guildId(index) };
+      for (const [scope, admitted, channelConfig] of admittedPeople(guildInfo, name)) {
+        const shown = settingsOf(channelConfig);
+        if (admitted.length > 0 && shown !== settingsOf(entry)) {
+          otherSettings.push(
+            `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${shown}`,
+          );
+        }
+        if (admitted.join(", ") !== expected.join(", ")) {
+          wrong.push(
+            `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${admitted.join(", ")}`,
+          );
         }
       }
     }

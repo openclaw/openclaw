@@ -177,6 +177,101 @@ describe("discord group policy", () => {
     expect(tools(closed.tools, { caf: closed, café: open })).toEqual(["read", "write", "exec"]);
   });
 
+  it.each(["channel", "thread"] as const)(
+    "sets tools by the full name and narrows them by every other matching rule in a %s",
+    (scope) => {
+      type Entry = { tools?: Tools; toolsBySender?: Record<string, Tools> };
+      type Tools = { allow?: string[]; deny?: string[] };
+      const closed: Tools = { deny: ["exec"] };
+      const choices: Array<Entry | undefined> = [
+        undefined,
+        {},
+        { tools: allow("exec") },
+        { tools: closed },
+        { toolsBySender: { "id:222": allow("exec") } },
+        { toolsBySender: { "id:222": closed } },
+      ];
+      const toolsFor = (entry: Entry | undefined, senderId: string) =>
+        entry?.toolsBySender?.[`id:${senderId}`] ?? entry?.tools;
+      const allows = (tools: Tools | undefined, tool: string) =>
+        !tools?.deny?.includes(tool) &&
+        (!tools?.allow || tools.allow.includes("*") || tools.allow.includes(tool));
+      const keys = ["café", "#café", "caf", "*"];
+      const combinations = keys.reduce<Array<Record<string, Entry>>>(
+        (previous, key) =>
+          previous.flatMap((entries) =>
+            choices.map((entry) => (entry ? { ...entries, [key]: entry } : entries)),
+          ),
+        [{}],
+      );
+      const wrong: string[] = [];
+      const added = new Set<string>();
+      for (const channels of combinations) {
+        const names = keys.filter((key) => key !== "*" && channels[key]);
+        for (const link of ["none", "this channel", "another channel"]) {
+          const channelId = link === "this channel" ? "246" : "468";
+          setDiscordPolicyBindings(
+            "default",
+            link === "none"
+              ? []
+              : names.map((channelKey) => ({ guildKey: "guild", channelKey, channelId })),
+          );
+          const setter =
+            link === "this channel" || (link === "none" && names[0] !== "caf")
+              ? names[0]
+              : undefined;
+          const limits = link === "this channel" ? [] : names.filter((key) => key !== setter);
+          const earlier =
+            link === "this channel"
+              ? names[0]
+              : link === "another channel"
+                ? undefined
+                : scope === "thread"
+                  ? ["caf", "café"].find((key) => channels[key])
+                  : ["café", "#café"].find((key) => channels[key]);
+          for (const server of [{ allow: ["*"] }, closed]) {
+            for (const senderId of ["111", "222"]) {
+              const pick = (key?: string) =>
+                (key ? toolsFor(channels[key], senderId) : undefined) ?? server;
+              const actual = permitted({
+                cfg: guildConfig({ tools: server, channels }),
+                groupSpace: "guild",
+                groupChannel: "café",
+                senderId,
+                ...(scope === "thread"
+                  ? { groupId: "357", groupParentId: "246" }
+                  : { groupId: "246" }),
+              });
+              const expected = ["read", "write", "exec"].filter((tool) =>
+                [pick(setter), ...limits.map((key) => toolsFor(channels[key], senderId))].every(
+                  (tools) => allows(tools, tool),
+                ),
+              );
+              if (actual.join() !== expected.join()) {
+                wrong.push(
+                  `${link}, ${senderId}, ${JSON.stringify({ server, channels })}: ${actual.join()}`,
+                );
+              }
+              if (actual.some((tool) => !allows(pick(earlier), tool))) {
+                added.add(`${setter} beside ${earlier ?? "no other rule"}, linked: ${link}`);
+              }
+            }
+          }
+        }
+      }
+      expect(wrong.slice(0, 5)).toEqual([]);
+      expect([...added].toSorted()).toEqual(
+        scope === "channel"
+          ? []
+          : [
+              "#café beside caf, linked: none",
+              "#café beside no other rule, linked: none",
+              "café beside caf, linked: none",
+            ],
+      );
+    },
+  );
+
   it.each([
     { name: "⚠️-通知", full: ["⚠️-通知", "通知"], short: [] },
     { name: "1️⃣-start", full: ["1️⃣-start", "1-start"], short: [] },

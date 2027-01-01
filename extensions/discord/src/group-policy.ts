@@ -56,7 +56,7 @@ function resolveDiscordGuildKey(
 function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   tree: ScopeTree;
   path: string[];
-  stricterEntry?: ScopeTree["scopes"][string];
+  stricterEntries?: Array<ScopeTree["scopes"][string]>;
 } {
   const guilds =
     (params.accountId
@@ -80,17 +80,18 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   };
   // A thread's own entry wins, then its parent channel's, then an unresolved name key.
   const idKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
-  const nameKey =
+  const nameKeys =
     idKey === undefined
-      ? listDiscordChannelNameKeys(params.groupChannel).find((key) =>
+      ? [...new Set(listDiscordChannelNameKeys(params.groupChannel))].filter((key) =>
           Object.hasOwn(channels ?? {}, key),
         )
-      : undefined;
-  if (
+      : [];
+  const nameKey = nameKeys[0];
+  const onlyNarrows =
     nameKey !== undefined &&
     (getDiscordChannelPolicyBinding(params.accountId, guildKey, nameKey) !== undefined ||
-      normalizeDiscordDisplaySlug(nameKey) !== normalizeDiscordDisplaySlug(params.groupChannel))
-  ) {
+      normalizeDiscordDisplaySlug(nameKey) !== normalizeDiscordDisplaySlug(params.groupChannel));
+  if (onlyNarrows) {
     const reported = JSON.stringify([params.accountId, guildKey, nameKey]);
     if (!reportedKeys.has(reported)) {
       reportedKeys.add(reported);
@@ -98,13 +99,13 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
         `channel rule "${nameKey}" does not name exactly one channel; using the stricter tool rules`,
       );
     }
-    return { tree: { scopes: { guild } }, path: ["guild"], stricterEntry: channels?.[nameKey] };
   }
-  const channelKey = idKey ?? nameKey;
+  const channelKey = idKey ?? (onlyNarrows ? undefined : nameKey);
   const channel = channelKey !== undefined ? channels?.[channelKey] : undefined;
   return {
     tree: { scopes: { guild, ...(channel ? { channel } : {}) } },
     path: channel ? ["guild", "channel"] : ["guild"],
+    stricterEntries: nameKeys.flatMap((key) => (key === channelKey ? [] : (channels?.[key] ?? []))),
   };
 }
 
@@ -115,7 +116,7 @@ export function resolveDiscordGroupRequireMention(params: ChannelGroupContext): 
 export function resolveDiscordGroupToolPolicy(
   params: ChannelGroupContext,
 ): GroupToolPolicyConfig | undefined {
-  const { stricterEntry, ...scope } = resolveDiscordPolicyScope(params);
+  const { stricterEntries = [], ...scope } = resolveDiscordPolicyScope(params);
   const resolveTools = (tree: ScopeTree, path: string[]) =>
     resolveScopeToolsPolicy({
       tree,
@@ -126,10 +127,13 @@ export function resolveDiscordGroupToolPolicy(
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
     });
-  const policy = resolveTools(scope.tree, scope.path);
-  const entryPolicy =
-    stricterEntry && resolveTools({ scopes: { entry: stricterEntry } }, ["entry"]);
-  return entryPolicy
-    ? intersectToolPolicies(policy, { allow: entryPolicy.allow, deny: entryPolicy.deny })
-    : policy;
+  return stricterEntries.reduce(
+    (policy, entry) => {
+      const limit = resolveTools({ scopes: { entry } }, ["entry"]);
+      return limit
+        ? intersectToolPolicies(policy, { allow: limit.allow, deny: limit.deny })
+        : policy;
+    },
+    resolveTools(scope.tree, scope.path),
+  );
 }
