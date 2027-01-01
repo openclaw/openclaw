@@ -1257,6 +1257,9 @@ describe("check-workflows", () => {
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
       if (!go && !extras) {
+        const obsolete = path.join(checkout, "py_env-python3.10", "bin");
+        mkdirSync(obsolete, { recursive: true, mode: 0o700 });
+        symlinkSync(path.join(caller, "removed"), path.join(obsolete, "python"));
         const python = path.join(caller, "python3");
         writeFileSync(python, "", { mode: 0o700 });
         symlinkSync(python, path.join(bin, "python"));

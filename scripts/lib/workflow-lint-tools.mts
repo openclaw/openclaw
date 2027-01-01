@@ -795,7 +795,7 @@ function protectedVenvLink(checkout: string, file: string) {
   const env = dirname(bin);
   if (
     process.platform === "win32" ||
-    dirname(env) !== checkout ||
+    (env !== checkout && dirname(env) !== checkout) ||
     !basename(env).startsWith("py_env-") ||
     basename(bin) !== "bin" ||
     !pythonLauncher.test(basename(file))
@@ -1496,18 +1496,25 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
       if (row.recordedPath !== row.checkout) {
         return undefined;
       }
-      if (
-        hook.requirement === "environment" &&
-        !readCachedHook(row, root, hook, "execute", () => true)?.command &&
-        (!home || hookEnvironments(row.checkout, hook).length)
-      ) {
-        return undefined;
+      if (hook.requirement === "checkout") {
+        continue;
       }
-      if (hook.requirement !== "checkout" && !checkedTrees.has(row.checkout)) {
-        if (!protectedCacheTree(row.checkout, true)) {
+      let tree = row.checkout;
+      if (hook.requirement === "environment") {
+        const cached = readCachedHook(row, root, hook, "execute", () => true);
+        if (cached?.command) {
+          if (hook.languageVersion && hook.languageVersion !== "default") {
+            tree = dirname(dirname(cached.command));
+          }
+        } else if (!home || hookEnvironments(row.checkout, hook).length) {
           return undefined;
         }
-        checkedTrees.add(row.checkout);
+      }
+      if (!checkedTrees.has(tree)) {
+        if (!protectedCacheTree(tree, true)) {
+          return undefined;
+        }
+        checkedTrees.add(tree);
       }
     }
     return root;
