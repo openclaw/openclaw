@@ -117,6 +117,14 @@ export function retainMcpOAuthAuthorizationState(
   };
   return {
     assertSettled,
+    async waitForMigrationRead(signal: AbortSignal) {
+      assertCurrent();
+      if (owner.settlement) {
+        await racePromiseWithAbortSignal(owner.settlement.promise, signal, () => signal.reason);
+      }
+      signal.throwIfAborted();
+      assertSettled();
+    },
     prepareStreamRead(authorizationId: string, signal: AbortSignal) {
       const assertActive = () => {
         assertCurrent();

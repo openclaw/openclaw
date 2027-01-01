@@ -100,6 +100,7 @@ export type CodexStartThreadContext = CodexThreadRequestContext & {
   preserveExistingBinding: boolean;
   rotatedContextEngineBinding: boolean;
   replacementPredecessor?: CodexAppServerThreadBinding;
+  keepBackgroundRoutes: boolean;
 };
 
 export async function resumeExistingCodexThread(
@@ -733,7 +734,7 @@ export async function startFreshCodexThread(
         ),
       );
     }
-    if (replacementPredecessor) {
+    if (replacementPredecessor && !context.keepBackgroundRoutes) {
       retireReplacedCodexMcpRoutes(
         replacementPredecessor.clientId,
         replacementPredecessor.threadId,

@@ -741,14 +741,17 @@ export async function startOrResumeThread(
 
     assertReplacementAllowed("starting a fresh native thread");
     const requestContext = await prepareRequestContext();
+    const keepBackgroundRoutes = Boolean(
+      initialBoundThreadId &&
+      retainBackgroundPredecessor &&
+      !configuredMcpOwnershipChanged &&
+      isCodexAppServerLiveThreadBackgroundOnly(params.client, initialBoundThreadId),
+    );
     if (
       initialBoundThreadId &&
       !preserveExistingBinding &&
       !configuredMcpOwnershipChanged &&
-      !(
-        retainBackgroundPredecessor &&
-        isCodexAppServerLiveThreadBackgroundOnly(params.client, initialBoundThreadId)
-      )
+      !keepBackgroundRoutes
     ) {
       const protectedRestrictedPredecessor =
         initialBoundRestrictedThread &&
@@ -772,6 +775,7 @@ export async function startOrResumeThread(
       preserveExistingBinding,
       rotatedContextEngineBinding,
       replacementPredecessor,
+      keepBackgroundRoutes,
     });
     if (replacementPredecessor && !preserveExistingBinding && configuredMcpOwnershipChanged) {
       await releaseRetainedThread(

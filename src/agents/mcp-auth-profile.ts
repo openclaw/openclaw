@@ -43,6 +43,7 @@ export async function captureMcpOAuthMigration(
   signal: AbortSignal,
 ) {
   const observed = new Map<string, { authorizationId: string; headerDigest: string }>();
+  signal.throwIfAborted();
   for (const [name, server] of Object.entries(servers)) {
     if (server.auth !== "oauth" || resolveMcpAuthProfileId(server)) {
       continue;
@@ -53,24 +54,19 @@ export async function captureMcpOAuthMigration(
     }
     const { operatorMcpOAuthIdentity } = await import("./mcp-oauth-identity.js");
     const { captureMcpOAuthAuthorization } = await import("./mcp-oauth-authorization.js");
-    const { McpConnectionAuthorityError } = await import("./mcp-connection-authority-error.js");
     try {
       const grant = await captureMcpOAuthAuthorization({
         identity: operatorMcpOAuthIdentity(name, config.url),
         assertCurrent: () => signal.throwIfAborted(),
-        onMigrationIdentity: (identity) => observed.set(name, identity),
+        migration: { signal, observe: (identity) => observed.set(name, identity) },
       });
       grant.dispose();
-    } catch (error) {
+    } catch {
       signal.throwIfAborted();
-      if (
-        !(error instanceof McpConnectionAuthorityError) ||
-        error.code !== "MCP_AUTHORIZATION_RETIRED"
-      ) {
-        throw error;
-      }
+      observed.delete(name);
     }
   }
+  signal.throwIfAborted();
   return observed;
 }
 

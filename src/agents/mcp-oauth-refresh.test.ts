@@ -3,8 +3,9 @@ import http from "node:http";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import * as leaseAcquisition from "../state/openclaw-state-lease-acquisition.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./cli-runner/bundle-mcp-codex.js";
 import { createCodexMcpOAuthProjection } from "./codex-mcp-oauth.js";
@@ -12,6 +13,7 @@ import { captureMcpOAuthMigration } from "./mcp-auth-profile.js";
 import * as mcpHttp from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore } from "./mcp-oauth-store.js";
 import * as oauthStore from "./mcp-oauth-store.js";
 import { clearMcpOAuthCredentials, resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
@@ -104,6 +106,75 @@ describe("MCP OAuth provider", () => {
         client.abort();
       }
     }, "openclaw-mcp-native-redirect-");
+  });
+
+  it("keeps migration evidence optional during a store write without swallowing cancellation", async () => {
+    await withTempHome(async () => {
+      const servers = {
+        docs: { url: "https://docs.example.test/mcp", auth: "oauth" as const },
+        other: { url: "https://other.example.test/mcp", auth: "oauth" as const },
+      };
+      const identity = operatorMcpOAuthIdentity("docs", servers.docs.url);
+      await saveMcpOAuthAccessTokenForTest(identity, "first");
+      await saveMcpOAuthAccessTokenForTest(
+        operatorMcpOAuthIdentity("other", servers.other.url),
+        "other",
+      );
+      const client = new AbortController();
+      const writer = retainMcpOAuthAuthorizationState(
+        captureOpenClawStateWorkerContext().admission,
+        identity.storeKey,
+      );
+      const settle = writer.fence();
+      try {
+        const waitForCapture = async (signal: AbortSignal) => {
+          const waiting = createDeferred();
+          const subscribe = signal.addEventListener.bind(signal);
+          using listener = vi.spyOn(signal, "addEventListener").mockImplementation((...args) => {
+            subscribe(...args);
+            if (args[0] === "abort") {
+              waiting.resolve();
+            }
+          });
+          const capture = captureMcpOAuthMigration(servers, signal);
+          await awaitGateBeforeSettlement(
+            waiting.promise,
+            capture,
+            "migration did not wait for the write",
+          );
+          expect(listener).toHaveBeenCalledWith("abort", expect.any(Function), { once: true });
+          return { capture };
+        };
+        const aborted = new AbortController();
+        const { capture: cancelled } = await waitForCapture(aborted.signal);
+        aborted.abort(new Error("cancel migration"));
+        await expect(cancelled).rejects.toThrow("cancel migration");
+        const { capture: pending } = await waitForCapture(client.signal);
+        settle(true);
+        expect([...(await pending).keys()]).toEqual(["docs", "other"]);
+        writer.fence()(false);
+        const migration = await captureMcpOAuthMigration(servers, client.signal);
+        expect([...migration.keys()]).toEqual(["other"]);
+        const unavailable = vi.fn();
+        const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+          { mcp: { servers } },
+          {
+            localCodex: { signal: client.signal, bindingKey: "migration" },
+            migration,
+            onServerUnavailable: unavailable,
+          },
+        );
+        expect(Object.keys(patch?.mcp_servers ?? {})).toEqual(["other"]);
+        expect(unavailable).toHaveBeenCalledWith(
+          "docs",
+          expect.objectContaining({ code: "MCP_AUTHORIZATION_UNAVAILABLE" }),
+        );
+      } finally {
+        settle(true);
+        writer.release();
+        client.abort();
+      }
+    }, "openclaw-mcp-migration-store-");
   });
 
   it("captures the legacy projection without leaking transport capabilities into its identity", async () => {
