@@ -15,9 +15,10 @@ export async function loadModelsConfig(params: {
   runtime?: RuntimeEnv;
   skipPluginValidation?: boolean;
 }): Promise<OpenClawConfig> {
-  const runtimeConfig = await captureRuntimeConfigAsyncReader(
-    params.skipPluginValidation ? { skipPluginValidation: true } : undefined,
-  )();
+  const runtimeConfig = await captureRuntimeConfigAsyncReader({
+    preserveSource: true,
+    skipPluginValidation: params.skipPluginValidation,
+  })();
   const pinnedSourceConfig = getRuntimeConfigSourceSnapshot();
   const sourceConfig = pinnedSourceConfig ?? runtimeConfig;
   const { resolvedConfig } = await resolveCommandConfigWithSecrets({

@@ -40,7 +40,11 @@ import { materializeRuntimeConfig } from "./materialize.js";
 import type { OpenClawConfig } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 
-type ConfigLoadOptions = { skipSuspiciousRecovery?: boolean; assertCurrent?: () => void };
+type ConfigLoadOptions = {
+  onSource?: (source: OpenClawConfig) => void;
+  skipSuspiciousRecovery?: boolean;
+  assertCurrent?: () => void;
+};
 
 export function loadConfigFromContext(
   context: ConfigIoContext,
@@ -81,6 +85,7 @@ function* loadConfigWithEffects(
       async: () => deps.fs.promises.readFile(configPath, "utf-8").catch(ignoreMissingPath),
     });
     if (raw === undefined) {
+      options.onSource?.({});
       loggedConfigWarningFingerprints.delete(configPath);
       // A missing config is the fresh-install default path: materialize the
       // same runtime defaults an empty {} config gets, or out-of-box behavior
@@ -246,6 +251,7 @@ function* loadConfigWithEffects(
       resolutionFacts: readResolution.resolutionFacts,
       legacyIssues: [],
     });
+    options.onSource?.(snapshot.sourceConfig);
     yield* resolveConfigIoEffect({
       sync: () => context.observeLoadConfigSnapshot(snapshot),
       async: () => context.observeLoadConfigSnapshotAsync(snapshot, options.assertCurrent),

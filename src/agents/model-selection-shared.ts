@@ -1229,8 +1229,6 @@ export function resolveConfiguredModelPolicyAllow(params: {
       repairConfigPath: DEFAULT_MODEL_POLICY_ALLOW_CONFIG_PATH,
     };
   }
-  // Provider runtime defaults add model keys the operator never authored (e.g. Anthropic's
-  // cacheRetention entries); those are metadata, so the legacy allowlist comes from the source.
   const legacyDefaultRefs = computeAuthoredModelPolicyAllowlist(params.cfg);
   if (legacyDefaultRefs) {
     return {

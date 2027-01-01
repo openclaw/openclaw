@@ -546,6 +546,7 @@ export function loadPinnedRuntimeConfig(loadFresh: () => OpenClawConfig): OpenCl
 
 type RuntimeConfigAsyncLoader = (assertCurrent: () => void) => Promise<{
   config: OpenClawConfig;
+  sourceConfig?: OpenClawConfig;
   runtimeEnv?: PreparedConfigRuntimeEnv;
 }>;
 /** Pin a strict cold load, optionally capturing its source and env before yielding. */
@@ -577,7 +578,7 @@ export async function loadPinnedRuntimeConfigAsync(
   }
   const assertCurrent = () => options.assertCurrent?.();
   try {
-    const { config, runtimeEnv } = await loadFresh(assertCurrent);
+    const { config, sourceConfig, runtimeEnv } = await loadFresh(assertCurrent);
     options.assertCurrent?.();
     if (runtimeConfigSnapshot) {
       return result(runtimeConfigSnapshot);
@@ -586,6 +587,7 @@ export async function loadPinnedRuntimeConfigAsync(
       config,
       { env: runtimeEnv?.env },
       options.assertCurrent,
+      sourceConfig,
     );
     options.assertCurrent?.();
     if (runtimeConfigSnapshot) {

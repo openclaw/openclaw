@@ -752,7 +752,6 @@ it.each([
 ])(
   "derives the legacy allowlist from the authored config: %s",
   (_name, authoredModels, expected) => {
-    // Provider defaults add model keys the operator never authored (e.g. Anthropic cacheRetention).
     const authored = {
       auth: { profiles: {} },
       agents: {

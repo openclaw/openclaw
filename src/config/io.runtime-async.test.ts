@@ -139,7 +139,7 @@ it.each(["config environment", "dotenv selector"] as const)(
       fs.writeFileSync(path.join(state, ".env"), `OPENCLAW_CONFIG_PATH=${other}\n`);
     }
     await isolated(async () => {
-      const read = captureRuntimeConfigAsyncReader();
+      const read = captureRuntimeConfigAsyncReader({ preserveSource: true });
       expect(process.env.CONFIG_ASYNC_WORKSPACE).toBeUndefined();
       expect(getRuntimeConfigSnapshot()).toBeNull();
       expect(() => getRuntimeConfig()).toThrow("Runtime config is not prepared");
@@ -148,6 +148,7 @@ it.each(["config environment", "dotenv selector"] as const)(
       expect(getRuntimeConfig()).toBe(config);
       expect(await read()).toBe(config);
       if (mode === "dotenv selector") {
+        expect(getRuntimeConfigSourceSnapshot()).toEqual(localConfig());
         expect(config.gateway?.port).toBe(18789);
         expect(process.env.OPENCLAW_CONFIG_PATH).toBe(other);
       } else {

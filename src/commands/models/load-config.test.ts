@@ -64,13 +64,13 @@ describe("models load-config", () => {
     expect(result).toBe(resolvedConfig);
   });
 
-  it.each([false, true])("loads the resolved config with skipPluginValidation=%s", async (skip) => {
-    await expect(
-      loadModelsConfig({ commandName: "models list", skipPluginValidation: skip }),
-    ).resolves.toBe(resolvedConfig);
-    expect(mocks.getRuntimeConfig).toHaveBeenCalledWith(
-      skip ? { skipPluginValidation: true } : undefined,
-    );
+  it.each([false, true])("respects skipPluginValidation=%s", async (skipPluginValidation) => {
+    const result = await loadModelsConfig({ commandName: "models list", skipPluginValidation });
+    expect(result).toBe(resolvedConfig);
+    expect(mocks.getRuntimeConfig).toHaveBeenCalledWith({
+      preserveSource: true,
+      skipPluginValidation,
+    });
     expect(mocks.setRuntimeConfigSnapshot).toHaveBeenCalledWith(resolvedConfig, sourceConfig);
   });
 });
