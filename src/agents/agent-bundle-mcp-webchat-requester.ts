@@ -1,10 +1,10 @@
-import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { GatewayUiCommandTarget } from "../gateway/ui-command-target.types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import type { WebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.types.js";
+import { isPersonStartedRun } from "./run-requester-profile.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 export function readWebchatMcpRequester(run: {
@@ -36,14 +36,7 @@ export function captureRunMcpRequester(
   },
 ): WebchatMcpRequester | undefined {
   const { operatorAuthority, mcpRequesterProfileId: profileId, participants } = params;
-  if (
-    !profileId ||
-    attempt.spawnedBy ||
-    params.trigger === "memory" ||
-    attempt.controlOperation ||
-    attempt.scheduledToolPolicy ||
-    (attempt.inputProvenance && attempt.inputProvenance.kind !== "external_user")
-  ) {
+  if (!profileId || !isPersonStartedRun({ ...attempt, trigger: params.trigger })) {
     return undefined;
   }
   const browser = attempt.gatewayUiCommandTarget;
@@ -60,12 +53,6 @@ export function captureRunMcpRequester(
   }
   return Object.freeze({
     sessionId: attempt.sessionId,
-    initiatingProfile:
-      browser &&
-      profileId !== GATEWAY_OWNER_PROFILE_ID &&
-      operatorAuthority?.canonicalIdentity?.profileId === profileId
-        ? Object.freeze({ id: profileId })
-        : undefined,
     requesterSenderId: profileId,
     assertCurrent: () => {
       params.assertActive();

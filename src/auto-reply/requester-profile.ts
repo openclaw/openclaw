@@ -1,9 +1,11 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
 import type { ChannelOperatorDenial } from "../gateway/channel-operator-authority.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import { isInternalMessageChannel } from "../utils/message-channel.js";
 import type { MsgContext } from "./templating.js";
 
 const REQUESTER_PROFILE = Symbol("openclaw.requesterProfile");
@@ -106,6 +108,24 @@ export function bindRequesterProfile(context: MsgContext, profile: PreparedReque
 export function getRequesterProfile(context: MsgContext): PreparedRequesterProfile | undefined {
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
   return identity && "id" in identity ? identity : undefined;
+}
+
+export function readTurnRequesterProfileId(
+  context: MsgContext,
+  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
+): string | undefined {
+  const id = getRequesterProfile(context)?.id;
+  if (
+    !id ||
+    id === GATEWAY_OWNER_PROFILE_ID ||
+    context.InternalTurnSource !== undefined ||
+    (context.InputProvenance && context.InputProvenance.kind !== "external_user") ||
+    (isInternalMessageChannel(context.Provider) &&
+      operatorAuthority?.canonicalIdentity?.profileId !== id)
+  ) {
+    return undefined;
+  }
+  return id;
 }
 
 export function readChannelOperatorRefusal(context: MsgContext): { text?: string } | undefined {

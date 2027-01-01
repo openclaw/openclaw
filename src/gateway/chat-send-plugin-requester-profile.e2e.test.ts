@@ -270,12 +270,16 @@ export default { id: "room-proof", register(api) {
       await runQaGatewayFixture(
         async () => {
           await instance.startGateway();
-          const connection = (person: string) => ({
+          const connection = (person: string, app?: "openclaw-ios") => ({
             url: proxyUrl.replace("https:", "wss:"),
             tlsFingerprint,
-            clientName: "openclaw-control-ui" as const,
-            mode: "webchat" as const,
-            origin: "https://localhost",
+            ...(app
+              ? { clientName: app, mode: "ui" as const }
+              : {
+                  clientName: "openclaw-control-ui" as const,
+                  mode: "webchat" as const,
+                  origin: "https://localhost",
+                }),
             edgeAuthHeaders: headers(person),
             deviceIdentity: loadOrCreateDeviceIdentity({ identityKey: person }),
           });
@@ -290,9 +294,10 @@ export default { id: "room-proof", register(api) {
           const connectPerson = async (
             person: string,
             scopes = ["operator.admin", "operator.read", "operator.write"],
+            app?: "openclaw-ios",
           ) => {
             const client = await connectGatewayClient({
-              ...connection(person),
+              ...connection(person, app),
               instanceId: person,
               scopes,
             });
@@ -347,6 +352,17 @@ export default { id: "room-proof", register(api) {
           expect(
             await fs.readFile(path.join(home.workspaceDir, "room-draft.eml"), "utf8"),
           ).toContain("X-Unsent: 1\r\nX-Requester: " + ada.profileId);
+          const phone = await connectPerson("grace", undefined, "openclaw-ios");
+          expect(await wait(await send(phone.client))).toMatchObject({ status: "ok" });
+          const phoneRequester = {
+            ...requester,
+            profileId: phone.profileId,
+            sender: "openclaw-ios",
+          };
+          expect(effects.slice(2)).toEqual([
+            { operation: "room_read", ...phoneRequester },
+            { operation: "room_draft", ...phoneRequester },
+          ]);
           const member = await connectPerson("member");
           await admin.request("users.setRole", { profileId: member.profileId, role: "member" });
           await disconnectGatewayClient(member.client);
@@ -356,8 +372,8 @@ export default { id: "room-proof", register(api) {
           expect(instance.logs()).toContain(
             "No callable tools remain after resolving explicit tool allowlist",
           );
-          expect(inventories).toHaveLength(3);
-          expect(effects).toHaveLength(2);
+          expect(inventories).toHaveLength(6);
+          expect(effects).toHaveLength(4);
           expect(errors).toEqual([]);
         },
         async () => {

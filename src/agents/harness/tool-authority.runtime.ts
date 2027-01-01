@@ -28,6 +28,7 @@ import { captureRunMcpRequester } from "../agent-bundle-mcp-webchat-requester.js
 import { getControllerEmbeddedAttachment } from "../embedded-agent-runner/run-state.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { captureRequesterOrigin, hasSameRequesterOrigin } from "../requester-origin.js";
+import { resolveRunRequesterProfileId } from "../run-requester-profile.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -73,6 +74,7 @@ export async function withPreparedEmbeddedRunToolAuthority<T, Attempt extends To
     | "sessionPersistence"
     | "trigger"
     | "mcpRequesterProfileId"
+    | "requesterProfileId"
     | "bindWatchdogAttempt"
     | "joinObservation"
   > & { queueInputAdapter?: ReplyQueueInputAdapter },
@@ -323,6 +325,11 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
             (turnState?.turnKind === "direct" || turnState?.turnKind === "visible"),
           trigger: internal.trigger,
           mcpRequesterProfileId: internal.mcpRequesterProfileId,
+        }),
+        requesterProfileId: resolveRunRequesterProfileId({
+          ...preparedAttempt,
+          trigger: internal.trigger,
+          requesterProfileId: internal.requesterProfileId,
         }),
         watchdogAttempt,
         requesterOrigin,

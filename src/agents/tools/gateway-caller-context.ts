@@ -62,6 +62,7 @@ import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt
 type GatewayToolCallerIdentity = {
   readOnly?: boolean;
   webchatMcpRequester?: WebchatMcpRequester;
+  requesterProfileId?: string;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
   collectorWaitDeadlineMs?: number;
   personalToolParticipants?: ReplyTurnParticipants;
@@ -345,6 +346,7 @@ export function withGatewayToolOperatorContinuation<T>(
       ...caller,
       personalToolParticipants: undefined,
       webchatMcpRequester: undefined,
+      requesterProfileId: undefined,
       personalToolUser: undefined,
       personalToolIdentityScoped: true,
       personalToolSelection: Object.freeze({
@@ -539,6 +541,9 @@ export async function withGatewayToolCallerIdentity<T>(
       webchatMcpRequester: Object.hasOwn(identity, "webchatMcpRequester")
         ? identity.webchatMcpRequester
         : inheritedOwner?.webchatMcpRequester,
+      requesterProfileId: Object.hasOwn(identity, "requesterProfileId")
+        ? identity.requesterProfileId
+        : inheritedOwner?.requesterProfileId,
       personalToolUser: inheritedValue("personalToolUser"),
       personalToolIdentityScoped: inheritedValue("personalToolIdentityScoped"),
       personalToolSelection: inheritedValue("personalToolSelection"),

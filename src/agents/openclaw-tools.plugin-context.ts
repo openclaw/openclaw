@@ -6,13 +6,13 @@ import {
 } from "../plugins/memory-audience.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
-import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
 import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
+import { readRunRequesterProfileId } from "./run-requester-profile.js";
 import { resolveSandboxRuntimeSettings } from "./sandbox/config.js";
 import {
   captureUserMessageExcerptResolver,
@@ -45,6 +45,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "modelId"
   | "modelContextWindowTokens"
   | "requesterSenderId"
+  | "requesterProfileId"
   | "senderIsOwner"
   | "memoryAudience"
   | "memoryFlush"
@@ -173,6 +174,8 @@ export function resolveOpenClawPluginToolInputs(params: {
     threadId: options?.agentThreadId,
   });
 
+  const requesterProfileId =
+    options?.requesterProfileId ?? readRunRequesterProfileId({ sessionKey });
   const getCurrentUserMessages = options?.getCurrentUserMessages;
   const forkSource = readSessionForkSource(options?.inputProvenance);
   return {
@@ -223,7 +226,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       deliveryContext,
       nativeChannelId: options?.nativeChannelId,
       requesterSenderId: options?.requesterSenderId ?? undefined,
-      requesterProfile: readWebchatMcpRequester({ sessionKey })?.initiatingProfile,
+      requesterProfile: requesterProfileId ? Object.freeze({ id: requesterProfileId }) : undefined,
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
       memoryFlush: options?.memoryFlush && { flushId: options.memoryFlush.flushId },
