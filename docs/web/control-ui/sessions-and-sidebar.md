@@ -155,9 +155,8 @@ for worker desktop setup.
 
 ## Sidebar navigation
 
-**Running sessions** excludes queued chats and chats waiting for an answer or
-Codex approval. Choose **Show more** for older chats (**Sessions** in **Show
-all**). Select the pulse again to restore groups.
+**Running sessions** hides queued chats and those awaiting answers or Codex
+approval. Select the pulse again to restore groups.
 
 **Reset** in **Filter & sort** restores these defaults without changing the owner:
 
@@ -213,13 +212,13 @@ the conversation's [**Details**](/web/control-ui/chat#session-details).
 selection. The menu then offers **Mark N as unread/read**, **Move N to group**,
 **Archive N**, and **Delete N**. Press Escape to clear.
 
-**More sessions.** The sidebar loads at most 300 sessions. **Show more** reveals loaded
-rows in a group; **Load more sessions** fetches older ones.
+**More sessions.** **Show more** expands a group; **Load more sessions** fetches
+older chats. In **Running sessions**, each click checks one page, even without matches.
 
-**Show all.** Choose **Show all** in the agent switcher to group sessions by agent.
-Sessions shared by several agents are under **Multi-agent**. The menu then starts with
-**Create new agent**. Choose **Pin** in an agent's menu to keep it at the top in this
-browser.
+**Show all.** In the agent switcher, **Show all** groups up to 300 chats by agent.
+Open **Sessions** for older chats. Chats shared by agents appear under **Multi-agent**.
+The menu starts with **Create new agent**. Choose **Pin** in an agent's menu to keep
+it at the top in this browser.
 
 ### Archive, snooze, and read state
 

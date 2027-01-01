@@ -435,6 +435,7 @@ export class AppSidebarOwner
       JSON.stringify([
         this.sessionData.sessionListQuery(this.expandedAgentId()),
         this.sidebarAgentsMode,
+        this.sessionsRunningOnly,
         this.effectiveSessionsGrouping(),
         this.sessionsShowCron,
       ]);

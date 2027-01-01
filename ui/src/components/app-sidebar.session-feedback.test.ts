@@ -1509,6 +1509,48 @@ describe("sidebar session feedback", () => {
     },
   );
 
+  it.each(["category", "none"] as const)(
+    "loads one native page per Running sessions action with %s grouping",
+    async (grouping) => {
+      const { sidebar, list, visible } = await mountPagedSidebar();
+      setSessionsGrouping(sidebar.sessionOrganizer, grouping);
+      sidebar.toggleRunningSessions();
+      const idle = { key: "agent:main:idle", kind: "direct" as const };
+      const running = { ...idle, key: "agent:main:build", hasActiveRun: true };
+      list
+        .mockResolvedValueOnce(page([idle], 2))
+        .mockResolvedValueOnce(page([{ ...idle, key: "agent:main:notes" }], 3))
+        .mockResolvedValue(page([running]));
+      for (const count of [1, 2]) {
+        expect((await pageButton(sidebar)).disabled).toBe(false);
+        await sidebar.loadMoreSidebarSessions();
+        await expectHint(sidebar);
+        expect(list).toHaveBeenCalledTimes(count);
+        expect(visible()).toEqual([]);
+      }
+      (await pageButton(sidebar)).click();
+      await vi.waitFor(() => expect(visible()).toEqual([running.key]));
+      expect(list.mock.calls.map(([params]) => params?.offset)).toEqual([1, 2, 3]);
+      expect(sidebar.querySelector(pagination)).toBeNull();
+      sidebar.toggleRunningSessions();
+      await settleLitElement(sidebar);
+      expect(visible()).toContain(idle.key);
+    },
+  );
+
+  it("stops an ordinary scan if Running sessions is enabled during the request", async () => {
+    const { sidebar, list } = await mountPagedSidebar();
+    const pending = createDeferred<ReturnType<typeof page>>();
+    list.mockReturnValueOnce(pending.promise).mockResolvedValue(page([]));
+    const loading = sidebar.loadMoreSidebarSessions();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+    sidebar.toggleRunningSessions();
+    pending.resolve(page([{ key: "agent:main:idle", kind: "direct" }], 2));
+    await loading;
+    expect(list).toHaveBeenCalledOnce();
+    expect((await pageButton(sidebar)).disabled).toBe(false);
+  });
+
   it("finishes visible parents in the background after the last page and preserves Undo", async () => {
     const { sidebar, first, list, harness, children, describeWorker } = await mountPagedSidebar();
     const rows = Array.from({ length: 199 }, (_, i) => ({

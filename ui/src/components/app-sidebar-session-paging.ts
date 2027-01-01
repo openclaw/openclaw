@@ -35,6 +35,10 @@ export async function loadMoreSidebarSessions(
   isCurrent: () => boolean,
   requestedSections?: ReadonlySet<string>,
 ): Promise<void> {
+  if (host.sessionsRunningOnly && !requestedSections) {
+    await pageSidebarSessions(host.sessionData);
+    return;
+  }
   const grouping = host.effectiveSessionsGrouping();
   const initial = host.getSessionNavigationState();
   const visibleTree = () =>
