@@ -816,6 +816,16 @@ it.for(["initial", "config.set", "config.apply"] as const)(
     const recovered = gatewayPage.connect();
     await flushMockTimers();
     expect(await recovered.request("current", "config.get", {})).toMatchObject(applied);
+    const next = await recovered.request("edit", "config.set", { raw: "{}", baseHash: saved.hash });
+    expect(next).toMatchObject({ ok: true, config: {} });
+    gatewayPage.execute(script);
+    const edited = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await edited.request("latest", "config.get", {})).toMatchObject({
+      hash: next.hash,
+      raw: "{}",
+      appliedConfigHash: applied.appliedConfigHash,
+    });
   },
 );
 
@@ -1038,7 +1048,7 @@ it.for(
 
 it.for(
   ["config.patch", "config.set", "config.apply"].flatMap((method) =>
-    ["miss", "status", "projection"].map((read) => ({ method, read })),
+    (["miss", "status", "projection", "echo", "file"] as const).map((read) => ({ method, read })),
   ),
 )(
   "keeps a parsed fixture's $method save through a scripted $read until a replacement",
@@ -1063,22 +1073,26 @@ it.for(
     const committed = await client.request("saved", "config.get", {});
     expect(committed).toMatchObject({ config, hash: saved.hash });
     const replacement = { config: { logging: { level: "info" } }, hash: "external" };
+    const responses = {
+      miss: {},
+      status: { config: {} },
+      projection: { config, sourceConfig: config, appliedConfigHash: saved.hash },
+      echo: committed,
+      file: { hash: saved.hash, raw },
+    };
     getGateway(gatewayPage.window).setMethodResponse("config.get", {
       cases: [
-        {
-          match: { probe: true },
-          response:
-            read === "projection"
-              ? { config, sourceConfig: config, appliedConfigHash: saved.hash }
-              : { config: {} },
-        },
+        { match: { probe: true }, response: responses[read] },
         { match: { replace: true }, response: replacement },
       ],
     });
+    const params = read === "miss" ? {} : { probe: true };
+    expect(await client.request("match", "config.get", params)).toEqual(committed);
+    expect(await client.request("ordinary", "config.get", {})).toEqual(committed);
     gatewayPage.execute(script);
     const { request } = gatewayPage.connect();
     await flushMockTimers();
-    const params = read === "miss" ? {} : { probe: true };
+    expect(await request("after-reload", "config.get", {})).toEqual(committed);
     expect(await request("reload", "config.get", params)).toEqual(committed);
     expect(await request("ordinary", "config.get", {})).toEqual(committed);
     expect(await request("next", "config.get", { replace: true })).toEqual(replacement);

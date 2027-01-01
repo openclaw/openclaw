@@ -812,6 +812,11 @@ function installControlUiMockGateway(
       if (
         configScriptOnLoad ||
         fixtureRejected(configFixture) ||
+        // A versioned override already went through selectConfigFixture. Replaying
+        // it on reload could roll back a later save to the revision it once echoed.
+        (configState &&
+          configHash(configFixture) &&
+          hasOwn(methodResponseOverrides, "config.get")) ||
         projectsConfigFile(configFixture, stored.fixture)
       ) {
         configFixture = stored.fixture;
@@ -900,21 +905,26 @@ function installControlUiMockGateway(
       return true;
     }
     const hash = configHash(view);
-    if (!hash || !isRecord(view) || hasOwn(view, "raw")) {
+    if (!hash || !isRecord(view)) {
       return false;
     }
     const current = hash === configState?.hash ? configState : file;
     if (!isRecord(current) || hash !== configHash(current) || !hasFileContents(current)) {
       return false;
     }
+    // A full read can echo a save. Keep its backing fixture so an unmatched read
+    // still sees the commit. Different text or authored fields select a replacement.
+    if (hasOwn(view, "raw") && (current !== configState || view.raw !== current.raw)) {
+      return false;
+    }
     const fields = structuredConfigFields(view);
-    if (hasRawConfig(current) && fields.length === 0) {
+    if (!hasOwn(view, "raw") && hasRawConfig(current) && fields.length === 0) {
       return true;
     }
     const authored = authoredConfig(current);
     const source = current.sourceConfig ?? current.resolved ?? authored;
     return (
-      preferenceFixtures.sameValue(view.config, current.config) &&
+      (!hasOwn(view, "config") || preferenceFixtures.sameValue(view.config, current.config)) &&
       fields.every((key) =>
         preferenceFixtures.sameValue(
           view[key],
@@ -927,15 +937,15 @@ function installControlUiMockGateway(
   function selectConfigFixture(next: unknown) {
     if (projectsConfigFile(next, configFixture)) {
       const current = configState ?? (isRecord(configFixture) ? { ...configFixture } : null);
-      if (current && isRecord(next) && !hasOwn(next, "raw") && next.hash === current.hash) {
+      if (current && isRecord(next) && next.hash === current.hash && !isLimitedView(next)) {
         for (const key of ["configRevisionHash", "appliedConfigHash"] as const) {
           const value = next[key];
           if (value === null || typeof value === "string") {
             current[key] = value;
           }
         }
-        if (next.applyFailed === true) {
-          current.applyFailed = true;
+        if (typeof next.applyFailed === "boolean") {
+          current.applyFailed = next.applyFailed;
         } else if (hasOwn(next, "applyFailed") || hasOwn(next, "appliedConfigHash")) {
           delete current.applyFailed;
         }
