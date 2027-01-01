@@ -3,8 +3,17 @@ import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
+import {
+  loadExactSessionEntry,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { withTranscriptDatabase } from "../config/sessions/session-transcript-fixture.test-support.js";
+import {
+  historyLane,
+  sessionStoreLane,
+} from "../config/sessions/session-transcript-worker-resources.js";
+import { hasSqliteDatabaseSchemaAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { hasOpenClawAgentDatabaseAsyncResources } from "../state/openclaw-agent-db-resources.js";
 import {
@@ -14,6 +23,8 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
+import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
+import { fillSessionStoreQueue } from "./session-read-capacity.test-support.js";
 import { retainGatewaySessionEntryReadOnly as retainRead } from "./session-utils-read-lifetime.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -87,6 +98,99 @@ it("keeps retired-owner discovery on ordinary reads even for a requested point r
     expect(reads).toHaveBeenCalled();
     expect(reads.mock.calls.some(([, options]) => options.pointRead)).toBe(false);
   }));
+
+it.for(["sessions", "receipts"] as const)(
+  "saves only the stopped chat in order while the %s pool is full",
+  (kind, test) =>
+    withTranscriptDatabase("busy-start", async ({ database, scope }) => {
+      setRuntimeConfigSnapshot({});
+      const target = { agentId: scope.agentId, sessionKey: scope.sessionKey };
+      const sessionId = scope.sessionId;
+      const runId = "busy-start-run";
+      replaceSessionEntrySync(target, {
+        sessionId,
+        updatedAt: 1,
+        startedAt: 1,
+        lifecycleRunId: "previous",
+        queueOrder: ["previous"],
+      });
+      const other = { agentId: "main", sessionKey: "agent:main:other" };
+      replaceSessionEntrySync(other, {
+        sessionId: "other",
+        updatedAt: 1,
+        startedAt: 1,
+        lifecycleRunId: "other",
+        queueOrder: ["other"],
+      });
+      if (kind === "receipts") {
+        expect(hasSqliteDatabaseSchemaAdmissionForPath(database.path)).toBe(true);
+      }
+      const owner = createSessionLifecyclePersistenceOwner();
+      await using queue = fillSessionStoreQueue(
+        kind === "sessions" ? sessionStoreLane : historyLane,
+      );
+      const previous = owner.observe({
+        ...target,
+        event: {
+          sessionId,
+          runId: "previous",
+          seq: 1,
+          stream: "lifecycle",
+          ts: 50,
+          data: { phase: "end", startedAt: 1, endedAt: 50 },
+        },
+      });
+      const unrelated = owner.observe({
+        ...other,
+        event: {
+          sessionId: "other",
+          runId: "other",
+          seq: 1,
+          stream: "lifecycle",
+          ts: 80,
+          data: { phase: "end", startedAt: 1, endedAt: 80 },
+        },
+      });
+      try {
+        expect(
+          await withinTest(
+            Promise.race([queue.blocked.then(() => "blocked"), previous.then(() => "saved")]),
+            test.signal,
+          ),
+        ).toBe("blocked");
+        const start = owner.persist({
+          ...target,
+          event: { sessionId, runId, ts: 100, data: { phase: "start", startedAt: 100 } },
+        });
+        const stopped = owner.observe({
+          ...target,
+          event: {
+            sessionId,
+            runId,
+            seq: 2,
+            stream: "lifecycle",
+            ts: 200,
+            data: { phase: "end", status: "cancelled", aborted: true, endedAt: 200 },
+          },
+        });
+        await withinTest(Promise.all([previous, start, stopped]), test.signal);
+        expect(loadExactSessionEntry(target)?.entry).toMatchObject({
+          startedAt: 100,
+          endedAt: 200,
+          status: "killed",
+          lastRunId: runId,
+        });
+        expect(loadExactSessionEntry(target)?.entry.queueOrder).toBeUndefined();
+        expect(loadExactSessionEntry(other)?.entry.lifecycleRunId).toBe("other");
+        expect(queue.pool.getSnapshot().pendingTasks).toBe(128);
+      } finally {
+        queue.release();
+        await Promise.allSettled([previous, unrelated, owner.drain()]);
+      }
+      await unrelated;
+      expect(loadExactSessionEntry(other)?.entry.lastRunId).toBe("other");
+    }),
+);
 
 it.for([
   {
