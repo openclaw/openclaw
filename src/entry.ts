@@ -10,6 +10,7 @@ import {
 import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
+import { setRecoveryProfileReplay } from "./cli/command-format.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
@@ -27,6 +28,7 @@ import {
   prepareGatewayStartupTraceConsoleFormatting,
 } from "./cli/startup-trace.js";
 import { normalizeWindowsArgv } from "./cli/windows-argv.js";
+import { isGatewayServiceEnv } from "./daemon/constants.js";
 import {
   enableOpenClawCompileCache,
   resolveEntryInstallRoot,
@@ -239,6 +241,16 @@ async function runEntryMain(): Promise<void> {
       if (parsed.profile) {
         applyCliProfileEnv({ profile: parsed.profile });
         process.argv = parsed.argv;
+      } else if (
+        !containerTargetName &&
+        !isGatewayServiceEnv(inheritedRuntimeEnv) &&
+        !["gateway", "daemon", "node"].includes(resolveCliArgvInvocation(parsed.argv).primary ?? "")
+      ) {
+        setRecoveryProfileReplay((profile) => {
+          const env = { ...inheritedRuntimeEnv };
+          applyCliProfileEnv({ profile, env });
+          return env;
+        });
       }
       if (containerTargetName && parsed.profile) {
         await writeCapturedCliArgumentError("--container cannot be combined with --profile/--dev");

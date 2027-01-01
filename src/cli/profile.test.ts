@@ -1,6 +1,10 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatCliCommand } from "./command-format.js";
+import {
+  formatCliCommand,
+  formatRecoveryCommand,
+  setRecoveryProfileReplay,
+} from "./command-format.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -169,4 +173,31 @@ describe("formatCliCommand", () => {
   ])("formats %s with %j", (cmd, env, expected = cmd) => {
     expect(formatCliCommand(cmd, env)).toBe(expected);
   });
+});
+
+it("only repeats an inherited profile when the flag reaches the same state and config", () => {
+  const command = "openclaw doctor --fix";
+  const initial = { OPENCLAW_PROFILE: "work" };
+  const flagged = "openclaw --profile work doctor --fix";
+  const redirect = { ...initial, OPENCLAW_STATE_DIR: "work-data" };
+  const alternate = { ...initial, OPENCLAW_CONFIG_PATH: "work.json" };
+  const replay = (source: NodeJS.ProcessEnv) => (profile: string) => {
+    const env = { ...source };
+    selectProfile(env, profile);
+    return env;
+  };
+  expect(formatRecoveryCommand(command, redirect)).toBe(flagged);
+  try {
+    setRecoveryProfileReplay(replay(initial));
+    expect(formatRecoveryCommand(command, initial)).toBe(flagged);
+    expect(formatRecoveryCommand(command, redirect)).toBe(command);
+    expect(formatRecoveryCommand(command, alternate)).toBe(command);
+    expect(formatRecoveryCommand(command, { ...redirect, OPENCLAW_CONTAINER_HINT: "box" })).toBe(
+      "openclaw --container box doctor --fix",
+    );
+    setRecoveryProfileReplay(replay(alternate));
+    expect(formatRecoveryCommand(command, alternate)).toBe(flagged);
+  } finally {
+    setRecoveryProfileReplay(undefined);
+  }
 });
