@@ -641,6 +641,7 @@ class MainViewModel internal constructor(
   val locationMode: StateFlow<LocationMode> = prefs.locationMode
   val locationPreciseEnabled: StateFlow<Boolean> = prefs.locationPreciseEnabled
   val preventSleep: StateFlow<Boolean> = prefs.preventSleep
+  val chatEnterSends: StateFlow<Boolean> = prefs.chatEnterSends
   val manualHost: StateFlow<String> = prefs.manualHost
   val manualPort: StateFlow<Int> = prefs.manualPort
   val manualTls: StateFlow<Boolean> = prefs.manualTls
@@ -814,6 +815,8 @@ class MainViewModel internal constructor(
   fun setLocationPreciseEnabled(value: Boolean): Unit = prefs.setLocationPreciseEnabled(value)
 
   fun setPreventSleep(value: Boolean): Unit = prefs.setPreventSleep(value)
+
+  fun setChatEnterSends(value: Boolean): Unit = prefs.setChatEnterSends(value)
 
   /** Auth replacement retires the old gateway identity, including every retained composer owner. */
   internal suspend fun clearChatComposerGateway(stableId: String) {
