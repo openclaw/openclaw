@@ -420,38 +420,74 @@ const localModel = {
   credentials: true,
 };
 
-it("returns from account methods to the same filtered catalog and local results", async () => {
-  const { page } = await openDetectedCatalog({ candidates: [localModel] });
-  const catalog = page.querySelector<HTMLElement>("[data-models-catalog]")!;
-  const search = catalog.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
-  const local = Array.from(catalog.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
-    (tab) => tab.textContent?.includes("Local models"),
-  )!;
-  local.click();
-  search.value = "ollama";
-  search.dispatchEvent(new Event("input", { bubbles: true }));
-  await waitForSolid(() => expect(local.getAttribute("aria-selected")).toBe("true"));
-  await waitForSolid(() =>
-    expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).not.toBeNull(),
-  );
-  const result = catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]');
-  expect(result).not.toBeNull();
-  catalog
-    .querySelector<HTMLButtonElement>('[data-models-catalog-provider="account:ollama"] button')!
-    .click();
-  await waitForSolid(() =>
-    expect(page.querySelector("[data-models-login-api-key]")).not.toBeNull(),
-  );
-  expect(catalog.hidden).toBe(true);
-  expect(page.querySelector("[data-models-login-choice] button")).toBe(document.activeElement);
-  page.querySelector<HTMLButtonElement>(".model-provider-flow__breadcrumbs button")!.click();
-  await waitForSolid(() => expect(catalog.hidden).toBe(false));
-  expect(page.querySelector("[data-models-catalog]")).toBe(catalog);
-  expect(page.querySelector("[data-models-catalog-search]")).toBe(search);
-  expect(search.value).toBe("ollama");
-  expect(local.getAttribute("aria-selected")).toBe("true");
-  expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).toBe(result);
-  expect(page.querySelector("[data-models-login-api-key]")).toBeNull();
+it.each(["account methods", "failed sign-in"])(
+  "returns from %s to the same filtered catalog and local results",
+  async (step) => {
+    const { page, request } = await openDetectedCatalog({ candidates: [localModel] });
+    const catalog = page.querySelector<HTMLElement>("[data-models-catalog]")!;
+    const search = catalog.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+    const local = Array.from(catalog.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => tab.textContent?.includes("Local models"),
+    )!;
+    local.click();
+    search.value = "ollama";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForSolid(() => expect(local.getAttribute("aria-selected")).toBe("true"));
+    await waitForSolid(() =>
+      expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).not.toBeNull(),
+    );
+    const result = catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]');
+    expect(result).not.toBeNull();
+    catalog
+      .querySelector<HTMLButtonElement>('[data-models-catalog-provider="account:ollama"] button')!
+      .click();
+    await waitForSolid(() =>
+      expect(page.querySelector("[data-models-login-api-key]")).not.toBeNull(),
+    );
+    expect(catalog.hidden).toBe(true);
+    expect(page.querySelector("[data-models-login-choice] button")).toBe(document.activeElement);
+    if (step === "failed sign-in") {
+      const original = request.getMockImplementation()!;
+      request.mockImplementation(async (method, ...args) => {
+        if (method === "models.authLogin") {
+          return { done: true, status: "error", error: "Sign-in was declined" };
+        }
+        return original(method, ...args);
+      });
+      page.querySelector<HTMLButtonElement>("[data-models-login-choice] button")!.click();
+      await waitForSolid(() =>
+        expect(page.querySelector(".model-setup-wizard:not([hidden])")?.textContent).toContain(
+          "Sign-in was declined",
+        ),
+      );
+    }
+    page.querySelector<HTMLButtonElement>(".model-provider-flow__breadcrumbs button")!.click();
+    await waitForSolid(() => expect(catalog.hidden).toBe(false));
+    expect(page.querySelector("[data-models-catalog]")).toBe(catalog);
+    expect(page.querySelector("[data-models-catalog-search]")).toBe(search);
+    expect(search.value).toBe("ollama");
+    expect(local.getAttribute("aria-selected")).toBe("true");
+    expect(catalog.querySelector('[data-candidate-kind="provider-auto:ollama"]')).toBe(result);
+    expect(page.querySelector("[data-models-login-api-key]")).toBeNull();
+  },
+);
+
+it("hides the configured primary and its aliases while keeping saved sign-ins", async () => {
+  const { page } = await openDetectedCatalog({
+    configuredModel: localModel.modelRef,
+    candidates: [
+      { ...localModel, kind: "existing-model", label: "Current model" },
+      localModel,
+      { ...localModel, kind: "saved-auth:ollama", label: "Saved Ollama sign-in" },
+    ],
+  });
+  const choices = () =>
+    Array.from(
+      page.querySelectorAll("[data-models-catalog] button[data-candidate-kind]"),
+      (button) => button.getAttribute("data-candidate-kind"),
+    );
+  await waitForSolid(() => expect(choices()).toContain("saved-auth:ollama"));
+  expect(choices()).toEqual(["saved-auth:ollama"]);
 });
 
 it.each(["utilityModel", "setupModel"] as const)(

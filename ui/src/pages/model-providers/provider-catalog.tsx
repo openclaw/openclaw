@@ -12,6 +12,7 @@ import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { visibleModelCandidates } from "../model-setup/candidate-models.tsx";
 import { ConfiguredUtilityModel } from "../model-setup/configured-model.tsx";
 import { ModelDialog } from "../model-setup/model-dialog.tsx";
 import { renderProviderIcon } from "../model-setup/model-setup-icon-loader.tsx";
@@ -179,15 +180,7 @@ export function ProviderCatalog(props: {
         select: () => setup.onManualProviderChange(option.id),
       });
     }
-    for (const candidate of detected.candidates.toSorted((a, b) =>
-      a.label.localeCompare(b.label),
-    )) {
-      if (
-        candidate.modelTarget === "utility" &&
-        candidate.modelRef === (detected.utilityModel ?? detected.setupModel)
-      ) {
-        continue;
-      }
+    for (const candidate of visibleModelCandidates(detected)) {
       if (!include({ ...candidate, id: candidate.kind, hint: candidate.modelRef })) {
         continue;
       }

@@ -32,8 +32,11 @@ export function ModelProviderLoginView(props: {
           <ModelSetupWizard
             {...wizard()}
             onClose={() => {
-              wizard().onClose();
-              props.onComplete?.();
+              const { state, onClose } = wizard();
+              onClose();
+              if (state.phase === "done") {
+                props.onComplete?.();
+              }
             }}
             busy={props.controller.saving()}
             doneAction={props.controller.doneAction()}
