@@ -42,6 +42,7 @@ import {
 import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
+import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { routeLogsToStderr } from "../logging/console.js";
@@ -230,15 +231,6 @@ function isTransientGatewayAgentConnectClose(err: unknown): boolean {
   }
   const reason = normalizeOptionalString(err.reason);
   return err.code === 1000 && (!reason || reason === "no close reason");
-}
-
-function isLostGatewayAgentConnection(err: unknown): boolean {
-  return (
-    isGatewayTransportError(err) &&
-    (err.code === 1006 ||
-      err.code === 1012 ||
-      (err.kind === "timeout" && err.requestDispatched === false))
-  );
 }
 
 function isRefusedGatewayAgentConnect(err: unknown): boolean {
@@ -781,8 +773,8 @@ async function agentViaGatewayCommandWithTransientRetries(
       requestSent ||=
         Boolean(runContext.accepted) ||
         (isGatewayTransportError(err) && err.requestDispatched === true);
-      const connectionLost = isLostGatewayAgentConnection(err);
-      if (requestSent && connectionLost) {
+      const connectionLost = isGatewayRpcUnavailableError(err);
+      if (requestSent && connectionLost && isGatewayTransportError(err) && err.code) {
         runContext.resendUntil ??=
           Date.now() +
           resolveAgentTimeoutMs({
@@ -795,12 +787,12 @@ async function agentViaGatewayCommandWithTransientRetries(
         resendWaitMs > 0 || (attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !requestSent);
       const failure = isTransientGatewayAgentConnectClose(err)
         ? "Gateway agent connection closed during handshake"
-        : resendWaitMs > 0 && connectionLost
-          ? "Lost the connection to the Gateway"
-          : unavailableRetry && isRefusedGatewayAgentConnect(err)
-            ? "Gateway refused the connection"
-            : unavailableRetry && isRestartingGatewayAgentUpgrade(err)
-              ? "Gateway is restarting"
+        : unavailableRetry && isRefusedGatewayAgentConnect(err)
+          ? "Gateway refused the connection"
+          : unavailableRetry && isRestartingGatewayAgentUpgrade(err)
+            ? "Gateway is restarting"
+            : resendWaitMs > 0 && connectionLost
+              ? "Lost the connection to the Gateway"
               : undefined;
       const retriesLeft = runContext.resendUntil
         ? resendWaitMs > 0

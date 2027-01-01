@@ -827,9 +827,9 @@ it.each([
   },
 );
 
-function createGatewayRefusedError() {
+function createGatewayRefusedError(code = "ECONNREFUSED") {
   return createGatewayUnreachableTransportError({
-    cause: Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" }),
+    cause: Object.assign(new AggregateError([], ""), { code }),
     connectionDetails: {
       url: "ws://localhost:18789",
       urlSource: "local loopback",
@@ -918,16 +918,17 @@ it.each([1006, 1012])(
     for (let refused = 0; refused < 6; refused += 1) {
       callGateway.mockRejectedValueOnce(createGatewayRefusedError());
     }
+    callGateway.mockRejectedValueOnce(createGatewayRefusedError("ECONNRESET"));
     callGateway.mockResolvedValueOnce(gatewaySuccessReply("saved reply"));
 
     const run = runText({ sessionKey: "agent:main:restart" });
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(150_000);
     await run;
 
     const calls = callGateway.mock.calls.map(([request]) => request);
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(9);
     expect(calls[0].requiredCapabilities).toEqual([]);
-    expect(calls[7].requiredCapabilities).toEqual([GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY]);
+    expect(calls[8].requiredCapabilities).toEqual([GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY]);
     expect(new Set(calls.map(({ params }) => params.idempotencyKey)).size).toBe(1);
     expect(runtime.log).toHaveBeenCalledWith("saved reply");
   },
