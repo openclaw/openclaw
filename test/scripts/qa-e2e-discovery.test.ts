@@ -5,7 +5,6 @@ import { afterEach, expect, it } from "vitest";
 import { readQaBootstrapScenarioCatalog } from "../../extensions/qa-lab/test-api.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
-import { discoverNativeE2eFiles } from "../vitest/vitest.native-e2e-paths.mjs";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repoRoot = path.resolve(import.meta.dirname, "../..");
@@ -25,9 +24,20 @@ it("discovers renamed native files directly from a source checkout", () => {
   const pty = "src/tui/tui-console-pty.e2e.test.ts";
   const browser = "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts";
   const sparse = "test/not-checked-out.e2e.test.ts";
+  const journey = "test/e2e/qa-lab/agents/sample.journey.e2e.test.ts";
   const sdk = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
   const docker = "test/e2e/qa-lab/runtime/package-openclaw-for-docker.e2e.test.ts";
-  for (const file of [old, moved, pty, browser, sdk, docker, sparse, "test/helper.test.ts"]) {
+  for (const file of [
+    old,
+    moved,
+    pty,
+    browser,
+    journey,
+    sdk,
+    docker,
+    sparse,
+    "test/helper.test.ts",
+  ]) {
     add(root, file);
   }
   add(root, "test/fixtures/example.e2e.test.ts");
@@ -46,6 +56,7 @@ it("discovers renamed native files directly from a source checkout", () => {
     { file: browser, runner: "browser" },
     { file: sdk, runner: "package-contract" },
     { file: pty, runner: "pty" },
+    { file: journey, runner: "gateway" },
     { file: docker, runner: "package-contract" },
     { file: moved, runner: "browser" },
   ]);
@@ -86,9 +97,10 @@ it("honors --repo-root over Git settings inherited from another checkout", () =>
 });
 
 it("requires exactly one curated owner for each convention-paired QA journey", () => {
-  const discovered = discoverNativeE2eFiles(repoRoot).filter(
-    ({ file }) => file.startsWith("test/e2e/qa-lab/") && file.endsWith(".journey.e2e.test.ts"),
-  );
+  const discovered = fs
+    .globSync("test/e2e/qa-lab/**/*.journey.e2e.test.ts", { cwd: repoRoot })
+    .map((file) => file.split(path.sep).join("/"))
+    .toSorted();
   expect(discovered.length).toBeGreaterThan(0);
   const catalog = readQaBootstrapScenarioCatalog().scenarios;
   const pairedPaths = catalog.flatMap(({ execution }) =>
@@ -96,9 +108,8 @@ it("requires exactly one curated owner for each convention-paired QA journey", (
       ? [execution.path]
       : [],
   );
-  expect(pairedPaths.toSorted()).toEqual(discovered.map(({ file }) => file));
-  for (const { file, runner } of discovered) {
-    expect(runner).toBe("gateway");
+  expect(pairedPaths.toSorted()).toEqual(discovered);
+  for (const file of discovered) {
     const owners = catalog.filter(
       ({ execution }) => execution.kind !== "flow" && execution.path === file,
     );
