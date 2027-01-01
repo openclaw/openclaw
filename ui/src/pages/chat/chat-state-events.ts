@@ -439,6 +439,7 @@ function handleSessionsChangedEvent(
     typeof source?.reason === "string" &&
     !(source.reason === "agent.input.settled" && settled) &&
     PENDING_INPUT_REASONS.has(source.reason) &&
+    !(source.reason === "abort" && runIdBeforeApply && !state.chatRunId) &&
     !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
   ) {
     refreshChatEventHistory(state, presented, true);
