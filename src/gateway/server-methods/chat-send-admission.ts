@@ -515,6 +515,7 @@ export async function admitChatSend(
           acpMeta,
         );
         const idleForInput =
+          !p.replacesQueued &&
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
