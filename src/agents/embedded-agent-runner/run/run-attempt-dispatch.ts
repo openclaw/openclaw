@@ -21,7 +21,10 @@ import {
 import { recordAdmittedModelRoutingDecision } from "../../model-routing-decision.js";
 import { resolvePermittedOperatorCyberAccessPrograms } from "../../operator-access-program.js";
 import { assertParticipationRuntime } from "../../participation-ceiling.js";
-import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
+import {
+  bindPluginRuntimeRefreshPending,
+  captureAgentPluginRuntimeRefresh,
+} from "../../plugin-runtime-refresh.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
@@ -461,7 +464,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
     awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
-    pluginRuntimeRefreshPending: pluginRefresh.stopAtStep,
+    pluginRuntimeRefreshPending: bindPluginRuntimeRefreshPending(pluginRefresh),
     registerPluginRuntimeRefreshConsumer: (isCurrent) => {
       if (attemptControls.isCurrent()) {
         pluginRefresh.bindConsumer(() => attemptControls.isCurrent() && isCurrent());
@@ -488,6 +491,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     memoryAudience,
     conversationRecall: params.conversationRecall,
     promptCacheKey: params.promptCacheKey,
+    promptCacheLifecycleRevision: entry?.lifecycleRevision,
     sandboxSessionKey: params.sandboxSessionKey,
     sandboxAgentId: params.sandboxAgentId,
     trigger: params.trigger,
@@ -731,6 +735,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionPersistence: params.sessionPersistence,
     providerStateScope: params.providerStateScope,
     compactionCountOwner: "caller",
+    toolRepeatRecovery: runInput.toolRepeatRecovery,
     onContextAccountingEvent: params.onContextAccountingEvent,
     onCompactionRequestBudget: params.onCompactionRequestBudget,
     ...(params.beforeRecoveryCompaction

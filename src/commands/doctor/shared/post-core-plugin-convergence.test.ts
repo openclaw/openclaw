@@ -561,7 +561,7 @@ describe("runPostCorePluginConvergence", () => {
     expect(first.installRecords).not.toHaveProperty("bundleddemo");
     expect(second.installRecords).not.toHaveProperty("bundleddemo");
     expect(first.changes).toContain(
-      'Removed stale managed install record for bundled plugin "bundleddemo".',
+      'Removed stale managed npm plugin package shadowing bundled plugin "bundleddemo".',
     );
     expect(second.changes).toEqual([]);
   });

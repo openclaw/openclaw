@@ -123,6 +123,17 @@ suite.define(() => {
     });
   });
 
+  it("starts the Terminal page at the bottom edge of the macOS title bar", async () => {
+    const { page, toolbar } = await openPage(
+      "terminal",
+      installNativeWebChrome,
+      "openclaw-terminal-page",
+    );
+    await expect
+      .poll(async () => (await page.locator("openclaw-terminal-page").boundingBox())?.y)
+      .toBe(toolbar.y + toolbar.height);
+  });
+
   it("keeps the Systems header below the macOS controls without moving the chat frame", async () => {
     const { page, toolbar } = await openPage("new", installNativeWebChrome, "#control-ui-main");
     await waitForControlUiRoute(page, { routeId: "new-session" });
@@ -201,6 +212,7 @@ suite.define(() => {
       expect(intro.y - heading.y - heading.height).toBeLessThanOrEqual(8);
       if (native) {
         expect(heading.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+        expect(heading.y).toBeLessThanOrEqual(toolbar.y + toolbar.height + 24);
       }
       const search = page.getByRole("searchbox", { name: "Search templates", exact: true });
       const { box, introBox } = await search.evaluate((element) => {

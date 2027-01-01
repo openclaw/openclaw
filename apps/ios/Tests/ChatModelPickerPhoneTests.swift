@@ -692,6 +692,10 @@ struct ChatModelPickerPhoneTests {
         #expect(try shown(["off", "high", "xhigh"], effective: "") == "Extra high")
         #expect(model.phoneEffortIndex(in: model.phoneEffortOptions) == 2)
         #expect(model.effectiveThinkingLevelForSend("xhigh") == "xhigh")
+        #expect(try shown(["off", "low", "medium", "high", "ultra"], effective: "") == "High")
+        #expect(model.effectiveThinkingLevelForSend("xhigh") == "high")
+        #expect(try shown(["off", "ultra"], effective: "") == "Off")
+        #expect(model.effectiveThinkingLevelForSend("xhigh") == "off")
     }
 
     @Test func `effort levels the Gateway only guessed become one Default stop`() throws {

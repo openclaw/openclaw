@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createTestInboundDebounceFlush } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -5,7 +6,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
 import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
 import { resolveSlackMessageText } from "./block-text.js";
@@ -16,6 +17,8 @@ import {
   type SlackIngressQueue,
   withQueue,
 } from "./ingress.test-support.js";
+import type { SlackMediaPreparation } from "./media-types.js";
+import * as mediaRuntime from "./media.runtime.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { resolveSlackMessageContent } from "./message-handler/prepare-content.js";
@@ -75,6 +78,30 @@ function mockReplayGuard(guard: Partial<DispatchReplayGuard>) {
   );
 }
 
+async function prepareTextBatch(params: Parameters<typeof prepareMock>[0]) {
+  assert(params);
+  const content = await resolveSlackMessageContent({
+    message: params.message,
+    isThreadReply: false,
+    threadStarter: null,
+    isBotMessage: false,
+    botToken: "xoxb-fixture",
+    mediaLimit: createInboundSlackTestContext({ cfg: {} }).mediaLimit,
+    preparedMedia: params.opts.preparedMedia,
+  });
+  assert(content);
+  return {
+    ...content,
+    message: params.message,
+    ctxPayload: {
+      BodyForAgent: content.rawBody,
+      MessageSid: params.message.ts,
+      ...(content.effectiveDirectMedia ? { media: content.effectiveDirectMedia } : {}),
+    },
+    route: { sessionKey: "shared" },
+  };
+}
+
 const debouncedConfig = { messages: { inbound: { debounceMs: 10 } } };
 const thinkingConfig = (thinkingDefault: "max" | "high" | "ultra"): OpenClawConfig => ({
   agents: { defaults: { thinkingDefault } },
@@ -102,7 +129,7 @@ const prepareMock = vi.fn(
   async (_params?: {
     message: SlackMessageEvent;
     ctx: HandlerParams["ctx"];
-    opts: { onVisibleDrop?: () => void };
+    opts: { onVisibleDrop?: () => void; preparedMedia?: SlackMediaPreparation };
   }): Promise<{
     ctxPayload: Record<string, unknown>;
     route?: { sessionKey: string };
@@ -220,6 +247,9 @@ function attachDurableDms(queue: SlackIngressQueue) {
   const handler = testHandler({ ctx });
   const { app, ingress, receive } = attachBoltIngress(queue);
   app.event("message", async ({ event, context }) => {
+    if ("subtype" in event && event.subtype === "message_deleted") {
+      return;
+    }
     await handler(event as SlackMessageEvent, {
       awaitDispatch: true,
       turnAdoptionLifecycle: resolveSlackIngressTurnLifecycle(context) ?? undefined,
@@ -344,6 +374,325 @@ describe("createSlackMessageHandler", () => {
       for (const [turn] of dispatchMock.mock.calls) {
         await turn.turnAdoptionLifecycle!.onAdopted();
       }
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
+
+  it.each([
+    [0, "file"],
+    [1, "file"],
+    [2, "file"],
+    ["all", "file"],
+    [1, "shared-file"],
+    [1, "image"],
+    [0, "image"],
+    [1, "image-present"],
+  ] as const)(
+    "keeps a queued batch's survivors in place after deleting %s (%s)",
+    async (deleted, media) => {
+      await withDurableDms(async ({ flush, receive, receiveDm, queue }) => {
+        const queued: PreparedSlackMessage[] = [];
+        const texts = ["first", "middle", "last"];
+        const missingFile = { id: "F12345678", name: "missing.pdf", mimetype: "application/pdf" };
+        if (media === "image") {
+          vi.spyOn(mediaRuntime, "saveRemoteMedia").mockRejectedValue(new Error("HTTP 404"));
+        } else if (media === "image-present") {
+          vi.spyOn(mediaRuntime, "saveRemoteMedia").mockResolvedValue({
+            id: "saved-image",
+            path: "proof-image.png",
+            size: 128,
+            contentType: "image/png",
+            fileName: "proof-image.png",
+          });
+        }
+        const timestamps = ["1.0", "1.1", "1.2"];
+        prepareMock.mockImplementation(prepareTextBatch);
+        dispatchMock.mockImplementation(async (prepared) => {
+          prepared.turnAdoptionLifecycle?.onDeferred?.();
+          queued.push(prepared);
+        });
+        try {
+          for (const [index, text] of texts.entries()) {
+            await receiveDm(text, timestamps[index]!, {
+              text,
+              ...(index === 0 || (index === 2 && media === "shared-file")
+                ? {
+                    attachments: [
+                      {
+                        is_share: true,
+                        ...(media.startsWith("image")
+                          ? { image_url: "https://files.slack.com/missing.png" }
+                          : { files: [missingFile] }),
+                      },
+                    ],
+                  }
+                : {}),
+            });
+          }
+          await flush(...timestamps);
+          await vi.waitFor(() => expect(queued).toHaveLength(1));
+          await receiveDm("later", "2.0", { text: "later" });
+          await flush("2.0");
+          await vi.waitFor(() => expect(queued).toHaveLength(2));
+          for (const [index, ts] of timestamps.entries()) {
+            if (deleted !== "all" && index !== deleted) {
+              continue;
+            }
+            const notification = createReceiverEvent("delete-" + index);
+            notification.body.event = {
+              type: "message",
+              subtype: "message_deleted",
+              channel: "D_TEST",
+              deleted_ts: ts,
+            };
+            await receive(notification);
+            await vi.waitFor(async () =>
+              expect((await queue.listClaims()).some((row) => row.id === texts[index])).toBe(false),
+            );
+          }
+          const delivered: string[] = [];
+          for (const turn of queued) {
+            const turnLifecycle = turn.turnAdoptionLifecycle!;
+            if (turnLifecycle.abortSignal?.aborted) {
+              await turnLifecycle.onAbandoned?.();
+              continue;
+            }
+            const body =
+              (await turnLifecycle.queuedMessage?.read(new AbortController().signal)) ??
+              turn.ctxPayload.BodyForAgent!;
+            await turnLifecycle.onAdopted();
+            delivered.push(body);
+          }
+          const survivors = texts.filter((_, index) => deleted !== "all" && index !== deleted);
+          let expected = survivors.join("\n");
+          if (
+            survivors.includes("first") ||
+            (media === "shared-file" && survivors.includes("last"))
+          ) {
+            if (media === "image-present") {
+              expected += "\n[Forwarded image: proof-image.png]";
+            } else {
+              if (media !== "image") {
+                expected +=
+                  "\n[Slack file: missing.pdf (application/pdf, fileId: F12345678) unavailable (no private download URL)]";
+              }
+              expected += "\n\n[slack attachment unavailable]";
+            }
+          }
+          expect(delivered).toEqual([...(survivors.length ? [expected] : []), "later"]);
+          expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+        } finally {
+          dispatchMock.mockImplementation(async (prepared) => {
+            await prepared.turnAdoptionLifecycle?.onAdopted();
+          });
+        }
+      });
+    },
+  );
+
+  it.each([
+    ["buffered", 0],
+    ["buffered", 2],
+    ["preparing", 0],
+    ["preparing", 2],
+  ] as const)("assembles surviving entries after %s deletion of %s", async (phase, deleted) => {
+    await withDurableDms(async ({ flush, receive, receiveDm, queue }) => {
+      const texts = ["first", "middle", "last"];
+      const timestamps = ["3.0", "3.1", "3.2"];
+      const delivered: Array<{ text?: string; messageId?: string; sourceIds?: unknown }> = [];
+      const remove = async () => {
+        const notification = createReceiverEvent("delete-before-assembly");
+        notification.body.event = {
+          type: "message",
+          subtype: "message_deleted",
+          channel: "D_TEST",
+          deleted_ts: timestamps[deleted]!,
+        };
+        await receive(notification);
+        await vi.waitFor(async () =>
+          expect((await queue.listClaims()).some((row) => row.id === texts[deleted])).toBe(false),
+        );
+      };
+      let removed = false;
+      prepareMock.mockImplementation(async (params) => {
+        if (phase === "preparing" && !removed) {
+          removed = true;
+          await remove();
+        }
+        return prepareTextBatch(params);
+      });
+      dispatchMock.mockImplementation(async (turn) => {
+        await turn.turnAdoptionLifecycle?.onAdopted();
+        delivered.push({
+          text: turn.ctxPayload.BodyForAgent,
+          messageId: turn.ctxPayload.MessageSid,
+          sourceIds: turn.ctxPayload.MessageSids,
+        });
+      });
+      for (const [index, text] of texts.entries()) {
+        await receiveDm(text, timestamps[index]!, { text });
+      }
+      if (phase === "buffered") {
+        await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(3));
+        await remove();
+      }
+      await flush(...timestamps);
+      await vi.waitFor(() => expect(delivered).toHaveLength(1));
+      const remaining = texts.filter((_, index) => index !== deleted);
+      const sourceIds = timestamps.filter((_, index) => index !== deleted);
+      expect(delivered).toEqual([
+        { text: remaining.join("\n"), messageId: sourceIds.at(-1), sourceIds },
+      ]);
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
+
+  it.for([0, 1])(
+    "keeps the session reservation when waiting member %s is deleted",
+    async (deleted) => {
+      await withDurableDms(async ({ flush, ingress, receive, receiveDm, queue }) => {
+        const parentStarted = createDeferred<void>();
+        const releaseParent = createDeferred<void>();
+        const rebuilding = createDeferred<void>();
+        const mediaPrepared = createDeferred<void>();
+        const releaseRebuild = createDeferred<void>();
+        const laterDelivered = createDeferred<void>();
+        const texts = ["first", "last"];
+        const timestamps = ["3.0", "3.1"];
+        const survivor = texts[1 - deleted]!;
+        const saved = vi
+          .spyOn(mediaRuntime, "saveRemoteMedia")
+          .mockResolvedValueOnce({
+            id: "prepared-image",
+            path: "prepared-image.png",
+            size: 128,
+            contentType: "image/png",
+            fileName: "prepared-image.png",
+          })
+          .mockRejectedValue(new Error("HTTP 403"));
+        const delivered: Array<{
+          text?: string;
+          id?: string;
+          mediaPaths?: (string | undefined)[];
+        }> = [];
+        prepareMock.mockImplementation(async (params) => {
+          const prepared = await prepareTextBatch(params);
+          if (params?.message.text === texts.join("\n")) {
+            mediaPrepared.resolve();
+          }
+          if (params?.message.text === survivor) {
+            rebuilding.resolve();
+            await releaseRebuild.promise;
+          }
+          return prepared;
+        });
+        dispatchMock.mockImplementation(async (turn) => {
+          if (turn.ctxPayload.BodyForAgent === "slow") {
+            parentStarted.resolve();
+            await releaseParent.promise;
+          }
+          await turn.turnAdoptionLifecycle?.onAdopted();
+          delivered.push({
+            text: turn.ctxPayload.BodyForAgent,
+            id: turn.ctxPayload.MessageSid,
+            ...(turn.ctxPayload.media?.length
+              ? { mediaPaths: turn.ctxPayload.media.map((item) => item.path) }
+              : {}),
+          });
+          if (turn.ctxPayload.BodyForAgent === "later") {
+            laterDelivered.resolve();
+          }
+        });
+        try {
+          await receiveDm("slow", "2.0", { thread_ts: "1.0" });
+          await flush("2.0");
+          await parentStarted.promise;
+          await receiveDm("first", timestamps[0]!, {
+            attachments: [{ is_share: true, image_url: "https://files.slack.com/prepared.png" }],
+          });
+          await receiveDm("last", timestamps[1]!);
+          await flush(...timestamps);
+          await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledTimes(2));
+          await mediaPrepared.promise;
+          await receiveDm("later", "4.0", { thread_ts: "1.1" });
+          await flush("4.0");
+          await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledTimes(3));
+          const notification = createReceiverEvent("delete-session-waiter");
+          notification.body.event = {
+            type: "message",
+            subtype: "message_deleted",
+            channel: "D_TEST",
+            deleted_ts: timestamps[deleted]!,
+          };
+          await receive(notification);
+          await vi.waitFor(async () =>
+            expect((await queue.listClaims()).some((row) => row.id === texts[deleted])).toBe(false),
+          );
+          releaseParent.resolve();
+          await Promise.race([rebuilding.promise, laterDelivered.promise]);
+          expect(delivered).toEqual([{ text: "slow", id: "2.0" }]);
+        } finally {
+          releaseParent.resolve();
+          releaseRebuild.resolve();
+        }
+        await ingress.waitForIdle();
+        expect(delivered).toEqual([
+          { text: "slow", id: "2.0" },
+          {
+            text: deleted === 1 ? "first\n[Forwarded image: prepared-image.png]" : survivor,
+            id: timestamps[1 - deleted],
+            ...(deleted === 1 ? { mediaPaths: ["prepared-image.png"] } : {}),
+          },
+          { text: "later", id: "4.0" },
+        ]);
+        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+        expect(saved).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
+  it("keeps a buffered survivor ahead of a later immediate thread", async () => {
+    await withDurableDms(async ({ flush, waitForBuffered, ingress, receive, receiveDm, queue }) => {
+      const delivered: string[] = [];
+      prepareMock.mockImplementation(async (params) => {
+        assert(params);
+        return {
+          ctxPayload: { BodyForAgent: params.message.text },
+          route: { sessionKey: "shared" },
+        };
+      });
+      dispatchMock.mockImplementation(async (turn) => {
+        await turn.turnAdoptionLifecycle?.onAdopted();
+        delivered.push(turn.ctxPayload.BodyForAgent!);
+      });
+      await receiveDm("first", "3.0");
+      await receiveDm("last", "3.1");
+      await waitForBuffered("3.0", "3.1");
+      const notification = createReceiverEvent("delete-buffered-last");
+      notification.body.event = {
+        type: "message",
+        subtype: "message_deleted",
+        channel: "D_TEST",
+        deleted_ts: "3.1",
+      };
+      await receive(notification);
+      await vi.waitFor(async () =>
+        expect((await queue.listClaims()).some((row) => row.id === "last")).toBe(false),
+      );
+      await receiveDm("later", "4.0", { thread_ts: "2.0", files: [{ id: "F23456789" }] });
+      await vi.waitFor(async () =>
+        expect(
+          delivered.includes("later") ||
+            [...(await queue.listClaims()), ...(await queue.listPending())].some(
+              (row) => row.id === "later",
+            ),
+        ).toBe(true),
+      );
+      await nextTurn();
+      expect(delivered).toEqual([]);
+      await flush("3.0", "3.1");
+      await ingress.waitForIdle();
+      expect(delivered).toEqual(["first", "later"]);
       expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
     });
   });

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDevInstallGitBranch } from "../infra/dev-install-branch.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
@@ -119,6 +120,10 @@ export async function prepareControlUiBootstrapConfig(
   const { identity, agentId: assistantAgentId, avatarProjection } = assistant;
   const avatarMeta = controlUiAvatarResolutionMeta(avatarProjection.resolution);
   const bootstrapConfig = {
+    chatTimeouts: {
+      idleMs: resolveTimeoutMs("control-ui.idle-socket", 33_000, config),
+      historyMs: resolveTimeoutMs("control-ui.opening-history", 30_000, config),
+    },
     preferences,
     basePath,
     assistantName: identity.name,

@@ -166,7 +166,7 @@ export async function handleChatSendWithStorage(
   });
   const settleInterruptedPreparation = () => {
     if (activeRunAbort.controller.signal.aborted) {
-      finishAbortedChatSend();
+      finishAbortedChatSend("preparing");
     } else if (sessionRoutingChanged(context.getRuntimeConfig())) {
       admission.rejectSessionRoutingChanged();
     } else {
@@ -669,6 +669,9 @@ export async function handleChatSendWithStorage(
       acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
     }
     respond(true, ackPayload, undefined, { runId: clientRunId });
+    void admission.claimedImage?.release().catch(() => {
+      context.logGateway.warn("Failed to remove a staged chat photo; cleanup will retry on expiry");
+    });
     phase?.finish();
     diagnostics.acknowledge();
     using dispatchHandoff = diagnostics.scope("detail.dispatch.accepted_handoff");
@@ -775,6 +778,9 @@ export async function handleChatSendWithStorage(
     }
     await handleChatSendSetupError({
       cacheResult: !inputAdmissionAttempted,
+      recording: request.normalizedAttachments.some(
+        (attachment) => attachment.type === "native-audio",
+      ),
       committedInput,
       admission,
       context,

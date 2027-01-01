@@ -27,7 +27,7 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 
 - Edits and config reloads apply to the next run.
 - Pressing Stop, or removing or disabling the job from another turn, cancels the active run. So does [lowering the role](/concepts/multi-user#lowering-someones-role) of the person it runs as. A running automation can remove itself and still finish its reply.
-- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. If a job that reports to a webhook runs out of time, it can stay active for up to 10 more seconds to send that failure. The limit is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
+- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. If an isolated agent's message is ready when little time is left, the run can go at most 60 seconds past its limit to send it. A run resumed after a Gateway restart can take up to another minute, once per scheduled run. If a job that reports to a webhook runs out of time, it can stay active for up to 10 more seconds to send that failure. The limit is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
 - An agent task that runs in its own session (`sessionTarget: "isolated"`) can set a token budget under **Advanced → Task → Token budget** in Automations, or with `tokenBudget` on its `agentTurn` payload. Tasks that run in the main session or an existing conversation can't. It's a threshold on the tokens the runtime reports (input, output and cached), counted across fallbacks and continuations. Once they reach it, OpenClaw stops the run at the next point the runtime allows, so the total can end above it. With OpenClaw's own runtime that's before the next model call or tool call, and a reply that finishes on the response that crossed the budget is kept. With the Codex harness it's when the next tool starts, so a run can still finish with one more response. CLI harnesses and the Agents API report tokens when their turn ends, so for them it's the next continuation or fallback. If a runtime or provider reports no usage, the budget can't take effect. A stopped run is recorded as an error that names the budget and the tokens counted so far, raises a failure alert, and is not retried; the automation stays on for its next run or event. Leave it blank for no limit.
 
 **Afterwards**
@@ -62,6 +62,8 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
     | Command, script, event, or process-exit job, or delivery may have started | It is not retried. History shows it as interrupted with delivery **Unknown**.                                |
     | Manual run                                                               | It is not retried. The job's next scheduled run is kept.                                                     |
 
+    When an agent run was interrupted before OpenClaw started to send its message, history shows **Not delivered** instead of **Unknown**. This doesn't cover messages the agent posted itself with a shell command.
+
     Check history and the recipient before you retry an interrupted run yourself.
 
     Stopping a running isolated job, or deleting or resetting its session, cancels the run. It is recorded as an error with no alert or retry. A recurring job keeps its next run; a one-shot ends.
@@ -78,7 +80,7 @@ Each run checks the owner's current sign-in, role, and access-policy plugin:
 - If the owner's role allows less than before, the next run has less access too.
 - Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. Its access changes only when its owner changes the task itself (its prompt, tools, or command) or takes over the job; it then gets the access they are signed in with. A new schedule or description, or turning the job on or off, changes nothing. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
 - If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
-- If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- If the owner can sign in but their role no longer includes `operator.write`, repeating jobs that run commands or scripts on the host stay on but do not run. They continue by themselves when access returns.
 - To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
 - If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.
 
