@@ -193,6 +193,14 @@ export function resolveApprovalRunningNoticeMs(value?: number) {
   return Math.floor(value);
 }
 
+export class ExecTerminalRequiredError extends Error {
+  constructor() {
+    super(
+      "The command did not run because the terminal was unavailable. Retry with a terminal or request approval to run without one.",
+    );
+  }
+}
+
 export async function runExecProcess({
   startupSignal: initialStartupSignal,
   onUpdate: initialOnUpdate,
@@ -211,6 +219,7 @@ export async function runExecProcess({
   sessionId?: string;
   execCommand?: string;
   reviewedShell?: ShellConfig;
+  requirePty?: boolean;
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
@@ -739,6 +748,9 @@ export async function runExecProcess({
         if (launchLifecycle.initiated) {
           launchLifecycle.release();
           throw err;
+        }
+        if (opts.requirePty) {
+          throw new ExecTerminalRequiredError();
         }
         launchLifecycle.release("retry");
         startupSignal?.throwIfAborted();

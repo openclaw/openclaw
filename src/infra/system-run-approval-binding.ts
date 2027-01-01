@@ -31,6 +31,7 @@ import {
   hasPosixLoginStartup,
   hasSegmentLoginStartup,
   hasPosixShellStartupBeforeInlineCommand,
+  POSIX_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { captureApprovedCwdSnapshot, type ApprovedCwdSnapshot } from "./system-run-cwd-binding.js";
@@ -255,10 +256,12 @@ async function readsTerminalInput(
   const pending = [...segmentsForInspection(segments)];
   for (const segment of pending) {
     const { argv, executable } = resolveMutableShellStep(segment.argv);
-    if (!isPosixScriptShell(executable)) {
+    if (!POSIX_SHELL_WRAPPERS.has(executable)) {
       continue;
     }
-    const operand = resolvePosixShellOperand(argv, executable);
+    const operand = isPosixScriptShell(executable)
+      ? resolvePosixShellOperand(argv, executable)
+      : null;
     if (!operand) {
       return true;
     }

@@ -11,7 +11,6 @@ import {
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
-import type { ExecApprovalPendingReplyParams } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type {
   ExecApprovalRequest,
   PluginApprovalRequest,
@@ -175,7 +174,7 @@ function buildPendingPayload(params: {
           allowedDecisions: params.view.actions.map((action) => action.decision),
           expiresAtMs: params.request.expiresAtMs,
           nowMs: params.nowMs,
-        } satisfies ExecApprovalPendingReplyParams);
+        });
   if (execView && loginOperation) {
     const text = formatTelegramLoginNotice(payload.text ?? "", params.cfg, params.accountId);
     if (

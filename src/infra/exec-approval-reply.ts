@@ -68,12 +68,16 @@ export type ExecApprovalPendingReplyParams = {
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
   command: string;
   cwd?: string;
-  host: string | null | undefined;
+  host: ExecHost;
   nodeId?: string;
   scope?: ApprovalScope | null;
   sessionKey?: string | null;
   expiresAtMs?: number;
   nowMs?: number;
+};
+
+type PendingReplyInput = Omit<ExecApprovalPendingReplyParams, "host"> & {
+  host: string | null | undefined;
 };
 
 export type ExecApprovalUnavailableReplyParams = {
@@ -309,10 +313,7 @@ export function getExecApprovalReplyMetadata(
   };
 }
 
-function genericDecisions(
-  params: ExecApprovalPendingReplyParams,
-  decisions = resolveAllowedDecisions(params),
-) {
+function genericDecisions(params: PendingReplyInput, decisions = resolveAllowedDecisions(params)) {
   return params.loginOperation ? decisions.filter((decision) => decision === "deny") : decisions;
 }
 
@@ -346,9 +347,11 @@ export function loginApprovalDisplay(view: PendingApprovalView, restricted = fal
   };
 }
 
+export function buildExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload;
 export function buildExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
-): ReplyPayload {
+): ReplyPayload;
+export function buildExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload {
   const review = resolveLoginReview(params);
   const requested = resolveAllowedDecisions(params);
   const allowedDecisions = genericDecisions(params, requested);
@@ -444,9 +447,11 @@ export function buildExecApprovalPendingReplyPayload(
   };
 }
 
+export function buildTypedExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload;
 export function buildTypedExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
-): ReplyPayload {
+): ReplyPayload;
+export function buildTypedExecApprovalPendingReplyPayload(params: PendingReplyInput): ReplyPayload {
   const payload = buildExecApprovalPendingReplyPayload(params);
   return {
     ...payload,

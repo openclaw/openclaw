@@ -187,12 +187,28 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
+  it("stops a terminal login before falling back to pipes after approval", async () => {
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+    spawn.mockRejectedValueOnce(new Error("PTY unavailable"));
+    await expect(
+      makeTool("ask").execute("terminal-only", {
+        command: "/bin/sh -lc '/bin/echo ok'",
+        pty: true,
+      }),
+    ).rejects.toThrow("Retry with a terminal");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ mode: "pty" }));
+  });
+
   it.each([
     "/bin/bash -l",
+    "tcsh -l",
+    "/bin/sh -lc 'tcsh -l'",
     "/bin/sh -lc /bin/sh",
     "/bin/sh -lc '/usr/bin/env /bin/sh'",
     "/bin/sh -lc '/bin/sh -c /bin/sh'",
   ])("offers a writable login shell for one run only: %s", async (command) => {
+    fs.symlinkSync("/bin/sh", path.join(binDir, "tcsh"));
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
     await makeTool("ask").execute("login-terminal", { command, pty: true });
     expect(callGatewayTool).toHaveBeenCalledWith(

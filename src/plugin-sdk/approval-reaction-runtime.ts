@@ -9,7 +9,6 @@ import {
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
   loginApprovalDisplay,
-  type ExecApprovalPendingReplyParams,
   type ExecApprovalReplyDecision,
 } from "../infra/exec-approval-reply.js";
 import { displayLoginDirectory } from "../infra/exec-approvals-core.js";
@@ -569,7 +568,7 @@ export function buildApprovalReactionPendingContent(params: {
         sessionKey: params.view.sessionKey ?? null,
         expiresAtMs: request.expiresAtMs,
         nowMs: params.nowMs,
-      } satisfies ExecApprovalPendingReplyParams),
+      }),
     ),
   };
 }

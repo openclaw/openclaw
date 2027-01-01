@@ -314,6 +314,21 @@ it("builds canonical exec reaction prompts without presentation controls", () =>
   });
 });
 
+it.each([undefined, "other"])("withholds login approval for destination %s", (host) => {
+  const nowMs = Date.now();
+  const request = {
+    ...exec({ host, loginOperation: "a".repeat(64), warningText: LOGIN_APPROVAL_WARNING }),
+    expiresAtMs: nowMs + 60_000,
+  };
+  const { reactionPayload, manualFallbackPayload } =
+    reaction.buildApprovalReactionPendingContentForRequest({ request, nowMs });
+  for (const payload of [reactionPayload, manualFallbackPayload]) {
+    expect(payload.text).toContain("/approve exec-approval-123 deny");
+    expect(payload.text).not.toMatch(/allow-once|allow-always|--reviewed-login/);
+  }
+  expect(manualFallbackPayload.text).toContain("Host: unknown");
+});
+
 it.each([LOGIN_APPROVAL_WARNING, "partial"])(
   "separates reviewed replies from reaction choices for %s",
   (warningText) => {

@@ -702,6 +702,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
           reviewedShell: gatewayApproval?.reviewedShell,
+          requirePty: gatewayApproval?.requirePty,
           workdir,
           env,
           shellPathBaseline,

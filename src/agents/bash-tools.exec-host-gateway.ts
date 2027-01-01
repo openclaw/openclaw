@@ -94,7 +94,11 @@ import {
 } from "./bash-tools.exec-host-shared.js";
 import { prepareHostShellEnvironment } from "./bash-tools.exec-host-spawn.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
-import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
+import {
+  createApprovalSlug,
+  ExecTerminalRequiredError,
+  runExecProcess,
+} from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
@@ -342,15 +346,6 @@ export async function processGatewayAllowlist(
     return { ...state, approvedByAsk: deniedReason === null, deniedReason };
   };
   let assertCommittedAuthorization: (() => void) | undefined;
-  const launch = {
-    reviewedShell,
-    assertCurrent() {
-      if (!assertCommittedAuthorization) {
-        throw new Error("Exec authorization has not been committed");
-      }
-      assertCommittedAuthorization();
-    },
-  };
   const durableApprovalRequiresBinding =
     hostSecurity === "allowlist" &&
     durableApprovalSatisfied &&
@@ -430,6 +425,16 @@ export async function processGatewayAllowlist(
     requiresHeredocApproval ||
     requiresInlineEvalApproval ||
     requiresOpaqueProgramApproval;
+  const launch = {
+    reviewedShell,
+    requirePty: Boolean(login && params.pty && (policyRequiresAsk || !allowlistSatisfied)),
+    assertCurrent() {
+      if (!assertCommittedAuthorization) {
+        throw new Error("Exec authorization has not been committed");
+      }
+      assertCommittedAuthorization();
+    },
+  };
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const renewalHint = () =>
@@ -552,7 +557,7 @@ export async function processGatewayAllowlist(
         });
       return {
         execCommandOverride: enforcedCommand,
-        reviewedShell,
+        ...launch,
         assertCurrent: consumeGrant.assertCurrent,
         initiateSpawn: consumeGrant.initiateSpawn,
         releaseSpawn: consumeGrant.releaseSpawn,
@@ -1125,7 +1130,7 @@ export async function processGatewayAllowlist(
       let admitted:
         | { status: "started"; run: Awaited<ReturnType<typeof runExecProcess>> }
         | { status: "approval-state-write-failed" }
-        | { status: "operand-drift"; message: string }
+        | { status: "preflight-denied"; message: string }
         | { status: "run-aborted" }
         | { status: "spawn-failed" };
       try {
@@ -1145,7 +1150,7 @@ export async function processGatewayAllowlist(
           const bindingDenied = await resolveApprovalDrift();
           if (bindingDenied) {
             return {
-              status: "operand-drift" as const,
+              status: "preflight-denied" as const,
               message: bindingDenied,
             };
           }
@@ -1196,8 +1201,14 @@ export async function processGatewayAllowlist(
             if (params.signal?.aborted) {
               return { status: "run-aborted" as const };
             }
+            if (error instanceof ExecTerminalRequiredError) {
+              return {
+                status: "preflight-denied" as const,
+                message: `Exec not dispatched (gateway id=${approvalId}, terminal-unavailable)\n${error.message}`,
+              };
+            }
             if (error === finalBindingDeniedError && finalBindingDenied) {
-              return { status: "operand-drift" as const, message: finalBindingDenied };
+              return { status: "preflight-denied" as const, message: finalBindingDenied };
             }
             return { status: "spawn-failed" as const };
           }
@@ -1220,7 +1231,7 @@ export async function processGatewayAllowlist(
       if (admitted.status === "run-aborted") {
         return;
       }
-      if (admitted.status === "operand-drift") {
+      if (admitted.status === "preflight-denied") {
         await recordOutcome?.({ kind: "not-dispatched" });
         await sendExecApprovalFollowupResult(followupTarget, admitted.message);
         return;
