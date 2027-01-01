@@ -1379,8 +1379,6 @@ function installControlUiMockGateway(
       }
       return { ok: true, noop: true, changedPaths: [], config: snapshot.config };
     }
-    // The receipt uses resolved source values. Apply the same edits to the authored
-    // file separately so unrelated references and includes survive a preference save.
     function updatePreferences(target: Record<string, unknown>) {
       const ui = isRecord(target.ui) ? target.ui : {};
       const prefs = { ...(isRecord(ui.prefs) ? ui.prefs : {}), ...Object.fromEntries(changes) };
@@ -1394,7 +1392,6 @@ function installControlUiMockGateway(
     const config = updatePreferences(source);
     const authored = parseMockConfig(snapshot.raw, snapshot.parsed);
     const parsed = updatePreferences(isRecord(authored) ? authored : {});
-    // A missing file becomes readable on creation. A withheld file stays withheld.
     const raw = snapshot.raw === null && snapshot.exists !== false ? null : JSON.stringify(parsed);
     const { hash } = writeMockConfig(snapshot, "config.patch", config, raw, parsed);
     return { ok: true, config, hash };
