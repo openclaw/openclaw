@@ -391,7 +391,7 @@ function mergeToolMediaBatches(
           inspected: new Set(projectedUrls([...previousComparison.inspected])),
         }
       : undefined;
-    const { replyMediaSourceUrls, ...inherited } = original ?? {};
+    const { replyMediaSourceUrls, sourceReplyTranscriptMirror, ...inherited } = original ?? {};
     const sourceUrls = replyMediaSourceUrls
       ? new Map(
           sourceEntries
@@ -404,6 +404,9 @@ function mergeToolMediaBatches(
       : undefined;
     const metadata: ReplyPayloadMetadata = {
       ...(!independent ? inherited : {}),
+      ...(!independent && text && sourceReplyTranscriptMirror
+        ? { sourceReplyTranscriptMirror }
+        : {}),
       ...(independent && target.replyToId
         ? { replyToIdExplicit: original?.replyToIdExplicit }
         : {}),
@@ -458,8 +461,14 @@ function mergeToolMediaBatches(
           replyToTag: source?.replyToTag,
           replyToCurrent: source?.replyToCurrent,
         };
+    const kept = merge ? urlsFor(remaining!) : [];
     const urls = normalizeUniqueTrimmedStringList([
-      ...(merge ? urlsFor(remaining!) : []),
+      ...(merge
+        ? entries[index]!.map(({ url }) => url).filter(
+            (url) => kept.includes(url) || group.files.some((file) => matches(index, url, file)),
+          )
+        : []),
+      ...kept,
       ...group.files.map((file) => file.url),
     ]);
     target.mediaUrls = urls.length ? urls : undefined;

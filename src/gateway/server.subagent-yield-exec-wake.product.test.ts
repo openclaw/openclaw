@@ -1093,8 +1093,13 @@ async function createSignalYieldFixture(rejectAfterCleanup: FixtureAcquisitionRo
     let stopped = false;
     try {
       await model?.stopWatcher();
-      const yielded = model?.yieldIssued ? model : undefined;
-      if (yielded) {
+      stopped = true;
+    } catch (error) {
+      failures.push(error);
+    }
+    const yielded = stopped && model?.yieldIssued ? model : undefined;
+    if (yielded) {
+      try {
         await expect
           .poll(
             () => {
@@ -1104,13 +1109,12 @@ async function createSignalYieldFixture(rejectAfterCleanup: FixtureAcquisitionRo
             { timeout: 30_000 },
           )
           .toBe(1);
+      } catch (error) {
+        failures.push(error);
       }
-      stopped = true;
-    } catch (error) {
-      failures.push(error);
     }
     let channelStopped = !gateway;
-    if (stopped && gateway) {
+    if (gateway) {
       try {
         const result = await gateway.client.request<{ stopped: boolean }>("channels.stop", {
           channel: "signal",
@@ -1136,7 +1140,7 @@ async function createSignalYieldFixture(rejectAfterCleanup: FixtureAcquisitionRo
       }
     }
     let gatewayClosed = !gateway;
-    if (channelStopped && gateway) {
+    if (gateway) {
       try {
         await disconnectGatewayClient(gateway.client);
       } catch (error) {
@@ -1153,19 +1157,17 @@ async function createSignalYieldFixture(rejectAfterCleanup: FixtureAcquisitionRo
         failures.push(error);
       }
     }
-    if (gatewayClosed) {
-      const servers = await Promise.allSettled([
-        model?.close(),
-        transport?.close(),
-        artifacts?.close(),
-      ]);
-      for (const result of servers) {
-        if (result.status === "rejected") {
-          failures.push(result.reason);
-        }
+    const servers = await Promise.allSettled([
+      model?.close(),
+      transport?.close(),
+      artifacts?.close(),
+    ]);
+    for (const result of servers) {
+      if (result.status === "rejected") {
+        failures.push(result.reason);
       }
     }
-    if (stopped && gatewayClosed && !retainState && failures.length === 0) {
+    if (stopped && channelStopped && gatewayClosed && !retainState && failures.length === 0) {
       await state?.cleanup();
     }
     if (failures.length) {

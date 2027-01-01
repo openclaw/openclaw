@@ -1515,3 +1515,31 @@ for (const source of ["current", "carried"] as const) {
     },
   );
 }
+
+it("keeps a committed reply's transcript mirror off a separate carried attachment", () => {
+  const preview = "/tmp/preview.png";
+  const report = "/tmp/report.png";
+  const mirror = {
+    sessionKey: "agent:main",
+    transcriptOwner: true,
+    text: "Preview sent.",
+    mediaUrls: [preview],
+    idempotencyKey: "preview-send",
+  };
+  const source = setReplyPayloadMetadata(
+    { text: "Preview sent.", mediaUrl: preview },
+    { sourceReplyTranscriptMirror: mirror },
+  );
+  const output = pending({ toolMediaUrls: [report] }).merge({ payloads: [source] });
+  expect(output).toEqual([source, media(report)]);
+  expect(getReplyPayloadMetadata(output![0]!)?.sourceReplyTranscriptMirror).toEqual(mirror);
+  expect(getReplyPayloadMetadata(output![1]!)?.sourceReplyTranscriptMirror).toBeUndefined();
+});
+
+it("keeps authored attachment order when the tool batch repeats one of them", () => {
+  const front = "/tmp/front.png";
+  const back = "/tmp/back.png";
+  const output = merge([front], [{ text: "Both sides.", mediaUrls: [front, back] }]);
+  expect(output).toHaveLength(1);
+  expect(output[0]).toMatchObject({ mediaUrl: front, mediaUrls: [front, back] });
+});
