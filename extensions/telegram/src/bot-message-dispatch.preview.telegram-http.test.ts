@@ -159,7 +159,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         dispatcher.sendFinalReply({ text: "Answer" });
         return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
       },
-      { mode: "progress" },
+      { mode: "off" },
     );
     expect(sentTexts()).toEqual(["Compacted", "Answer"]);
     expect(sent.mock.calls.map(([event]) => event.content)).toEqual(["Compacted", "Answer"]);

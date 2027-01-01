@@ -82,7 +82,6 @@ export type ReplyDispatchBeforeDeliverOptions = {
 };
 
 export type ReplyDispatcherOptions = {
-  getRunId?: () => string | undefined;
   deliver: (payload: ReplyPayload, info: ReplyDispatchRuntimeInfo) => Promise<unknown>;
   deliverPrepared?: (plan: OutboundPayloadPlan, info: ReplyDispatchRuntimeInfo) => Promise<unknown>;
   pendingFinalDeliveryAdmission?: "deliver";

@@ -569,8 +569,7 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
         }
         mockedQueuedDispatchCounts[entry.kind] += 1;
         const dispatcher = createReplyDispatcher({
-          getRunId: () => "slack-run",
-          deliver: params.delivery.deliver,
+          deliver: (reply, info) => params.delivery.deliver(reply, { ...info, runId: "slack-run" }),
           onError: params.delivery.onError,
         });
         if (entry.kind === "tool") {
@@ -2241,7 +2240,8 @@ it.each([true, false])(
     expect(appendSlackStreamMock).toHaveBeenCalledOnce();
     expectNoCalls(stopSlackStreamMock, deliverRepliesMock);
     expect(emitSlackMessageSentHooksMock).toHaveBeenCalledTimes(2);
-    expectSentHook(0, "already visible", { runId: "slack-run" });
+    expectSentHook(0, "already visible");
+    expectMockCallArgFields(emitSlackMessageSentHooksMock, 0, { runId: "slack-run" });
     expectMockCallArgFields(emitSlackMessageSentHooksMock, 1, {
       content: "stopped reply",
       success: acknowledged,

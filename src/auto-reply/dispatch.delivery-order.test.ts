@@ -140,6 +140,7 @@ describe("foreground reply delivery order", () => {
         replyOptions?.onPreparedAgentRunStart?.({ runId, transcriptStart: null });
         dispatcher.sendFinalReply({ text: runId });
       }
+      dispatcher.sendBlockReply({ text: "compaction", isCompactionNotice: true });
       dispatcher.sendFinalReply(
         setReplyPayloadMetadata({ text: "command" }, { commandReply: true }),
       );
@@ -154,6 +155,7 @@ describe("foreground reply delivery order", () => {
       ["before", undefined],
       ["first", "first"],
       ["later", "later"],
+      ["compaction", undefined],
       ["command", undefined],
     ]);
   });

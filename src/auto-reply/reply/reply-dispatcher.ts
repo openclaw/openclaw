@@ -116,6 +116,7 @@ function replaceDispatchPayload(
 export type { ReplyDispatchBeforeDeliver };
 export { composeReplyDispatchBeforeDeliver, markReplyDispatchBeforeDeliverDeadlineOwned };
 
+export const turnRuns = new WeakMap<ReplyDispatcher, () => { runId?: string }>();
 const { deliveryOutcomeTrackers, undeliveredFallbacks, conversationContextsByDispatcher } =
   resolveGlobalSingleton(Symbol.for("openclaw.replyDispatcherState"), () => ({
     deliveryOutcomeTrackers: new WeakMap<ReplyPayload, ReplyDispatchDeliveryOutcomeTracker>(),
@@ -167,17 +168,15 @@ export function attachReplyDispatchUndeliveredFallback(
 function buildReplyDispatchRuntimeInfo(
   payload: ReplyPayload,
   kind: ReplyDispatchKind,
-  options?: ReplyDispatcherOptions,
+  runId?: string,
 ): ReplyDispatchRuntimeInfo {
   const { assistantMessageIndex, commandReply, hostNotice, queueAdmissionNotice } =
     getReplyPayloadMetadata(payload) ?? {};
-  const omitRunId =
-    commandReply || hostNotice || queueAdmissionNotice || isReplyPayloadStatusNotice(payload);
-  const runId = omitRunId ? undefined : options?.getRunId?.();
+  const notice = commandReply || hostNotice || queueAdmissionNotice;
   const participant = getGroupThreadParticipant();
   return {
     kind,
-    ...(runId ? { runId } : {}),
+    ...(runId && !notice && !isReplyPayloadStatusNotice(payload) ? { runId } : {}),
     ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
     ...(participant ? { participant } : {}),
   };
@@ -511,11 +510,6 @@ export function createReplyDispatcher(
       normalizedPrimary.kind === "deliver" && normalizedFallback?.kind === "deliver"
         ? replaceDispatchPayload(input, normalizedFallback.payload)
         : null;
-    const dispatchInfo = buildReplyDispatchRuntimeInfo(
-      normalizedInput.kind === "prepared" ? normalizedInput.plan.payload : normalizedInput.payload,
-      kind,
-      completeCalled ? undefined : options,
-    );
     queuedCounts[kind] += 1;
     pendingState.pending += 1;
     if (deliveryOutcomeTracker) {
@@ -527,6 +521,11 @@ export function createReplyDispatcher(
       sentFirstBlock = true;
     }
     let deliveryOutcome: ReplyDispatchDeliveryOutcome = "failed-before-deliver";
+    const dispatchInfo = buildReplyDispatchRuntimeInfo(
+      normalizedInput.kind === "prepared" ? normalizedInput.plan.payload : normalizedInput.payload,
+      kind,
+      completeCalled ? undefined : turnRuns.get(dispatcher)?.().runId,
+    );
     const delivery = scheduleDelivery(async () => {
       if (shouldDelay) {
         const delayMs = getHumanDelay(options.humanDelay);

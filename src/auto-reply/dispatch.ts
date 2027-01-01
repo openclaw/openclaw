@@ -40,6 +40,7 @@ import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
   type ReplyDispatchBeforeDeliver,
   type ReplyDispatcherOptions,
+  turnRuns,
 } from "./reply/reply-dispatcher.js";
 import type {
   ReplyDispatcher,
@@ -315,11 +316,11 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   const { dispatcher, replyOptions, markDispatchIdle, markRunComplete } =
     createReplyDispatcherWithTyping({
       ...params.dispatcherOptions,
-      getRunId: () => (getGroupThreadDispatchContext()?.runState ?? replyPayloadRunState).runId,
       beforeDeliver,
       onSettled: settleDeliveries,
       onFreshSettledDelivery: undefined,
     });
+  turnRuns.set(dispatcher, () => getGroupThreadDispatchContext()?.runState ?? replyPayloadRunState);
   const onTypingController = params.replyOptions?.onTypingController
     ? (typing: Parameters<NonNullable<typeof params.replyOptions.onTypingController>>[0]) => {
         replyOptions.onTypingController?.(typing);
