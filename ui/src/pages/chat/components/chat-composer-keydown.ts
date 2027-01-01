@@ -97,7 +97,11 @@ export function createComposerKeyDownHandler({
 
     if (
       props.connected &&
-      (state.skillMenu.handleKeydown(event, skillMenuHost, handleKeydown) ||
+      (state.skillMenu.handleKeydown(
+        event,
+        skillMenuHost,
+        matchesSendShortcut(event, sendShortcut) ? handleKeydown : undefined,
+      ) ||
         state.slashMenu.handleKeydown(event, slashMenuHost, sendShortcut))
     ) {
       return;

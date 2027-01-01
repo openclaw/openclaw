@@ -98,8 +98,8 @@ describe.each(["chat", "new-session"] as const)(
   "%s rich composer controller integration",
   (kind) => {
     const rawSkillUrl = "https://example.org/?ref=$clawhub";
-    function withSkill(initial: string) {
-      const f = composerFixture(kind, initial, []);
+    function withSkill(initial: string, shortcut?: "enter" | "modifier-enter") {
+      const f = composerFixture(kind, initial, [], undefined, false, false, shortcut);
       const skill = {
         name: "clawhub",
         description: "Find skills",
@@ -113,6 +113,26 @@ describe.each(["chat", "new-session"] as const)(
       const input = f.query("textarea") as HTMLTextAreaElement;
       return { f, input };
     }
+
+    it("leaves plain Enter native while waiting to classify a modifier-submit draft", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      const url = "https://example.org/?q=$cla";
+      f.edit(url, { inputType: "insertFromPaste", data: url });
+      expect(f.key("Enter").defaultPrevented).toBe(false);
+      await vi.dynamicImportSettled();
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("submits a literal URL with modifier Enter after classification", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      const draft = "https://example.org/?q=$cla";
+      f.edit(draft, { inputType: "insertFromPaste", data: draft });
+      expect(f.key("Enter", { ctrlKey: true }).defaultPrevented).toBe(true);
+      await vi.dynamicImportSettled();
+      expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
+    });
 
     it("cancels pending skill Enter when the draft changes before classification", async () => {
       const { f, input } = withSkill("");
@@ -260,6 +280,34 @@ describe.each(["chat", "new-session"] as const)(
         await userEvent.keyboard(suffix ? "whub{ArrowRight}" : "whub{Home}");
         f.expectValue(`${before}$clawhub${suffix}`);
         expect(readComposerEditor(input)?.isAtomicRange(at, at + 8)).toBe(false);
+      },
+    );
+
+    it.each(["pending", "settled"])(
+      "preserves paste and replacement when Undo restores the last URL with import %s",
+      async (load) => {
+        const initial = "Review ";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        selectComposerInput(input, initial.length, initial.length);
+        const url = "https://example.org/notes";
+        const pasted = initial + url;
+        f.edit(pasted, { inputType: "insertFromPaste", data: url });
+        f.edit(`${initial}draft`, { start: initial.length, end: pasted.length, data: "draft" });
+        if (load === "settled") {
+          await vi.dynamicImportSettled();
+        }
+        expect(readComposerEditor(input)).toBeUndefined();
+        f.edit(pasted, { inputType: "historyUndo" });
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(initial);
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(pasted);
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`);
+        f.expectValue(`${initial}draft`);
       },
     );
 

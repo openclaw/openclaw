@@ -52,6 +52,7 @@ export function composerFixture(
   submitDisabledReason?: string,
   inviteAccessAvailable = false,
   inviteNew = false,
+  sendShortcut: "enter" | "modifier-enter" = "enter",
 ) {
   vi.useFakeTimers();
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -122,6 +123,7 @@ export function composerFixture(
     if (kind === "chat") {
       renderComposerInto(container, {
         ...props,
+        sendShortcut,
         submitDisabledReason,
         draft,
         mentions,
@@ -156,7 +158,7 @@ export function composerFixture(
         mentions,
         getMentions: () => mentions,
         canSubmit: true,
-        requiresModifier: false,
+        requiresModifier: sendShortcut === "modifier-enter",
         onChange: renderCurrent,
         submitting: false,
         onInput: (next, selected) => {

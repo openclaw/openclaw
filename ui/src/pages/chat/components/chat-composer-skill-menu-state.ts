@@ -279,11 +279,11 @@ export function createSkillMenu() {
     handleKeydown(
       event: KeyboardEvent,
       host: SkillMenuHost,
-      resume: (event: KeyboardEvent) => void,
+      resumeSubmit?: (event: KeyboardEvent) => void,
     ) {
-      if (classification && event.key === "Enter" && !event.shiftKey) {
+      if (classification && resumeSubmit && event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
-        classification.resume ??= () => resume(event);
+        classification.resume ??= () => resumeSubmit(event);
         return true;
       }
       if (event.key === "Escape") {

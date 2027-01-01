@@ -46,7 +46,7 @@ export function createReferenceComposerBinding(
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
     function mount(feature: ReferenceComposerFeature, reason?: "transfer" | "completion") {
       if (!native.signal.aborted && !composing) {
-        ({ editor, pasteOrigin } = feature.mountReferenceComposerEditor(
+        editor = feature.mountReferenceComposerEditor(
           node,
           getMentions,
           application,
@@ -56,9 +56,10 @@ export function createReferenceComposerBinding(
           editing,
           previousInput,
           pasteOrigin,
-        ));
+        );
         if (editor) {
           entryHistory = previousInput = undefined;
+          pasteOrigin = undefined;
           editing = undefined;
           native.abort();
           skillsLoader.dispose();
@@ -120,7 +121,11 @@ export function createReferenceComposerBinding(
               } else if (pasteOrigin) {
                 pasteOrigin.redo.length = 0;
               }
-              if (previousInput && (event.inputType === "insertFromPaste" || redo)) {
+              if (
+                previousInput &&
+                (event.inputType === "insertFromPaste" || redo) &&
+                (pasteOrigin || webScheme.test(entryHistory.value))
+              ) {
                 pasteOrigin ??= { applied: [], redo: [] };
                 pasteOrigin.applied.push({ before: previousInput, after: entryHistory });
               }
@@ -137,14 +142,10 @@ export function createReferenceComposerBinding(
       } else if (!composing) {
         const value = node.value;
         const slashSkill = value.trimStart().startsWith("/s_");
-        const hasWebLink = webScheme.test(value);
-        if (!hasWebLink && !pasteOrigin?.redo.length) {
-          pasteOrigin = undefined;
-        }
         if (
           mentions().length ||
           value.includes("/chat?session=") ||
-          hasWebLink ||
+          webScheme.test(value) ||
           (skillProbe && slashSkill) ||
           skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined)
         ) {

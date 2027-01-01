@@ -73,13 +73,10 @@ export function mountReferenceComposerEditor(
     ) &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
-    return {
-      editor: undefined,
-      pasteOrigin: links?.editing || paste?.redo.length ? paste : undefined,
-    };
+    return undefined;
   }
   const pasteHistory = paste && pastedLinkHistory(paste, input.value, links);
-  const editor = mountMentionComposerEditor(
+  return mountMentionComposerEditor(
     input,
     mentions,
     application,
@@ -95,5 +92,4 @@ export function mountReferenceComposerEditor(
       composerWebLinkExtension,
     ],
   );
-  return { editor, pasteOrigin: undefined };
 }
