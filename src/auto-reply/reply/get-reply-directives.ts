@@ -562,8 +562,6 @@ export async function resolveReplyDirectives(params: {
     isFastTestEnv: isFastTestRuntimeEnv(),
   });
 
-  // Selection may clear a temporarily disallowed model and account. Keep both entry
-  // references and the reset notice local to this question, even if the fork is refused.
   const forkEntry = sideQuestion ? { ...targetSessionEntry } : undefined;
   const sideQuestionSelection = forkEntry && {
     sessionEntry: forkEntry,
