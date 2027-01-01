@@ -1280,6 +1280,42 @@ describe("executeNodeHostCommand", () => {
     },
   );
 
+  it.each([
+    { capable: true, confirmed: true },
+    { capable: true, confirmed: false },
+    { capable: false, confirmed: false },
+  ])(
+    "matches login terminal preparation and dispatch (capable=$capable confirmed=$confirmed)",
+    async ({ capable, confirmed }) => {
+      const command = "/bin/echo ok";
+      listNodesMock.mockResolvedValue([
+        nodeInfo({ platform: "linux", caps: capable ? ["system.run.pty.v1"] : [] }),
+      ]);
+      const plan = nodePlan(["/bin/sh", "-lc", command], `/bin/sh -lc "${command}"`, command);
+      preparedMock.mockReturnValue({
+        plan: { ...plan, loginOperation: "a".repeat(64) },
+        pty: confirmed || undefined,
+        execPolicy: { security: "allowlist", ask: "on-miss" },
+      });
+      setHostPolicy("allowlist", "on-miss");
+      const result = runNode({ command, pty: true });
+      if (capable && !confirmed) {
+        await expect(result).rejects.toThrow("Update the node");
+        expect(registerApprovalMock).not.toHaveBeenCalled();
+      } else {
+        await result;
+      }
+      expect(requireRunParams(requireGatewayCommand("system.run.prepare")).pty).toBe(
+        capable || undefined,
+      );
+      if (!capable || confirmed) {
+        expect(requireRunParams(requireGatewayCommand("system.run")).pty).toBe(
+          confirmed || undefined,
+        );
+      }
+    },
+  );
+
   it("shows the masked Node invocation and resolved directory in a detached login request", async () => {
     const command = "PGPASSWORD=private /bin/echo ok";
     const plan = nodePlan(

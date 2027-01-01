@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { parseTelegramApprovalCallbackData } from "./approval-callback-data.js";
 import { telegramApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
@@ -173,21 +174,46 @@ it.each([
     expect(sendMessage).toHaveBeenCalledOnce();
     const [to, native, options] = sendMessage.mock.calls[0] ?? [];
     expect(to).toBe("telegram:1234");
-    const deny = { text: "Deny" };
-    expect(options).toMatchObject({
-      accountId,
-      buttons: [
-        actionable ? [{ text: "Allow Once", callback_data: expect.any(String) }, deny] : [deny],
-      ],
+    expect(options.accountId).toBe(accountId);
+    const buttons: { text: string; callback_data: string }[] = options.buttons.flat();
+    const decision = (label: string) =>
+      parseTelegramApprovalCallbackData(
+        buttons.find((button) => button.text === label)?.callback_data,
+      );
+    expect(buttons.map((button) => button.text)).toEqual(
+      actionable ? ["Allow Once", "Deny"] : ["Deny"],
+    );
+    expect(decision("Deny")).toEqual({
+      type: "approval",
+      approvalKind: "exec",
+      approvalId: id,
+      decision: "deny",
     });
-    for (const text of [native, forward(command).text]) {
+    if (actionable) {
+      expect(decision("Allow Once")).toEqual({
+        type: "approval",
+        approvalKind: "exec",
+        approvalId: expect.stringMatching(/^[\w-]{24}$/),
+        decision: "allow-once",
+        loginControl: true,
+      });
+    }
+    const [onceWarning] = startupWarning.split("\n\n");
+    for (const [text, warning] of [
+      [native, onceWarning],
+      [forward(command).text, startupWarning],
+    ] as const) {
       const pages = planTelegramTextDeliveryPages({ text, maxChars });
       expect(pages).toHaveLength(1);
       const visible = pages[0]?.plainText;
-      expect(visible).toContain("The same command can behave differently");
+      expect(visible).toContain(onceWarning);
       if (actionable) {
+        expect(visible).toContain(warning);
+        expect(visible).toContain("Host: gateway");
+        expect(visible).toContain(`Agent: ${login.agentId}`);
         expect(visible).toContain(command);
-        expect(visible).toContain(login.cwd);
+        expect(visible).toContain(`CWD: ${login.cwd}`);
+        expect(visible).toContain("/approve req-1 deny");
         expect(visible).toContain("/approve --reviewed-login req-1 allow-once");
       } else {
         expect(visible).toContain("Review the full request in OpenClaw to approve. ID: req-1");

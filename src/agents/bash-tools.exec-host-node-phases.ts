@@ -46,6 +46,7 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
+import { NODE_SYSTEM_RUN_PTY_CAPABILITY } from "../infra/node-commands.js";
 import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import { hasPosixLoginStartup, hasSegmentLoginStartup } from "../infra/shell-wrapper-resolution.js";
@@ -83,6 +84,7 @@ type NodeExecutionTarget = {
   env: Record<string, string> | undefined;
   executionContext?: SystemRunExecutionContext;
   supportsSystemRunPrepare: boolean;
+  pty?: true;
 };
 
 type PreparedNodeRun = {
@@ -96,6 +98,7 @@ type PreparedNodeRun = {
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
   execHost?: "app";
   loginRuleActive?: boolean;
+  pty?: true;
   oneShotDirectory?: boolean;
   unverifiedCompanion?: boolean;
   companionProbeMs?: number;
@@ -274,6 +277,7 @@ export async function resolveNodeExecutionTarget(
           ? { ...params.requestedEnv }
           : undefined,
     executionContext,
+    ...(params.pty && nodeInfo.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY) ? { pty: true } : {}),
     supportsSystemRunPrepare: nodeInfo.commands?.includes("system.run.prepare") === true,
   };
 }
@@ -325,7 +329,7 @@ export function buildNodeSystemRunInvoke(params: {
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
-      ...(request.pty === true ? { pty: true } : {}),
+      ...(params.target.pty ? { pty: true } : {}),
       timeoutMs: runTimeoutMs,
       ...(companionInvokeReserveMs !== undefined ? { companionInvokeReserveMs } : {}),
       agentId: prepared.agentId,
@@ -461,6 +465,7 @@ export async function prepareNodeSystemRun(params: {
       timeoutMs: prepareTimeoutMs,
       params: {
         command: params.target.argv,
+        ...(params.target.pty ? { pty: true } : {}),
         security: params.request.security,
         ask: params.request.ask,
         rawCommand: params.request.command,
@@ -480,6 +485,7 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
+    pty: prepared.pty,
     oneShotDirectory: prepared.oneShotDirectory,
     loginRuleActive: prepared.wholeLoginAllowed || prepared.loginRule?.active,
     execHost: prepared.execHost,

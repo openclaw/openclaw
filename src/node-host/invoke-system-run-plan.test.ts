@@ -602,9 +602,9 @@ describe("hardenApprovedExecutionPaths", () => {
         pattern: path.join(path.dirname(fs.realpathSync("/bin/echo")), "*"),
         argPattern: "^two$",
       };
-      const prepare = async (text: string) => {
+      const prepare = async (text: string, pty = false) => {
         const prepared = await buildSystemRunApprovalPlan(
-          { command: ["/bin/sh", "-lc", text], rawCommand: text, cwd: tmp, agentId: "main" },
+          { command: ["/bin/sh", "-lc", text], rawCommand: text, cwd: tmp, agentId: "main", pty },
           true,
           allowlist,
           "node-1",
@@ -621,6 +621,8 @@ describe("hardenApprovedExecutionPaths", () => {
         throw new Error("missing login preview");
       }
       echo.loginStartup = { binding: preview.binding };
+      const terminal = await prepare("/bin/echo two", true);
+      expect(terminal?.active).toBe(process.platform !== "linux");
       for (const pattern of [glob.pattern, echo.pattern]) {
         allowlist.push({ ...glob, pattern });
         for (let i = 0; i < 2; i++) {

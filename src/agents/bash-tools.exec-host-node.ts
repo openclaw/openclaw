@@ -198,6 +198,11 @@ async function reviewNodeHostCommand(
       "exec denied: host=node allowlist miss (ask=off)" + renewalHint,
     );
   }
+  if (login && (requiresAsk || effectiveSecurity === "allowlist") && target.pty !== prepared.pty) {
+    throw execHostShared.execDeniedError(
+      "Update the node and reconnect before using a terminal for this login operation, or run without a terminal.",
+    );
+  }
   if (requiresAsk && login && !prepared.plan.loginOperation) {
     throw execHostShared.execDeniedError(
       "Update the node and reconnect before reviewing this login operation.",
@@ -449,7 +454,16 @@ async function reviewNodeHostCommand(
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
       const warnings = login
-        ? [LOGIN_APPROVAL_WARNING, ...params.warnings, ...(upgradeHint ? [upgradeHint] : [])]
+        ? [
+            LOGIN_APPROVAL_WARNING,
+            ...(prepared.pty
+              ? [
+                  "This command runs in a terminal. Startup files can detect it. The node closes input after launch.",
+                ]
+              : []),
+            ...params.warnings,
+            ...(upgradeHint ? [upgradeHint] : []),
+          ]
         : params.warnings;
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({
         warnings,

@@ -362,27 +362,28 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-On Linux, `host=node` uses a login shell. Agent-editable startup files and helpers can change
-directories, environment, arguments and code even with absolute paths. Executable rules alone
-don't authorize startup. Review interactively. **Always allow here** covers the exact command,
-agent, device, initial directory and explicit environment. Changed startup code can run unattended.
+Linux `host=node` uses a login shell. Agent-editable profiles and helpers can change
+directories, environment, arguments and code despite absolute paths. Executable rules
+don't authorize startup. **Always allow here** covers the exact command, agent, node,
+initial directory, explicit environment and terminal mode, even after startup changes.
+Gateway login shells accepting terminal commands need fresh approval.
 
-Review argument variations without running the example.
+Review argument variations without executing the example.
 
 ```bash
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /work --example "/bin/echo ok"
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revoke
 ```
 
-Match one rule. Confirm to enable or renew. Set overrides with `--env KEY=VALUE` and
-expiry with `--expires-in-days 7`. Keep context, shell and executable spelling.
-Use single spaces between plain words. Review quotes and expansions separately.
+Confirm one matching rule. Renewal replaces previous startup consent.
+Use `--pty` for a terminal instead of pipes. Startup can detect it despite closed input.
+Keep context, shell and executable spelling. Separate plain words with single spaces.
+Review quotes and expansions separately. Optional flags include `--env KEY=VALUE` and `--expires-in-days 7`.
 
-`--revoke` keeps the executable rule. With multiple login permissions for one path, it changes nothing.
-Use [approvals get and set](/cli/approvals#replace-approvals-from-a-file) to remove `loginStartup`
-only from the intended rule in current Node policy.
+`--revoke` preserves executable rules. For multiple permissions per path, use
+[approvals get and set](/cli/approvals#replace-approvals-from-a-file) to remove only the intended `loginStartup`.
 
-Direct integrations can skip login startup. Prepare exact argv and cwd with `system.run.prepare`,
+Direct integrations can skip login startup. Prepare argv and cwd with `system.run.prepare`,
 then pass the approved plan to `system.run`. Absolute paths can change `$0`.
 
 `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.

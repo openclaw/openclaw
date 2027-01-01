@@ -668,6 +668,7 @@ export async function handleInvoke(
         }
         await response.json({
           plan,
+          ...(prepared.pty ? { pty: true } : {}),
           ...(prepared.oneShotDirectory ? { oneShotDirectory: true } : {}),
           ...(prepared.wholeLoginAllowed && !preferMacAppExecHost
             ? { wholeLoginAllowed: true }

@@ -226,7 +226,10 @@ extension ExecApprovalPromptRequest {
         let login = context.requiresLoginReview
         self.init(
             command: context.displayCommand,
-            cwd: login ? cwd.replacingOccurrences(of: "\\", with: "\\\\") : cwd,
+            cwd: login
+                ? cwd.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "…[truncated]", with: #"\u{2026}[truncated]"#)
+                : cwd,
             host: "node",
             security: context.security.rawValue,
             ask: context.ask.rawValue,

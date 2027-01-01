@@ -110,6 +110,8 @@ struct ExecHostRequestEvaluatorTests {
         context.requiresLoginReview = true
         for (raw, shown) in [
             ("/work/reports", "/work/reports"),
+            ("/work/…[truncated]/reports", #"/work/\u{2026}[truncated]/reports"#),
+            (#"/work/\u{2026}[truncated]"#, #"/work/\\u{2026}[truncated]"#),
             ("/work/re\tports", #"/work/re\u{9}ports"#),
             (#"/work/re\u{9}ports"#, #"/work/re\\u{9}ports"#),
         ] {
@@ -118,6 +120,8 @@ struct ExecHostRequestEvaluatorTests {
             prompt.cwd = shown
             let decoded = try JSONDecoder().decode(ExecApprovalPromptRequest.self, from: JSONEncoder().encode(prompt))
             #expect(decoded.loginDetails?.directory == shown)
+            prompt.cwd = "/work/…[truncated]"
+            #expect(prompt.loginDetails?.directory == nil)
         }
     }
 

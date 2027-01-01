@@ -424,6 +424,7 @@ async function evaluateSystemRunPolicyPhase(
       ? await prepareLoginOperation({
           host: "node",
           ...parsed,
+          pty: opts.params.pty,
           nodeId: opts.nodeId,
           overrides: parsed.envOverrides,
           approvalsFile: opts.preferMacAppExecHost ? undefined : approvals.file,
@@ -435,7 +436,7 @@ async function evaluateSystemRunPolicyPhase(
   if (
     login &&
     (parsed.approvalSource === "auto-review" ||
-      (parsed.delayedApprovalPolicySnapshot &&
+      ((parsed.delayedApprovalPolicySnapshot || parsed.approvalPlan?.loginOperation) &&
         parsed.approvalPlan?.loginOperation !== login.operation))
   ) {
     return parsed.deny("SYSTEM_RUN_DENIED: review this login operation again before running it.");

@@ -247,6 +247,33 @@ async function inspectShellPayload(
   return Array.isArray(segments) ? segments : [];
 }
 
+async function readsTerminalInput(
+  segments: readonly ExecCommandSegment[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+) {
+  const pending = [...segmentsForInspection(segments)];
+  for (const segment of pending) {
+    const { argv, executable } = resolveMutableShellStep(segment.argv);
+    if (!isPosixScriptShell(executable)) {
+      continue;
+    }
+    const operand = resolvePosixShellOperand(argv, executable);
+    if (!operand) {
+      return true;
+    }
+    if (operand.inline && segment.shellBinding !== "parsed") {
+      const command = argv[operand.index] ?? "";
+      const children = await inspectShellPayload(command, argv, cwd, env);
+      if (!children.length) {
+        return true;
+      }
+      pending.push(...segmentsForInspection(children));
+    }
+  }
+  return false;
+}
+
 async function resolveLoginLauncher(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
   const resolution = await resolveCommandResolutionFromArgv(argv, cwd, env, process.platform, {
     useCache: false,
@@ -345,6 +372,7 @@ export async function prepareLoginOperation(params: {
   }
   const { dev, ino, birthtimeNs } = approvedCwdSnapshot.stat;
   const oneShotDirectory = !(birthtimeNs > 0n);
+  const nodePty = params.host === "node" && process.platform === "linux" && params.pty === true;
   const context = sha256Hex(
     JSON.stringify([
       params.host,
@@ -359,6 +387,7 @@ export async function prepareLoginOperation(params: {
         operand.snapshot.path,
         operand.snapshot.sha256,
       ]),
+      ...(nodePty ? ["pty"] : []),
     ]),
   );
   const terminal = params.host === "gateway" && params.pty === true;
@@ -374,19 +403,11 @@ export async function prepareLoginOperation(params: {
   return {
     ok: true as const,
     operation,
+    nodePty,
     oneShotDirectory,
     openLoginInput:
       terminal &&
-      (payload?.kind !== "segments" ||
-        segmentsForInspection(payload.segments).some((segment) => {
-          if (!hasSegmentLoginStartup(segment)) {
-            return false;
-          }
-          const shell = unwrapArgvForMutableOperand(
-            segment.resolution?.effectiveArgv ?? segment.argv,
-          ).argv;
-          return !resolvePosixShellOperand(shell, path.basename(shell[0] ?? ""));
-        })),
+      (payload?.kind !== "segments" || (await readsTerminalInput(payload.segments, cwd, env))),
     approvedCwdSnapshot,
     binding: prepared.binding,
     directOperand:

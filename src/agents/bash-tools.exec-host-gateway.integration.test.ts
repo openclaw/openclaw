@@ -187,9 +187,14 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
-  it("offers a writable login shell for one run only", async () => {
+  it.each([
+    "/bin/bash -l",
+    "/bin/sh -lc /bin/sh",
+    "/bin/sh -lc '/usr/bin/env /bin/sh'",
+    "/bin/sh -lc '/bin/sh -c /bin/sh'",
+  ])("offers a writable login shell for one run only: %s", async (command) => {
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-    await makeTool("ask").execute("login-terminal", { command: "/bin/bash -l", pty: true });
+    await makeTool("ask").execute("login-terminal", { command, pty: true });
     expect(callGatewayTool).toHaveBeenCalledWith(
       "exec.approval.request",
       expect.anything(),

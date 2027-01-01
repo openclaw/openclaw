@@ -581,6 +581,7 @@ function renderApprovalsSnapshot(
     LastUsed: string;
   }> = [];
   const now = Date.now();
+  let broadApplet = false;
   for (const [agentId, agent] of Object.entries(agents)) {
     const allowlist = Array.isArray(agent.allowlist) ? agent.allowlist : [];
     for (const entry of allowlist) {
@@ -589,19 +590,21 @@ function renderApprovalsSnapshot(
         continue;
       }
       const lastUsedAt = typeof entry.lastUsedAt === "number" ? entry.lastUsedAt : null;
+      const scope = requiresExecApprovalRenewal(entry, platform ?? "")
+        ? platform
+          ? "renew"
+          : "renew on POSIX"
+        : classifyExecAllowlistScope(entry);
+      broadApplet ||=
+        scope === "any args" && /(?:^|[\\/])(?:busybox|toybox)(?:\.exe)?$/i.test(pattern);
+      const login = entry.loginStartup;
       allowlistRows.push({
         Target: targetLabel,
         Agent: agentId,
         Pattern: pattern,
-        Scope: entry.loginStartup
-          ? entry.loginStartup.expiresAt && entry.loginStartup.expiresAt <= now
-            ? "login expired"
-            : "login configured"
-          : requiresExecApprovalRenewal(entry, platform ?? "")
-            ? platform
-              ? "renew"
-              : "renew on POSIX"
-            : classifyExecAllowlistScope(entry),
+        Scope: login
+          ? `${scope}, ${login.expiresAt && login.expiresAt <= now ? "login expired" : "login configured"}`
+          : scope,
         LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("never"),
       });
     }
@@ -649,12 +652,7 @@ function renderApprovalsSnapshot(
         rows: allowlistRows,
       }).trimEnd(),
     );
-    if (
-      allowlistRows.some(
-        (row) =>
-          row.Scope === "any args" && /(?:^|[\\/])(?:busybox|toybox)(?:\.exe)?$/i.test(row.Pattern),
-      )
-    ) {
+    if (broadApplet) {
       defaultRuntime.log(
         theme.warn(
           "Warning: Path-only BusyBox or Toybox rules can allow shell applets. To restrict arguments, replace the broad rule with an argPattern using openclaw approvals set.",
@@ -933,6 +931,10 @@ export function registerExecApprovalsCli(program: Command) {
         }
         const displayId = formatApprovalIdForTerminal(id);
         const current = lookup.approval;
+        const reviewedLogin = decision !== "deny" && opts.reviewedLogin;
+        if (reviewedLogin && current.presentation.kind !== "exec") {
+          throw new Error("--reviewed-login requires an exec approval.");
+        }
         if (current.status === "pending") {
           const allowedDecisions = current.presentation
             .allowedDecisions as readonly ApprovalDecision[];
@@ -960,9 +962,7 @@ export function registerExecApprovalsCli(program: Command) {
             id,
             kind: current.presentation.kind,
             decision,
-            ...(current.presentation.kind === "exec" && decision !== "deny" && opts.reviewedLogin
-              ? { reviewedOperation: "dynamic-login" }
-              : {}),
+            ...(reviewedLogin ? { reviewedOperation: "dynamic-login" } : {}),
             ...(expiresInDays !== undefined ? { grantExpiresInDays: expiresInDays } : {}),
           },
           approvalCallOptions,
@@ -1339,6 +1339,7 @@ export function registerExecApprovalsCli(program: Command) {
     .option("--cwd <path>", "Initial working directory on the node")
     .option("--env <pairs...>", "Explicit environment overrides as KEY=VALUE")
     .option("--expires-in-days <days>", "Expire this permission after 1 to 3650 days")
+    .option("--pty", "Review startup with a terminal instead of pipes")
     .option("--revoke", "Remove login permission and keep the executable rule")
     .action(
       async (
@@ -1347,6 +1348,7 @@ export function registerExecApprovalsCli(program: Command) {
           example?: string;
           cwd?: string;
           env?: string[];
+          pty?: boolean;
           revoke?: boolean;
         },
       ) => {
@@ -1415,6 +1417,7 @@ export function registerExecApprovalsCli(program: Command) {
             params: {
               command,
               rawCommand: example,
+              ...(opts.pty ? { pty: true } : {}),
               cwd: opts.cwd,
               env,
               agentId: agentKey,
@@ -1430,6 +1433,7 @@ export function registerExecApprovalsCli(program: Command) {
           const entry = selected[0];
           if (
             !rule ||
+            Boolean(prepared.pty) !== Boolean(opts.pty) ||
             !entry ||
             selected.length !== 1 ||
             (matches.length > 1 && !rule.unique) ||
@@ -1450,6 +1454,12 @@ export function registerExecApprovalsCli(program: Command) {
             `Allow ${example.split(" ")[0]} on ${nodeId} for agent ${agentKey} in ${displayLoginDirectory(prepared.plan.cwd)} ${days ? "for " + days + " days" : "until revoked"}.`,
             `Rule ${pattern} accepts ${entry.argPattern ? "arguments matching " + JSON.stringify(entry.argPattern) : "any arguments"}. Use the same executable spelling and single spaces. Words may contain letters A-Z and a-z, digits and _./@%:,+=- only. Quotes, expansions and command chains need separate review.`,
             `The same login shell can run qualifying commands without asking, including unattended. Explicit overrides must match this setup (${Object.keys(env).join(", ") || "none"}).`,
+            prepared.pty
+              ? "Only commands with a terminal qualify. Startup files can detect it. The node closes input after launch."
+              : "Only commands run without a terminal qualify.",
+            ...(entry.loginStartup && !rule.active
+              ? ["This replaces the previous login permission on this rule."]
+              : []),
             "Startup files and helpers the agent can edit may change the directory, environment, code and arguments, including what runs instead.",
             matches.some((other) => other !== entry && other.loginStartup)
               ? revokeRule(entry.id)

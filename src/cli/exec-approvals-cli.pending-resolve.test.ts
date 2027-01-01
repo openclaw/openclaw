@@ -75,7 +75,7 @@ function approvalDisplayId(id: string): string {
 
 function pendingApprovalSnapshot(params: {
   id: string;
-  kind?: "exec" | "system-agent";
+  kind?: "exec" | "system-agent" | "plugin";
   allowedDecisions?: string[];
   expiresAtMs?: number;
 }) {
@@ -633,6 +633,21 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(runtimeErrors[0]).toBe(`Approval ${approvalDisplayId("expired-1")} expired.`);
     expect(callGatewayFromCli).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["system-agent", "plugin"] as const)(
+    "keeps a reviewed login reply off a %s approval",
+    async (kind) => {
+      const id = `${kind}:2`;
+      callGatewayFromCli.mockResolvedValueOnce(
+        pendingApprovalSnapshot({ id, kind, allowedDecisions: ["allow-once", "deny"] }),
+      );
+      await expect(
+        runApprovalsCommand(resolveArgs(id, "allow-once", "--reviewed-login")),
+      ).rejects.toThrow("__exit__:1");
+      expect(runtimeErrors[0]).toContain("--reviewed-login requires an exec approval");
+      expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("rejects decisions unavailable for the approval kind", async () => {
     callGatewayFromCli.mockResolvedValueOnce(

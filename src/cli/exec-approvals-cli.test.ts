@@ -223,11 +223,30 @@ describe("exec approvals CLI", () => {
     },
   );
 
-  it.each(["busybox", "/usr/bin/toybox"])(
-    "warns about broad %s grants in human output only",
-    async (pattern) => {
-      localSnapshot.file = { version: 1, agents: { "*": { allowlist: [{ pattern }] } } };
+  it.each([
+    { pattern: "busybox", status: "", loginStartup: undefined },
+    {
+      pattern: "/usr/bin/toybox",
+      status: "login configured",
+      loginStartup: { binding: "a".repeat(64) },
+    },
+    {
+      pattern: "busybox",
+      status: "login expired",
+      loginStartup: { binding: "b".repeat(64), expiresAt: 1 },
+    },
+  ])(
+    "warns about broad $pattern grants in human output only ($status)",
+    async ({ pattern, status, loginStartup }) => {
+      localSnapshot.file = {
+        version: 1,
+        agents: { "*": { allowlist: [{ pattern, loginStartup }] } },
+      };
       await runApprovalsCommand(["approvals", "get"]);
+      expect(loggedOutput()).toContain("any args");
+      if (loginStartup) {
+        expect(loggedOutput()).toContain(status);
+      }
       expect(loggedOutput()).toContain("shell applets");
       expect(loggedOutput()).toContain("argPattern");
       await runApprovalsCommand(["approvals", "get", "--json"]);
@@ -242,7 +261,7 @@ describe("exec approvals CLI", () => {
       agents: {
         "*": {
           allowlist: [
-            { pattern: "busybox", argPattern: "^date$" },
+            { pattern: "busybox", argPattern: "^date$", loginStartup: { binding: "a".repeat(64) } },
             { pattern: "toybox", source: "allow-always" },
             { pattern: "mybusybox" },
           ],
@@ -970,8 +989,12 @@ describe("exec approvals login rule management", () => {
         ).rejects.toThrow("__exit__:1");
         expect(runtimeErrors.join(" ")).toContain("REPORT_MODE");
         expect(prompt).not.toHaveBeenCalled();
+        await expect(runApprovalsCommand([...review, "--pty"])).rejects.toThrow("__exit__:1");
+        expect(runtimeErrors.join(" ")).toContain("No eligible login permission");
+        expect(prompt).not.toHaveBeenCalled();
         prompt.mockResolvedValueOnce("n");
         await runApprovalsCommand([...review, "--env", "LANG=C"]);
+        expect(loggedOutput()).toContain("without a terminal");
         expect(loggedOutput()).toContain("LANG");
         expect(loggedOutput()).toContain("agent can edit");
         expect(loggedOutput()).toContain("--revoke");

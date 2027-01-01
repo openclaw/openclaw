@@ -217,6 +217,7 @@ export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
     rawCommand?: unknown;
+    pty?: boolean;
     env?: Record<string, string> | null;
     cwd?: unknown;
     agentId?: unknown;
@@ -232,6 +233,7 @@ export async function buildSystemRunApprovalPlan(
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
       wholeLoginAllowed?: true;
+      pty?: true;
       oneShotDirectory?: true;
       loginRule?: { id: string; binding: string; active: boolean; unique: boolean };
     }
@@ -291,6 +293,7 @@ export async function buildSystemRunApprovalPlan(
   const login = bindApproval
     ? await prepareLoginOperation({
         host: "node",
+        pty: params.pty,
         argv: hardening.argv,
         cwd: hardening.cwd,
         approvedCwdSnapshot: hardening.approvedCwdSnapshot,
@@ -367,6 +370,7 @@ export async function buildSystemRunApprovalPlan(
     )
       ? { wholeLoginAllowed: true as const }
       : {}),
+    ...(login?.nodePty ? { pty: true as const } : {}),
     ...(login?.oneShotDirectory ? { oneShotDirectory: true as const } : {}),
     ...(login?.rule ? { loginRule: login.rule.preview } : {}),
     plan: {
