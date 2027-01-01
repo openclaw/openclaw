@@ -1491,6 +1491,7 @@ describe("stageSystemdService", () => {
     ["node", "OPENCLAW_INCLUDE_ROOTS", "inline", "/srv/shared", "/srv/shared", "/srv/shared"],
   ] as const)("filters %s %s %s %s %s", async (kind, envKey, source, value, dotenv, expected) => {
     const {
+      env: { HOME: home },
       stage,
       stateDir,
       unitPath,
@@ -1516,13 +1517,14 @@ describe("stageSystemdService", () => {
     await writeUnit(
       path.join(stateDir, ".env"),
       "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\n" +
-        `OPENCLAW_STATE_DIR=${stateDir}\n` +
+        `OPENCLAW_HOME=${home}\nOPENCLAW_STATE_DIR=${stateDir}\n` +
         (dotenv === undefined ? "" : `${envKey}=${dotenv}\n`),
       0o600,
     );
 
     await stage({
       environment: {
+        OPENCLAW_HOME: home,
         OPENCLAW_STATE_DIR: stateDir,
         OPENCLAW_GATEWAY_TOKEN: "fresh-gateway-token",
         LLM_API_KEY: "dotenv-key",
@@ -1562,6 +1564,7 @@ describe("stageSystemdService", () => {
     expect(unit.match(new RegExp(`^Environment=${envKey}=(.*)$`, "m"))?.[1]).toBe(expected);
     expect(unit).toContain("Environment=OPENCLAW_GATEWAY_TOKEN=fresh-gateway-token");
     expect(unit).toContain("Environment=constructor=inline-constructor");
+    expect(unit).toContain(`Environment=OPENCLAW_HOME=${home}\n`);
     expect(unit).toContain(`Environment=OPENCLAW_STATE_DIR=${stateDir}\n`);
     expect(unit).not.toContain("Environment=toString=dotenv-string");
     expect(unit).not.toContain("Environment=OPENROUTER_API_KEY=or-operator-key");

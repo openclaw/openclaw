@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { JsonObject } from "./protocol.js";
 import {
@@ -107,6 +108,23 @@ it.each(["ordinary", "restricted"] as const)("preserves %s proxy identity", (kin
   expect(fingerprint(41002, "https://other.example.com/v1")).not.toBe(original);
   expect(fingerprint(41002, undefined, "work")).not.toBe(original);
   expect(fingerprint(41002, undefined, undefined, false)).not.toBe(original);
+});
+
+it("matches a renewed legacy header only with the same complete MCP policy", () => {
+  const config = (token: string, tool = "read") => ({
+    mcp_servers: {
+      docs: { http_headers: { Authorization: token, "x-tenant": "keep" } },
+      other: { enabled_tools: [tool] },
+    },
+  });
+  const old = fingerprintUserMcpServersConfigPatch(config("Bearer before"));
+  const observed = new Map([["docs", createHash("sha256").update("Bearer before").digest("hex")]]);
+  const current = config("Bearer after");
+  expect(fingerprintUserMcpServersConfigPatch(current, observed)).toBe(old);
+  expect(fingerprintUserMcpServersConfigPatch(current)).not.toBe(old);
+  expect(fingerprintUserMcpServersConfigPatch(config("Bearer after", "write"), observed)).not.toBe(
+    old,
+  );
 });
 
 it("retains literal __proto__ MCP header keys during redaction", () => {
