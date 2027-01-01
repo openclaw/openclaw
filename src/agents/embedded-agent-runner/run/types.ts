@@ -338,7 +338,6 @@ export type EmbeddedRunAttemptResult = {
   providerRequestTimeoutExplicit?: boolean;
   providerRetryMaxDelayMs?: number;
   messagesSnapshot: AgentMessage[];
-  unconsumedUserInput?: string[];
   pluginRuntimeRefreshMessages?: AgentMessage[];
   settledTurnFinalizationContext?:
     | { readonly source: "openclaw-transcript"; readonly messages: readonly AgentMessage[] }

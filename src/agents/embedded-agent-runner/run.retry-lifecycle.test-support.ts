@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { reportAgentHarnessUnconsumedUserInput } from "../harness/user-input-continuation.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeCompactionSuccess, makeOverflowError } from "./run.overflow-compaction.fixture.js";
 import {
@@ -57,6 +58,7 @@ describe("direct embedded retry lifecycle", () => {
       const answer = makeRetryAssistant(false, "");
       const input = JSON.stringify({ status: "answered", answers: { color: ["Blue"] } });
       mockedRunEmbeddedAttempt.mockImplementationOnce(async () => {
+        reportAgentHarnessUnconsumedUserInput([input]);
         if (stopped) {
           controller.abort();
         }
@@ -64,7 +66,6 @@ describe("direct embedded retry lifecycle", () => {
           assistantTexts: ["Which color should I use?"],
           lastAssistant: answer,
           currentAttemptAssistant: answer,
-          unconsumedUserInput: [input],
         });
       });
       mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {

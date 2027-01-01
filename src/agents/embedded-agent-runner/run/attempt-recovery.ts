@@ -110,6 +110,7 @@ type StoppedOutputDeclinedReason =
 
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
+  unconsumedUserInput?: readonly string[];
   preparedRuntime: PreparedRuntime;
   runtime: ReturnType<PreparedRuntime["snapshot"]>;
   normalizedAttempt: NormalizedEmbeddedRunAttempt;
@@ -333,7 +334,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       currentAttemptAssistant,
     });
   if (
-    attempt.unconsumedUserInput?.length &&
+    input.unconsumedUserInput?.length &&
     canContinueTranscript &&
     !terminalInterrupted &&
     !promptError &&
@@ -343,7 +344,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     runInput.laneController.throwIfAborted();
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.activateInternalPrompt(
-      `${TRANSCRIPT_CONTINUATION_PROMPT}\n\nThe following user input arrived after your previous turn completed:\n${attempt.unconsumedUserInput.join("\n")}`,
+      `${TRANSCRIPT_CONTINUATION_PROMPT}\n\nThe following user input arrived after your previous turn completed:\n${input.unconsumedUserInput.join("\n")}`,
     );
     return retry();
   }

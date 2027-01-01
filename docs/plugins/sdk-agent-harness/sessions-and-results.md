@@ -76,14 +76,6 @@ Core builds the OpenClaw tool list and passes it into the attempt. When a harnes
 
 Optional `params.continuation` carries recovery context when a transient failure retries the same task. `prompt` is the original request, and `messages` holds the completed attempts in order, including tool calls and results. Do not run those tools again, and do not save the continuation as another user turn. Harnesses that ignore the field recover from the transcript.
 
-### Accepted input after native completion
-
-Optional `AgentHarnessAttemptResult.unconsumedUserInput` is an ordered array of strings for accepted, non-secret human input that the completed native turn did not consume. Include the question and its result so the next attempt can continue the task. Omit it for input already delivered, declined or expired input, and failed or aborted attempts.
-
-For a conversational run with transcript context, core carries this input into another attempt within the original admitted run, without saving a second user turn or granting new permissions. Existing cancellation and execution limits still apply. Preserve a manual step's `ready_to_verify` meaning: the next attempt must verify the step, not assume it succeeded.
-
-Keep completed tool work in the transcript, but do not give an intermediate assistant reply terminal ownership while this continuation is pending. Do not repeat completed effects.
-
 ### Result helpers
 
 From `openclaw/plugin-sdk/agent-harness-runtime` unless noted:

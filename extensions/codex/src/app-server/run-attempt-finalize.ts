@@ -1,4 +1,7 @@
-import { checkPluginRuntimeRefreshPending } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  checkPluginRuntimeRefreshPending,
+  reportAgentHarnessUnconsumedUserInput,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   buildEmbeddedForegroundPromptContext,
   embeddedAgentLog,
@@ -676,9 +679,6 @@ export async function finalizeCodexAttempt(
     }
     const finalizedResult: EmbeddedRunAttemptResult = Object.assign(result, {
       ...(runtimeModelSelection ? { runtimeModelSelection } : {}),
-      ...(turnSucceeded && state.unconsumedUserInput.size > 0
-        ? { unconsumedUserInput: [...state.unconsumedUserInput.values()] }
-        : {}),
       ...(turnSucceeded && state.pluginRefreshAtCompletion
         ? {
             pluginRuntimeRefreshMessages:
@@ -709,6 +709,9 @@ export async function finalizeCodexAttempt(
         : {}),
       systemPromptReport,
     });
+    if (turnSucceeded && state.unconsumedUserInput.size > 0) {
+      reportAgentHarnessUnconsumedUserInput([...state.unconsumedUserInput.values()]);
+    }
     if (settledTurnFinalizationEligible) {
       await params.onSettledTurn?.(finalizedResult, async () => {
         const continuedPrompt = params.suppressNextUserMessagePersistence

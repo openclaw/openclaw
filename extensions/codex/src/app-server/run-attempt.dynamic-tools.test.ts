@@ -1,5 +1,6 @@
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { runWithAgentHarnessUserInputContinuation } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createProcessPollDeliveryContract,
@@ -169,7 +170,13 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
           });
         });
       }
-      const { harness, run } = await startTool(pending.tool, params);
+      const continuation: { input?: readonly string[] } = {};
+      const { harness, run } = await runWithAgentHarnessUserInputContinuation(
+        (input) => {
+          continuation.input = input;
+        },
+        () => startTool(pending.tool, params),
+      );
       await run.waitForTurnAccepted();
       const response = callTool(harness, "ask_user", "question-answer");
       await pending.started;
@@ -187,12 +194,13 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
         await harness.notify(answerCompleted("I will use Blue."));
       }
       const result = await run;
+      expect(result).not.toHaveProperty("unconsumedUserInput");
       if (late && status !== "action_unresolved") {
-        expect(result.unconsumedUserInput?.map((input) => JSON.parse(input))).toEqual([
+        expect(continuation.input?.map((input) => JSON.parse(input))).toEqual([
           { tool: "ask_user", arguments: {}, result: toolResponse("Color: Blue") },
         ]);
       } else {
-        expect(result.unconsumedUserInput).toBeUndefined();
+        expect(continuation.input).toBeUndefined();
       }
       const continues = late !== false && status !== "action_unresolved";
       expect(Boolean(result.assistantTranscriptOwned)).toBe(!continues);
