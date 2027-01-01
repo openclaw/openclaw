@@ -97,6 +97,8 @@ describe("classifyRealtimeVoiceAgentControlText", () => {
 
   it.each([
     "Отмени задачу",
+    "Отмени, пожалуйста, задачу",
+    "Отмени пожалуйста задачу",
     "Останови задачу",
     "Прекрати выполнение",
     "Отменить задачу",
@@ -121,6 +123,7 @@ describe("classifyRealtimeVoiceAgentControlText", () => {
     "Не останавливай задачу",
     "Не прекращай выполнение",
     "отмени подписку",
+    "Не отменяй, пожалуйста, задачу",
   ])("keeps ambiguous or negated Russian speech %s out of automatic cancel", (text) => {
     expect(resolveIntent({ text })).toEqual({
       mode: "status",

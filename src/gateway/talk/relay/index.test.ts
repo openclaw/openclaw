@@ -3224,11 +3224,13 @@ describe("talk realtime gateway relay", () => {
 
   it.each([
     "Отмени задачу",
+    "Отмени, пожалуйста, задачу",
+    "Cancel the task, только не останавливай музыку",
     "Останови задачу",
     "Прекрати выполнение",
     "Отменить задачу",
     "Прекрати задачу",
-  ])("cancels an active relay run from explicit Russian delegation %s", async (text) => {
+  ])("cancels an active relay run from explicit delegation %s", async (text) => {
     const abortEmbeddedRun = vi.fn();
     const captured = captureControlProvider(true, true);
     const { abortController } = await createAbortableRelayRunFixture(captured.provider, {
@@ -3237,11 +3239,13 @@ describe("talk realtime gateway relay", () => {
     const respond = vi.fn();
 
     expect(captured.request?.handleDelegationInput?.(text, respond)).toBe("control");
-    await vi.waitFor(() => expect(abortEmbeddedRun).toHaveBeenCalledTimes(1));
-    expect(abortController.signal.aborted).toBe(true);
-    expect(respond).toHaveBeenCalledWith(
-      expect.stringContaining("Cancelled the active OpenClaw run."),
+    await vi.waitFor(() =>
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Cancelled the active OpenClaw run."),
+      ),
     );
+    expect(abortEmbeddedRun).toHaveBeenCalledTimes(1);
+    expect(abortController.signal.aborted).toBe(true);
   });
 
   it.each([
