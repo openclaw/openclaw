@@ -361,6 +361,7 @@ class ChatRealtimeTalkTest {
   @Config(sdk = [31])
   fun liveCameraSuspendsQuietReplyChecksUntilDismissed() {
     showTalkChat()
+    composeRule.mainClock.autoAdvance = false
     composeRule.runOnIdle {
       runtime.chat.handleGatewayEvent(
         "sessions.changed",
@@ -379,6 +380,10 @@ class ChatRealtimeTalkTest {
     advanceQuietWindow()
     composeRule.waitUntil(timeoutMillis = 5_000) { gateway.requests.any { it.method == "health.ping" } }
     composeRule.onNodeWithContentDescription("Start Talk").performClick()
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.mainClock.advanceTimeByFrame()
+      composeRule.onAllNodes(hasContentDescription("End conversation")).fetchSemanticsNodes().isNotEmpty()
+    }
     composeRule.onNodeWithContentDescription("End conversation").assertExists()
     runBlocking { gateway.awaitWire() }
     val before = gateway.requests.count { it.method == "health.ping" }
