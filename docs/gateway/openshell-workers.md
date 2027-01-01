@@ -114,7 +114,7 @@ Before you start the node, add `agentWorkspace` to the OpenShell plugin's `worke
 }
 ```
 
-If two agents share a Gateway workspace, setup checks the other agent's settings. Give the selected agent a separate workspace unless the other agent already uses the same device and remote directory.
+Give the selected agent a separate Gateway workspace unless every other agent sharing it already has a File Transfer mapping with the same `nodeId` and the exact same `remoteRoot` string. For example, `/agent/assistant` and `/agent/assistant/.` do not match.
 
 Before you start the node:
 
