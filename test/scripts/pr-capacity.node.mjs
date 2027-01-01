@@ -110,6 +110,8 @@ function entry(number, ready = false) {
       name: "openclaw/ci-gate",
       head_sha: sha,
       app: { slug: "github-actions", id: 15368 },
+      started_at: reviewed,
+      completed_at: reviewed,
       status: "completed",
       conclusion: "success",
     });
@@ -552,6 +554,10 @@ describe("protected contributor capacity", () => {
     earlier.timeline.forEach((event) => {
       event.created_at = "2026-12-19T00:00:00Z";
     });
+    earlier.workflowRuns[0].created_at = earlier.workflowRuns[0].updated_at =
+      "2026-12-19T00:00:00Z";
+    earlier.runs[0].started_at = earlier.runs[0].completed_at = "2026-12-19T00:00:00Z";
+    earlier.statuses[0].created_at = "2026-12-19T00:00:00Z";
     assert.deepEqual(
       (await harness(items, 16).read()).protectedNumbers,
       [15, 1, 2, 3, 4, 5, 6, 7, 8, 9],
@@ -3229,6 +3235,14 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "admit");
     const gate = s.runs.pop();
     assert.equal((await h.read()).status, "reconcile");
+    s.workflowRuns[0].conclusion = "action_required";
+    const request = h.github.request;
+    h.github.request = async () => {
+      throw new Error("Policy unavailable during verified approval wait");
+    };
+    assert.equal((await h.read()).status, "restrict");
+    h.github.request = request;
+    s.workflowRuns[0].conclusion = "failure";
     s.runs.push(gate);
     gate.conclusion = "failure";
     assert.equal((await h.read()).status, "restrict");
@@ -4426,6 +4440,112 @@ describe("protected contributor capacity", () => {
     assert.equal(result.status, "reconcile");
     assert.ok(result.reason.includes("policy changed during admission"));
   });
+  for (const kind of [
+    "ci",
+    "head-check",
+    "merge-check",
+    "merge-status",
+    "security-status",
+    "required-head-status",
+  ]) {
+    it(`restarts protected priority after required ${kind} recovery without a new review`, async () => {
+      const h = harness(inventory(12, 11));
+      const s = h.state.get(11);
+      const original = "2026-12-19T00:00:00Z";
+      const stopped = "2026-12-21T00:00:00Z";
+      const resumed = "2026-12-22T00:00:00Z";
+      s.timeline.forEach((event) => {
+        event.created_at = original;
+      });
+      s.comments[0].created_at = s.comments[0].updated_at = original;
+      s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20T00:00:00Z", original);
+      s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
+      s.runs[0].started_at = s.runs[0].completed_at = original;
+      s.statuses[0].created_at = original;
+      let check = s.runs[0];
+      let statuses = s.statuses;
+      if (kind === "required-head-status") {
+        s.pr.base.ref = "release";
+        s.workflowRuns[0].pull_requests[0].base.ref = "release";
+      }
+      if (kind === "head-check" || kind.startsWith("merge-")) {
+        const request = h.github.request;
+        h.github.request = async (...args) => {
+          const response = await request(...args);
+          response.data[0].parameters.required_status_checks.push({
+            context: "extra",
+            integration_id: kind === "merge-status" ? null : 15368,
+          });
+          return response;
+        };
+        for (const item of h.state.values()) {
+          if (!item.runs.length) {
+            continue;
+          }
+          if (kind.startsWith("merge-")) {
+            item.mergeResults.runs.push(
+              workflowCheck(item, { name: "openclaw/ci-gate", merge: true }),
+            );
+          }
+          if (kind === "merge-status") {
+            item.mergeResults.statuses.push({
+              id: 900,
+              context: "extra",
+              state: "success",
+              created_at: item.workflowRuns[0].created_at,
+            });
+          } else {
+            const extra = workflowCheck(item, { suite: 901, merge: kind === "merge-check" });
+            (kind === "merge-check" ? item.mergeResults.runs : item.runs).push(extra);
+          }
+        }
+        check = kind === "head-check" ? s.runs.at(-1) : s.mergeResults.runs.at(-1);
+        statuses = kind === "merge-status" ? s.mergeResults.statuses : s.statuses;
+      }
+      assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      if (kind.endsWith("status")) {
+        statuses.push({ ...statuses[0], id: 9001, state: "failure", created_at: stopped });
+      } else {
+        check.status = "completed";
+        check.conclusion = "failure";
+        check.started_at = check.completed_at = stopped;
+        if (kind === "ci") {
+          s.workflowRuns[0].run_attempt = 2;
+          s.workflowRuns[0].updated_at = stopped;
+          s.statuses[0].created_at = stopped;
+        }
+      }
+      assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      if (kind.endsWith("status")) {
+        statuses.push({ ...statuses[0], id: 9002, created_at: resumed });
+      } else {
+        check.conclusion = "success";
+        check.completed_at = resumed;
+        if (kind === "ci") {
+          s.workflowRuns[0].updated_at = resumed;
+          s.statuses[0].created_at = resumed;
+        }
+      }
+      assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      if (kind.endsWith("status")) {
+        const later = h.state.get(10);
+        const laterAt = "2026-12-22T12:00:00Z";
+        later.comments[0].created_at = later.comments[0].updated_at = laterAt;
+        later.comments[0].body = later.comments[0].body.replaceAll("2026-12-20T00:00:00Z", laterAt);
+        later.timeline.forEach((event) => {
+          event.created_at = laterAt;
+        });
+        assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        statuses.push({ ...statuses[0], id: 9003, created_at: "2026-12-23T00:00:00Z" });
+        assert.deepEqual((await h.read()).protectedNumbers, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
+      }
+      h.state.get(1).pr.state = "closed";
+      assert.ok((await h.read()).protectedNumbers.includes(11));
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
+
   it("preserves authenticated continuous handoff priority when review history is truncated", async () => {
     const h = harness(inventory(12, 11));
     const s = h.state.get(11);
@@ -4436,6 +4556,9 @@ describe("protected contributor capacity", () => {
     });
     s.comments[0].created_at = original;
     s.comments[0].updated_at = reviewed;
+    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
+    s.runs[0].started_at = s.runs[0].completed_at = original;
+    s.statuses[0].created_at = original;
     s.comments[0].body = s.comments[0].body
       .replaceAll("2026-12-20T00:00:00Z", reviewed)
       .replace(
@@ -4527,6 +4650,9 @@ describe("protected contributor capacity", () => {
       });
       s.comments[0].created_at = s.comments[0].updated_at = original;
       s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20T00:00:00Z", original);
+      s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = original;
+      s.runs[0].started_at = s.runs[0].completed_at = original;
+      s.statuses[0].created_at = original;
       assert.deepEqual((await h.read()).protectedNumbers, [11, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
       if (["approved", "dismissed"].includes(interruption)) {
         const review = {
@@ -4603,8 +4729,6 @@ describe("protected contributor capacity", () => {
     const head = s.pr.head.sha;
     s.comments[0].updated_at = "2026-12-23T00:00:00Z";
     s.comments[0].body = `<!-- clawsweeper-review-history v=1 total=1 -->\n- reviewed 2026-12-20T00:00:00Z sha ${head} :: passed. :: earlier review\n</details>\n${s.comments[0].body.replaceAll("2026-12-20", "2026-12-23")}`;
-    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
-    s.statuses[0].created_at = "2026-12-23T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-20T00:00:00Z"));
     s.timeline.push({
       id: 903,
@@ -4614,6 +4738,8 @@ describe("protected contributor capacity", () => {
     });
     s.baseChangedAt = Date.parse("2026-12-22T00:00:00Z");
     s.issueEvents = s.timeline.filter((event) => event.event === "base_ref_changed");
+    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
+    s.runs[0].started_at = s.runs[0].completed_at = "2026-12-23T00:00:00Z";
     s.statuses[0].created_at = "2026-12-21T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
     s.statuses[0].created_at = "2026-12-23T00:00:00Z";
@@ -4621,7 +4747,7 @@ describe("protected contributor capacity", () => {
     assert.deepEqual((await h.read()).protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 
-  for (const field of ["ci", "gate", "combined"]) {
+  for (const field of ["ci", "gate", "combined", "ci-time", "check-time", "future-check-time"]) {
     it(`reconciles incomplete ${field} result fields`, () => {
       const s = entry(1, true);
       if (field === "ci") {
@@ -4632,6 +4758,15 @@ describe("protected contributor capacity", () => {
       }
       if (field === "combined") {
         delete s.statuses[0].state;
+      }
+      if (field === "ci-time") {
+        delete s.workflowRuns[0].updated_at;
+      }
+      if (field === "check-time") {
+        delete s.runs[0].completed_at;
+      }
+      if (field === "future-check-time") {
+        s.runs[0].completed_at = new Date(NOW + 1000).toISOString();
       }
       assert.equal(quotaReadiness(s, NOW).state, "unknown");
     });

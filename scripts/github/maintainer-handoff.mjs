@@ -398,7 +398,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (!ciRun.status || (ciRun.status === "completed" && !ciRun.conclusion)) {
     return { state: "unknown", reason: "incomplete-ci-result" };
   }
-  if (ciRun.status !== "completed") {
+  if (ciRun.status !== "completed" || ciRun.conclusion === "action_required") {
     return no("ci-not-passing");
   }
   const gate = snapshot.runs
@@ -440,8 +440,8 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (gate.status !== "completed" || gate.conclusion !== "success") {
     return no("ci-gate-not-passing");
   }
-  const required = requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun);
-  if (required) {
+  const required = requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now);
+  if (required.state !== "ready") {
     return required;
   }
   const interruptedAt = Math.max(
@@ -474,7 +474,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     since = Math.min(since, assigned);
   }
-  since = Math.max(since, time(assignment.created_at), interruptedAt);
+  since = Math.max(since, time(assignment.created_at), interruptedAt, required.since);
   return { state: "ready", since };
 }
 
@@ -582,13 +582,38 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
   );
 }
 
-function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
+function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
   const unknown = (reason) => ({ state: "unknown", reason });
   const pending = (reason) => ({ state: "not-ready", reason });
   const sameStatusContext = (left, right) =>
     typeof left === "string" &&
     typeof right === "string" &&
     left.toLowerCase() === right.toLowerCase();
+  const statusSince = (results, context) => {
+    let since = 0;
+    for (const result of results
+      .filter((status) => sameStatusContext(status.context, context))
+      .toSorted((a, b) => b.id - a.id)) {
+      const at = time(result.created_at);
+      if (
+        result.state !== "success" ||
+        !Number.isSafeInteger(result.id) ||
+        !at ||
+        at > now ||
+        (sameStatusContext(context, gate.name) &&
+          (result.creator?.id !== GITHUB_ACTIONS_BOT ||
+            !result.description?.startsWith(`PR #${snapshot.pr.number}:`)))
+      ) {
+        break;
+      }
+      since = since ? Math.min(since, at) : at;
+    }
+    return since;
+  };
+  let since = time(ciRun.updated_at);
+  if (!since || since < time(ciRun.created_at) || since > now) {
+    return unknown("unverified-ci-completion-time");
+  }
   const latestStatus = (context) =>
     snapshot.statuses
       .filter((status) => sameStatusContext(status.context, context))
@@ -613,14 +638,15 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
     return status.state === "success" ? null : pending("ci-security-not-passing");
   };
   if (snapshot.pr.base.ref === defaultBranch) {
-    const completedAt = time(ciRun.updated_at);
-    if (!completedAt || completedAt < time(ciRun.created_at)) {
-      return unknown("unverified-ci-completion-time");
-    }
-    const result = verifyGateStatus(latestStatus("openclaw/ci-gate"), completedAt);
+    const result = verifyGateStatus(latestStatus("openclaw/ci-gate"), since);
     if (result) {
       return result;
     }
+    const statusAt = statusSince(snapshot.statuses, gate.name);
+    if (!statusAt) {
+      return unknown("unverified-ci-security-time");
+    }
+    since = Math.max(since, statusAt);
   }
   if (
     !Array.isArray(snapshot.requiredChecks) ||
@@ -717,6 +743,16 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
         return pending(`required-status-not-passing:${requirement.context}`);
       }
     }
+    if (status) {
+      const statusAt = statusSince(
+        useMerge ? merge.statuses : snapshot.statuses,
+        requirement.context,
+      );
+      if (!statusAt) {
+        return unknown(`unverified-required-status-time:${requirement.context}`);
+      }
+      since = Math.max(since, statusAt);
+    }
     if (!check && (candidates.length > 0 || !(useMerge && status))) {
       return unknown(`missing-required-check:${requirement.context}`);
     }
@@ -732,6 +768,11 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
     ) {
       return pending(`required-check-not-passing:${requirement.context}`);
     }
+    const completedAt = time(check.completed_at);
+    if (!completedAt || completedAt < time(check.started_at) || completedAt > now) {
+      return unknown(`unverified-required-check-time:${requirement.context}`);
+    }
+    since = Math.max(since, completedAt);
   }
-  return null;
+  return { state: "ready", since };
 }
