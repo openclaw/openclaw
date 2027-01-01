@@ -27,7 +27,7 @@ const ARCHIVE_PAGE_SIZE = 32;
 type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
 type ArchiveChild = SessionEntrySummary & { parentKey: string };
 
-export function sideChatParentKey(entry: SessionEntry): string | undefined {
+function sideChatParentKey(entry: SessionEntry): string | undefined {
   return isSideChatEntry(entry) ? entry.parentSessionKey : undefined;
 }
 

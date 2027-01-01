@@ -185,6 +185,9 @@ export function createChatPageState(
       sessionDrop.clear();
     }
     wasConversationPresented = conversationPresented();
+    if (!wasConversationPresented) {
+      arrivedSessionKey = undefined;
+    }
     if (!conversationPresented() || pendingCreate()) {
       closeFocus.clear();
       viewerPresence.clear();
@@ -239,7 +242,7 @@ export function createChatPageState(
       }
       syncRouteBindings();
       retainedSessions.settleRoute();
-      if (routeChanged && !areUiSessionKeysEquivalent(arrivedSessionKey ?? "", data.sessionKey)) {
+      if (!areUiSessionKeysEquivalent(arrivedSessionKey ?? "", data.sessionKey)) {
         arrivedSessionKey = data.sessionKey;
         arrivalPending = true;
       }

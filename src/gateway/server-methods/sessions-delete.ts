@@ -31,6 +31,7 @@ import { assertCapturedSessionEntryReadSource } from "../../config/sessions/sess
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { validateSessionPurgePrecondition } from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { listSideChats } from "../../config/sessions/session-subagent-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { failChatDeliveries } from "../../infra/outbound/delivery-queue-storage.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
@@ -506,6 +507,21 @@ async function deleteGatewaySessionInScope(
             ),
           );
         }
+        const mainChat = { agentId: target.agentId, sessionKey: target.canonicalKey, storePath };
+        const sideChatErrors = await deleteSideChats(
+          context,
+          mainChat,
+          purge ? { purge } : { deleteTranscript },
+        );
+        if (sideChatErrors.length > 0) {
+          throw new SessionDeletionError(
+            errorShape(
+              ErrorCodes.UNAVAILABLE,
+              `Session ${key} was not deleted because a side chat could not be deleted: ${sideChatErrors.join("; ")}`,
+              { retryable: true },
+            ),
+          );
+        }
         return await runSessionMutation({
           diagnosticLabel: "delete",
           target: captureSessionTarget({
@@ -559,16 +575,11 @@ async function deleteGatewaySessionInScope(
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
             }
-            const sideChatErrors = await deleteSideChats(
-              context,
-              { agentId: target.agentId, sessionKey: target.canonicalKey, storePath },
-              purge ? { purge } : { deleteTranscript },
-            );
-            if (sideChatErrors.length > 0) {
+            if ((await listSideChats(context.getRuntimeConfig(), mainChat)).length > 0) {
               throw new SessionDeletionError(
                 errorShape(
                   ErrorCodes.UNAVAILABLE,
-                  `Session ${key} was not deleted because a side chat could not be deleted: ${sideChatErrors.join("; ")}`,
+                  `Session ${key} was not deleted because a side chat was just started from it. Try again.`,
                   { retryable: true },
                 ),
               );

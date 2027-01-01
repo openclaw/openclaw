@@ -163,6 +163,14 @@ suite.define(() => {
       await page.waitForTimeout(500);
       expect(await visibleChats(page).count()).toBe(1);
       await shown(page, "Latest question");
+
+      await page.evaluate(() => {
+        history.pushState(null, "", "/sessions");
+        dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await page.locator("openclaw-sessions-page").waitFor();
+      await page.goBack();
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
     });
   });
 

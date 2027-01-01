@@ -8,8 +8,8 @@ import { SessionRunStatusSchema } from "../../packages/gateway-protocol/src/sche
 import { resolveConfiguredAgentIdSelector } from "../agents/agent-scope.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
-import { isSideChatEntry } from "../config/sessions/session-entry-provenance.js";
 import {
+  isSideChatEntry,
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
