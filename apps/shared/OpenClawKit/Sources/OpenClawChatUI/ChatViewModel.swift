@@ -1288,10 +1288,23 @@ extension OpenClawChatViewModel {
             #endif
         }
         restoreOutboxMessages(session: context.session)
-        self.bootstrapTask = Task { [weak self] in
-            guard let self else { return }
-            await self.bootstrap(context: context)
+        let bootstrap: @MainActor @Sendable () async -> Void = { [weak self] in
+            await self?.bootstrap(context: context)
         }
+        self.bootstrapTask = if #available(iOS 26, macOS 26, *) {
+            Task.immediate(operation: bootstrap)
+        } else {
+            Task(operation: bootstrap)
+        }
+    }
+
+    private func refreshSessionBranches(
+        context: BootstrapContext,
+        after capture: Task<OpenClawChatOutboxBranchState?, Never>) async -> Bool
+    {
+        let state = await capture.value
+        guard self.isCurrentBootstrap(context) else { return false }
+        return await self.refreshSessionBranches(for: context.session, preBootstrapBranchState: state)
     }
 
     private func bootstrap(context: BootstrapContext) async {
@@ -1304,11 +1317,7 @@ extension OpenClawChatViewModel {
         guard let capture = self.bootstrapOutboxBranchStateCapture,
               capture.generation == context.id
         else { return }
-        let preBootstrapBranchState = await capture.task.value
-        guard self.isCurrentBootstrap(context) else { return }
-        async let branchRefresh = self.refreshSessionBranches(
-            for: context.session,
-            preBootstrapBranchState: preBootstrapBranchState)
+        async let branchRefresh = self.refreshSessionBranches(context: context, after: capture.task)
 
         let request = context.historyRequest
         #if os(iOS)
@@ -1318,6 +1327,7 @@ extension OpenClawChatViewModel {
             startingWith: context.session.key,
             requestingOpeningPage: request.outboxReceiptIDs.isEmpty,
             cursor: request.deltaCursor)
+        _ = await capture.task.value
         guard self.isCurrentBootstrap(context) else { return }
 
         Task { [weak self] in await self?.refreshQuestions() }
