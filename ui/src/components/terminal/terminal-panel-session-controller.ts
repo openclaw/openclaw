@@ -217,13 +217,14 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
 
   function removeTab(tab: TerminalPanelSessionTab): void {
     const wasActive = state.activeId === tab.id;
+    const index = state.tabs.indexOf(tab);
     disposeTab(tab);
     const tabs = state.tabs.filter((entry) => entry.id !== tab.id);
+    const replacement = tabs[Math.min(index, tabs.length - 1)];
     updateState({
       tabs,
-      activeId: wasActive ? (tabs.at(-1)?.id ?? null) : state.activeId,
+      activeId: wasActive ? (replacement?.id ?? null) : state.activeId,
     });
-    const replacement = tabs.at(-1);
     if (wasActive && replacement) {
       void host.updateComplete.then(() => {
         if (state.activeId === replacement.id) {
@@ -566,6 +567,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   const recovery = new TerminalPanelSessionRecovery({
     storageScope: () =>
       host.inputs.page ? `:page:${JSON.stringify(host.inputs.routeTarget)}` : "",
+    durable: () => host.inputs.toolbar !== undefined,
     ownerDocument: () => host.inputs.ownerDocument,
     tabs: () => state.tabs,
     captureOperation: () => captureTerminalOperation(),
