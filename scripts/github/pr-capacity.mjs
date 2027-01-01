@@ -852,6 +852,7 @@ async function completeCapacityGates(snapshot, io, checksGithub) {
     }
     snapshot.runs.push(...data.check_runs);
   }
+  snapshot.requiredCheckJobs ??= new Map();
   if (quotaReadiness(snapshot).reason === "unverified-ci-gate-attempt") {
     const run = quotaCiRun(snapshot);
     if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0) {
@@ -863,6 +864,29 @@ async function completeCapacityGates(snapshot, io, checksGithub) {
       "jobs",
       "checks",
     );
+    snapshot.requiredCheckJobs.set(`${run.id}:${run.run_attempt}`, snapshot.ciGateJobs);
+  }
+  for (;;) {
+    const run = quotaReadiness(snapshot).requiredActionsRun;
+    if (
+      !Number.isSafeInteger(run?.id) ||
+      run.id <= 0 ||
+      !Number.isSafeInteger(run.run_attempt) ||
+      run.run_attempt <= 0
+    ) {
+      return;
+    }
+    const key = `${run.id}:${run.run_attempt}`;
+    if (snapshot.requiredCheckJobs.has(key)) {
+      return;
+    }
+    const jobs = await io.pages(
+      checksGithub.rest.actions.listJobsForWorkflowRunAttempt,
+      { run_id: run.id, attempt_number: run.run_attempt },
+      "jobs",
+      "checks",
+    );
+    snapshot.requiredCheckJobs.set(key, jobs);
   }
 }
 
@@ -960,6 +984,7 @@ export async function readContributorCapacity({
                 }
                 throw new Error("PR changed while reading test merge checks");
               }
+              await completeCapacityGates(snapshot, io, checksGithub);
             }
           }
         } catch (error) {

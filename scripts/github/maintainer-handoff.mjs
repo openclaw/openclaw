@@ -423,20 +423,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   ) {
     return { state: "unknown", reason: "incomplete-ci-gate-result" };
   }
-  const jobs = snapshot.ciGateJobs?.filter((job) => job.name === gate.name);
-  const job = jobs?.[0];
-  if (
-    !Number.isSafeInteger(ciRun.run_attempt) ||
-    ciRun.run_attempt <= 0 ||
-    jobs?.length !== 1 ||
-    !gate.url ||
-    job.check_run_url !== gate.url ||
-    job.run_id !== ciRun.id ||
-    (job.run_attempt !== undefined && job.run_attempt !== ciRun.run_attempt) ||
-    job.head_sha !== pr.head.sha ||
-    job.status !== gate.status ||
-    job.conclusion !== gate.conclusion
-  ) {
+  if (!verifiedActionsAttempt(gate, ciRun, snapshot.ciGateJobs)) {
     return { state: "unknown", reason: "unverified-ci-gate-attempt" };
   }
   if (gate.status !== "completed" || gate.conclusion !== "success") {
@@ -528,10 +515,28 @@ function latestWorkflowRun(runs) {
   return runs.toSorted((a, b) => b.run_number - a.run_number)[0];
 }
 
-function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
-  if (check.app?.slug !== "github-actions") {
-    return true;
-  }
+function verifiedActionsAttempt(check, run, jobs) {
+  const matching = jobs?.filter((job) => job.name === check.name);
+  const job = matching?.[0];
+  return (
+    Number.isSafeInteger(run?.id) &&
+    run.id > 0 &&
+    Number.isSafeInteger(run.run_attempt) &&
+    run.run_attempt > 0 &&
+    Number.isSafeInteger(check.id) &&
+    check.id > 0 &&
+    matching?.length === 1 &&
+    Boolean(check.url) &&
+    job.check_run_url === check.url &&
+    job.run_id === run.id &&
+    (job.run_attempt === undefined || job.run_attempt === run.run_attempt) &&
+    job.head_sha === run.head_sha &&
+    job.status === check.status &&
+    job.conclusion === check.conclusion
+  );
+}
+
+function currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt) {
   const history = useMerge ? snapshot.mergeResults.workflowRuns : snapshot.workflowRuns;
   const suite = history?.find((run) => run.check_suite_id === check.check_suite?.id);
   if (!Number.isSafeInteger(suite?.workflow_id) || suite.workflow_id <= 0) {
@@ -574,8 +579,7 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
       (useMerge || !run.pull_requests?.length || associated(run)),
   );
   const latest = latestWorkflowRun(candidates);
-  return (
-    latest?.check_suite_id === check.check_suite?.id &&
+  return latest?.check_suite_id === check.check_suite?.id &&
     (useMerge ||
       associated(latest) ||
       (check.name === gate.name &&
@@ -583,7 +587,8 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
         snapshot.uniqueSource === true &&
         Array.isArray(latest.pull_requests) &&
         latest.pull_requests.length === 0))
-  );
+    ? latest
+    : undefined;
 }
 
 function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
@@ -699,7 +704,7 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
       (candidate.app?.slug === "github-actions" &&
         Array.isArray(candidate.pull_requests) &&
         candidate.pull_requests.length === 0 &&
-        currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
+        currentActionsRun(snapshot, candidate, gate, useMerge, baseChangedAt)) ||
       (time(candidate.started_at) >= Math.max(baseChangedAt, time(snapshot.pr.created_at)) &&
         associated(candidate));
     const candidates = checks.filter(
@@ -707,11 +712,16 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
         (requirement.integration_id == null || candidate.app?.id === requirement.integration_id) &&
         (attributed(candidate) || associated(candidate) || !candidate.pull_requests?.length),
     );
-    const check = candidates
-      .filter((candidate) =>
-        currentActionsSuite(snapshot, candidate, gate, useMerge, baseChangedAt),
-      )
-      .toSorted((a, b) => b.id - a.id)[0];
+    const primary = !useMerge && requirement.context === gate.name;
+    const check = primary
+      ? candidates.find((candidate) => candidate === gate)
+      : candidates
+          .filter(
+            (candidate) =>
+              candidate.app?.slug !== "github-actions" ||
+              currentActionsRun(snapshot, candidate, gate, useMerge, baseChangedAt),
+          )
+          .toSorted((a, b) => b.id - a.id)[0];
     if (check && !attributed(check)) {
       return unknown(`unverified-required-check:${requirement.context}`);
     }
@@ -770,6 +780,16 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun, now) {
     }
     if (!check.status || (check.status === "completed" && !check.conclusion)) {
       return unknown(`incomplete-required-check:${requirement.context}`);
+    }
+    if (!primary && check.app?.slug === "github-actions") {
+      const run = currentActionsRun(snapshot, check, gate, useMerge, baseChangedAt);
+      const jobs = snapshot.requiredCheckJobs?.get(`${run.id}:${run.run_attempt}`);
+      if (!verifiedActionsAttempt(check, run, jobs)) {
+        return {
+          ...unknown(`unverified-required-check-attempt:${requirement.context}`),
+          requiredActionsRun: run,
+        };
+      }
     }
     if (
       check.status !== "completed" ||

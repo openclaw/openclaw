@@ -169,6 +169,7 @@ function workflowCheck(snapshot, { suite = 900, name = "extra", merge = false } 
   return {
     ...structuredClone(snapshot.runs[0]),
     id: suite,
+    url: `https://api.github.com/repos/openclaw/openclaw/check-runs/${suite}`,
     name,
     head_sha: run.head_sha,
     check_suite: { id: suite },
@@ -289,31 +290,34 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         },
       },
       actions: {
-        listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
+        listJobsForWorkflowRunAttempt: async ({
+          run_id,
+          attempt_number,
+          page = 1,
+          per_page = 100,
+        }) => {
           const run = [...state.values()]
             .flatMap((item) => item.workflowRuns)
             .find((item) => item.id === run_id);
           const checks = [...state.values()]
-            .flatMap((item) => item.runs)
+            .flatMap((item) => item.runs.concat(item.mergeResults.runs))
             .filter(
               (check) =>
                 check.check_suite?.id === run.check_suite_id && check.head_sha === run.head_sha,
             );
-          const gates = checks
-            .filter((check) => check.name === "openclaw/ci-gate")
-            .map((check) => ({
-              id: check.id,
-              check_run_url: check.url,
-              name: check.name,
-              run_id,
-              run_attempt: attempt_number,
-              head_sha: run.head_sha,
-              status: check.status,
-              conclusion: check.conclusion,
-            }));
+          const jobs = checks.map((check) => ({
+            id: check.id,
+            check_run_url: check.url,
+            name: check.name,
+            run_id,
+            run_attempt: attempt_number,
+            head_sha: run.head_sha,
+            status: check.status,
+            conclusion: check.conclusion,
+          }));
           return data({
             jobs: [
-              ...gates,
+              ...jobs,
               {
                 id: run_id * 1000,
                 run_id,
@@ -324,8 +328,8 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
                 conclusion: "success",
                 steps: [{ status: "completed", conclusion: "success", started_at: run.created_at }],
               },
-            ],
-            total_count: gates.length + 1,
+            ].slice((page - 1) * per_page, page * per_page),
+            total_count: jobs.length + 1,
           });
         },
         getWorkflowRunAttempt: async ({ run_id }) =>
@@ -4012,6 +4016,7 @@ describe("protected contributor capacity", () => {
     run.head_sha = s.pr.merge_commit_sha;
     check.head_sha = s.pr.merge_commit_sha;
     run.pull_requests = [];
+    s.runs.pop();
     s.mergeResults.runs.push(check);
     assert.equal((await h.read()).status, "admit");
   });
@@ -4081,8 +4086,17 @@ describe("protected contributor capacity", () => {
     const own = workflowCheck(s, { suite: 999 });
     const other = structuredClone(own);
     other.id = 1000;
+    other.url = "https://api.github.com/repos/openclaw/openclaw/check-runs/1000";
+    other.check_suite = { id: 1000 };
     other.pull_requests[0].number = 999;
     other.conclusion = "failure";
+    s.workflowRuns.push({
+      ...structuredClone(s.workflowRuns.at(-1)),
+      id: 1000,
+      run_number: 1000,
+      check_suite_id: 1000,
+      pull_requests: structuredClone(other.pull_requests),
+    });
     s.runs.push(own, other);
     assert.equal((await h.read()).status, "admit");
     own.conclusion = "failure";
@@ -4508,7 +4522,11 @@ describe("protected contributor capacity", () => {
           }
           if (kind.startsWith("merge-")) {
             item.mergeResults.runs.push(
-              workflowCheck(item, { name: "openclaw/ci-gate", merge: true }),
+              workflowCheck(item, {
+                suite: 900 + item.pr.number * 10,
+                name: "openclaw/ci-gate",
+                merge: true,
+              }),
             );
           }
           if (kind === "merge-status") {
@@ -4519,7 +4537,10 @@ describe("protected contributor capacity", () => {
               created_at: item.workflowRuns[0].created_at,
             });
           } else {
-            const extra = workflowCheck(item, { suite: 901, merge: kind === "merge-check" });
+            const extra = workflowCheck(item, {
+              suite: 901 + item.pr.number * 10,
+              merge: kind === "merge-check",
+            });
             (kind === "merge-check" ? item.mergeResults.runs : item.runs).push(extra);
           }
         }
@@ -4894,6 +4915,100 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "reconcile");
   });
 
+  for (const merge of [false, true]) {
+    for (const fault of [
+      "missing",
+      "old-attempt",
+      "wrong-link",
+      "wrong-run",
+      "wrong-head",
+      "duplicate",
+      "pending",
+      "unavailable",
+    ]) {
+      it(`verifies additional ${merge ? "merge" : "head"} Actions checks against the current attempt: ${fault}`, async () => {
+        const h = harness(inventory(21, 1));
+        const s = h.state.get(1);
+        const check = workflowCheck(s, { merge });
+        (merge ? s.mergeResults.runs : s.runs).push(check);
+        const run = s.workflowRuns.at(-1);
+        h.github.request = async () => ({
+          data: [
+            {
+              type: "required_status_checks",
+              parameters: {
+                strict_required_status_checks_policy: false,
+                required_status_checks: [{ context: "extra", integration_id: 15368 }],
+              },
+            },
+          ],
+        });
+        assert.equal((await h.read()).status, "admit");
+        run.run_attempt = 2;
+        run.status = "queued";
+        run.conclusion = null;
+        const read = h.github.rest.actions.listJobsForWorkflowRunAttempt;
+        let verified = false;
+        let observed = false;
+        h.github.rest.actions.listJobsForWorkflowRunAttempt = async (params) => {
+          const response = await read(params);
+          if (params.run_id !== run.id || params.attempt_number !== 2) {
+            return response;
+          }
+          observed = true;
+          if (verified) {
+            for (const job of response.data.jobs) {
+              job.id += 10000;
+              delete job.run_attempt;
+            }
+            return response;
+          }
+          if (fault === "unavailable") {
+            throw new Error("Current attempt jobs unavailable");
+          }
+          const job = response.data.jobs.find((item) => item.name === "extra");
+          if (fault === "missing") {
+            response.data.jobs = response.data.jobs.filter((item) => item !== job);
+          } else if (fault === "duplicate") {
+            response.data.jobs.push({ ...job });
+          } else if (fault === "old-attempt") {
+            job.run_attempt = 1;
+          } else if (fault === "wrong-link") {
+            job.check_run_url = "https://api.github.com/repos/openclaw/openclaw/check-runs/9999";
+          } else if (fault === "wrong-run") {
+            job.run_id = 9999;
+          } else if (fault === "wrong-head") {
+            job.head_sha = "f".repeat(40);
+          } else {
+            job.status = "queued";
+            job.conclusion = null;
+          }
+          response.data.total_count = response.data.jobs.length;
+          return response;
+        };
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+        assert.equal(observed, true);
+        verified = true;
+        check.status = "queued";
+        check.conclusion = null;
+        assert.equal((await h.read()).status, "restrict");
+        run.status = "completed";
+        run.conclusion = "failure";
+        check.status = "completed";
+        check.conclusion = "failure";
+        assert.equal((await h.read()).status, "restrict");
+        run.conclusion = "success";
+        check.conclusion = "success";
+        assert.equal((await h.read()).status, "admit");
+        await h.run();
+        assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
+      });
+    }
+  }
+
   it("verifies additional gate-suite checks against a newer omitted-job suite", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);
@@ -4927,7 +5042,7 @@ describe("protected contributor capacity", () => {
   });
 
   for (const emptyAssociation of [false, true]) {
-    it(`requires the latest primary gate suite with ${emptyAssociation ? "unique-source" : "explicit"} PR association`, async () => {
+    it(`keeps the verified primary gate across a passive skipped suite with ${emptyAssociation ? "unique-source" : "explicit"} PR association`, async () => {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
       if (emptyAssociation) {
@@ -4937,24 +5052,39 @@ describe("protected contributor capacity", () => {
       const check = workflowCheck(s, { name: "openclaw/ci-gate", suite: 901 });
       s.workflowRuns.at(-1).created_at = "2026-12-21T00:00:00Z";
       s.workflowRuns.at(-1).conclusion = "skipped";
+      assert.equal((await h.read()).status, "admit");
+      s.workflowRuns.at(-1).conclusion = "success";
       assert.equal((await h.read()).status, "reconcile");
       await h.run();
       assert.deepEqual(closed(h), []);
+      assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
       s.runs.push(check);
+      const completed = "2026-12-21T00:00:00Z";
+      s.workflowRuns.at(-1).updated_at = completed;
+      check.started_at = check.completed_at = completed;
+      s.statuses[0].created_at = completed;
       assert.equal((await h.read()).status, "admit");
+      await h.run();
+      assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
     });
   }
 
-  it("ignores a delayed wholly skipped run but not a newer runnable CI attempt", () => {
-    const s = entry(1, true);
+  it("ignores a delayed wholly skipped run but not a newer runnable CI attempt", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
     const newer = {
       ...structuredClone(s.workflowRuns[0]),
       id: 999,
       run_number: 999,
+      check_suite_id: 999,
       created_at: "2026-12-21T00:00:00Z",
       conclusion: "skipped",
     };
     s.workflowRuns.push(newer);
+    assert.equal((await h.read()).status, "admit");
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
     assert.equal(quotaReadiness(s, NOW).state, "ready");
     newer.event = "workflow_dispatch";
     newer.conclusion = "failure";
