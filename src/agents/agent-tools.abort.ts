@@ -22,7 +22,12 @@ type ToolTurnHandoffReceipt = {
 export type ToolTurnHandoffRow = { toolCallId?: string };
 const acceptedHandoffs = new WeakMap<
   object,
-  { toolCallId: string | undefined; receipt: ToolTurnHandoffReceipt; row?: ToolTurnHandoffRow }
+  {
+    toolCallId: string | undefined;
+    sourceToolCallId: string | undefined;
+    receipt: ToolTurnHandoffReceipt;
+    row?: ToolTurnHandoffRow;
+  }
 >();
 
 const toolTurnHandoffContext = new AsyncContext<ToolTurnHandoffRow>(
@@ -41,6 +46,7 @@ export function createToolTurnHandoff(
   const row = toolTurnHandoffContext.getStore();
   acceptedHandoffs.set(reason, {
     toolCallId: row?.toolCallId ?? toolCallId,
+    sourceToolCallId: toolCallId,
     row,
     receipt,
   });
@@ -51,6 +57,10 @@ export function readToolTurnHandoff(reason: unknown) {
   return typeof reason === "object" && reason !== null ? acceptedHandoffs.get(reason) : undefined;
 }
 
+export function isToolTurnHandoffSource(reason: unknown, toolCallId: string): boolean {
+  return readToolTurnHandoff(reason)?.sourceToolCallId === toolCallId;
+}
+
 function throwAbortError(signal: AbortSignal): never {
   throw registerTrustedToolNoStartError(createAgentRunToolAbortError(signal.reason));
 }
@@ -59,6 +69,7 @@ export function raceWithAbortSignal<T>(
   promise: Promise<T>,
   signal: AbortSignal,
   yieldRunSignal?: AbortSignal,
+  handoffSourceToolCallId?: string,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
@@ -72,8 +83,9 @@ export function raceWithAbortSignal<T>(
       if (
         yieldRunSignal?.aborted &&
         signal.reason === reason &&
-        reason?.code === "sessions_yield" &&
-        reason.turnHandoff === true
+        (handoffSourceToolCallId === undefined
+          ? reason?.code === "sessions_yield" && reason.turnHandoff === true
+          : isToolTurnHandoffSource(reason, handoffSourceToolCallId))
       ) {
         return;
       }

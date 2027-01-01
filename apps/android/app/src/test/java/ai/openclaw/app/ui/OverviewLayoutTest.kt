@@ -252,7 +252,7 @@ class OverviewLayoutTest {
   fun talkSettingsStillOpensVoiceSettingsRatherThanTheTalkRow() {
     composeRule.setContent { ShellScreen(model) }
     composeRule.onNodeWithContentDescription("Talk settings").performScrollTo().performClick()
-    composeRule.onNodeWithText("Configure wake words, talk, and playback.").assertIsDisplayed()
+    composeRule.onNodeWithText("Status chimes").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Back").performClick()
     composeRule.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Overview"))).assertIsDisplayed()
   }

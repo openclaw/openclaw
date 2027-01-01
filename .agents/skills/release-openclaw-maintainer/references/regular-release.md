@@ -41,18 +41,14 @@ ClawHub detached from the core path, approves the parent's `npm-release` gate, a
 completes when `openclaw@YYYY.M.PATCH` is visible on npm; it never approves or
 cancels a child run (the API cannot prove which parent dispatched one), so
 when those capabilities are absent it prints the exact child-approval and
-stale-child sweep commands for the operator instead; `flip-github` un-drafts the release and marks it latest; `sync-beta` advances the
-beta dist-tag to the already-published stable version;
+stale-child sweep commands for the operator instead; `flip-github` un-drafts the release and marks it latest; `sync-beta` records a manual follow-up without changing tags;
 `closeout` waits for the publish parent, applies the
 [stable main closeout](stable-main-closeout.md) version and changelog contract,
 and dispatches the closeout run unless the release already carries its manifest
 and checksum assets; `macos` then completes the independent preflight, publication,
 and appcast checks without blocking that main closeout.
 
-The orchestrator probes three capabilities and otherwise falls back to today's
-manual commands: a publish parent at the tooling SHA that runs the dist-tag
-sync itself (`sync-beta` verifies for 20 minutes before dispatching the sync),
-a parent that sweeps its predecessors' stale children (`sweep_superseded_children`;
+The orchestrator checks for a parent that sweeps its predecessors' stale children (`sweep_superseded_children`;
 otherwise the sweep commands are printed before dispatch), and npm children
 that publish in `npm-publish` behind the parent approval receipt
 (`environment: npm-publish` in `openclaw-npm-release.yml` at the tooling SHA;
@@ -450,14 +446,9 @@ After the core child logs `+ openclaw@<version>`, verify public availability wit
 `npm view openclaw versions --json --prefer-online`; the log alone does not
 prove availability. The parent's
 `Complete publish workflows` step polls the registry document for the version
-under the target dist-tag (bounded 10 minutes), then dispatches the
-`sync_beta_to_stable` ledger sync through a release-ledger app token and waits
-up to 50 minutes (`RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS`) before verification.
-Status changes and five-minute heartbeats identify the run. A still-running sync
-fails explicitly without judging the beta floor; inspect that run before resuming.
-If its summary reports the token unavailable,
-dispatch the sync by hand before the verify runs. For manual work, poll the
-registry yourself before the sync or verification. Run postpublish
+under the target dist-tag (bounded 10 minutes), then proceeds to verification
+without dispatching or waiting for beta promotion. For manual work, poll the
+registry yourself before verification. Run postpublish
 verification from a checkout of the Release SHA (a newer tooling checkout
 reports main-only bundled plugin files as missing):
 
@@ -472,10 +463,8 @@ commit is reachable from `main` (requires `gh` auth). Set both variables only to
 pin an explicit identity; a partial override is rejected.
 
 If `Complete publish workflows` fails after core publication, inspect the
-original child and registry evidence before recovery. Core and every published
-official plugin require **beta at or above latest**, not equality. Repair stale
-floors through [registry selectors](publication-recovery.md#registry-selectors),
-preserving newer beta versions. Resume incomplete stages through the selected
+original child and registry evidence before recovery. For `latest`, treat [beta promotion](publication-recovery.md#registry-selectors)
+as an independent manual follow-up. Resume incomplete stages through the selected
 route; never republish successful immutable versions.
 
 Stable direct publication passes `finalize_release_before_docker=true` (the
@@ -528,8 +517,7 @@ blocking lanes. Matching beta-profile evidence never qualifies stable. Run publi
 verification, Docker install/update, and selected platform checks against the
 qualified stable candidate. Promote beta to latest through the restricted dist-tag workflow in
 [publication recovery](publication-recovery.md#registry-selectors). After either
-publishing or promoting to latest, immediately repair the beta floor through
-that owner and verify each selector readback; preserve any newer beta.
+publishing or promoting to latest, track manual beta promotion separately.
 
 Complete [stable main closeout](stable-main-closeout.md) once version,
 changelog, npm and Docker evidence are ready. Do not wait for ClawHub to open

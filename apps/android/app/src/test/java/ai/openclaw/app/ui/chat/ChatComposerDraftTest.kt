@@ -8,6 +8,8 @@ import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHumanMention
+import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
@@ -104,6 +106,27 @@ class ChatComposerDraftTest {
     state.completeSend(request, accepted = false)
     assertEquals("  edited text  ", state.textDrafts[owner])
     assertEquals(listOf(retained), state.attachments.value[owner])
+  }
+
+  @Test
+  fun mentionKeepsTheChosenPersonThroughRestoreSendAndRefusal() {
+    val owner = ChatComposerOwner("gateway", "main", "main")
+    var saved = arrayListOf<String>()
+    val state = ChatComposerStateStore(onDraftSnapshotChanged = { saved = it })
+    state.textDrafts[owner] = "  Ask @Sa"
+    state.textDrafts.mention(owner, ChatMentionCandidate("sam-2", "Sam"))
+    assertEquals("  Ask @Sam ", state.textDrafts[owner])
+
+    val restored = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(saved)) { saved = it }
+    val request = requireNotNull(restored.beginSend(owner).request)
+    assertEquals("Ask @Sam", request.message)
+    assertEquals(listOf(ChatHumanMention("sam-2", 4, 8)), request.mentions)
+
+    val interrupted = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(saved))
+    interrupted.resolveRecoveredSend(request.commandId, owner, admitted = false)
+    for (refused in listOf(restored.also { it.completeSend(request, accepted = false) }, interrupted)) {
+      assertEquals(listOf(ChatHumanMention("sam-2", 6, 10)), refused.textDrafts.mentions(owner))
+    }
   }
 
   @Test
@@ -754,6 +777,65 @@ class ChatComposerDraftTest {
 
     assertEquals(listOf(existing, shared, picker), state.attachments.value[owner])
     assertFalse(state.hasPendingImport(owner))
+  }
+
+  @Test
+  fun voiceNoteLeavesAloneAndWaitsInTheDraftOnlyWhenRefused() {
+    val owner = ChatComposerOwner("gateway", "main", "agent:main:device")
+    val state = ChatComposerStateStore()
+    val photo = pendingAttachment("photo")
+    val recording = pendingAttachment("recording").copy(mimeType = "audio/mp4", durationMs = 12_000)
+    state.textDrafts[owner] = "Use this cover."
+    state.addAttachments(owner, listOf(photo))
+
+    fun send() = requireNotNull(state.beginVoiceNoteSend(owner, requireNotNull(state.beginMediaAcquisition(owner)), recording))
+
+    val accepted = send()
+    assertEquals("" to listOf(recording), accepted.message to accepted.attachments)
+    state.completeSend(accepted, accepted = true)
+    state.acknowledgeSendAdmission(owner, accepted.commandId)
+    assertEquals("Use this cover.", state.textDrafts[owner])
+    assertEquals(listOf(photo), state.attachments.value[owner])
+
+    state.completeSend(send(), accepted = false)
+    assertEquals("Use this cover.", state.textDrafts[owner])
+    assertEquals(listOf(photo, recording), state.attachments.value[owner])
+  }
+
+  @Test
+  fun retryAndRemoveTouchOnlyTheirOwnFileWhileOthersKeepOrder() {
+    val owner = ChatComposerOwner("gateway", "main", "agent:main:device")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "Check these together."
+    val released = mutableListOf<String>()
+    val waiting =
+      listOf("cover", "notes", "outline").map { id ->
+        pendingAttachment(id).copy(base64 = "", preparation = AttachmentPreparation.Preparing) to
+          ChatAttachmentSource(release = { released += id }) { pendingAttachment(id) }
+      }
+
+    fun states() =
+      state.attachments.value[owner]
+        .orEmpty()
+        .map { it.id to it.preparation }
+
+    assertEquals(listOf("cover", "notes", "outline"), state.stageImport(state.beginImport(owner), waiting, 0, 0, 0))
+    state.completePreparation("outline", pendingAttachment("outline"))
+    state.failPreparation("cover")
+    state.removeAttachments(owner, setOf("notes"))
+    state.completePreparation("notes", pendingAttachment("notes"))
+
+    assertEquals(listOf("cover" to AttachmentPreparation.Failed, "outline" to AttachmentPreparation.Ready), states())
+    assertEquals("Only finished or removed files let go of their original", listOf("outline", "notes"), released)
+    assertFalse("A failed file is not still being prepared", state.hasPendingImport(owner))
+    assertEquals(ChatComposerSendStartResult.Unavailable, state.beginSend(owner).result)
+
+    assertEquals(waiting.first().second, state.retryPreparation("cover"))
+    assertTrue(state.hasPendingImport(owner))
+    state.completePreparation("cover", pendingAttachment("cover"))
+
+    assertEquals(listOf("cover" to AttachmentPreparation.Ready, "outline" to AttachmentPreparation.Ready), states())
+    assertEquals("Check these together.", state.beginSend(owner).request?.message)
   }
 
   @Test

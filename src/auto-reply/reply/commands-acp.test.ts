@@ -1405,4 +1405,21 @@ describe("/acp command", () => {
 
     expectReplyText(result, "pluginActivation: blocked", "acpx", 'add "acpx" to plugins.allow');
   });
+
+  it("ends the missing backend guidance with the plugin enable command", async () => {
+    hoisted.getAcpRuntimeBackendMock.mockReturnValue(null);
+    hoisted.requireAcpRuntimeBackendMock.mockImplementation(() => {
+      throw new AcpRuntimeError(
+        "ACP_BACKEND_MISSING",
+        "ACP runtime backend is not configured. Install and enable the acpx runtime plugin.",
+      );
+    });
+
+    const result = await runCommand("/acp doctor", baseCfg);
+
+    expect(result?.reply?.text).toMatch(
+      /next: openclaw config set plugins\.entries\.acpx\.enabled true$/,
+    );
+    expect(result?.reply?.text).toContain("next: openclaw plugins install");
+  });
 });

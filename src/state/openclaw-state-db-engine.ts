@@ -25,6 +25,7 @@ import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { VERSION } from "../version.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   publishStateRuntimeSchemaAdmission,
@@ -52,10 +53,6 @@ import { withLegacyWorkspaceBootstrapDeferred } from "./openclaw-state-db-schema
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
-import {
-  stateIndexRetirementMigration,
-  withLegacyStateIndexesV42,
-} from "./openclaw-state-db-schema-v43-indexes.js";
 import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
@@ -175,18 +172,25 @@ function statePostgresVersionSql(version: number): string {
           SET value_json = EXCLUDED.value_json, updated_at_ms = EXCLUDED.updated_at_ms;`;
 }
 
+const withdrawnStatePostgresIndexes = `
+CREATE INDEX "idx_meeting_transcript_sessions_id" ON "meeting_transcript_sessions" (("session_id") ASC, ("started_at") DESC);
+CREATE INDEX "idx_state_leases_expiry" ON "state_leases" (("expires_at") ASC, ("scope") ASC, ("lease_key") ASC) WHERE "expires_at" IS NOT NULL;`;
+
+export function withoutWithdrawnStateIndexes(schema: string): string {
+  return schema.replace(
+    /CREATE INDEX (?:"idx_state_leases_expiry"|"idx_meeting_transcript_sessions_id"|IF NOT EXISTS idx_meeting_transcript_sessions_id)\s[^;]*;\n*/gu,
+    "",
+  );
+}
+
 function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
   const statePostgresSchema = {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV42 = {
-    ...statePostgresSchema,
-    postgres: withLegacyStateIndexesV42(statePostgresSchema.postgres),
-  };
   const statePostgresSchemaV41 = {
-    ...statePostgresSchemaV42,
-    postgres: withLegacyWorkerLossRecovery(statePostgresSchemaV42.postgres),
+    ...statePostgresSchema,
+    postgres: withLegacyWorkerLossRecovery(statePostgresSchema.postgres),
   };
   const statePostgresSchemaV40 = {
     ...statePostgresSchemaV41,
@@ -439,15 +443,9 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 42,
       fromSchema: statePostgresSchemaV41,
-      schema: statePostgresSchemaV42,
+      schema: statePostgresSchema,
       sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
         ${statePostgresVersionSql(42)}`,
-    },
-    {
-      version: 43,
-      fromSchema: statePostgresSchemaV42,
-      schema: statePostgresSchema,
-      sql: `${stateIndexRetirementMigration.postgres} ${statePostgresVersionSql(43)}`,
     },
   ];
 }
@@ -458,6 +456,17 @@ export const stateEngineSchema: StoreSchema & {
 } = {
   id: "state",
   version: OPENCLAW_STATE_SCHEMA_VERSION,
+  postgresWithdrawal: {
+    version: WITHDRAWN_STATE_SCHEMA_VERSION,
+    minReader: OPENCLAW_STATE_SCHEMA_VERSION,
+    sql: `${withdrawnStatePostgresIndexes} ${statePostgresVersionSql(OPENCLAW_STATE_SCHEMA_VERSION)}`,
+    get fromSchema() {
+      return {
+        postgres: withoutWithdrawnStateIndexes(stateEngineSchema.postgres),
+        postgresFragments: stateEngineSchema.postgresFragments,
+      };
+    },
+  },
   sqlite: "",
   get postgres() {
     const value = runtime.eagerSql;

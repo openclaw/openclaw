@@ -14,9 +14,9 @@ const base = {
 };
 type Options = Partial<Parameters<typeof resolveChatSendReplyContext>[0]>;
 const resolve = (options: Options = {}) => resolveChatSendReplyContext({ ...base, ...options });
-function resolveMessage(message: Record<string, unknown>, options: Options = {}) {
+function resolveMessage(message: Record<string, unknown>) {
   read.mockResolvedValue({ found: true, message });
-  return resolve(options);
+  return resolve();
 }
 beforeEach(() => {
   read.mockReset().mockResolvedValue({ found: false });
@@ -68,6 +68,7 @@ it("retains exactly the first 2,000 characters of an oversized reply body", asyn
     content: "a".repeat(2_000) + "b".repeat(3_000),
   });
   expect(fields.ReplyToBody).toBe("a".repeat(2_000));
+  expect(fields.ReplyToSender).toBe("User");
 });
 
 it.each([
@@ -78,7 +79,7 @@ it.each([
   ],
   ["assistant", [{ type: "text", text: "NO_REPLY" }], {}],
 ] as const)("projects %s reply targets", async (role, content, expected) => {
-  expect(await resolveMessage({ role, content }, { userSenderLabel: "Ada" })).toEqual({
+  expect(await resolveMessage({ role, content, __openclaw: { senderName: "Ada" } })).toEqual({
     ReplyToId: "msg-1",
     ...expected,
   });

@@ -489,7 +489,7 @@ it("edits the requester’s personal automations from any conversation without b
       },
       { client: pageAdmin, context: fixture.context },
     ),
-  ).rejects.toThrow("take ownership of it on the Automations page");
+  ).rejects.toThrow("take it over on the Automations page");
   expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
     alicePageDeclared,
   ]);
@@ -522,7 +522,7 @@ it("edits the requester’s personal automations from any conversation without b
     { state: { triggerState: { seen: "Admin's value" } } },
   ]) {
     await expect(ask(bob, { action: "update", job }, admin), JSON.stringify(job)).rejects.toThrow(
-      "take ownership of it on the Automations page",
+      "take it over on the Automations page",
     );
   }
   expect(await stored()).toMatchObject({
@@ -759,7 +759,7 @@ it("edits the requester’s personal automations from any conversation without b
     { createdActor: { type: "human", source: "profile", id: alice } },
   );
   expect(command.ownerProfileId).toBe(alice);
-  await cronService.update(original.id, { ownerProfileId: bob });
+  await cronService.update(original.id, { ownerProfileId: bob }, { saver: { profileId: bob } });
   const rejectedEnqueue = vi.spyOn(cronService, "enqueueRun");
   try {
     for (const transport of ["embedded", "cli"] as const) {
@@ -1564,7 +1564,7 @@ it("saves and edits a linked chat owner's automations as that person", async () 
   expect(command.toolsAllowProvenance?.channelRequester).toBeUndefined();
 });
 
-it("records who saved a chat owner's command", async () => {
+it("records who saved a chat owner's command and reminder", async () => {
   ensureGatewayOwnerProfile("Shared owner");
   const turn = await openChatOwner();
   const saved = async (name: string) =>
@@ -1593,7 +1593,7 @@ it("records who saved a chat owner's command", async () => {
     ownerProfileId: GATEWAY_OWNER_PROFILE_ID,
     toolsAllowProvenance: { channelRequester: sender },
   });
-  expect((await saved("Stretch")).toolsAllowProvenance?.channelRequester).toBeUndefined();
+  expect((await saved("Stretch")).toolsAllowProvenance?.channelRequester).toEqual(sender);
   await turn("chat-owner-reschedule", (tools) =>
     tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",

@@ -75,7 +75,8 @@ async function readFindings(
 }
 
 it("tells the requester which commands the finished child left running or never read", async () => {
-  startCommand("tests", "bash scripts/run-tests.sh --all", startedAt + 10_000);
+  startCommand("tests", "bash scripts/run-tests.sh --all", startedAt + 10_000).title =
+    "Verify checkout";
   const server = startCommand("server", "node scripts/serve.js", startedAt + 20_000);
   server.cleanupUncertain = true;
   exitCommand(
@@ -96,7 +97,7 @@ it("tells the requester which commands the finished child left running or never 
       "Commands left behind:",
       "<prompt-data>",
       "Command status:",
-      "- bash scripts/run-tests.sh (ran 1m25s, still running)",
+      "- Verify checkout (ran 1m25s, still running)",
       "- node scripts/serve.js (ran 1m15s, stop not confirmed)",
       "",
       "Commands that exited; the worker never received the result:",

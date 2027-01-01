@@ -63,6 +63,7 @@ class AndroidLicenseNoticesTest {
         "Lucide",
         "Manrope",
         "Markdown",
+        "Material Symbols",
         "nibor autolink",
         "OkHttp and Okio",
         "Pele",
@@ -71,6 +72,11 @@ class AndroidLicenseNoticesTest {
       licenses.map { license -> license.title },
     )
     assertEquals(false, licenses.any { license -> license.text.startsWith("Title:") })
+    val compose = androidLicenseSections(licenses.single { license -> license.title == "AndroidX Compose" }.text)
+    assertEquals(listOf("androidx.compose.material3:material3:1.4.0"), compose.artifacts)
+    licenses.forEach { license -> assertTrue("${license.title} must keep its notice verbatim", license.text.endsWith(androidLicenseSections(license.text).legalText)) }
+    val lucide = licenses.single { license -> license.title == "Lucide" }
+    assertEquals(lucide.text, androidLicenseSections(lucide.text).legalText)
     assertTrue(licenses.any { license -> license.text.contains("SIL Open Font License") })
     assertTrue(licenses.any { license -> license.text.contains("Apache License") })
     assertTrue(licenses.any { license -> license.text.contains("BSD 2-Clause") })

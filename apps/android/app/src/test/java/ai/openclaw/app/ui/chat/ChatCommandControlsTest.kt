@@ -181,4 +181,17 @@ class ChatCommandControlsTest {
       ),
     )
   }
+
+  @Test
+  fun choosingASkillKeepsTheRestOfTheDraft() {
+    val review = ChatCommandEntry(name = "review", description = "Check changes", acceptsArgs = true, isSkill = true)
+    val commands = listOf(ChatCommandEntry(name = "reset", description = "Check nothing"), review)
+
+    assertEquals(listOf(review), matchingSkills("changes", commands))
+    assertEquals(listOf(review), matchingSkills("", commands))
+    assertEquals(emptyList<ChatCommandEntry>(), matchingSkills("nothing", commands))
+
+    assertEquals("/review look at the login\nand the tests", draftWithSkill("  look at the login\nand the tests", review))
+    assertEquals("/review ", draftWithSkill("/re", review))
+  }
 }

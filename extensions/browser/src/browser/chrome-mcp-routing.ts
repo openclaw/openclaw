@@ -4,6 +4,7 @@ import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  CHROME_ATTACH_UNAVAILABLE_RE,
   CHROME_MCP_SESSION_TARGET_PREFIX,
   CHROME_MCP_SNAPSHOT_REF_PREFIX,
   MCP_REQUEST_TIMEOUT_CODE,
@@ -31,7 +32,11 @@ import {
 } from "./chrome-mcp-result.js";
 import { getChromeMcpSessionOwner } from "./chrome-mcp-session.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
-import { BrowserProfileUnavailableError, BrowserTabNotFoundError } from "./errors.js";
+import {
+  BrowserAttachUnavailableError,
+  BrowserProfileUnavailableError,
+  BrowserTabNotFoundError,
+} from "./errors.js";
 
 export function getChromeMcpRoutingState(session: ChromeMcpSession): ChromeMcpRoutingState {
   session.routing ??= {
@@ -187,14 +192,15 @@ async function callTool(
       }
       throw new ChromeMcpReconnectRequiredError(message);
     }
-    throw new Error(
-      formatChromeMcpToolErrorMessage({
-        profileName,
-        options: profileOptions,
-        toolName: name,
-        message,
-      }),
-    );
+    const formatted = formatChromeMcpToolErrorMessage({
+      profileName,
+      options: profileOptions,
+      toolName: name,
+      message,
+    });
+    throw name === "list_pages" && CHROME_ATTACH_UNAVAILABLE_RE.test(message)
+      ? new BrowserAttachUnavailableError(formatted)
+      : new Error(formatted);
   }
   return result;
 }

@@ -6,6 +6,7 @@ struct ChatForwardedSource: Equatable {
     let name: String?
     let link: OpenClawChatSessionLink?
     var isAutomation = false
+    var sentTitle: String?
 
     var url: URL? {
         guard let link, case let .key(key) = link.reference else { return nil }
@@ -21,9 +22,15 @@ struct ChatForwardedSource: Equatable {
 public struct OpenClawForwardedSessionAccess {
     public let generation: UInt64
     let canRead: @MainActor (OpenClawChatSessionLink) async -> Bool
+    let readSend: @MainActor (_ sessionKey: String, _ runID: String) async -> Data?
 
-    public init(generation: UInt64, canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool) {
+    public init(
+        generation: UInt64,
+        readSend: @escaping @MainActor (_ sessionKey: String, _ runID: String) async -> Data? = { _, _ in nil },
+        canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool)
+    {
         self.generation = generation
+        self.readSend = readSend
         self.canRead = canRead
     }
 }
@@ -35,8 +42,10 @@ extension EnvironmentValues {
 
 extension OpenClawChatViewModel {
     func refreshForwardedAccessIfNeeded(_ event: OpenClawChatTransportEvent) {
-        guard case let .sessionsChanged(change) = event, change.reason == "sharing" else { return }
-        self.forwardedSharingChanges.send(change.sessionKey ?? change.session?.key)
+        guard case let .sessionsChanged(change) = event else { return }
+        let key = change.sessionKey ?? change.session?.key
+        if let key { self.sessionChanges.send(key) }
+        if change.reason == "sharing" { self.forwardedSharingChanges.send(key) }
     }
 
     func forwardedSource(for message: OpenClawChatMessage) -> ChatForwardedSource? {
@@ -94,7 +103,8 @@ struct ChatForwardedAttributionLine: View {
         let canOpen = target != nil && !pending && self.checked?.readable == true && self.open != nil
         Group {
             let format = canOpen || pending ? String(localized: "From %@") : String(localized: "Forwarded from %@")
-            let title = self.source.name.map { String(format: format, $0) }
+            let isSent = self.source.sentTitle != nil
+            let title = self.source.sentTitle ?? self.source.name.map { String(format: format, $0) }
                 ?? String(localized: "Forwarded message")
             let isLink = target != nil && self.open != nil && self.checked?.readable == true &&
                 self.checked?.target.link == target?.link && self.source.url.flatMap { self.isAvailable?($0) } != false
@@ -102,7 +112,8 @@ struct ChatForwardedAttributionLine: View {
                 ? OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent)
                 : OpenClawChatTheme.placeholder
             let label = HStack(spacing: 5) {
-                Image(systemName: self.source.isAutomation ? "clock" : "arrowshape.turn.up.right")
+                Image(systemName: isSent ? "bubble.left" :
+                    self.source.isAutomation ? "clock" : "arrowshape.turn.up.right")
                     .font(isLink ? OpenClawChatTypography.footnote : OpenClawChatTypography.footnoteSemiBold)
                     .imageScale(.small)
                     .accessibilityHidden(true)
@@ -129,10 +140,10 @@ struct ChatForwardedAttributionLine: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(verbatim: title))
-                    .accessibilityHint(Text("Opens the source chat"))
+                    .accessibilityHint(isSent ? Text(verbatim: "") : Text("Opens the source chat"))
                     .accessibilityAddTraits(.isLink)
                 } else {
-                    label
+                    label.accessibilityElement(children: .combine)
                 }
             }
             .accessibilityIdentifier("chat-forwarded-attribution")

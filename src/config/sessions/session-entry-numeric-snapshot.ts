@@ -18,6 +18,7 @@ export const SESSION_ENTRY_NUMERIC_FIELDS = [
   "endedAt",
   "runtimeMs",
   "abortCutoffTimestamp",
+  "queuePausedAt",
   "lastTtsReadLatestAt",
   "authProfileOverrideCompactionCount",
   "queueDebounceMs",

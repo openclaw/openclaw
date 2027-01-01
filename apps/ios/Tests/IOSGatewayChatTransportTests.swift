@@ -245,6 +245,16 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `chat list requests rows with shared facts`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            _ = try await transport.listSessions(limit: 50, search: nil, archived: false, agentID: "main")
+            _ = try await transport.listSessions(limit: 5, search: "agent:main:main", archived: false, agentID: "main")
+            let revisions = await recorder.all().filter { $0.method == "sessions.list" }
+                .map { $0.params["ifRowsRevision"]?.value as? String }
+            #expect(revisions == ["", nil])
+        }
+    }
+
     @Test func `child roster keeps titles separate from routes`() throws {
         let parent = "agent:main:main"
         let id = "fdda0e66-2b8a-41a1-999f-c3ef22888baf"
@@ -492,7 +502,7 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
-    @Test @MainActor func overlappingPresentationCatalogReadsShareOnlyThePendingRequest() async throws {
+    @Test @MainActor func `overlapping presentation catalog reads share only the pending request`() async throws {
         let entered = AsyncTestGate()
         let release = AsyncTestGate()
         try await self.withSessionTransport(modelCatalog: {
@@ -524,7 +534,8 @@ struct IOSGatewayChatTransportTests {
         })
     }
 
-    @Test @MainActor func `draft loads skills without reading session tools`() async throws {
+    @Test(arguments: [false, true])
+    @MainActor func `new chat reads session tools only once the gateway knows it`(idFirst: Bool) async throws {
         try await self.withSessionTransport { transport, recorder in
             let saved = "agent:reviewer:saved"
             let model = OpenClawChatViewModel(sessionKey: saved, transport: transport)
@@ -532,15 +543,28 @@ struct IOSGatewayChatTransportTests {
             await model.loadComposerCapabilities()
             try #require(model.startNewChatDraft(agentID: "reviewer"))
             await model.bootstrapTask?.value
+            model.sessionId = nil
             await model.loadComposerCapabilities()
 
             #expect(model.composerCapabilityCatalog.skillsAvailable)
             let reads = await recorder.all().filter { $0.method == "tools.effective" }
             #expect(reads.compactMap { $0.params["sessionKey"]?.value as? String } == [saved])
+
+            let skillReads = await recorder.all().count { $0.method == "skills.status" }
+            if idFirst { model.sessionId = "created" } else { model.newChatDraft = nil }
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(await recorder.all().count { $0.method == "skills.status" } == skillReads)
+            #expect(await recorder.all().count { $0.method == "tools.effective" } == 1)
+
+            if idFirst { model.newChatDraft = nil } else { model.sessionId = "created" }
+            await model.loadComposerCapabilities()
+            #expect(await recorder.all().filter { $0.method == "tools.effective" }
+                .compactMap { $0.params["sessionKey"]?.value as? String } == [saved, model.sessionKey])
         }
     }
 
-    @Test @MainActor func invalidatedOrDifferentSessionCatalogReadsDoNotJoin() async throws {
+    @Test @MainActor func `invalidated or different session catalog reads do not join`() async throws {
         for changesSession in [false, true] {
             let entered = AsyncTestGate()
             let release = AsyncTestGate()
@@ -571,7 +595,7 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
-    @Test @MainActor func pullRequestRevisitsReuseReadsUntilSummaryOrOwnerChanges() async throws {
+    @Test @MainActor func `pull request revisits reuse reads until summary or owner changes`() async throws {
         try await self.withSessionTransport { transport, recorder in
             let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
             func pull(_ number: Int, state: String = "open") -> ChatActivityPullRequest {
@@ -1008,6 +1032,30 @@ struct IOSGatewayChatTransportTests {
         await gateway.disconnect()
     }
 
+    @Test func `only a confirmed complete run avoids the second history read`() throws {
+        func needsRead(_ fields: [String: Any]) throws -> Bool {
+            var page = fields
+            page["sessionKey"] = "main"
+            page["inFlightRun"] = ["runId": "run", "text": "Working"]
+            let payload = try JSONDecoder().decode(
+                OpenClawChatHistoryPayload.self,
+                from: JSONSerialization.data(withJSONObject: page))
+            return IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(payload)
+        }
+        let complete: [String: Any] = ["hasMore": false, "deltaCursor": "tip", "inFlightRunUnclipped": true]
+        #expect(try !needsRead(complete))
+        #expect(try needsRead(["hasMore": false, "deltaCursor": "tip"]))
+        #expect(try needsRead(["hasMore": false, "inFlightRunUnclipped": true]))
+        let partial: [String: Any] = [
+            "hasMore": true, "olderCursor": "older", "windowReset": true, "inFlightRunUnclipped": false,
+        ]
+        for (key, value) in partial {
+            var page = complete
+            page[key] = value
+            #expect(try needsRead(page))
+        }
+    }
+
     @Test func `history compatibility rejects only the old unsupported input run field`() {
         let unsupportedField = "invalid chat.history params: at root: unexpected property 'inputRunIds'"
         let cases: [(String, String, String, Bool)] = [
@@ -1127,7 +1175,7 @@ struct IOSGatewayChatTransportTests {
         #expect(tools.first?.sessionDenied == true)
     }
 
-    @Test func connectorLabelsDistinguishPolicyFromDiscovery() {
+    @Test func `connector labels distinguish policy from discovery`() {
         func label(
             _ id: String? = nil, server: String = "docs", listed: Bool = false,
             auth: String? = nil, allowed: Bool = true, loaded: Bool = true) -> String
@@ -1783,6 +1831,54 @@ struct IOSGatewayChatTransportTests {
             stateversion: nil)
         let mapped = OpenClawChatGatewayPayloadCodec.event(from: frame)
         #expect(mapped == nil)
+    }
+
+    @Test(arguments: [(rows: 5, hasMore: true, reads: 1), (2, true, 2), (2, false, 1)])
+    func `the Watch preview loads the whole page only when the latest messages have too few rows`(
+        rows: Int, hasMore: Bool, reads: Int) async throws
+    {
+        let limits = Mutex([Int?]())
+        let gateway = GatewayNodeSession()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: Data()
+                }
+                let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                guard frame["method"] as? String == "chat.history" else { return }
+                let limit = (frame["params"] as? [String: Any])?["limit"] as? Int
+                limits.withLock { $0.append(limit) }
+                let messages = (0..<(limit == nil ? 5 : rows)).map { index in
+                    ["role": "assistant", "timestamp": index, "content": [["type": "text", "text": "Row \(index)"]]]
+                        as [String: Any]
+                }
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": #require(frame["id"] as? String), "ok": true,
+                    "payload": ["sessionKey": "agent:main:main", "messages": messages, "hasMore": hasMore],
+                ])))
+            }, receiveHook: { socket, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect"))
+            })
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        try await gateway.connect(
+            url: #require(URL(string: "ws://watch-preview-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: session),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let items = try await IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main")
+            .watchPreview(sessionKey: "agent:main:main")
+        await gateway.disconnect()
+        #expect(items.count == (reads == 2 ? 5 : rows))
+        #expect(limits.withLock { $0 } == Array([40, nil].prefix(reads)))
     }
 }
 
