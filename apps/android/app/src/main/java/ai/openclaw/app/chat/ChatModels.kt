@@ -56,6 +56,10 @@ data class ChatMessage(
   val sender: ChatMessageSender? = null,
   val origin: ChatMessageOrigin? = null,
   val submittedContext: List<ChatSubmittedContext> = emptyList(),
+  /** Children this receipt reports. Only the receipt itself carries them. */
+  val completedSubagents: List<ChatSubagentCompletion> = emptyList(),
+  /** What woke the turn again, such as "subagent". */
+  val continuation: String? = null,
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
@@ -548,6 +552,7 @@ data class ChatSessionEntry(
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
   internal val snapshotAtMs: Long? = null,
+  internal val lastRunId: String? = null,
 ) {
   val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
 

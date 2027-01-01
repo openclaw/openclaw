@@ -109,6 +109,7 @@ private val sessionSessionUsageFields = arrayOf("inputTokens", "outputTokens", "
 private val sessionRunFields = arrayOf("status", "lastRunError", "startedAt", "endedAt", "runtimeMs", "outputTokens")
 private val QUESTION_REFRESH_RETRY_DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
 private val SWARM_REFRESH_RETRY_DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
+private const val SUBAGENT_TRANSCRIPT_LIMIT = 40
 private const val WEAR_AGENT_PULSE_SWARM_MAX_ROWS = 1_000
 private const val WEAR_AGENT_PULSE_SWARM_FETCH_LIMIT = WEAR_AGENT_PULSE_SWARM_MAX_ROWS + 1
 private const val WEAR_AGENT_PULSE_DIRECT_CHILDREN_GROUP = "__wear_agent_pulse_direct_children__"
@@ -786,8 +787,11 @@ class ChatController internal constructor(
   private val _swarmGroups = MutableStateFlow<List<ChatSwarmGroup>>(emptyList())
   val swarmGroups: StateFlow<List<ChatSwarmGroup>> = _swarmGroups.asStateFlow()
 
+  private val subagentsMutable = MutableStateFlow<ChatSubagentRoster?>(null)
+  internal val subagents: StateFlow<ChatSubagentRoster?> = subagentsMutable.asStateFlow()
+
   private data class SwarmRefreshLease(
-    val parentKey: String,
+    val owner: ChatComposerOwner,
     val cacheScope: ChatCacheScope,
     val requestSequence: Long,
   )
@@ -802,13 +806,16 @@ class ChatController internal constructor(
   private var swarmSessions: List<ChatSessionEntry> = emptyList()
   private val swarmRequestSequence = AtomicLong(0)
   private var swarmRefreshJob: Job? = null
-  private var swarmSessionKey: String? = null
+  private var swarmOwner: ChatComposerOwner? = null
   private var swarmEnabled = false
+
+  /** The open chat shows its children, with or without a swarm. */
+  private var subagentsTracked = false
 
   internal fun currentSwarmSnapshot(): ChatSwarmSnapshot =
     synchronized(swarmLock) {
       ChatSwarmSnapshot(
-        sessionKey = swarmSessionKey,
+        sessionKey = swarmOwner?.sessionKey,
         enabled = swarmEnabled,
         groups = _swarmGroups.value,
       )
@@ -3549,7 +3556,7 @@ class ChatController internal constructor(
         _messagesFromCache.value = false
         clearSessionReactions()
         if (changed) {
-          resetSwarmProgress(key)
+          resetSwarmProgress()
           sessionBranchesRefreshGeneration.incrementAndGet()
           sessionBranchSwitchGeneration.incrementAndGet()
           sessionBranchSwitchClaimed.set(false)
@@ -3576,7 +3583,7 @@ class ChatController internal constructor(
         if (chatMetadataScope != nextMetadataScope) {
           retireChatMetadataRefresh()
           clearChatMetadata(nextMetadataScope)
-          disableSwarmProgress(key)
+          disableSwarmProgress()
         }
         updateErrorText(null)
         _healthOk.value = false
@@ -6077,31 +6084,81 @@ class ChatController internal constructor(
     }
   }
 
-  private fun disableSwarmProgress(sessionKey: String = _sessionKey.value) {
-    synchronized(swarmLock) { swarmEnabled = false }
-    resetSwarmProgress(sessionKey)
+  private fun disableSwarmProgress() {
+    synchronized(swarmLock) {
+      swarmEnabled = false
+      subagentsMutable.value = subagentsMutable.value?.copy(current = false)
+    }
+    resetSwarmProgress()
   }
 
-  private fun resetSwarmProgress(sessionKey: String = _sessionKey.value) {
+  private fun resetSwarmProgress() {
     synchronized(swarmLock) {
       swarmRefreshJob?.cancel()
       swarmRefreshJob = null
       swarmRequestSequence.incrementAndGet()
-      swarmSessionKey = sessionKey
+      val owner = currentChatComposerRoutingOwner()
+      if (swarmOwner != owner) {
+        subagentsTracked = false
+        subagentsMutable.value = null
+      }
+      swarmOwner = owner
       swarmActivityTracker.clear()
       swarmSessions = emptyList()
       _swarmGroups.value = emptyList()
+      // Swarm support is resolved after the chat opens and must not stop following its children.
+      if (subagentsTracked) scheduleSwarmRefresh(delayMs = 0)
     }
   }
 
   private fun isSwarmEnabled(): Boolean = synchronized(swarmLock) { swarmEnabled }
 
+  /** Follows the children of the open chat until another chat is selected. */
+  internal fun trackSubagents() {
+    synchronized(swarmLock) { subagentsTracked = true }
+    refreshSwarmSessions()
+  }
+
+  /** Reads what one child was asked and answered so far, without selecting its chat. */
+  internal suspend fun readSubagentTranscript(
+    owner: ChatComposerOwner,
+    sessionKey: String,
+  ): ChatHistory {
+    if (owner != currentChatComposerRoutingOwner()) throw CancellationException()
+    val params =
+      buildJsonObject {
+        put("sessionKey", JsonPrimitive(sessionKey))
+        put("limit", JsonPrimitive(SUBAGENT_TRANSCRIPT_LIMIT))
+      }
+    val history = requestGatewayForGateway(checkNotNull(owner.gatewayStableId), "chat.history", params.toString())
+    if (owner != currentChatComposerRoutingOwner()) throw CancellationException()
+    return parseHistory(history, sessionKey, previousMessages = emptyList())
+  }
+
+  /** Stops only this child. The row changes when the Gateway confirms it. */
+  internal suspend fun stopSubagent(
+    owner: ChatComposerOwner,
+    child: ChatSubagent,
+  ) {
+    if (child.state.finished || child.runId.isNullOrBlank() || owner != currentChatComposerRoutingOwner()) return
+    val params =
+      buildJsonObject {
+        put("key", JsonPrimitive(child.key))
+        put("runId", JsonPrimitive(child.runId))
+      }
+    requestGatewayForGateway(owner.gatewayStableId ?: return, "sessions.abort", params.toString())
+    refreshSwarmSessions()
+  }
+
   private fun observeSwarmEvent(payload: JsonObject): Boolean {
-    if (!isSwarmEnabled()) return false
+    if (synchronized(swarmLock) { !swarmEnabled && !subagentsTracked }) return false
     val parentKey = _sessionKey.value
     if (!chatSwarmEventBelongsToParent(payload) { candidate -> sameOutboxSession(candidate, parentKey) }) return false
     val observed = synchronized(swarmLock) { swarmActivityTracker.observe(payload) }
-    if (!observed) return false
+    if (!observed) {
+      scheduleSwarmRefresh()
+      return false
+    }
     val source = payload["session"].asObjectOrNull() ?: payload
     val kind = (if ("kind" in payload) payload["kind"] else source["kind"]).asStringOrNull()?.trim()
     if (kind == "phase" || kind == "log") {
@@ -6116,18 +6173,18 @@ class ChatController internal constructor(
     val snapshot =
       synchronized(swarmLock) {
         if (expectedLease != null && !isSwarmRefreshLeaseCurrentLocked(expectedLease)) return
-        val projectionCacheScope = expectedLease?.cacheScope ?: currentCacheScope() ?: return
+        val owner = swarmOwner ?: return
         SwarmProjectionSnapshot(
-          lease = SwarmRefreshLease(_sessionKey.value, projectionCacheScope, swarmRequestSequence.get()),
+          lease = expectedLease ?: SwarmRefreshLease(owner, currentCacheScope() ?: return, swarmRequestSequence.get()),
           sessions = swarmActivityTracker.decorate(swarmSessions),
         )
       }
     val groups =
-      buildChatSwarmGroups(snapshot.sessions) { candidate -> sameOutboxSession(candidate, snapshot.lease.parentKey) }
+      buildChatSwarmGroups(snapshot.sessions) { candidate -> sameOutboxSession(candidate, snapshot.lease.owner.sessionKey) }
     synchronized(swarmLock) {
       if (!isSwarmRefreshLeaseCurrentLocked(snapshot.lease)) return
-      swarmSessionKey = snapshot.lease.parentKey
-      _swarmGroups.value = groups
+      _swarmGroups.value = if (swarmEnabled) groups else emptyList()
+      if (expectedLease != null) subagentsMutable.value = ChatSubagentRoster(snapshot.lease.owner, chatSubagents(snapshot.sessions))
     }
   }
 
@@ -6137,11 +6194,11 @@ class ChatController internal constructor(
 
   private fun scheduleSwarmRefresh(delayMs: Long = 250) {
     synchronized(swarmLock) {
-      if (!swarmEnabled) return
+      if (!swarmEnabled && !subagentsTracked) return
       val requestCacheScope = currentCacheScope() ?: return
       val lease =
         SwarmRefreshLease(
-          parentKey = _sessionKey.value,
+          owner = currentChatComposerRoutingOwner() ?: return,
           cacheScope = requestCacheScope,
           requestSequence = swarmRequestSequence.incrementAndGet(),
         )
@@ -6157,38 +6214,50 @@ class ChatController internal constructor(
   private fun isSwarmRefreshLeaseCurrent(lease: SwarmRefreshLease): Boolean = synchronized(swarmLock) { isSwarmRefreshLeaseCurrentLocked(lease) }
 
   private fun isSwarmRefreshLeaseCurrentLocked(lease: SwarmRefreshLease): Boolean =
-    swarmEnabled &&
+    (swarmEnabled || subagentsTracked) &&
       lease.requestSequence == swarmRequestSequence.get() &&
       lease.cacheScope == currentCacheScope() &&
-      sameOutboxSession(lease.parentKey, _sessionKey.value)
+      lease.owner == currentChatComposerRoutingOwner()
 
   private suspend fun fetchSwarmSessions(
     lease: SwarmRefreshLease,
     attempt: Int,
   ) {
     if (!isSwarmRefreshLeaseCurrent(lease)) return
+
+    suspend fun children(view: String? = null): List<ChatSessionEntry> =
+      collectChatSwarmChildSessions { offset ->
+        if (!isSwarmRefreshLeaseCurrent(lease)) throw CancellationException()
+        val params =
+          buildJsonObject {
+            put("includeGlobal", JsonPrimitive(false))
+            put("includeUnknown", JsonPrimitive(false))
+            put("configuredAgentsOnly", JsonPrimitive(true))
+            put("spawnedBy", JsonPrimitive(lease.owner.sessionKey))
+            if (view != null) {
+              put("subagentView", JsonPrimitive(view))
+              put("subagentRequesterAgentId", JsonPrimitive(lease.owner.agentId))
+            }
+            put("limit", JsonPrimitive(10_000))
+            put("offset", JsonPrimitive(offset))
+          }
+        val root =
+          requestGatewayJson(lease.cacheScope.gatewayId, "sessions.list", params).asObjectOrNull()
+            ?: throw IllegalStateException("invalid sessions.list response")
+        ChatSwarmSessionPage(
+          sessions = root["sessions"].asArrayOrNull().orEmpty().mapNotNull { parseSessionEntry(it.asObjectOrNull()) },
+          totalCount = root["totalCount"].asLongOrNull()?.toInt(),
+          nextOffset = root["nextOffset"].asLongOrNull()?.toInt(),
+          hasMore = root["hasMore"].asBooleanOrNull(),
+        )
+      }
+
     val rows =
       runCatchingCancellable {
-        collectChatSwarmChildSessions { offset ->
-          if (!isSwarmRefreshLeaseCurrent(lease)) throw CancellationException()
-          val params =
-            buildJsonObject {
-              put("includeGlobal", JsonPrimitive(false))
-              put("includeUnknown", JsonPrimitive(false))
-              put("configuredAgentsOnly", JsonPrimitive(true))
-              put("spawnedBy", JsonPrimitive(lease.parentKey))
-              put("limit", JsonPrimitive(10_000))
-              put("offset", JsonPrimitive(offset))
-            }
-          val root =
-            requestGatewayJson(lease.cacheScope.gatewayId, "sessions.list", params).asObjectOrNull()
-              ?: throw IllegalStateException("invalid sessions.list response")
-          ChatSwarmSessionPage(
-            sessions = root["sessions"].asArrayOrNull().orEmpty().mapNotNull { parseSessionEntry(it.asObjectOrNull()) },
-            totalCount = root["totalCount"].asLongOrNull()?.toInt(),
-            nextOffset = root["nextOffset"].asLongOrNull()?.toInt(),
-            hasMore = root["hasMore"].asBooleanOrNull(),
-          )
+        if (lease.owner.sessionKey == "global") {
+          (children("working") + children("finished")).associateBy { it.key }.values.toList()
+        } else {
+          children()
         }
       }.getOrElse {
         if (isSwarmRefreshLeaseCurrent(lease)) {
@@ -6198,8 +6267,8 @@ class ChatController internal constructor(
       }
     synchronized(swarmLock) {
       if (!isSwarmRefreshLeaseCurrentLocked(lease)) return
-      if (swarmSessionKey != lease.parentKey) {
-        swarmSessionKey = lease.parentKey
+      if (swarmOwner != lease.owner) {
+        swarmOwner = lease.owner
         swarmActivityTracker.clear()
       }
       swarmSessions = swarmActivityTracker.decorate(rows)
@@ -9240,6 +9309,8 @@ class ChatController internal constructor(
       sender = parseChatMessageSender(obj, role),
       origin = parseChatMessageOrigin(obj, role),
       submittedContext = if (role == "user") parseSubmittedContext(metadata) else emptyList(),
+      completedSubagents = if (role == "assistant") parseChatSubagentCompletions(obj) else emptyList(),
+      continuation = metadata?.get("continuation").asObjectOrNull().nonBlankString("source"),
       provider = obj["provider"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),
@@ -9446,6 +9517,7 @@ class ChatController internal constructor(
       swarmPhaseRank = obj["swarmPhaseRank"].asLongOrNull()?.toInt(),
       swarmLog = obj["swarmLog"].asStringOrNull()?.trim(),
       status = obj["status"].asStringOrNull()?.trim(),
+      lastRunId = obj.nonBlankString("lastRunId"),
       lastRunError = obj["lastRunError"].asStringOrNull()?.trim(),
       startedAt = obj["startedAt"].asLongOrNull(),
       endedAt = obj["endedAt"].asLongOrNull(),
@@ -10945,6 +11017,7 @@ internal fun mergeChatSessionEntry(
     swarmPhaseRank = next.swarmPhaseRank ?: existing.swarmPhaseRank,
     swarmLog = next.swarmLog ?: existing.swarmLog,
     status = if (next.hasRunMetadata) next.status else existing.status,
+    lastRunId = if (next.hasRunMetadata) next.lastRunId else next.lastRunId ?: existing.lastRunId,
     lastRunError = if (next.hasRunMetadata) next.lastRunError else existing.lastRunError,
     startedAt = if (next.hasRunMetadata) next.startedAt else existing.startedAt,
     endedAt = if (next.hasRunMetadata) next.endedAt else existing.endedAt,

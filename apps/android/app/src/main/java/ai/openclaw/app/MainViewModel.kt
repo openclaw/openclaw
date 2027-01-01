@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatEndPullDestination
+import ai.openclaw.app.chat.ChatHistory
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatHistoryPart
@@ -23,6 +24,8 @@ import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.chat.ChatSubagent
+import ai.openclaw.app.chat.ChatSubagentRoster
 import ai.openclaw.app.chat.ChatSwarmGroup
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.ChatWidgetResource
@@ -774,6 +777,7 @@ class MainViewModel internal constructor(
   val chatQuestions: StateFlow<List<ChatQuestionPrompt>> = runtimeState(initial = emptyList()) { it.chat.questions }
   val chatProgressCard: StateFlow<ChatProgressCard?> = runtimeState(initial = null) { it.chat.progressCard }
   val chatSessions: StateFlow<List<ChatSessionEntry>> = runtimeState(initial = emptyList()) { it.chat.sessions }
+  internal val chatSubagents: StateFlow<ChatSubagentRoster?> = runtimeState(initial = null) { it.chat.subagents }
   val chatSwarmGroups: StateFlow<List<ChatSwarmGroup>> = runtimeState(initial = emptyList()) { it.chat.swarmGroups }
   val chatSessionBranches: StateFlow<List<SessionBranch>> = runtimeState(initial = emptyList()) { it.chat.sessionBranches }
   val chatSessionBranchesLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionBranchesLoading }
@@ -1966,6 +1970,18 @@ class MainViewModel internal constructor(
       chatComposerState.seedForkDraft(owner.copy(sessionKey = result.sessionKey), result.editorText, result.editorAttachments)
     }
   }
+
+  internal fun trackChatSubagents(): Unit = ensureRuntime().chat.trackSubagents()
+
+  internal suspend fun readChatSubagent(
+    owner: ChatComposerOwner,
+    sessionKey: String,
+  ): ChatHistory = ensureRuntime().chat.readSubagentTranscript(owner, sessionKey)
+
+  internal suspend fun stopChatSubagent(
+    owner: ChatComposerOwner,
+    child: ChatSubagent,
+  ): Unit = ensureRuntime().chat.stopSubagent(owner, child)
 
   internal suspend fun describeChatOrigin(sessionKey: String): ChatSessionEntry? = ensureRuntime().chat.describeChatOrigin(sessionKey)
 

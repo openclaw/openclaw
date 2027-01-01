@@ -331,7 +331,7 @@ class ChatTimelineTest {
         "system-notice:13:4",
         "system-notice:12:3",
         "divider:gateway-restart:11:2",
-        "system-notice:10:1",
+        "resumed:10:1",
         "message:user-1",
       ),
       timeline.items.map(::chatTimelineItemKey),
@@ -339,8 +339,6 @@ class ChatTimelineTest {
     val notices = timeline.items.filterIsInstance<ChatTimelineItem.SystemNotice>().asReversed()
     assertEquals(
       listOf(
-        "System · restart recovery" to
-          "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
         "System" to "Keep the raw fallback copy.",
         "System" to "Exact matching matters.",
       ),
