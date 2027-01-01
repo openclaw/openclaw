@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
-import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -8,6 +11,12 @@ import type {
 } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import {
   createExecRequestOwner,
   withExecRequestOwners,
@@ -120,9 +129,13 @@ function owed(
   options: {
     admit?: () => Promise<{ target: SessionEventTarget; release?: () => void }>;
     requester?: string;
+    diagnosticTrace?: DiagnosticTraceContext;
+    restartTraceparent?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
+    execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
+    onStartFailed?: () => void;
   } = {},
 ) {
   rows.set(id, id);
@@ -132,21 +145,35 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath }),
       kind: "exec",
       text: id,
-      originFacts: { sourceRunId: options.sourceRunId, mcpTask: options.mcpTask },
+      restartTraceparent: options.restartTraceparent,
+      originFacts: {
+        execDelivery: options.execDelivery,
+        sourceRunId: options.sourceRunId,
+        mcpTask: options.mcpTask,
+      },
     },
     requester: options.requester ?? "owner",
+    diagnosticTrace: options.diagnosticTrace,
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
+    onStartFailed: options.onStartFailed,
     sessionId: "long-task",
   });
 }
 
 const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
 
-test("results that finish close together share one turn", async () => {
-  const results = ["a", "b", "c"].map((id) => owed(id));
+test("a shared turn keeps the first available launch link for delivery and replay", async () => {
+  const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+  const results = [
+    owed("a"),
+    owed("b", { restartTraceparent }),
+    owed("c", { restartTraceparent: "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01" }),
+  ];
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc"]);
+  expect(vi.mocked(owedStore.fold).mock.calls[0]?.[0].restartTraceparent).toBe(restartTraceparent);
+  expect(mocks.enqueue.mock.calls[0]?.[1].restartTraceparent).toBe(restartTraceparent);
   await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
     true,
     true,
@@ -156,9 +183,30 @@ test("results that finish close together share one turn", async () => {
   owed("d");
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc", "d"]);
+  expect(mocks.enqueue.mock.calls[1]?.[1].restartTraceparent).toBeUndefined();
 });
 
-test("a result stays owed through different failed wakes", async () => {
+test("each wake retries under its launch trace without passing it to the next run", async () => {
+  const launch = createDiagnosticTraceContext();
+  const parents: (DiagnosticTraceContext | undefined)[] = [];
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    parents.push(getActiveDiagnosticTraceContext());
+    return parents.length === 1 ? notStarted() : readsRow(text, options);
+  });
+  const first = owed("a", { sourceRunId: "one", diagnosticTrace: launch });
+  const next = owed("b", { sourceRunId: "two" });
+  await vi.advanceTimersByTimeAsync(4_000);
+  const attempt = expect.objectContaining({
+    traceId: launch.traceId,
+    parentSpanId: launch.spanId,
+    spanId: expect.any(String),
+  });
+  expect(parents).toEqual([attempt, attempt, undefined]);
+  expect(new Set([launch.spanId, parents[0]?.spanId, parents[1]?.spanId]).size).toBe(3);
+  await expect(Promise.all([first.settled, next.settled])).resolves.toEqual([true, true]);
+});
+
+test("a result stays owed through any number of failed wakes", async () => {
   const failures = [
     () => turn({ status: "failed", executionStarted: false, error: "provider unavailable" }),
     () => {
@@ -173,92 +221,6 @@ test("a result stays owed through different failed wakes", async () => {
   await vi.advanceTimersByTimeAsync(31_000);
   expect(turns()).toEqual(["a", "a", "a", "a", "a"]);
   expect(withheld).toEqual([]);
-  await expect(result.settled).resolves.toBe(true);
-});
-
-const HOUR_MS = 60 * 60_000;
-
-test.each([
-  ["its turn never starts", () => mocks.enqueue.mockImplementation(notStarted)],
-  ["the queue stays full", () => mocks.enqueue.mockImplementation(queueFull)],
-  [
-    "the saved row cannot be read",
-    () => vi.mocked(owedStore.readPendingOwed).mockRejectedValue(new Error("disk error")),
-  ],
-])("a result is closed after half an hour when %s", async (_, breakIt) => {
-  breakIt();
-  const first = owed("a", { sourceRunId: "first" });
-  const second = owed("b", { sourceRunId: "second" });
-  await vi.advanceTimersByTimeAsync(25 * 60_000);
-  expect(withheld).toEqual([]);
-  await vi.advanceTimersByTimeAsync(10 * 60_000);
-  // The second result waited through the same tries, so it gets one of its own, not another half hour.
-  expect(withheld).toEqual([
-    ["a", "failed"],
-    ["b", "failed"],
-  ]);
-  const tries = mocks.enqueue.mock.calls.length;
-  await vi.advanceTimersByTimeAsync(HOUR_MS);
-  expect(mocks.enqueue).toHaveBeenCalledTimes(tries);
-  await expect(Promise.all([first.settled, second.settled])).resolves.toEqual([false, false]);
-});
-
-test("a late result gets one try after the preceding result exhausts the wait", async () => {
-  mocks.enqueue.mockImplementation(notStarted);
-  owed("a", { sourceRunId: "first" });
-  await vi.advanceTimersByTimeAsync(28 * 60_000);
-  owed("b", { sourceRunId: "second" });
-  await vi.advanceTimersByTimeAsync(5 * 60_000);
-  expect(turns().filter((text) => text === "b")).toEqual(["b"]);
-  expect(withheld).toEqual([
-    ["a", "failed"],
-    ["b", "failed"],
-  ]);
-});
-
-test("an admission cleared repeatedly without Stop cannot keep a result forever", async () => {
-  mocks.enqueue.mockImplementation(() =>
-    turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
-  );
-  owed("a");
-  await vi.advanceTimersByTimeAsync(HOUR_MS);
-  expect(withheld).toEqual([["a", "failed"]]);
-});
-
-test("a provider review freezes the remaining tries without replenishing them", async () => {
-  mocks.enqueue.mockImplementation(notStarted);
-  owed("a");
-  await vi.advanceTimersByTimeAsync(25 * 60_000);
-  mocks.enqueue.mockImplementation(() =>
-    turn({ status: "failed", executionStarted: false, paused: true }),
-  );
-  await vi.advanceTimersByTimeAsync(2 * HOUR_MS);
-  expect(withheld).toEqual([]);
-  mocks.enqueue.mockImplementation(notStarted);
-  await vi.advanceTimersByTimeAsync(8 * 60_000);
-  expect(withheld).toEqual([["a", "failed"]]);
-});
-
-test("the tries also end when the result cannot be closed", async () => {
-  mocks.enqueue.mockImplementation(notStarted);
-  vi.mocked(owedStore.withhold).mockRejectedValue(new Error("disk error"));
-  const result = owed("a");
-  await vi.advanceTimersByTimeAsync(HOUR_MS);
-  expect(owedStore.withhold).toHaveBeenCalledOnce();
-  await expect(result.settled).resolves.toBe(false);
-  // The row is still there for the next Gateway start.
-  expect(rows.has("a")).toBe(true);
-});
-
-test("a paused chat keeps its result for as long as the pause lasts", async () => {
-  mocks.enqueue.mockImplementation(() =>
-    turn({ status: "failed", executionStarted: false, paused: true }),
-  );
-  const result = owed("a");
-  await vi.advanceTimersByTimeAsync(2 * HOUR_MS);
-  expect(withheld).toEqual([]);
-  mocks.enqueue.mockImplementation(readsRow);
-  await vi.advanceTimersByTimeAsync(60_000);
   await expect(result.settled).resolves.toBe(true);
 });
 
@@ -363,6 +325,23 @@ test.each([
   await expect(result.settled).resolves.toBe(false);
   expect(turns()).toEqual([]);
   expect(new Set(withheld.map(([, cause]) => cause))).toEqual(new Set([stop.cause]));
+});
+
+test("a result tells its producer when its turn could not start, but not when it only waits", async () => {
+  const onStartFailed = vi.fn();
+  mocks.enqueue.mockImplementationOnce(() =>
+    turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
+  );
+  const result = owed("a", { onStartFailed });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a"]);
+  expect(onStartFailed).not.toHaveBeenCalled();
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(onStartFailed).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(4_000);
+  await expect(result.settled).resolves.toBe(true);
+  expect(turns()).toEqual(["a", "a", "a"]);
 });
 
 test("a result whose queued turn was cleared without a Stop stays owed", async () => {
@@ -563,6 +542,15 @@ test.each([{ sessionId: "replacement" }, { lifecycleRevision: "second" }])(
   },
 );
 
+test("keeps a marked command separate from private results by the same requester", async () => {
+  const execDelivery = { visibility: "parent", reportRoute: "topic" } as const;
+  owed("requested", { execDelivery });
+  owed("internal", { execDelivery: { visibility: "parent" } });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["requested", "internal"]);
+  expect(mocks.enqueue.mock.calls[0]?.[1].execDelivery).toEqual(execDelivery);
+});
+
 test("a finished MCP job gets its own turn beside finished commands", async () => {
   owed("command");
   owed("job", { mcpTask: true });
@@ -580,6 +568,28 @@ test("a late result joins the one that is still waiting", async () => {
   owed("b");
   await vi.advanceTimersByTimeAsync(2_000);
   expect(turns()).toEqual(["a", "a\nb"]);
+});
+
+test("late results batch together without inheriting five failed starts", async () => {
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    if (options.sourceTurnId !== "a") {
+      return readsRow(text, options);
+    }
+    if (++options.execRetry!.failedStarts === 6) {
+      rows.delete("a");
+    }
+    return notStarted();
+  });
+  const first = owed("a");
+  await vi.advanceTimersByTimeAsync(31_000);
+  const late = [owed("b"), owed("c")];
+  await vi.advanceTimersByTimeAsync(33_000);
+  expect(turns()).toEqual(["a", "a", "a", "a", "a", "a", "b\nc"]);
+  await expect(Promise.all([first, ...late].map((item) => item.settled))).resolves.toEqual([
+    false,
+    true,
+    true,
+  ]);
 });
 
 test("a result whose row is gone does not hold up the others", async () => {
@@ -741,6 +751,22 @@ test("a result read while combining fails is withheld and the other still arrive
   await expect(second.settled).resolves.toBe(false);
 });
 
+test("a restart during backoff keeps only the unread result after a failed withdrawal", async () => {
+  const admitted = createDeferredCore<{ target: SessionEventTarget }>();
+  const read = owed("read", { admit: () => admitted.promise });
+  const unread = owed("unread", { sourceRunId: "another" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(read.withdraw()).toBe(true);
+  vi.mocked(owedStore.withhold).mockRejectedValueOnce(new Error("storage unavailable"));
+  admitted.resolve({ target });
+  await vi.advanceTimersByTimeAsync(0);
+  gatewayWork.markGatewayRestartDraining();
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(Promise.all([read.settled, unread.settled])).resolves.toEqual([false, false]);
+  expect(turns()).toEqual([]);
+  expect([...rows.keys()]).toEqual(["unread"]);
+});
+
 test("a restart leaves every result for the next start", async () => {
   const results = ["a", "b", "c"].map((id) => owed(id));
   gatewayWork.markGatewayRestartDraining();
@@ -755,6 +781,46 @@ test("a restart leaves every result for the next start", async () => {
   expect(withheld).toEqual([]);
 });
 
+test.each([
+  { ending: "a restart", kept: ["a", "b"], ended: [] },
+  { ending: "a Stop", kept: [], ended: ["a", "b"] },
+  { ending: "an admitted Stop after restart", kept: ["other"], ended: ["a", "later"] },
+  { ending: "a refused Stop after restart", kept: ["a", "b", "other", "later"], ended: [] },
+])("$ending while permission is checked keeps $kept", async ({ ending, kept, ended }) => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const admit = async () => {
+    if (ending !== "a Stop") {
+      gatewayWork.markGatewayRestartDraining();
+      request.controller.abort(createAgentRunRestartAbortError());
+    } else {
+      request.controller.abort(createAgentRunDirectAbortError("user-stop"));
+    }
+    return { target };
+  };
+  owed("a", { request, admit });
+  owed("b", { request, admit });
+  const stop = captureExecRequestCancellation({ runId: "first", agentId: "main", sessionKey });
+  const delayed =
+    ending === "an admitted Stop after restart" || ending === "a refused Stop after restart";
+  if (delayed) {
+    owed("other");
+    owed("later", { request, admit });
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  if (delayed) {
+    expect(rows.get("a")).toBe("a\nb");
+    expect(rows.has("b")).toBe(false);
+    if (ending === "an admitted Stop after restart") {
+      stop.cancel();
+    }
+    await stop.settle();
+  }
+  expect(Object.fromEntries(withheld)).toEqual(
+    Object.fromEntries(ended.map((id) => [id, "user-stop"])),
+  );
+  expect([...rows.values()].flatMap((text) => text.split("\n"))).toEqual(kept);
+});
+
 test("a new Gateway in the same process does not reuse the old one's retry", async () => {
   const oldAdmit = vi.fn(async () => {
     throw new Error("the old Gateway is gone");
@@ -765,8 +831,13 @@ test("a new Gateway in the same process does not reuse the old one's retry", asy
 
   gatewayWork.markGatewayRestartDraining();
   gatewayWork.resetGatewayWorkAdmission();
-  owed("a");
+  mocks.enqueue.mockImplementationOnce((text: string, options: SessionEventOptions) => {
+    expect(getActiveDiagnosticTraceContext()).toBeUndefined();
+    return readsRow(text, options);
+  });
+  const recovered = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () => owed("a"));
   await vi.advanceTimersByTimeAsync(60_000);
+  await expect(recovered.settled).resolves.toBe(true);
   expect(turns()).toEqual(["a"]);
   expect(oldAdmit).toHaveBeenCalledTimes(1);
 });

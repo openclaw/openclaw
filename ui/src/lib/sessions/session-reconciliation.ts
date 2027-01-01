@@ -6,7 +6,6 @@ import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { SessionArchivedFilter } from "./navigation.ts";
 import {
-  projectSessionResultRows,
   mapSessionResultRows,
   reconcileParsedSessionChanged,
   reconcileSessionHistory,
@@ -470,7 +469,7 @@ export function createSessionReconciliation(host: Host) {
       | Pick<SessionChangedResult, "applied" | "key" | "row" | "deletedKey">
       | undefined;
     let admittedRosterResult: Omit<SessionChangedResult, "result"> | undefined;
-    const projection = roster.observations.prepareProjection();
+    const projection = roster.observations.prepareEventProjection(snapshots);
     const projectEventFields = (
       admitted: GatewaySessionRow,
       previousRow: GatewaySessionRow,
@@ -505,7 +504,7 @@ export function createSessionReconciliation(host: Host) {
       ownerAgentId: string | null,
       archivedFilter: SessionArchivedFilter,
     ) => {
-      const current = projectSessionResultRows(held, projection.projectRows(held?.sessions ?? []));
+      const current = projection.projectResult(held);
       const result = reconcileParsedSessionChanged(
         current,
         snapshots,
@@ -538,7 +537,6 @@ export function createSessionReconciliation(host: Host) {
         (info) =>
           deletions.acceptsGeneration(info.key, info.sessionId, info.agentId ?? ownerAgentId),
       );
-      roster.observations.inherit(result.result, current, ownerAgentId);
       if (!admittedRosterResult && result.admittedRow) {
         const { result: _result, ...facts } = result;
         admittedRosterResult = facts;

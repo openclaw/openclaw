@@ -1,7 +1,22 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GatewayClient } from "./client.js";
-import { verifyManagedCodexDelegation } from "./gateway-codex-harness.delegation.live.test-support.js";
+import {
+  resolveNativeTakeoverModel,
+  verifyManagedCodexDelegation,
+} from "./gateway-codex-harness.delegation.live.test-support.js";
+
+it.each([
+  ["openai/gpt-5.6-luna", "openai/gpt-5.6-sol"],
+  [" openai /gpt-5.6-luna ", "openai/gpt-5.6-sol"],
+  ["OpenAI/gpt-5.6-luna", "openai/gpt-5.6-sol"],
+  ["OpenAI/gpt-5.6-terra", "openai/gpt-5.6-terra"],
+  ["openai/gpt-5.6-sol", "openai/gpt-5.6-sol"],
+  ["openai/gpt-5.6-terra", "openai/gpt-5.6-terra"],
+  ["other/gpt-5.6-luna", "other/gpt-5.6-luna"],
+])("selects the native takeover parent for %s", (requested, modelKey) => {
+  expect(resolveNativeTakeoverModel(requested)).toBe(modelKey);
+});
 
 const sessionKey = "agent:dev:parent";
 const childSessionKey = "agent:dev:subagent:child";
@@ -25,12 +40,12 @@ it("waits for this parent's spawn receipt after the parent RPC yields", async ()
   });
   const client = new GatewayClient({});
   vi.spyOn(client, "request").mockImplementation(async (method, params) => {
-    if (method === "sessions.resolve") {
+    if (method === "sessions.describe") {
       if (parentReads < 2) {
-        throw new Error("resolved before the current spawn was accepted");
+        throw new Error("read child before the current spawn was accepted");
       }
-      expect(params).toEqual({ label, spawnedBy: sessionKey });
-      return { ok: true, key: childSessionKey };
+      expect(params).toEqual({ key: childSessionKey });
+      return { session: { label, spawnedBy: sessionKey } };
     }
     expect(method).toBe("chat.history");
     if (asOptionalRecord(params)?.sessionKey === childSessionKey) {
@@ -57,44 +72,39 @@ it("waits for this parent's spawn receipt after the parent RPC yields", async ()
   });
 });
 
-it.each(["model-chosen-label", undefined])(
-  "reports the accepted receipt and stored row when label resolution fails (%s)",
-  async (differentLabel) => {
-    let label = "";
-    let storedLabel = "";
-    const error = new Error("No session found with label");
+it.each(["bridge-46aff56", undefined])(
+  "checks the accepted child's delivery when the model chooses label %s",
+  async (label) => {
     const client = new GatewayClient({});
-    vi.spyOn(client, "request").mockImplementation(async (method, params) => {
+    const request = vi.spyOn(client, "request").mockImplementation(async (method, params) => {
       if (method === "sessions.resolve") {
-        expect(params).toEqual({ label, spawnedBy: sessionKey });
-        throw error;
+        throw new Error("No session found with label");
       }
-      expect(method).toBe("sessions.describe");
-      expect(params).toEqual({ key: childSessionKey });
-      return { session: { label: storedLabel, spawnedBy: sessionKey } };
+      if (method === "sessions.describe") {
+        expect(params).toEqual({ key: childSessionKey });
+        return { session: { label, spawnedBy: sessionKey } };
+      }
+      expect(method).toBe("chat.history");
+      expect([sessionKey, childSessionKey]).toContain(asOptionalRecord(params)?.sessionKey);
+      return { messages: [textMessage("assistant", uuid)] };
     });
-    const probe = verifyManagedCodexDelegation({
+    await verifyManagedCodexDelegation({
       client,
       sessionKey,
       timeoutMs: 5_000,
-      async runParent(message) {
-        label = message.match(/bridge-[a-f0-9]+/)?.[0] ?? "";
-        storedLabel = differentLabel ?? label;
+      async runParent() {
         return {
           runId: "parent-run",
           yielded: false,
-          acceptedSessionSpawns: [{ runId, childSessionKey, label: storedLabel }],
+          acceptedSessionSpawns: [{ runId, childSessionKey, label }],
         };
       },
     });
-    await expect(probe).rejects.toMatchObject({
-      cause: error,
-      message: expect.stringContaining(
-        "parent-run; accepted spawns: " +
-          JSON.stringify([{ runId, childSessionKey, label: storedLabel }]) +
-          "; child rows: " +
-          JSON.stringify([{ key: childSessionKey, label: storedLabel, spawnedBy: sessionKey }]),
-      ),
-    });
+    for (const key of [sessionKey, childSessionKey]) {
+      expect(request).toHaveBeenCalledWith(
+        "chat.history",
+        expect.objectContaining({ sessionKey: key }),
+      );
+    }
   },
 );

@@ -50,7 +50,7 @@ function formatNewerExactPinnedClawHubDefaultLineMessage(params: {
   return (
     `${params.pluginId} is pinned to ${params.recordedSpec} (installed ${params.currentVersion}); ` +
     `ClawHub ${params.newer.registryLine} resolves to ${params.newer.version}. ` +
-    `Pass \`openclaw plugins install clawhub:${params.newer.packageName}${selector} --force\` to replace this version pin.`
+    `Pass \`openclaw plugins install clawhub:${params.newer.packageName}${selector} --force --no-enable\` to replace this version pin.`
   );
 }
 
@@ -275,6 +275,7 @@ export async function runPluginUpdateAttempt(params: {
   retainInstalled?: Parameters<typeof installPluginFromClawHub>[0]["retainInstalled"];
   acceptCodePluginUpdate?: (version: string) => boolean;
   clawhubFallbackSpec?: string;
+  clawhubChannelSelectedTag?: "beta";
   officialNpmFallback?: { installSpec: string; recordSpec: string; expectedIntegrity?: string };
   trustedSourceLinkedOfficialInstall: boolean;
   expectedReplacementPluginId?: string;
@@ -341,6 +342,7 @@ export async function runPluginUpdateAttempt(params: {
           baseUrl: params.record.clawhubUrl,
           retainInstalled: params.retainInstalled,
           acceptCodePluginUpdate: params.acceptCodePluginUpdate,
+          channelSelectedTag: params.clawhubChannelSelectedTag,
           ...commonInstallOptions,
         });
       },

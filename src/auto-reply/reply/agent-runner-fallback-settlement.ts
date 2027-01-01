@@ -81,7 +81,7 @@ export async function settleAgentFallbackCycle(params: {
     : undefined;
   const deferredTerminal = resolveDeferredLifecycleTerminal(
     runResult,
-    deferredLifecycleError,
+    settledLifecycleTerminal,
     terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload,
     terminalMetadata,
   );
@@ -89,7 +89,13 @@ export async function settleAgentFallbackCycle(params: {
     deferredTerminal.error ??
     hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
-  const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
+  const suppressStartError =
+    runResult.meta?.providerStarted !== true &&
+    turn.followupRun.run.internalEventExecution?.suppressStartError?.();
+  const emitSettledLifecycleError = (error: Error, data?: Record<string, unknown>) => {
+    const extraData = suppressStartError
+      ? { ...data, suppressErrorNotice: true, executionStarted: false }
+      : data;
     if (settledLifecycleTerminal) {
       settledLifecycleTerminal.emit("error", error, extraData);
       return;
@@ -207,9 +213,6 @@ export async function settleAgentFallbackCycle(params: {
       deferredTerminal.metadata.errorObservation = { failoverReason: embeddedError.reason };
     }
     const failureReason = failureObservation?.failoverReason;
-    turn.followupRun.run.internalEventExecution?.onResultFailure?.(
-      failureReason ?? embeddedError?.reason,
-    );
     const hostMissingFinal =
       embeddedError?.kind === "incomplete_turn" &&
       hostMissingReplyError !== undefined &&
@@ -217,17 +220,15 @@ export async function settleAgentFallbackCycle(params: {
       runResult.meta?.terminalReply?.disposition === "empty" &&
       (deferredTerminal.error === undefined || deferredTerminal.error === hostMissingReplyError);
     if (
-      (((terminalOutcome.status === "timeout" || hostMissingFinal) &&
+      suppressStartError ||
+      ((((terminalOutcome.status === "timeout" || hostMissingFinal) &&
         !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
         failureObservation === undefined) ||
         failureReason === "timeout" ||
         failureReason === "unknown") &&
-      suppressPendingExecFailureNotice(turn, cycle.runId)
+        suppressPendingExecFailureNotice(turn, cycle.runId))
     ) {
       runResult.meta.suppressErrorNotice = true;
-      deferredTerminal.metadata.suppressErrorNotice = true;
-    }
-    if (turn.followupRun.run.internalEventExecution?.suppressErrorNotice) {
       deferredTerminal.metadata.suppressErrorNotice = true;
     }
     emitSettledLifecycleError(

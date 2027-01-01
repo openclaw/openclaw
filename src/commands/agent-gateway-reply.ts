@@ -24,6 +24,7 @@ export type GatewayAgentResponse = {
   runId?: string;
   status?: string;
   summary?: string;
+  error?: string;
   reason?: string;
   pendingInputId?: string;
   result?: {
@@ -43,7 +44,7 @@ function formatInFlightGatewayAgentMessage(response: GatewayAgentResponse): stri
 
 export function readAcceptedRunContext(payload: unknown) {
   const accepted = asOptionalRecord(payload);
-  if (accepted?.status !== "accepted") {
+  if (accepted?.status !== "accepted" && accepted?.status !== "in_flight") {
     return undefined;
   }
   return {
@@ -82,7 +83,7 @@ export async function printGatewayAgentReply(
   if (payloads.length === 0) {
     const acknowledgment = reply.result?.meta?.yieldAcknowledgment?.trim();
     if (reply.status !== "ok") {
-      runtime.log(reply.summary ? reply.summary : "No reply from agent.");
+      runtime.log(reply.error || reply.summary || "No reply from agent.");
     } else if (acknowledgment) {
       runtime.log(acknowledgment);
     }
@@ -386,6 +387,14 @@ export function createYieldFollower(params: {
           event.sessionKey === input.sessionKey
         ) {
           followUp.add(runId);
+        } else if (
+          phase === "error" &&
+          followUp.size === 0 &&
+          event.sessionKey === input.sessionKey &&
+          Array.isArray(data?.subagentCompletionRunIds) &&
+          data.subagentCompletionRunIds.some((id) => children.has(id))
+        ) {
+          void settle(runId, phase);
         } else if (ended && followUp.delete(runId)) {
           if (data?.yielded === true) {
             yieldedRunId = runId;

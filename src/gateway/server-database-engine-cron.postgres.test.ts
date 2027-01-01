@@ -917,7 +917,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
           lastStatus: "error",
           lastError: interruptedError,
           lastDelivered: false,
-          lastDeliveryStatus: "unknown",
+          lastDeliveryStatus: "not-requested",
           lastFailureNotificationDeliveryStatus: "not-requested",
         },
       });
@@ -935,7 +935,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
           completionStatus: "failed",
           error: interruptedError,
           delivered: false,
-          deliveryStatus: "unknown",
+          deliveryStatus: "not-requested",
         }),
       ]);
       const recoveredReceipts = await readUnfinishedReceipt();

@@ -93,21 +93,17 @@ export async function settleUserTurnPendingInput(
   deleted = false,
   disposition: "cancelled" | "interrupted" = "cancelled",
   accepted = false,
-  failurePolicy?: "revoked" | "user-stop" | "relinquish",
+  explicitStop?: "revoked" | "user-stop",
 ): Promise<void> {
-  const explicitStop = failurePolicy === "relinquish" ? undefined : failurePolicy;
   const consumed = recorder?.isPendingInputConsumed?.();
   const endCause = consumed
     ? undefined
     : resolvePendingInputEndCause(signal, failure, deleted ? "delete" : explicitStop);
   try {
-    if (consumed) {
-      recorder?.releasePendingInput?.();
-    } else if (
-      (accepted && (endCause === undefined || endCause === "restart-unrecoverable")) ||
-      (failurePolicy === "relinquish" && (endCause === undefined || endCause === "failed"))
-    ) {
+    if (!consumed && accepted && (endCause === undefined || endCause === "restart-unrecoverable")) {
       recorder?.relinquishPendingInput?.();
+    } else if (consumed) {
+      recorder?.releasePendingInput?.();
     } else {
       recorder?.finishPendingInput?.(disposition, endCause ?? "failed");
     }

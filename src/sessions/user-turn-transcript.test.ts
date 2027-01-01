@@ -54,6 +54,7 @@ import {
   projectRecordedModelPrompt,
   readModelPromptProjection,
 } from "./user-turn-transcript.message.js";
+import * as transcriptPersistence from "./user-turn-transcript.persistence.js";
 import {
   createSqliteTranscriptTarget,
   persistUserTurnTranscript,
@@ -120,23 +121,6 @@ describe("user turn transcript persistence", () => {
     expect(admitted).toBeDefined();
     return { dir, target, recorder, persistence, admitted, mediaInput, committedEntries };
   }
-
-  it("keeps an unread result queued when the access policy is temporarily unavailable", async () => {
-    const target = makeTarget();
-    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
-    const recorder = record(userInput("saved result", "exec:policy"), target);
-    await recorder.stageApproved!({ runId: "delivery", assertCurrent: () => {} });
-    await settleUserTurnPendingInput(
-      recorder,
-      undefined,
-      new GatewayOperatorAccessUnavailableError(),
-      false,
-      "cancelled",
-      false,
-      "relinquish",
-    );
-    expect((await listSessionPendingInputs(target)).items).toMatchObject([{ state: "queued" }]);
-  });
 
   it.each(["user-stop", "delete", "reset", "revoked"] as const)(
     "records explicit %s despite a simultaneous authority outage",
@@ -318,12 +302,19 @@ describe("user turn transcript persistence", () => {
     it.each([
       { name: "text", runtimeContent: "runtime prompt", expectedContent: "display prompt" },
       { name: "multimodal", runtimeContent: multimodal, expectedContent: multimodal },
+      {
+        name: "uploaded image",
+        runtimeContent: [{ type: "text", text: "[media attached: /tmp/image.png]" }, multimodal[1]],
+        mediaImageLayout: { slots: [{ kind: "inline" as const, factIndex: 0 }] },
+        expectedContent: [{ type: "text", text: "display prompt" }, multimodal[1]],
+      },
     ])(
       "merges prepared metadata while preserving $name content rules",
-      ({ runtimeContent, expectedContent }) => {
+      ({ runtimeContent, expectedContent, mediaImageLayout }) => {
         const prepared = record({
           ...userInput("display prompt"),
           media: [image],
+          mediaImageLayout,
           sender: { id: "user-42", name: "Ada" },
         }).message;
         const provenance = { sourceChannel: "telegram" };
@@ -696,6 +687,45 @@ describe("user turn transcript persistence", () => {
           recorder.markBlocked();
         }
         expect(readPendingUserTurnTranscriptAdmission(recorder)).toBeUndefined();
+      },
+    );
+
+    it.each(["missing", "failed"] as const)(
+      "does not replay a committed runtime message after a %s anchor lookup",
+      async (kind) => {
+        const target = makeTarget();
+        const input = userInput("already saved", "saved:user");
+        const onPersistenceError = vi.fn();
+        const onOriginalInputCommitted = vi.fn();
+        const recorder = record(input, target, { onPersistenceError, onOriginalInputCommitted });
+        const saved = expectDefined(
+          await persistUserTurnTranscript({ ...target, input }),
+          "saved runtime input",
+        );
+        const failure = new Error("anchor read failed");
+        using lookup = vi.spyOn(transcriptPersistence, "resolveCommittedUserTurnTranscript");
+        if (kind === "failed") {
+          lookup.mockRejectedValueOnce(failure);
+        } else {
+          lookup.mockResolvedValueOnce(undefined);
+        }
+        recorder.markRuntimePersisted(saved.message, undefined, {
+          appended: true,
+          committed: { entryId: saved.messageId, target },
+        });
+        if (kind === "failed") {
+          await expect(recorder.waitForRuntimePersistence()).rejects.toBe(failure);
+          await expect(recorder.persistFallback()).rejects.toBe(failure);
+          expect(onPersistenceError).toHaveBeenCalledWith(failure);
+        } else {
+          await recorder.waitForRuntimePersistence();
+          await recorder.persistFallback();
+          expect(onPersistenceError).not.toHaveBeenCalled();
+        }
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(recorder.getAdmissionReceipt()).toBeUndefined();
+        expect(onOriginalInputCommitted).not.toHaveBeenCalled();
+        await expectStored(target, { content: "already saved" });
       },
     );
 

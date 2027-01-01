@@ -131,10 +131,15 @@ describe("background reindex resumption", () => {
           "Unchanged memory sibling.",
         );
       }
-      const sessions = Array.from({ length: 17 }, (_, index) => ({
-        sessionId: `resume-${String(index).padStart(2, "0")}`,
-        sessionKey: `agent:main:chat:resume-${String(index).padStart(2, "0")}`,
-      }));
+      const sessions = Array.from({ length: 17 }, (_, index) => {
+        const sessionId = `resume-${String(index).padStart(2, "0")}`;
+        return { sessionId, sessionKey: `agent:main:chat:${sessionId}` };
+      });
+      const seedSession = (session: (typeof sessions)[number], content: string) =>
+        fixture.seedSessionTranscript({
+          ...session,
+          messages: [{ role: "user", timestamp: Date.now(), content }],
+        });
       const suffix = resume === "targeted" ? ".jsonl.deleted.2026-10-01T00-00-00.000Z" : ".jsonl";
       const sessionPaths = sessions.map(({ sessionId }) => `sessions/main/${sessionId}${suffix}`);
       const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
@@ -153,19 +158,12 @@ describe("background reindex resumption", () => {
             "resumeproof alpha",
           );
         } else {
-          await fixture.seedSessionTranscript({
-            ...session,
-            messages: [
-              {
-                role: "user",
-                timestamp: Date.now(),
-                content:
-                  resume === "close" || recoveryClose
-                    ? `resumeproof alpha ${session.sessionId}`
-                    : "resumeproof alpha",
-              },
-            ],
-          });
+          await seedSession(
+            session,
+            resume === "close" || recoveryClose
+              ? `resumeproof alpha ${session.sessionId}`
+              : "resumeproof alpha",
+          );
         }
       }
       const config = fixture.createConfig({
@@ -196,17 +194,19 @@ describe("background reindex resumption", () => {
       const groups: string[][] = [];
       const memoryWrites: string[] = [];
       let memoryReads = 0;
-      // oxlint-disable-next-line typescript/unbound-method -- Called with the intercepted owner.
-      const readSourceState = MemoryIndexDatabase.prototype.readSourceState;
-      vi.spyOn(MemoryIndexDatabase.prototype, "readSourceState").mockImplementation(function (
-        this: MemoryIndexDatabase,
-        ...args
-      ) {
-        if (this.isShadow && args[0].source === "memory") {
-          memoryReads += 1;
-        }
-        return readSourceState.apply(this, args);
-      });
+      if (mixedSources) {
+        // oxlint-disable-next-line typescript/unbound-method -- Called with the intercepted owner.
+        const readSourceState = MemoryIndexDatabase.prototype.readSourceState;
+        vi.spyOn(MemoryIndexDatabase.prototype, "readSourceState").mockImplementation(function (
+          this: MemoryIndexDatabase,
+          ...args
+        ) {
+          if (this.isShadow && args[0].source === "memory") {
+            memoryReads += 1;
+          }
+          return readSourceState.apply(this, args);
+        });
+      }
       let joined: Promise<void> | undefined;
       let injectedFailures = 0;
       // oxlint-disable-next-line typescript/unbound-method -- Called with the intercepted owner.
@@ -410,10 +410,7 @@ describe("background reindex resumption", () => {
           const changedPath = groups[0]![0]!;
           const changedSession = sessions[sessionPaths.indexOf(changedPath)]!;
           expect(changedSession).toBeDefined();
-          await fixture.seedSessionTranscript({
-            ...changedSession,
-            messages: [{ role: "user", timestamp: Date.now(), content: "changedwhilepaused" }],
-          });
+          await seedSession(changedSession, "changedwhilepaused");
           await publishSessionTranscriptUpdateByIdentity({ agentId: "main", ...changedSession });
           expectedPaths.push(changedPath);
           await fs.writeFile(

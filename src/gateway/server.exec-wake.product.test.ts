@@ -2,32 +2,22 @@ import { randomUUID } from "node:crypto";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as quiet } from "node:timers/promises";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import * as contextWindow from "../agents/context-window-guard.js";
-import * as embeddedAgent from "../agents/embedded-agent.js";
-import * as beforeAgentRun from "../agents/harness/before-agent-run.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { compareSessionProviderReview } from "../config/sessions/provider-review-store.js";
-import {
-  loadSessionEntry,
-  loadTranscriptEvents,
-  patchSessionEntryCore,
-} from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { SessionConfig } from "../config/types.base.js";
-import type { PluginHookBeforePromptBuildEvent } from "../plugins/hook-types.js";
-import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { recordSessionProviderReview } from "../sessions/provider-review.js";
-import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-type Reply = "answer" | "fail" | "hold";
+type Reply = "answer" | "fail" | "hold" | "yield";
 
 const beforeTurnStart = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
 vi.mock("../auto-reply/reply/session-event-target.js", async (load) => {
@@ -107,10 +97,14 @@ async function withBackgroundCommands(
     /** How often each result appears in one model request. */
     seen: (body: string | undefined) => number[];
     ask: (message: string) => Promise<string>;
+    /** Puts a message in the queue without waiting for its answer. */
+    queue: (message: string) => Promise<unknown>;
+    asked: (message: string) => boolean;
     /** Sends a message and returns once the held model has received it. */
     keepBusy: (message: string) => Promise<void>;
     stop: () => Promise<unknown>;
     restart: () => Promise<void>;
+    entry: () => ReturnType<typeof loadSessionEntry>;
     waiting: () => Promise<number>;
     results: () => Promise<Array<{ state: string; endCause?: string }>>;
     blockTurns: (blocked: boolean) => void;
@@ -119,8 +113,7 @@ async function withBackgroundCommands(
     expire: () => Promise<void>;
     /** Starts over with a chat message instead of the button. */
     typeNew: () => Promise<unknown>;
-    failureDisplays: () => Promise<unknown[]>;
-    shown: () => Promise<unknown[]>;
+    shown: () => Promise<Array<{ customType?: string; content: unknown; role: string }>>;
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
   session?: SessionConfig,
@@ -173,6 +166,11 @@ async function withBackgroundCommands(
           return undefined;
         }
         if (reply === "hold") {
+          return undefined;
+        }
+        if (reply === "yield") {
+          reply = "answer";
+          writeToolCall(response, "sessions_yield", {});
           return undefined;
         }
         const next = (body.match(/"function_call_output"/g) ?? []).length + 1;
@@ -231,6 +229,14 @@ async function withBackgroundCommands(
           wakes: () => requests.filter((body) => seen(body).some((count) => count > 0)),
           seen,
           ask,
+          queue: (message) =>
+            fixture.client.request("chat.send", {
+              sessionKey,
+              message,
+              queueMode: "followup",
+              idempotencyKey: randomUUID(),
+            }),
+          asked: (message) => requests.some((body) => body.includes(message)),
           keepBusy: async (message) => {
             reply = "hold";
             await fixture.client.request("chat.send", {
@@ -245,6 +251,7 @@ async function withBackgroundCommands(
           },
           stop: () => fixture.client.request("chat.abort", { sessionKey }),
           restart: () => fixture.restart(),
+          entry: () => loadSessionEntry(scope),
           results,
           waiting: async () => (await results()).filter((row) => row.state === "queued").length,
           blockTurns,
@@ -279,23 +286,12 @@ async function withBackgroundCommands(
               { timeout: 60_000 },
             );
           },
-          failureDisplays: async () =>
-            (await loadTranscriptEvents({ ...scope, sessionId })).flatMap((event) =>
-              isRecord(event) && event.customType === "run-failed-before-reply"
-                ? [event.display]
-                : [],
-            ),
           shown: async () =>
             (
-              await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
-                "chat.history",
-                { sessionKey },
-              )
-            ).messages.map((message) =>
-              readRunFailureNotice(message)
-                ? "error card"
-                : { role: message.role, content: message.content },
-            ),
+              await fixture.client.request<{
+                messages: Array<{ role: string; content: unknown; customType?: string }>;
+              }>("chat.history", { sessionKey })
+            ).messages.map(({ role, content, customType }) => ({ role, content, customType })),
           pause: async () => {
             const target = {
               ...scope,
@@ -337,144 +333,38 @@ async function withBackgroundCommands(
 const eventually = <T>(check: () => T | Promise<T>, timeout = 90_000) =>
   vi.waitFor(check, { timeout, interval: 50 });
 
-it.skipIf(process.platform === "win32").each([false, true])(
-  "records one WebChat error per Gateway across three failed starts, restart=%s",
+it.skipIf(process.platform === "win32")(
+  "delivers a saved result once after two failed starts with one error card",
   { timeout: 90_000 },
-  (restart) =>
-    withBackgroundCommands("exec-wake-error-card", 1, async (chat) => {
-      const before = (await chat.shown()).length;
-      const small = { tokens: 1_024, source: "modelsConfig" } as const;
-      using windows = vi
-        .spyOn(contextWindow, "resolveContextWindowInfo")
-        .mockReturnValueOnce(small)
-        .mockReturnValueOnce(small)
-        .mockReturnValueOnce(small);
-      chat.finish(1);
-      if (restart) {
-        await eventually(async () => expect(await chat.failureDisplays()).toEqual([true]));
-        await chat.restart();
-      }
-      await eventually(() => expect(chat.wakes()).toHaveLength(1));
-      expect(chat.seen(chat.wakes()[0])).toEqual([1]);
-      const history = await eventually(async () => {
-        const messages = (await chat.shown()).slice(before);
-        expect(messages.at(-1)).toMatchObject({
-          role: "assistant",
-          content: [{ type: "text", text: "Noted." }],
-        });
-        return messages;
+  () =>
+    withBackgroundCommands("exec-wake-start", 1, async (chat) => {
+      const small = contextWindow.evaluateContextWindowGuard({
+        info: { tokens: 1024, source: "modelsConfig" },
       });
-      expect(windows.mock.calls.length).toBeGreaterThanOrEqual(4);
-      expect(await chat.results()).toEqual([]);
-      expect(history.filter((item) => item === "error card")).toHaveLength(restart ? 2 : 1);
-      expect(history.filter((item) => isRecord(item) && item.role === "assistant")).toHaveLength(1);
-      expect(await chat.failureDisplays()).toEqual(restart ? [true, true] : [true]);
-    }),
-);
-
-it.skipIf(process.platform === "win32")(
-  "asks a before_prompt_build hook once when setup fails before prompt submission",
-  { timeout: 90_000 },
-  () =>
-    withBackgroundCommands("exec-wake-prompt-build-hook", 1, async (chat) => {
-      const seenPrompts: string[] = [];
-      const registry = getActivePluginRegistry();
-      expect(registry).not.toBeNull();
-      const hook = {
-        hookName: "before_prompt_build" as const,
-        pluginId: "prompt-hook",
-        source: "test",
-        handler: ({ prompt }: PluginHookBeforePromptBuildEvent) => {
-          seenPrompts.push(prompt);
-          return undefined;
-        },
-      };
-      registry!.typedHooks.push(hook);
-      using gate = vi
-        .spyOn(beforeAgentRun, "runBeforeAgentRunGate")
-        .mockRejectedValueOnce(new Error("Setup check failed before prompt submission."));
-      try {
-        chat.finish(1);
-        await eventually(async () => {
-          expect(seenPrompts.length).toBeGreaterThanOrEqual(1);
-          const rows = await chat.results();
-          expect(rows.length === 0 || rows[0]?.state === "cancelled").toBe(true);
+      let afterRetry: ReturnType<typeof loadSessionEntry>;
+      using guard = vi
+        .spyOn(contextWindow, "evaluateContextWindowGuard")
+        .mockReturnValueOnce(small)
+        .mockImplementationOnce(() => {
+          beforeTurnStart.run = async () => {
+            afterRetry = chat.entry();
+          };
+          return small;
         });
-        await quiet(2_000);
-        expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "failed" }]);
-        expect(seenPrompts).toHaveLength(1);
-        expect(chat.seen(seenPrompts[0])).toEqual([1]);
-        expect(gate).toHaveBeenCalledOnce();
-        expect(chat.wakes()).toEqual([]);
-      } finally {
-        const index = registry!.typedHooks.indexOf(hook);
-        if (index >= 0) {
-          registry!.typedHooks.splice(index, 1);
-        }
-      }
-    }),
-);
-
-it.skipIf(process.platform === "win32")(
-  "asks a before_agent_run hook once about a command result it blocks",
-  { timeout: 90_000 },
-  () =>
-    withBackgroundCommands("exec-wake-hook-block", 1, async (chat) => {
-      using gate = vi
-        .spyOn(beforeAgentRun, "runBeforeAgentRunGate")
-        .mockResolvedValue({ blockedBy: "policy", message: "Blocked by policy." });
       chat.finish(1);
       await eventually(async () =>
-        expect(await chat.results()).toEqual([{ state: "cancelled", endCause: "failed" }]),
+        expect(
+          chat.wakes().length || (await chat.results()).some((row) => row.state === "cancelled"),
+        ).toBeTruthy(),
       );
-      expect(gate).toHaveBeenCalledOnce();
-      expect(await chat.failureDisplays()).toEqual([true]);
-      expect(chat.wakes()).toEqual([]);
-    }),
-);
-
-it.skipIf(process.platform === "win32")(
-  "shows one WebChat error for three returned preflight timeouts, then delivers the result",
-  { timeout: 90_000 },
-  () =>
-    withBackgroundCommands("exec-wake-returned-timeout", 1, async (chat) => {
-      const before = (await chat.shown()).length;
-      const timeout: typeof embeddedAgent.runEmbeddedAgent = async (params) => {
-        await params.preparedRunAdmission?.admit("gateway", params.runId);
-        await params.onExecutionStarted?.();
-        await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-        const message = "Request timed out before a response was generated.";
-        return {
-          payloads: [{ text: message, isError: true }],
-          meta: {
-            durationMs: 1,
-            modelFallbackStopReason: "agent_run_terminal_timeout",
-            timeoutPhase: "preflight",
-            providerStarted: false,
-            error: { kind: "incomplete_turn", message, fallbackSafe: false },
-          },
-        };
-      };
-      using run = vi
-        .spyOn(embeddedAgent, "runEmbeddedAgent")
-        .mockImplementationOnce(timeout)
-        .mockImplementationOnce(timeout)
-        .mockImplementationOnce(timeout);
-      chat.finish(1);
-      await eventually(() => expect(chat.wakes()).toHaveLength(1));
-      const history = await eventually(async () => {
-        const messages = (await chat.shown()).slice(before);
-        expect(messages.at(-1)).toMatchObject({
-          role: "assistant",
-          content: [{ type: "text", text: "Noted." }],
-        });
-        return messages;
-      });
-      expect(run).toHaveBeenCalledTimes(4);
-      expect(chat.seen(chat.wakes()[0])).toEqual([1]);
+      await eventually(async () => expect(await chat.waiting()).toBe(0));
+      expect(guard.mock.results.filter((r) => r.value === small)).toHaveLength(2);
+      expect(afterRetry).toMatchObject({ status: "failed", suppressErrorNotice: false });
+      expect(chat.wakes().map(chat.seen)).toEqual([[1]]);
       expect(await chat.results()).toEqual([]);
-      expect(history.filter((item) => item === "error card")).toHaveLength(1);
-      expect(await chat.failureDisplays()).toEqual([true]);
+      expect(
+        (await chat.shown()).filter((m) => m.customType === "run-failed-before-reply"),
+      ).toHaveLength(1);
     }),
 );
 
@@ -492,6 +382,24 @@ it.skipIf(process.platform === "win32")(
       await eventually(() => expect(chat.wakes().length).toBeGreaterThan(failed));
       expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       expect(await chat.waiting()).toBe(0);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "sends a queued message once the agent has answered, even if its server keeps running",
+  { timeout: 300_000 },
+  () =>
+    withBackgroundCommands("exec-wake-server", 2, async (chat) => {
+      chat.provider("yield");
+      await chat.queue("Wait for the build.");
+      await eventually(() => expect(chat.asked("Wait for the build.")).toBe(true));
+      await chat.queue("Then write the notes.");
+      await quiet(3_000);
+      expect(chat.asked("Then write the notes.")).toBe(false);
+      chat.finish(1);
+      await eventually(() => expect(chat.asked("Then write the notes.")).toBe(true), 30_000);
+      expect(chat.seen(chat.wakes()[0])).toEqual([1, 0]);
+      expect(chat.wakes()[0]).not.toContain("Then write the notes.");
     }),
 );
 

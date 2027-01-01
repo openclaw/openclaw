@@ -7,8 +7,6 @@ import { getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import type { CapturedAgentRunTerminalWriteContext } from "../infra/agent-run-terminal-writes.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
-import { getCurrentSessionControllerOwner } from "../sessions/session-controller.context.js";
-import { getSessionControllerEntryForOperation } from "../sessions/session-controller.state.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   captureSessionLifecycleContext,
@@ -117,14 +115,8 @@ export function createSessionLifecyclePersistenceOwner() {
       return settled;
     }
     const authority = params.authority;
-    const owner =
-      params.event.data.suppressErrorNotice === true && getCurrentSessionControllerOwner();
-    const claim = owner ? getSessionControllerEntryForOperation(owner).mailbox?.claim : undefined;
-    const execution =
-      claim && claim.operation === owner && claim.sources[0]?.run.internalEventExecution;
     const persist = () =>
       enqueue({
-        recordFailureNotice: execution && execution.suppressErrorNotice ? false : undefined,
         sessionKey: params.sessionKey,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         event: params.event,

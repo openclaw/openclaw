@@ -79,7 +79,7 @@ type ConfigSnapshot = {
     >;
     entries?: Record<string, AgentConfigEntry>;
   };
-  tools?: AgentDisplayTools;
+  tools?: AgentDisplayTools & Pick<AgentToolsConfig, "exec">;
   gateway?: { nodes?: { ssh?: Record<string, unknown> } };
 };
 

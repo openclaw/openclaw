@@ -7,6 +7,7 @@
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
+import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -18,6 +19,10 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import {
+  runWithChildDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   createExecRequestOwner,
@@ -49,7 +54,6 @@ import {
 /** Results that finish close together share one turn. */
 const SETTLE_MS = 1_000;
 const MAX_RETRY_MS = 60_000;
-const MAX_FAILED_TRIES = 35;
 const MAX_TURN_CHARS = 8_000;
 
 type Admission = { target: SessionEventTarget; release?: () => void };
@@ -58,6 +62,7 @@ type ShareAdmission = (requester: object, check: () => Promise<Admission>) => Pr
 
 export type OwedWake = {
   owed: Owed;
+  diagnosticTrace?: DiagnosticTraceContext;
   /** Whose permission the turn needs. One requester's results always keep their order. */
   requester: string;
   /**
@@ -65,7 +70,8 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId" | "recoverQueuedInput">;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId" | "execRetry">;
+  onStartFailed?: () => void;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -78,7 +84,12 @@ type OwedWakeReceipt = {
 };
 
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
-type Part = { withdrawn: boolean; settled: Deferred<boolean> };
+type Part = {
+  withdrawn: boolean;
+  settled: Deferred<boolean>;
+  onStartFailed?: () => void;
+};
+class TurnDeferredError extends Error {}
 type Waiting = Omit<OwedWake, "admit"> & {
   /** The checks of every folded part. Each attempt runs them all, so a retry never gains rights. */
   admits: ReadonlySet<OwedWake["admit"]>;
@@ -91,9 +102,6 @@ type Waiting = Omit<OwedWake, "admit"> & {
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
-  lastTry?: true;
-  attemptId?: string;
-  warnings: NonNullable<SessionEventOptions["execWarnings"]>;
   cancelTurn?: () => boolean;
 };
 
@@ -128,7 +136,11 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
     wake.owed.to.sessionKey,
     wake.requester,
   ]);
-  const part: Part = { withdrawn: false, settled: createDeferredCore() };
+  const part: Part = {
+    withdrawn: false,
+    settled: createDeferredCore(),
+    onStartFailed: wake.onStartFailed,
+  };
   const gateway = getGatewayRestartDrainSignal();
   const loops = loopsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
   loopsByGateway.set(gateway, loops);
@@ -157,10 +169,12 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       admits: new Set([admit]),
       standIn,
       parts: [part],
-      warnings: { startup: {}, signIn: {} },
+      options: { ...wake.options, execRetry: { failedStarts: 0 } },
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
-      releaseRequest: holdExecRequestOwners(requestOwners, () =>
-        withhold(wake.owed, stopCause(requestOwners)),
+      releaseRequest: holdExecRequestOwners(
+        requestOwners,
+        () => withhold(wake.owed, stopCause(requestOwners)),
+        gateway,
       ),
     });
   }
@@ -179,7 +193,6 @@ async function isShuttingDown(gateway: AbortSignal): Promise<boolean> {
 
 async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: () => void) {
   let delayMs = SETTLE_MS;
-  let failures = 0;
   while (waiting.length > 0) {
     // The Gateway is not idle while a turn is about to start. A later retry must not keep it busy.
     using work = new DisposableStack();
@@ -196,38 +209,21 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
     }
     try {
       head.taken = true;
-      const paused = await wakeOnce(waiting, head, gateway, () => work.dispose());
-      delayMs = paused ? Math.min(delayMs * 2, MAX_RETRY_MS) : SETTLE_MS;
-      if (!paused) {
-        failures = 0;
-      }
+      await wakeOnce(waiting, head, gateway, () => work.dispose());
+      delayMs = SETTLE_MS;
     } catch (error) {
-      if (head.lastTry || ++failures >= MAX_FAILED_TRIES) {
-        if (await isShuttingDown(gateway)) {
-          break;
+      for (const item of waiting) {
+        item.taken = false;
+        if (!(error instanceof TurnDeferredError)) {
+          item.parts.forEach((part) => part.onStartFailed?.());
         }
-        if (!head.lastTry) {
-          for (const item of waiting) {
-            item.lastTry = true;
-          }
-        }
-        await end(waiting, head, "failed").catch((cause: unknown) => {
-          log.warn(formatErrorMessage(cause));
-          finish(waiting, head, false);
-        });
-        failures = 0;
-        delayMs = SETTLE_MS;
-        continue;
       }
+      // Once the wait stops growing, the reason has been logged often enough.
       if (delayMs < MAX_RETRY_MS) {
         delayMs = Math.min(delayMs * 2, MAX_RETRY_MS);
         log.warn(
           `result ${head.owed.id} is still waiting (${formatErrorMessage(error)}); trying again in ${delayMs / 1_000}s`,
         );
-      }
-    } finally {
-      for (const item of waiting) {
-        item.taken = false;
       }
     }
   }
@@ -244,7 +240,7 @@ async function wakeOnce(
   head: Waiting,
   gateway: AbortSignal,
   onHandedOver: () => void,
-): Promise<"paused" | void> {
+): Promise<void> {
   const admissions = openAdmissions();
   try {
     if (!(await refresh(waiting, head))) {
@@ -257,7 +253,12 @@ async function wakeOnce(
     if (isStopped(head)) {
       return await end(waiting, head, stopCause(ownersOf(head)));
     }
-    const turn = runTurn(head, target);
+    if (gateway.aborted) {
+      return finish(waiting, head, false);
+    }
+    const turn = runWithChildDiagnosticTraceContext(head.diagnosticTrace, () =>
+      runTurn(head, target),
+    );
     // From here on the turn counts as work itself.
     onHandedOver();
     const outcome = await turn;
@@ -268,11 +269,8 @@ async function wakeOnce(
     if (isStopped(head)) {
       return await end(waiting, head, stopCause(ownersOf(head)));
     }
-    if (outcome.paused) {
-      return "paused";
-    }
     if (outcome.admissionDeferred) {
-      throw new Error(outcome.error ?? "the turn did not start");
+      throw new TurnDeferredError(outcome.error ?? "the turn did not start");
     }
     if (outcome.status === "completed") {
       // The turn ran and refused the result. Asking again would only repeat that turn.
@@ -303,11 +301,7 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
     await end(waiting, item, stopCause(ownersOf(item)));
     return false;
   }
-  const stored = await readPendingOwed(item.owed, (row) => {
-    if (item.attemptId === row.run_id) {
-      item.options = { ...item.options, recoverQueuedInput: row };
-    }
-  });
+  const stored = await readPendingOwed(item.owed);
   if (!stored) {
     finish(waiting, item, false);
     return false;
@@ -361,6 +355,7 @@ async function gather(
   }
   const others: Waiting[] = [];
   let text = head.owed.text;
+  let restartTraceparent = head.owed.restartTraceparent;
   for (const item of waiting.filter((candidate) => candidate !== head)) {
     if (!sharesTurn(head, item)) {
       break;
@@ -387,15 +382,17 @@ async function gather(
     }
     unchecked.forEach((admit) => admits.add(admit));
     item.taken = true;
+    restartTraceparent ??= item.owed.restartTraceparent;
     text = `${text}\n${item.owed.text}`;
     others.push(item);
   }
   if (others.length > 0) {
+    const combined = { ...head.owed, text, restartTraceparent };
     await fold(
-      { ...head.owed, text },
+      combined,
       others.map((item) => item.owed),
     );
-    head.owed = { ...head.owed, text };
+    head.owed = combined;
     head.admits = admits;
     for (const item of others) {
       head.parts.push(...item.parts);
@@ -413,6 +410,8 @@ const turnKey = ({ owed, options }: Waiting) =>
     owed.originFacts?.sourceRunId,
     options?.resumesRunId,
     owed.originFacts?.mcpTask,
+    owed.originFacts?.sourcePolicy,
+    owed.originFacts?.execDelivery,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);
 
@@ -420,46 +419,50 @@ function sharesTurn(first: Waiting, next: Waiting): boolean {
   const owners = new Set(readExecRequestOwners(first.options ?? {}));
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
-    !first.lastTry &&
-    !first.options?.recoverQueuedInput &&
-    !next.options?.recoverQueuedInput &&
+    !first.options?.execRetry?.failedStarts &&
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))
   );
 }
 
-async function runTurn(item: Waiting, target: SessionEventTarget): Promise<SessionEventOutcome> {
-  const { owed } = item;
-  const receipt = withPluginRuntimeGatewayContextResolver(
+export function enqueueOwedTurn(
+  { owed, options }: Pick<OwedWake, "owed" | "options">,
+  target: SessionEventTarget,
+  stored: boolean,
+  abortSignal?: AbortSignal,
+) {
+  return withPluginRuntimeGatewayContextResolver(
     getSharedGatewayContextResolver([target]),
     () =>
       enqueueSessionEventForHost(
         owed.text,
         withExecRequestOwners(
           {
-            ...item.options,
+            ...options,
             agentId: owed.to.agentId,
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
+            restartTraceparent: owed.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
-            execResultStored: true,
-            retryingExecResult:
-              item.attemptId !== undefined || item.options?.recoverQueuedInput !== undefined,
-            execWarnings: item.warnings,
+            execResultStored: stored,
+            execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,
-            abortSignal: item.standIn?.signal,
+            abortSignal,
           },
-          readExecRequestOwners(item.options ?? {}),
+          readExecRequestOwners(options ?? {}),
         ),
       ),
     { inheritRequestScope: false },
   );
+}
+
+async function runTurn(item: Waiting, target: SessionEventTarget): Promise<SessionEventOutcome> {
+  const receipt = enqueueOwedTurn(item, target, true, item.standIn?.signal);
   item.cancelTurn = receipt.cancel;
-  item.attemptId = receipt.id;
   try {
     return await receipt.settled;
   } finally {
@@ -474,7 +477,7 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
   }
   part.withdrawn = true;
   // A shared turn still has the other results to report.
-  if (!item.parts.every((other) => other.withdrawn)) {
+  if (!isWithdrawn(item)) {
     return false;
   }
   if (item.taken) {
@@ -489,13 +492,15 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
 const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
   standIn ? [standIn] : (readExecRequestOwners(options ?? {}) ?? []);
 
-const isStopped = (item: Waiting) =>
-  item.parts.every((part) => part.withdrawn) ||
-  ownersOf(item).some((owner) => owner.signal.aborted);
+const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
+
+const isStoppedOwner = ({ signal }: ExecRequestOwner) =>
+  signal.aborted && !isAgentRunRestartAbortReason(signal.reason);
+
+const isStopped = (item: Waiting) => isWithdrawn(item) || ownersOf(item).some(isStoppedOwner);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
-  resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
-  "user-stop";
+  resolveStoppedResultEndCause(owners.find(isStoppedOwner)?.signal.reason) ?? "user-stop";
 
 async function end(
   waiting: Waiting[],
@@ -503,7 +508,14 @@ async function end(
   cause: SessionPendingInputEndCause,
   disposition?: "interrupted",
 ) {
-  await withhold(item.owed, cause, disposition);
+  try {
+    await withhold(item.owed, cause, disposition);
+  } catch (error) {
+    if (!item.taken || cause !== "user-stop" || !isWithdrawn(item)) {
+      throw error;
+    }
+    await withhold(item.owed, cause, disposition);
+  }
   if (cause === "user-stop") {
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {

@@ -22,6 +22,7 @@ import { resolveDiagnosticModelResponse } from "../diagnostic-model-response.js"
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { isSignalTimeoutReason, isTimeoutError } from "../failover-error.js";
 import { subscribeAgentCommentaryDiagnostics } from "../harness/commentary-diagnostics.js";
+import { emitHarnessRunStarted } from "../harness/run-diagnostics.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type ClaudeCliRunPhase = DiagnosticHarnessRunErrorEvent["phase"];
@@ -128,10 +129,7 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
     },
   };
 
-  emitTrustedDiagnosticEvent({
-    type: "harness.run.started",
-    ...harnessBase,
-  });
+  emitHarnessRunStarted(harnessBase);
   emitTrustedDiagnosticEvent({
     type: "run.started",
     ...runBase,

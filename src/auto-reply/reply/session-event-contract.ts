@@ -1,15 +1,16 @@
-import type {
-  AdmittedRunContext,
-  AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import type {
+  MessagingToolSend,
+  MessagingToolSourceReplyPayload,
+} from "../../agents/embedded-agent-messaging.types.js";
 import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -37,8 +38,6 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
-
-type ExecWarning = { messageAttempted?: boolean; noticeShown?: boolean };
 
 export type SessionEventOutcome = {
   status: "completed" | "failed" | "cancelled";
@@ -72,8 +71,6 @@ export type SessionEventOutcome = {
   deliveryError?: string;
   deliverySuppressionReason?: NormalizeReplySkipReason;
   admissionDeferred?: boolean;
-  /** Put off by a provider review or a settings change: not a failed try. */
-  paused?: true;
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
 };
 export type SessionEventReceipt = {
@@ -86,6 +83,7 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   requiredQueuedStartScope?: "operator.write";
   capturedEmptyDefaultMain?: true;
+  privateParentCompletion?: true;
   assertCurrent?: () => void;
   deliver?: boolean;
   sessionId: string;
@@ -94,6 +92,7 @@ export type SessionEventTarget = {
   generation: string;
   deliveryContext?: DeliveryContext;
   chatType?: SessionEntry["chatType"];
+  groupChannel?: string;
   settings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">> | undefined;
   toolsAllow?: ToolGrant;
   agentId?: string;
@@ -117,7 +116,13 @@ type RestartProgressTarget = {
   isCurrent: () => boolean;
 };
 
+export type ExecExitDelivery = Readonly<{
+  visibility: "parent" | "private";
+  reportRoute?: string;
+}>;
+
 export type SessionEventOptions = {
+  visibleGatewayOwners?: readonly ReadonlySet<object>[];
   agentId: string;
   sessionKey: string;
   source:
@@ -139,7 +144,8 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   resumesRunId?: string;
   execResultStored?: boolean;
-  retryingExecResult?: boolean;
+  execRetry?: { failedStarts: number };
+  execDelivery?: ExecExitDelivery;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
   handoffLane?: ReplyRunLane;
@@ -149,6 +155,7 @@ export type SessionEventOptions = {
   groupParentId?: string;
   groupChannel?: string;
   restartReplyToId?: string;
+  restartTraceparent?: string;
   restartProgress?: {
     startTyping?: (
       params: RestartProgressTarget & { agentId: string; runId: string },
@@ -157,7 +164,7 @@ export type SessionEventOptions = {
       params: RestartProgressTarget & {
         replyToId?: string;
         text: string;
-        idempotencyKey: string;
+        idempotencyKey: `main-session-restart-recovery:${string}`;
       },
     ) => Promise<unknown>;
   };
@@ -172,16 +179,22 @@ export type SessionEventOptions = {
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
-  /** Shared only by attempts to wake the same saved result. */
-  execWarnings?: { startup: ExecWarning; signIn: ExecWarning };
-  replyExpectation?: "optional";
+  replyExpectation?: "optional" | "allow-silence";
   assertCurrent?: () => void;
-  recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
+  recoverScriptWake?: {
+    row: SessionPendingInputRow;
+    origin: ScriptWakeOrigin;
+    converted: boolean;
+  };
   recoverQueuedInput?: SessionPendingInputRow;
+  recoveredInputProvenance?: InputProvenance;
+  isInputPaused?: () => boolean;
 };
 
 export type SessionEventSourcePolicy = Readonly<
-  Pick<SessionEventTarget, "toolsAllow" | "settings">
+  Pick<SessionEventTarget, "toolsAllow" | "settings"> & {
+    sender?: Omit<RequesterOrigin, "sessionKey">;
+  }
 >;
 
 export type ScheduledSessionAutomation = {
@@ -195,10 +208,6 @@ export type ScheduledSessionAutomation = {
     inheritDefaultFallbacksForAgentStringModel: boolean;
     sessionModelOverrideSource?: "auto" | "user";
   };
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  readmitOperator?: (
-    signal: AbortSignal,
-  ) => Promise<Pick<ScheduledSessionAutomation, "operatorAuthority">>;
   admissionSource: NonNullable<AdmittedRunContext["admissionSource"]>;
   executionIdentity?: import("../../cron/service/state.js").CronExecutionIdentityAdmission;
   deliveryAttemptFence?:
@@ -236,15 +245,23 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
+  execCompletion?: true;
+  preventStartRetry?: () => void;
+  suppressStartError?: () => boolean;
+  privateParentCompletion?: true;
+  replyOnExit?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
   requesterOrigin?: RequesterOrigin;
+  turnSender?: SessionEventSourcePolicy["sender"];
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
+  onDelivered?: () => Promise<void>;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,
     sourceSignal?: AbortSignal,
@@ -252,6 +269,7 @@ export type SessionEventExecution = {
   execRequestOwners?: readonly ExecRequestOwner[];
   deliver?: false;
   restartRequester?: { replyToId?: string };
+  restartTraceparent?: string;
   assertCurrent?: () => void;
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;
@@ -262,15 +280,15 @@ export type SessionEventExecution = {
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",
   ) => void;
   onStarted: (runId: string) => void;
-  onResultRead?: () => void;
-  onResultFailure?: (reason: string | undefined) => void;
-  readonly reportResultFailure?: boolean;
-  readonly suppressErrorNotice?: boolean;
   onTerminalEvent?: (event: Omit<AgentEventPayload, "seq" | "ts">) => void;
   onTerminal: (
     runId: string,
     outcome: "completed" | "failed" | "aborted",
     deliveryEvidence?: {
+      didDeliverSourceReplyViaMessageTool?: boolean;
+      messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
+      sourceReplyDelivered?: true;
+      sourceReplyDeliveryState?: ReplyDeliveryState;
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;

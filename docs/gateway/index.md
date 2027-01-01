@@ -31,9 +31,11 @@ Start, check, and manage the Gateway service.
 openclaw gateway --port 18789
 # print debug output
 openclaw gateway --port 18789 --verbose
-# stop whatever uses the port, then start
+# stop another program that uses the port, then start
 openclaw gateway --force
 ```
+
+To replace a running Gateway, use `openclaw gateway restart` with the same profile, state directory, and config file. `openclaw gateway --force` does not do that, but in an interactive terminal it does stop a Gateway on the same port with a different state directory. See [Run options](/cli/gateway/running#options).
 
   </Step>
 
@@ -251,6 +253,15 @@ For a shared or always-on host, save the user unit example as `/etc/systemd/syst
 [Service]
 User=<user>
 ```
+
+If root owns the npm package, start Node directly. `sudo openclaw update` refuses a unit that starts `openclaw` itself:
+
+```ini
+[Service]
+ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway --port 18789
+```
+
+Your paths may differ: `command -v node` shows the first one, and `npm root -g` shows the folder that contains `openclaw/openclaw.mjs`. Run both as root. The `User=` account must be able to run that Node. To update later, see [Linux system service run by another account](/install/updating#linux-system-service-run-by-another-account).
 
 <Warning>
 Use a non-root account. Without `User=`, the Gateway and every command its agents run would run as root.

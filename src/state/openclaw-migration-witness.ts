@@ -480,18 +480,22 @@ export function captureOpenClawMigrationWitness(
     const tableNames = catalog
       .map(({ name }) => identifier.parse(name))
       .filter((name) => !name.startsWith("sqlite_stat"));
-    const tables = tableNames.map((name) => {
+    const uncheckedTables: string[] = [];
+    const tables = tableNames.flatMap((name) => {
       const kind = tableKinds.get(name);
       if (kind === undefined) {
         throw new Error(`Migration witness table disappeared: ${name}`);
       }
-      return captureTable(
-        database,
-        role,
-        name,
-        kind.withoutRowid,
-        name === "agent_databases" ? registry : undefined,
-      );
+      const context = name === "agent_databases" ? registry : undefined;
+      try {
+        return captureTable(database, role, name, kind.withoutRowid, context);
+      } catch (error) {
+        if (!(error instanceof Error && error.message === "no such module: vec0")) {
+          throw error;
+        }
+        uncheckedTables.push(name);
+        return [];
+      }
     });
     const schemaHash = createHash("sha256");
     const migrationSchemaHash = createHash("sha256");
@@ -651,6 +655,7 @@ export function captureOpenClawMigrationWitness(
             .digest("hex")
         : null,
       tables,
+      uncheckedTables,
       gaps,
     });
   });
@@ -727,6 +732,9 @@ export function assertOpenClawMigrationWitnessPreserved(
   return {
     warnings: Object.entries(original.gaps)
       .filter(([, value]) => value > 0)
-      .map(([kind, value]) => `Preexisting session history gap: ${kind} (${value})`),
+      .map(([kind, value]) => `Preexisting session history gap: ${kind} (${value})`)
+      .concat(
+        original.uncheckedTables.map((name) => `Virtual table contents not checked: ${name}`),
+      ),
   };
 }

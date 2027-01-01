@@ -405,7 +405,7 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
       const result = await f.execute(
         `Read ${selected.filePath}; run ${selected.baseDir}/scripts/check.sh`,
       );
-      expect(result.result.exitCode).toBe(0);
+      expect(result.result.exitCode, result.result.stderr).toBe(0);
       const actual = JSON.parse(f.output()) as Record<
         "skillPath" | "prompt" | "input" | "instruction" | "readRoot" | "hash" | "executed",
         string

@@ -692,15 +692,12 @@ describe("pending input read boundary", () => {
         }
         return receipt.inputId;
       };
-      const held = [
-        await stage("exec", "revoked"),
-        await stage("exec", "policy-refused"),
-        await stage("exec", "failed"),
-      ];
+      const held = [await stage("exec", "revoked"), await stage("exec", "policy-refused")];
       const hidden = [
         await stage("exec", "restart-unrecoverable"),
         await stage("exec", "user-stop"),
         await stage("exec", "reset"),
+        await stage("exec", "failed"),
         await stage("exec", undefined),
         await stage("restart", "revoked"),
         await stage("cron_failure_repair", "revoked"),
@@ -716,7 +713,6 @@ describe("pending input read boundary", () => {
         new Map([
           [held[0], "revoked"],
           [held[1], "policy-refused"],
-          [held[2], "failed"],
         ]),
       );
       expect(JSON.stringify(history)).not.toContain("SECRET_");

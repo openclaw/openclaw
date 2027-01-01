@@ -329,7 +329,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     return (alreadyStarted || progressActive) && gate?.hasStarted ? await render() : false;
   };
 
-  const renderAfterRetraction = async (): Promise<boolean> => {
+  const renderAfterRetraction = async (keepVisible = false): Promise<boolean> => {
     if (!isTurnActive() || !params.update || (params.mode === "progress" && !gate?.hasStarted)) {
       return false;
     }
@@ -337,7 +337,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       lines.length ||
       resolveStatusText().text ||
       planSteps?.length ||
-      formatChannelProgressDraftDiffStat(resolveDiffStat())
+      formatChannelProgressDraftDiffStat(resolveDiffStat()) ||
+      (keepVisible && lastRenderedText && formatDraftText(lines))
     ) {
       return await publish();
     }
@@ -349,14 +350,14 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     return true;
   };
 
-  const clearLine = async (lineId: string) => {
+  const clearLine = async (lineId: string, keepVisible = false) => {
     const nextLines =
       toolRuns?.remove(lines, lineId) ?? removeChannelProgressDraftLine(lines, lineId);
     if (nextLines === lines) {
       return false;
     }
     lines = nextLines;
-    return await renderAfterRetraction();
+    return await renderAfterRetraction(keepVisible);
   };
 
   const mergeLine = (line: ChannelProgressDraftCompositorLine) =>
@@ -557,7 +558,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
         progressMode: params.mode === "progress",
         commentary: commentaryProgressEnabled,
         handlers: progressEventHandlers,
-        clearLine,
+        clearLine: (id) =>
+          clearLine(id, params.mode === "progress" && params.showWorkStatus === true),
         pushCommentary: (text, options) => compositor.pushCommentaryProgress(text, options),
         pushHeadline: (text, options) => compositor.pushPreambleHeadline(text, options),
       });
