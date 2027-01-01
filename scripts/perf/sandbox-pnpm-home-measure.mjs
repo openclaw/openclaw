@@ -46,7 +46,7 @@ function options() {
         name +
         ".md.",
     );
-    return;
+    return undefined;
   }
   for (const key of [...required, "uid"]) {
     assert(values[key] && !values[key].startsWith("-"), "Expected --" + key);

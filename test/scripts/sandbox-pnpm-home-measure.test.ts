@@ -87,6 +87,13 @@ function fixture() {
   return { before, after, stages, result, run, read };
 }
 
+it("shows the replay options without requiring Docker", () => {
+  const child = spawnSync(runner, [script, "--help"], { encoding: "utf8", env: { PATH: "" } });
+  expect(child.status, child.stderr).toBe(0);
+  expect(child.stdout).toContain("--before-capture");
+  expect(child.stdout).toContain("--pairs 5");
+});
+
 describe.skipIf(process.platform === "win32")("sandbox pnpm HOME replay", () => {
   it("replays the same commands and excludes the two controls from the measured arms", () => {
     const { run, read, stages, before } = fixture();
