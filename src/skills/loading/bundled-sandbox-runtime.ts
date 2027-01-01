@@ -164,17 +164,13 @@ export async function prepareBundledSandboxSkillSources(
       hardlinks: packagedTreeOptions.allowHardlinks(packageRoot) ? "allow" : "reject",
     });
     manifest = parseBundledSandboxSkillsManifest(JSON.parse(buffer.toString("utf8")));
-  } catch {
-    // Existing discovered slots can report pending; absence cannot grant authority.
-  }
+  } catch {}
   const coldGenerations = new Map<SkillEntry, SyncedSkillGeneration | null>();
   const currentBundledRoot =
     retained?.bundledRoot && (await fs.realpath(retained.bundledRoot).catch(() => undefined));
   if (retained && manifest && currentBundledRoot === path.join(packageRoot, "skills")) {
     const claimed = new Set(retained.claimedNames);
     const unavailable = new Map<string, SyncedSkillGeneration>();
-    // Prefer the producer-matched revision. A different retained revision can
-    // explain a requested slot's unavailability, never authorize its old bytes.
     const candidates = retained.generations
       .toReversed()
       .toSorted(
@@ -197,8 +193,6 @@ export async function prepareBundledSandboxSkillSources(
         continue;
       }
       try {
-        // A surviving package parent binds the absent slot. A current claimant,
-        // unresolved present entry, or withdrawn manifest cannot select old bytes.
         const parent = path.dirname(directory);
         if (
           (await fs.realpath(parent)) !== parent ||
@@ -206,8 +200,6 @@ export async function prepareBundledSandboxSkillSources(
         ) {
           continue;
         }
-        // A current producer-matched slot can explain failed recovery without
-        // trusting damaged metadata or making its retained path selectable.
         if (record.revision === bundle.sourceRevision) {
           unavailable.set(bundle.skillName, bundle);
         }
@@ -256,9 +248,7 @@ export async function prepareBundledSandboxSkillSources(
           record.revision === bundle.sourceRevision ? bundle : null,
         );
         claimed.add(bundle.skillName);
-      } catch {
-        // Retained bytes are inert unless both their whole tree and current slot qualify.
-      }
+      } catch {}
     }
     for (const [name, bundle] of unavailable) {
       if (!claimed.has(name)) {
@@ -277,8 +267,6 @@ export async function prepareBundledSandboxSkillSources(
         if (!(await isAbsentEntry(directory))) {
           return undefined;
         }
-        // Missing package children need a surviving physical parent and an exact
-        // manifest entry below; a vanished path alone cannot retain authority.
         try {
           source = path.join(await fs.realpath(path.dirname(directory)), path.basename(directory));
           missingDocument = true;
@@ -326,8 +314,6 @@ export async function prepareBundledSandboxSkillSources(
         missing = await isAbsentEntry(entry.skill.filePath);
       }
     }
-    // Disappearance after discovery has the same revision requirement as cold
-    // recovery. Only a still-present source may keep an interrupted prior update.
     let exact = coldGenerations.get(entry);
     if (missing && exact === undefined) {
       if (recorded?.name !== entry.skill.name) {

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isMissingPathError } from "../../infra/errno.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import {
   LINUX_NODE_RUNTIME_TARGETS,
@@ -11,6 +12,7 @@ import {
   SANDBOX_NODE_DIRECTORY,
   sandboxNodeGeneration,
   type SandboxSkillRuntimeInvocation,
+  type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
@@ -31,7 +33,7 @@ type ContainerSkillRuntimeOwner = {
 const containerOwners = new WeakMap<SandboxBackendHandle, ContainerSkillRuntimeOwner>();
 const admittedRuntimes = new Map<
   string,
-  Extract<SandboxSkillRuntimeAdmission, { kind: "bundled" }>
+  { runtime: Extract<SandboxSkillRuntimeAdmission, { kind: "bundled" }>; stamp: string }
 >();
 
 export function bindContainerSkillRuntimeOwner(
@@ -72,8 +74,11 @@ export async function admitSandboxSkillRuntime(params: {
   rootIdentity: string;
   signal?: AbortSignal;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
-  stage?: (arch: LinuxNodeRuntimeArch) => Promise<string>;
-  verifyExisting?: (arch: LinuxNodeRuntimeArch) => Promise<string>;
+  stage?: (arch: LinuxNodeRuntimeArch) => Promise<VerifiedSandboxNode>;
+  verifyExisting?: (
+    arch: LinuxNodeRuntimeArch,
+    cachedStamp?: string,
+  ) => Promise<VerifiedSandboxNode>;
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
   params.signal?.throwIfAborted();
@@ -92,15 +97,33 @@ export async function admitSandboxSkillRuntime(params: {
     params.rootIdentity,
     params.guestSkillsDir,
   ]);
-  const admitted = params.usesDefaultImage ? admittedRuntimes.get(admissionKey) : undefined;
+  const cached = params.usesDefaultImage ? admittedRuntimes.get(admissionKey) : undefined;
   if (
-    admitted &&
+    cached &&
+    params.verifyExisting &&
     (!params.requiredRuntime ||
       (params.requiredRuntime.kind === "bundled" &&
         params.requiredRuntime.family === "node" &&
-        params.requiredRuntime.executable === admitted.executable))
+        params.requiredRuntime.executable === cached.runtime.executable))
   ) {
-    return admitted;
+    const verified = await params
+      .verifyExisting(cached.runtime.arch, cached.stamp)
+      .catch((error: unknown) => {
+        if (isMissingPathError(error)) return undefined;
+        throw error;
+      });
+    owner.assertCurrent();
+    signal.throwIfAborted();
+    if (
+      verified?.stamp === cached.stamp &&
+      path.posix.join(params.guestSkillsDir, verified.executable) === cached.runtime.executable
+    ) {
+      return cached.runtime;
+    }
+    admittedRuntimes.delete(admissionKey);
+    if (!verified && params.requiredRuntime) {
+      return { kind: "pending", reason: RUNTIME_PENDING };
+    }
   }
   const inspectImage = async () => {
     owner.assertCurrent();
@@ -129,19 +152,12 @@ export async function admitSandboxSkillRuntime(params: {
     }
   };
   if (params.requiredRuntime?.kind !== "bundled") {
-    // A named runtime alone does not establish the bundled helpers' API contract.
-    // Reject each incapable candidate inside the loop so a capable Bun can win
-    // over an older Node without changing the guest's PATH.
     const installedProbe = [
       'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
-      // Bun ignores unknown flags in eval mode. Qualify the first release with --no-env-file.
       `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
       'const supported=family===process.argv[2]&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
       "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable:process.argv[1]}));if(!supported)process.exitCode=3;",
     ].join(";");
-    // Both CLIs print their native version before running JavaScript. Keep the
-    // caller's cwd for project-aware wrappers, but never try Node eval on Bun:
-    // even an unsuccessful eval would already have loaded the workspace .env.
     const probeInstalled = `unset NODE_OPTIONS NODE_PATH
 probe() {
   runtime=$1
@@ -244,17 +260,10 @@ exit 3`
   ) {
     throw new Error("Sandbox helper runtime requires the current protected skills mount.");
   }
-  const executable = params.requiredRuntime
-    ? params.requiredRuntime.executable
-    : path.posix.join(params.guestSkillsDir, await params.stage!(arch));
-  owner.assertCurrent();
-  signal.throwIfAborted();
-  // A cold retained packaged runtime must pass the same protected mount and
-  // pinned-byte admission as first use, without materializing missing bytes.
   if (
     params.requiredRuntime &&
     (params.requiredRuntime.family !== "node" ||
-      executable !==
+      params.requiredRuntime.executable !==
         path.posix.join(
           params.guestSkillsDir,
           SANDBOX_NODE_DIRECTORY,
@@ -264,16 +273,16 @@ exit 3`
   ) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
-  if (params.requiredRuntime) {
-    if (!params.verifyExisting) {
-      return { kind: "pending", reason: RUNTIME_PENDING };
-    }
-    const verified = await params.verifyExisting(arch);
-    owner.assertCurrent();
-    signal.throwIfAborted();
-    if (path.posix.join(params.guestSkillsDir, verified) !== executable) {
-      throw new Error("Retained sandbox runtime did not match its verified path.");
-    }
+  const prepare = params.requiredRuntime ? params.verifyExisting : params.stage;
+  if (!prepare) {
+    return { kind: "pending", reason: RUNTIME_PENDING };
+  }
+  const verified = await prepare(arch);
+  owner.assertCurrent();
+  signal.throwIfAborted();
+  const executable = path.posix.join(params.guestSkillsDir, verified.executable);
+  if (params.requiredRuntime && params.requiredRuntime.executable !== executable) {
+    throw new Error("Retained sandbox runtime did not match its verified path.");
   }
   const probe = await backend.runShellCommand({
     script:
@@ -315,7 +324,7 @@ exit 3`
     version: NODE_RUNTIME_VERSION,
     executable,
   };
-  admittedRuntimes.set(admissionKey, admittedRuntime);
+  admittedRuntimes.set(admissionKey, { runtime: admittedRuntime, stamp: verified.stamp });
   pruneMapToMaxSize(admittedRuntimes, 64);
   return admittedRuntime;
 }

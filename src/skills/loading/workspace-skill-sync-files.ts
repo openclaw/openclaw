@@ -22,6 +22,7 @@ import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remo
 import { tryReadJson } from "../../infra/json-files.js";
 import { retryAsync } from "../../infra/retry.js";
 import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
+import type { VerifiedSandboxNode } from "../../shared/sandbox-node-runtime.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import {
   decodeSkillLibraryFile,
@@ -56,7 +57,12 @@ type SkillsSyncCopyBatchEntry = {
 type SkillsSyncCopyBatchFailure = { index: number; message: string };
 export type SkillsSyncFilesystemOperation =
   | { operation: "prepare"; directory: string }
-  | { operation: "verify-node"; target: SkillsSyncTarget; arch: LinuxNodeRuntimeArch }
+  | {
+      operation: "verify-node";
+      target: SkillsSyncTarget;
+      arch: LinuxNodeRuntimeArch;
+      cachedStamp?: string;
+    }
   | { operation: "remove-manifest"; target: SkillsSyncTarget }
   | { operation: "retire-generations"; target: SkillsSyncTarget }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
@@ -99,7 +105,7 @@ type SkillsSyncFilesystemPreparedTarget = {
 };
 export type SkillsSyncFilesystemPrepared =
   | SkillsSyncFilesystemPreparedTarget
-  | { executable: string }
+  | VerifiedSandboxNode
   | { failed: SkillsSyncCopyBatchFailure[] }
   | { generation: Result<void, "write-failed" | "content-mismatch" | "publication-unavailable"> };
 
@@ -139,8 +145,6 @@ export async function runSkillsSyncFilesystem(
     assertCurrent();
     phase("manifest_read");
     const manifest = await tryReadJson<unknown>(path.join(request.directory, MANIFEST));
-    // Observe this backing directory, not the host OS: a container mount may be
-    // case-insensitive. Unknown observations must not allocate aliased names.
     const caseSensitive =
       probePathCaseInsensitiveSync(path.join(request.directory, ".gitignore"), {
         allowTemporaryProbe: false,
@@ -167,16 +171,14 @@ export async function runSkillsSyncFilesystem(
   assertDirectoryIdentitySync(request.target.directory + path.sep + ".", request.target.identity);
   switch (request.operation) {
     case "verify-node":
-      return { executable: await verifyExistingSandboxNode(target, request.arch, assertCurrent) };
+      return await verifyExistingSandboxNode(
+        target,
+        request.arch,
+        assertCurrent,
+        request.cachedStamp,
+      );
     case "stage-node":
-      return {
-        executable: await stageSandboxNode(
-          target,
-          request.packageRoot,
-          request.arch,
-          assertCurrent,
-        ),
-      };
+      return await stageSandboxNode(target, request.packageRoot, request.arch, assertCurrent);
     case "remove-manifest":
       await target.remove(MANIFEST, { force: true });
       break;
@@ -318,8 +320,6 @@ export async function runSkillsSyncFilesystem(
         );
         return { generation: ok(undefined) };
       } catch (error) {
-        // Only a settled helper-local refusal is recoverable. Cancellation,
-        // changed custody and incomplete cleanup still fail the owning operation.
         assertMutationCurrent();
         assertDirectoryIdentitySync(
           request.target.directory + path.sep + ".",

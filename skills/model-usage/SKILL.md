@@ -34,7 +34,7 @@ CodexBar ships CLI builds for macOS and Linux. The skill requires `codexbar` on 
 ## Quick start
 
 1. Fetch cost JSON via CodexBar CLI or pass a JSON file.
-2. Run the bundled script with your installation's JavaScript runtime. The Node.js examples use OpenClaw's supported versions (24.16.0 or later on 24.x, or 26.1.0 or later).
+2. Run the bundled script with your installation's JavaScript runtime. For Node.js, use the latest patch release of 24.x (24.24.0 or later) or 26.x (26.15.1 or later).
 
 ```bash
 node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
@@ -79,7 +79,8 @@ cat /tmp/cost.json | node "{baseDir}/scripts/model_usage.mjs" --input - --mode c
 ## Output
 
 - Text (default) or JSON (`--format json --pretty`).
-- Values are cost-only per model; tokens are not split by model in CodexBar output.
+- CodexBar reports costs by model without a per-model token breakdown.
+- Text shows cents, or up to three significant digits when a nonzero cost would round to zero. JSON keeps the numeric costs.
 
 ## References
 

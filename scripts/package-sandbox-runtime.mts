@@ -39,8 +39,6 @@ export function readOfficialSandboxNodePayload(archivePath: string, arch: LinuxN
   ) {
     throw new Error(`Sandbox Node ${arch} source archive does not match its source pin.`);
   }
-  // Official Node archives use GNU long-name records. Match their effective names,
-  // not the truncated raw headers; no source archive entry is extracted to disk.
   const tar = gunzipSync(compressed, { maxOutputLength: 256 * 1024 * 1024 });
   const parser = new Parser({ strict: true, platform: "posix" });
   parser.push(tar);
@@ -99,7 +97,6 @@ async function downloadNodeArchive(
   }
   let bytes = 0;
   await pipeline(
-    // Node fetch supplies a Node web stream; DOM fetch types use a different iterator signature.
     Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
     new Transform({
       transform(chunk: Buffer, _encoding, callback) {
@@ -153,9 +150,6 @@ async function prepareSandboxNodeArchive(output: string, signal?: AbortSignal): 
           }
         }
         const prepared = path.join(temporary, "runtime.tar.zst");
-        // One frame shares the binaries' identical built-in data without changing either
-        // executable. Both fs-safe decoders support this 128 MiB window; only the guest's
-        // selected executable is materialized, with the common pinned upstream license.
         await pipeline(
           createTar({ cwd: temporary, portable: true, noMtime: true }, [
             ...arches.map((arch) => `${arch}/bin/node`),
@@ -199,10 +193,7 @@ export async function preparePackagedSandboxRuntime(
   } else {
     await fs.rm(path.join(output, SANDBOX_NODE_ARCHIVE), { force: true });
   }
-  // The caller retains its publication lease until preparation and cleanup settle.
-  // Do not publish a manifest for interrupted preparation.
   signal?.throwIfAborted();
-  // An empty manifest records withdrawn declarations without acquiring runtime assets.
   writeTextFileIfChanged(
     path.join(output, SANDBOX_SKILL_MANIFEST),
     `${JSON.stringify(declarations)}\n`,

@@ -26,7 +26,6 @@ const SOURCE_KEY = String.raw`(?:\w*[iI]dentity\??\.(?:sessionKey|agentId)|getRp
 const PATTERNS = [
   /\bexpected(?:SessionId|LifecycleRevision)\b/gu,
   new RegExp(String.raw`(?:^|[^\w$])${ID}\s*[!=]==`, "gu"),
-  // A quoted RHS is a literal; quoted computed member names still identify fields.
   new RegExp(String.raw`[!=]==(?!\s*["'\x60])\s*[\w$.?()[\]]*(?:^|[^\w$])${ID}\b`, "gu"),
   new RegExp(String.raw`(?:^|[^\w$])${SOURCE_KEY}\s*[!=]==`, "gu"),
   new RegExp(String.raw`[!=]==\s*${SOURCE_KEY}\b`, "gu"),

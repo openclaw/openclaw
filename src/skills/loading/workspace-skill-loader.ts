@@ -162,8 +162,6 @@ function mergeSkillTiers(
       const name = opts?.workspaceOnly
         ? opts.materializedSkillNames?.get(entry.skill.filePath)
         : undefined;
-      // Library copies keep their authored frontmatter. Restore the delivered
-      // identity before precedence and eligibility can merge or drop that alias.
       const selected =
         name && name !== entry.skill.name
           ? {
