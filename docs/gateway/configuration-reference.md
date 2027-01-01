@@ -135,6 +135,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `gateway.cron-add-naming`         | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                                                 |
 | `gateway.discussion-title-wait`   | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                                            |
 | `gateway.session-file-stat-probe` | 2000 ms  | Shared budget for passive `sessions.files.stat` file-availability probes in one request. A probe that cannot finish returns `unknown`.     |
+| `gateway.talk-reply-start`        | 8000 ms  | In a relayed Google Live Talk session, how long queued speech waits for an expected reply to start before it goes ahead.                   |
 | `projects.project-checkout-wait`  | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out.                          |
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
