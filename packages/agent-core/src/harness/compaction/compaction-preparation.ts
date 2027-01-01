@@ -5,6 +5,7 @@ import {
   buildSessionContext,
   collectSessionContextEntryFact,
   consumedToolSteps,
+  collectConsumedToolSteps,
   iterateSessionContextEntryFacts,
   projectSessionContextMessage,
   selectResetKeptContextEntryFacts,
@@ -360,12 +361,16 @@ function prepareCompactionSource<
   T extends PreparationEntry,
   M extends { role: AgentMessage["role"] },
 >(
-  pathEntries: readonly T[],
+  originalEntries: readonly T[],
   settings: CompactionSettings,
   requestState: "unresolved" | undefined,
   constraints: PreparationConstraints,
   source: PreparationSource<T, M>,
 ): Result<Preparation<M> | undefined, CompactionError> {
+  const previousConsumed = collectConsumedToolSteps(originalEntries.map(source.fact));
+  const pathEntries = previousConsumed.size
+    ? originalEntries.filter((entry) => !previousConsumed.has(entry.id))
+    : originalEntries;
   const lastEntry = pathEntries.at(-1);
   if (
     !lastEntry ||
@@ -524,10 +529,6 @@ function prepareCompactionSource<
   );
   const consumed = lastStep && consumedToolSteps(facts, 0, facts.length, lastStep.id);
   const previousBefore = previousSummaryDetails?.consumedBeforeEntryId;
-  const prior =
-    previousBefore && activeIndex >= 0
-      ? consumedToolSteps(facts, 0, prevBoundaryIndex - admittedIndex, previousBefore)
-      : undefined;
   const cutPoint = consumed?.size
     ? { firstKeptEntryIndex: activeIndex, isSplitTurn: false, turnStartIndex: -1 }
     : source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);
@@ -564,7 +565,7 @@ function prepareCompactionSource<
   if (consumed?.size) {
     for (let i = activeIndex; i < boundaryEnd; i++) {
       const entry = effectiveEntries[i];
-      if (entry && consumed.has(entry.id) && !prior?.has(entry.id)) {
+      if (entry && consumed.has(entry.id)) {
         const message = source.message(entry);
         if (message) {
           source.observe?.(entry, message);
@@ -585,11 +586,19 @@ function prepareCompactionSource<
     fileOps,
   );
 
+  const consumedBeforeEntryId =
+    consumed?.size && lastStep
+      ? lastStep.id
+      : previousBefore &&
+          effectiveEntries
+            .slice(cutPoint.firstKeptEntryIndex)
+            .some((entry) => entry.id === previousBefore)
+        ? previousBefore
+        : undefined;
   return ok({
     firstKeptEntryId,
-    ...(consumed?.size && lastStep ? { details: { consumedBeforeEntryId: lastStep.id } } : {}),
-    firstKeptEntryIndex:
-      cutPoint.firstKeptEntryIndex + (effectiveEntries === pathEntries ? 0 : prevBoundaryIndex + 1),
+    ...(consumedBeforeEntryId ? { details: { consumedBeforeEntryId } } : {}),
+    firstKeptEntryIndex: originalEntries.indexOf(firstKeptEntry),
     messagesToSummarize,
     turnPrefixMessages,
     isSplitTurn: cutPoint.isSplitTurn,

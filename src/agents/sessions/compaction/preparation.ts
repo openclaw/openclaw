@@ -59,9 +59,13 @@ type WorkSource<E, P> = {
 
 export function prepareAgentCompactionWork(
   pathEntries: SessionEntry[],
-  options: AgentCompactionPreparationOptions,
+  input: AgentCompactionPreparationOptions,
   onMessageProjection?: CompactionMessageProjection,
 ): AgentCompactionWorkPreparation {
+  const options =
+    input.settings.keepRecentTokens > 0 && input.pendingUserEntryId !== undefined
+      ? { ...input, pendingUserEntryId: undefined }
+      : input;
   let contextMessages: AgentMessage[] = [];
   const projectReplacement = createCompactionReplacementProjector(pathEntries, options.itemId);
   const work = prepareAgentCompactionSource(
@@ -158,7 +162,9 @@ function prepareAgentCompactionSource<
               ? {
                   requestBoundary: {
                     entryId: requestBoundaryEntryId,
-                    preserve: pathEntries[pendingEntryIndex]?.id === requestBoundaryEntryId,
+                    preserve:
+                      options.settings.keepRecentTokens === 0 &&
+                      pathEntries[pendingEntryIndex]?.id === requestBoundaryEntryId,
                     summarizeConsumed:
                       options.mode === "auto" &&
                       !options.minimumTail &&

@@ -10,7 +10,7 @@ import {
   collectCompactionPreparationEntryFact,
   prepareCompactionEntryFacts,
 } from "./compaction-preparation.js";
-import { prepareCompaction } from "./compaction.js";
+import { prepareCompaction, estimateTokens } from "./compaction.js";
 import {
   createContextUsage,
   createMessageEntry as messageEntry,
@@ -318,3 +318,53 @@ it.each([
     expect(result.value?.details).toBeUndefined();
   }
 });
+
+it.each([1, 1000, 20000])(
+  "keeps consumed exchanges out after a later ordinary cut (%s)",
+  (keepRecentTokens) => {
+    const entries: SessionTreeEntry[] = [
+      messageEntry(user("Original request " + "x".repeat(90000)), 0),
+    ];
+    for (let i = 0; i < 4; i++) {
+      entries.push(
+        messageEntry(
+          assistantMessage([toolCall("read", {}, "call-" + i)], { stopReason: "toolUse" }),
+          entries.length,
+        ),
+      );
+      entries.push(
+        messageEntry(
+          toolResult("RESULT-" + i + " x".repeat(800), {
+            toolCallId: "call-" + i,
+            details: i === 0 ? { status: "running" } : {},
+          }),
+          entries.length,
+        ),
+      );
+    }
+    entries.push(
+      compactionEntry(entries.length, "first summary", "entry-0", {
+        details: { readFiles: [], modifiedFiles: [], consumedBeforeEntryId: "entry-7" },
+      }),
+    );
+    entries.push(messageEntry(assistantMessage("latest answer"), entries.length));
+    const result = prepareCompaction(entries, { ...settings, keepRecentTokens }, undefined, {
+      budget: { maxTokens: 10000, reserveTokens: 1000, estimateTokens },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.value) {
+      throw new Error("Expected a later checkpoint");
+    }
+    const preparation = result.value;
+    expect(
+      JSON.stringify([...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]),
+    ).not.toMatch(/RESULT-[12]/);
+    const next = [
+      ...entries,
+      compactionEntry(entries.length, "second summary", preparation.firstKeptEntryId, {
+        details: { readFiles: [], modifiedFiles: [], ...preparation.details },
+      }),
+    ];
+    expect(JSON.stringify(buildSessionContext(next).messages)).not.toMatch(/RESULT-[12]/);
+  },
+);

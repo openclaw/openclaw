@@ -528,7 +528,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ? this.sessionManager.getBranch()
         : this.sessionManager[sessionManagerReadTranscriptBranch]());
     const { admission } = options;
-    let pendingUserEntryId = options.pendingUserEntryId;
     const sourceView = admission && captureSessionModelContextView(this.sessionManager);
     if (admission) {
       const manager = this.sessionManager;
@@ -554,18 +553,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       ) {
         throw new Error("The admitted request is not on the selected transcript.");
       }
-      if (
-        options.settings.keepRecentTokens > 0 &&
-        pathEntries.findLastIndex((item) => item.type === "compaction") > index
-      ) {
-        pendingUserEntryId = undefined;
-      }
     }
     const entryByMessage = new Map<AgentMessage, { id: string }>();
-    const prepared = prepareAgentCompactionWork(
-      pathEntries,
-      { ...options, pendingUserEntryId },
-      (entry, message) => entryByMessage.set(message, entry),
+    const prepared = prepareAgentCompactionWork(pathEntries, options, (entry, message) =>
+      entryByMessage.set(message, entry),
     );
     if (prepared.status === "skipped") {
       return prepared;

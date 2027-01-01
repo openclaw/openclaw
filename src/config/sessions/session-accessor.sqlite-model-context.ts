@@ -676,11 +676,83 @@ function withTranscriptContextSnapshot<T>(
               };
             }
           }
+          const readPayload = prepareSqliteQuerySync<ContextEntry, { event_json: string }>(
+            database.db,
+            (parameter) =>
+              transcriptRows.select(transcriptEventJsonSql(database.db).as("event_json")).where(
+                "seq",
+                "=",
+                parameter((row) => row.seq),
+              ),
+          );
+          const refreshToolFacts = (entries: ContextEntry[]) => {
+            const checkpointIndex = entries.findLastIndex(
+              (entry) => entry.type === "compaction" || entry.type === "reset",
+            );
+            const checkpoint = entries[checkpointIndex];
+            const marked =
+              checkpoint?.type === "compaction" && readConsumedBoundary(checkpoint.details);
+            if (marked || limits?.forCompaction) {
+              const first = marked
+                ? entries.findIndex((entry) => entry.id === checkpoint.firstKeptEntryId)
+                : checkpointIndex + 1;
+              const retained =
+                first < 0
+                  ? []
+                  : entries.slice(first, limits?.forCompaction ? undefined : checkpointIndex);
+              if (
+                retained.some(
+                  (entry) =>
+                    entry.type === "message" &&
+                    ((entry.message.role === "assistant" && entry.message.api === undefined) ||
+                      (entry.message.role === "toolResult" &&
+                        !Object.hasOwn(entry.message.details ?? {}, "status"))),
+                )
+              ) {
+                const sources = retained.filter(
+                  (entry) =>
+                    entry.type === "message" &&
+                    ((entry.message.role === "assistant" && entry.message.api === undefined) ||
+                      (entry.message.role === "toolResult" &&
+                        !Object.hasOwn(entry.message.details ?? {}, "status"))),
+                );
+                for (const batch of chunkItems(sources, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+                  const pending = new Map(batch.map((entry) => [entry.seq, entry]));
+                  for (const row of iterateSqliteQuerySync(
+                    database.db,
+                    transcriptRows
+                      .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
+                      .where("seq", "in", sqliteNumberSet([...pending.keys()])),
+                  )) {
+                    const entry = pending.get(row.seq);
+                    if (entry?.type !== "message") {
+                      throw new Error("Unexpected checkpoint tool source");
+                    }
+                    const projected = projectSessionModelContextNavigation(
+                      hydrateContextEntry(row.event_json, entry),
+                    );
+                    if (
+                      projected.type !== "message" ||
+                      projected.id !== entry.id ||
+                      projected.message.role !== entry.message.role
+                    ) {
+                      throw new Error("Checkpoint tool source does not match the selected history");
+                    }
+                    entry.message = projected.message;
+                    pending.delete(row.seq);
+                  }
+                  if (pending.size) {
+                    throw new Error("Checkpoint tool source is unavailable");
+                  }
+                }
+              }
+            }
+          };
           const {
             rows: navigation,
             entries,
             anchorFound,
-            prepared: cachedPreparation,
+            prepared,
           } = readModelContextNavigationPages({
             database: database.db,
             navigationWriteRevision,
@@ -694,6 +766,7 @@ function withTranscriptContextSnapshot<T>(
               through?.rawSeq ?? Infinity,
             ),
             readRows,
+            prepareEntries: refreshToolFacts,
             readCompacted:
               compactedReader &&
               (!fence || (selection.kind !== "messages" && !through)) &&
@@ -716,75 +789,6 @@ function withTranscriptContextSnapshot<T>(
             );
           }
           const toolSourceHashes = new Map<string, string>();
-          const readPayload = prepareSqliteQuerySync<ContextEntry, { event_json: string }>(
-            database.db,
-            (parameter) =>
-              transcriptRows.select(transcriptEventJsonSql(database.db).as("event_json")).where(
-                "seq",
-                "=",
-                parameter((row) => row.seq),
-              ),
-          );
-          let prepared = cachedPreparation;
-          const checkpointIndex = entries.findLastIndex(
-            (entry) => entry.type === "compaction" || entry.type === "reset",
-          );
-          const checkpoint = entries[checkpointIndex];
-          const marked =
-            checkpoint?.type === "compaction" && readConsumedBoundary(checkpoint.details);
-          if (marked || limits?.forCompaction) {
-            const first = marked
-              ? entries.findIndex((entry) => entry.id === checkpoint.firstKeptEntryId)
-              : checkpointIndex + 1;
-            const retained =
-              first < 0
-                ? []
-                : entries.slice(first, limits?.forCompaction ? undefined : checkpointIndex);
-            if (
-              retained.some(
-                (entry) =>
-                  entry.type === "message" &&
-                  entry.message.role === "assistant" &&
-                  entry.message.api === undefined,
-              )
-            ) {
-              const sources = retained.filter(
-                (entry) =>
-                  entry.type === "message" &&
-                  (entry.message.role === "assistant" || entry.message.role === "toolResult"),
-              );
-              for (const batch of chunkItems(sources, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-                const pending = new Map(batch.map((entry) => [entry.seq, entry]));
-                for (const row of iterateSqliteQuerySync(
-                  database.db,
-                  transcriptRows
-                    .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
-                    .where("seq", "in", sqliteNumberSet([...pending.keys()])),
-                )) {
-                  const entry = pending.get(row.seq);
-                  if (entry?.type !== "message") {
-                    throw new Error("Unexpected checkpoint tool source");
-                  }
-                  const projected = projectSessionModelContextNavigation(
-                    hydrateContextEntry(row.event_json, entry),
-                  );
-                  if (
-                    projected.type !== "message" ||
-                    projected.id !== entry.id ||
-                    projected.message.role !== entry.message.role
-                  ) {
-                    throw new Error("Checkpoint tool source does not match the selected history");
-                  }
-                  entry.message = projected.message;
-                  pending.delete(row.seq);
-                }
-                if (pending.size) {
-                  throw new Error("Checkpoint tool source is unavailable");
-                }
-              }
-              prepared = undefined;
-            }
-          }
           if (seed) {
             if (seed.admittedKey) {
               const source = transcriptEventNavigationSql(database.db);

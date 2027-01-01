@@ -110,7 +110,11 @@ export function projectSessionModelContextNavigation(entry: SessionTreeEntry): S
           content: original.content,
         }),
         ...(operatorKind ? { kind: operatorKind } : {}),
-        ...(typeof details.status === "string" ? { status: details.status } : {}),
+        ...(message.role === "toolResult"
+          ? { status: typeof details.status === "string" ? details.status : null }
+          : typeof details.status === "string"
+            ? { status: details.status }
+            : {}),
       },
     };
   } else if (entry.type === "compaction" || entry.type === "branch_summary") {

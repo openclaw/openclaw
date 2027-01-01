@@ -57,73 +57,95 @@ import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcri
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { createTranscriptEventInserter, transcriptEventJsonSql } from "./transcript-payload.js";
 
-it("refreshes older tool facts before filtering a marked checkpoint", () =>
-  withOpenClawTestState({ label: "midturn-legacy-navigation" }, async (state) => {
-    const scope = {
-      agentId: "main",
-      sessionId: "midturn",
-      sessionKey: "agent:main:midturn",
-      storePath: state.statePath("transcript.sqlite"),
-    };
-    await importSqliteSessionRowsBatch([
-      {
-        ...scope,
-        entry: { sessionId: scope.sessionId, updatedAt: 1 },
-        transcriptMtimeMs: 1,
-        readTranscriptEvents(append) {
-          append({ ...header, id: scope.sessionId });
-          let parentId: string | null = null;
-          const add = (id: string, event: Record<string, unknown>) => {
-            append({ id, parentId, timestamp, ...event });
-            parentId = id;
-          };
-          const message = (id: string, value: unknown) =>
-            add(id, { type: "message", message: value });
-          message("user", msg.user("Original request"));
-          for (const [i, text] of ["pending-result", "consumed-result", "last-result"].entries()) {
-            message(
-              "call-" + i,
-              msg.assistant([msg.toolCall("read", {}, "tool-" + i)], { stopReason: "toolUse" }),
-            );
-            message(
-              "result-" + i,
-              msg.toolResult(text, {
-                toolCallId: "tool-" + i,
-                details: i === 0 ? { status: "running" } : {},
-              }),
-            );
-          }
-          add("checkpoint", {
-            type: "compaction",
-            firstKeptEntryId: "user",
-            summary: "summary",
-            tokensBefore: 100,
-            details: { readFiles: [], modifiedFiles: [], consumedBeforeEntryId: "call-2" },
-          });
+it.each([false, true])(
+  "refreshes compressed legacy tool facts before repeat reads (assistant=%s)",
+  (oldAssistant) =>
+    withOpenClawTestState({ label: "midturn-legacy-navigation" }, async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionId: "midturn",
+        sessionKey: "agent:main:midturn",
+        storePath: state.statePath("transcript.sqlite"),
+      };
+      await importSqliteSessionRowsBatch([
+        {
+          ...scope,
+          entry: { sessionId: scope.sessionId, updatedAt: 1 },
+          transcriptMtimeMs: 1,
+          readTranscriptEvents(append) {
+            append({ ...header, id: scope.sessionId });
+            let parentId: string | null = null;
+            const add = (id: string, event: Record<string, unknown>) => {
+              append({ id, parentId, timestamp, ...event });
+              parentId = id;
+            };
+            const message = (id: string, value: unknown) =>
+              add(id, { type: "message", message: value });
+            message("user", msg.user("Original request"));
+            for (const [i, text] of [
+              "pending-result",
+              "consumed-result",
+              "last-result",
+            ].entries()) {
+              message(
+                "call-" + i,
+                Object.assign(
+                  msg.assistant([msg.toolCall("read", {}, "tool-" + i)], { stopReason: "toolUse" }),
+                  oldAssistant
+                    ? { __openclaw: { upstreamUserText: "private assistant ".repeat(4000) } }
+                    : {},
+                ),
+              );
+              message(
+                "result-" + i,
+                msg.toolResult(text, {
+                  toolCallId: "tool-" + i,
+                  details: {
+                    ...(i === 0 ? { status: "running" } : {}),
+                    hidden: "private result ".repeat(4000),
+                  },
+                }),
+              );
+            }
+            add("checkpoint", {
+              type: "compaction",
+              firstKeptEntryId: "user",
+              summary: "summary",
+              tokensBefore: 100,
+              details: { readFiles: [], modifiedFiles: [], consumedBeforeEntryId: "call-2" },
+            });
+          },
         },
-      },
-    ]);
-    const original = loadTranscriptEventsSync(scope);
-    runOpenClawAgentWriteTransaction(
-      ({ db }) => {
-        db.prepare(
-          "UPDATE transcript_events SET navigation_json=json_remove(navigation_json, '$.model.message.api', '$.model.message.responseId', '$.model.message.turnId', '$.model.message.details.status') WHERE session_id=?",
-        ).run(scope.sessionId);
-      },
-      toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
-    );
-    const request = { limits: { maxBytes: 100000, maxEvents: 100 } };
-    for (const result of await readWorker({
-      scope,
-      requests: [request, request, { mode: "messages" }],
-    })) {
-      expect(result.json).toContain("Original request");
-      expect(result.json).toContain("pending-result");
-      expect(result.json).toContain("last-result");
-      expect(result.json).not.toContain("consumed-result");
-    }
-    expect(loadTranscriptEventsSync(scope)).toEqual(original);
-  }));
+      ]);
+      const original = loadTranscriptEventsSync(scope);
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          expect(
+            db
+              .prepare(
+                "SELECT count(*) AS n FROM transcript_events WHERE session_id=? AND event_zstd IS NOT NULL AND navigation_json IS NOT NULL",
+              )
+              .get(scope.sessionId),
+          ).toEqual({ n: oldAssistant ? 6 : 3 });
+          db.prepare(
+            "UPDATE transcript_events SET navigation_json=json_remove(navigation_json, '$.model.message.api', '$.model.message.responseId', '$.model.message.turnId', '$.model.message.details.status') WHERE session_id=?",
+          ).run(scope.sessionId);
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      const request = { limits: { maxBytes: 100000, maxEvents: 6 } };
+      for (const result of await readWorker({
+        scope,
+        requests: [request, request, { mode: "messages" }],
+      })) {
+        expect(result.json).toContain("Original request");
+        expect(result.json).toContain("pending-result");
+        expect(result.json).toContain("last-result");
+        expect(result.json).not.toContain("consumed-result");
+      }
+      expect(loadTranscriptEventsSync(scope)).toEqual(original);
+    }),
+);
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };

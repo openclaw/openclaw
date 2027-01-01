@@ -17,6 +17,7 @@ import {
   jsonSetPath,
   jsonType,
   jsonValid,
+  jsonValue,
 } from "../../infra/database-engine/json-values.js";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { supportsNodeSqliteJsonb } from "../../infra/node-sqlite.js";
@@ -274,21 +275,41 @@ export function projectModelContextNavigationSql(
   const messageOperatorKind = systemUpdateKindSql(db, message);
   const entryOperatorKind = systemUpdateKindSql(db, event);
   const customMessage = /* kysely-allow-raw: custom-message navigation omits payload text. */ sql<string>`json_set(${entry}, '$.content', json('[]'))`;
-  const calls = /* kysely-allow-raw: pairing needs call identities, never tool arguments or result bodies. */ sql<string>`(SELECT json_group_array(json_patch(json_object(
-    'type', ${contentPropertySql(event, "type")}, 'id', ${contentPropertySql(event, "id")},
-    'name', ${contentPropertySql(event, "name")}), CASE WHEN ${contentPropertySql(event, "async")} = 1 THEN json('{"async":true}') ELSE json('{}') END))
+  const summary = jsonSetPath(db, entry, sql.lit("$.summary"), sql.lit(""));
+  const boundaryPath = sql.lit("$.details.consumedBeforeEntryId");
+  const boundary = jsonPathValue(db, event, boundaryPath);
+  const statusPath = sql.lit("$.message.details.status");
+  const call = jsonObjectValue(db, {
+    type: contentPropertySql(event, "type"),
+    id: contentPropertySql(event, "id"),
+    name: contentPropertySql(event, "name"),
+  });
+  const calls = /* kysely-allow-raw: pairing needs call identities, never tool arguments or result bodies. */ sql<string>`(SELECT json_group_array(json_patch(${call},
+    CASE WHEN ${contentPropertySql(event, "async")} = 1 THEN '{"async":true}' ELSE '{}' END))
     FROM json_each(${event}, '$.message.content') WHERE type = 'object'
     AND ${contentPropertySql(event, "type")} IN ('toolCall', 'toolUse', 'functionCall'))`;
   const synthetic = /* kysely-allow-raw: pairing prefers real results over synthetic missing-result placeholders. */ sql<number>`COALESCE(json_extract(${event}, ${`$.message.details.${SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY}`}), 0) = 1 OR EXISTS (
     SELECT 1 FROM json_each(${event}, '$.message.content') WHERE type = 'object'
     AND ${contentPropertySql(event, "type")} = 'text' AND ${contentPropertySql(event, "text")} = ${LEGACY_MISSING_TOOL_RESULT_TEXT})`;
+  const details = sql<string>`json_patch(${jsonObjectValue(db, {
+    [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: jsonValue(
+      db,
+      sql`CASE WHEN (${synthetic}) THEN 'true' ELSE 'false' END`,
+    ),
+  })}, CASE WHEN ${messageOperatorKind} IS NULL THEN '{}' ELSE ${jsonObjectValue(db, { kind: messageOperatorKind })} END)`;
+  const status = jsonPathValue(db, event, statusPath);
+  const messageDetails = sql<string>`CASE WHEN ${jsonPathValue(db, event, sql.lit("$.message.role"))} = 'toolResult'
+    OR ${jsonType(db, event, statusPath)} = 'text' THEN ${jsonSetPath(
+      db,
+      details,
+      sql.lit("$.status"),
+      sql`CASE WHEN ${jsonType(db, event, statusPath)} = 'text' THEN ${status} ELSE NULL END`,
+    )} ELSE ${details} END`;
   const navigation = /* kysely-allow-raw: retain readable empty bodies only for navigation outside the model window. */ sql<string>`CASE ${sqliteEntryType}
     WHEN 'message' THEN json_set(${entry}, '$.message', json_set(${messageFacts},
       '$.content', json(${calls}), '$.command', '', '$.output', '',
-      '$.providerReplay', json_object('type', json_extract(${event}, '$.message.providerReplay.type')),
-      '$.details', json_patch(json_patch(json_object(${SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY}, json(CASE WHEN (${synthetic}) THEN 'true' ELSE 'false' END)),
-        CASE WHEN ${messageOperatorKind} IS NULL THEN json('{}') ELSE json_object('kind', ${messageOperatorKind}) END),
-        CASE WHEN json_type(${event}, '$.message.details.status') = 'text' THEN json_object('status', json_extract(${event}, '$.message.details.status')) ELSE json('{}') END)))
+      '$.providerReplay', ${jsonObjectValue(db, { type: jsonPathValue(db, event, sql.lit("$.message.providerReplay.type")) })},
+      '$.details', json(${messageDetails})))
     WHEN 'custom_message' THEN CASE WHEN ${entryOperatorKind} IS NULL THEN ${customMessage}
       ELSE json_set(${customMessage}, '$.details', json_object('kind', ${entryOperatorKind})) END
     WHEN 'custom' THEN CASE WHEN ${jsonPathValue(db, event, sql.lit("$.customType"))} = 'openclaw.system-prompt'
@@ -309,11 +330,10 @@ export function projectModelContextNavigationSql(
         true,
       )}
       ELSE ${entry} END
-    WHEN 'compaction' THEN CASE WHEN json_type(${event}, '$.details.consumedBeforeEntryId') = 'text'
-      AND length(json_extract(${event}, '$.details.consumedBeforeEntryId')) BETWEEN 1 AND 256
-      THEN json_set(${entry}, '$.summary', '', '$.details.consumedBeforeEntryId', json_extract(${event}, '$.details.consumedBeforeEntryId'))
-      ELSE json_set(${entry}, '$.summary', '') END
-    WHEN 'branch_summary' THEN json_set(${entry}, '$.summary', '')
+    WHEN 'compaction' THEN CASE WHEN ${jsonType(db, event, boundaryPath)} = 'text'
+      AND length(${boundary}) BETWEEN 1 AND 256
+      THEN ${jsonSetPath(db, summary, boundaryPath, boundary)} ELSE ${summary} END
+    WHEN 'branch_summary' THEN ${summary}
     ELSE ${entry} END`;
   return /* kysely-allow-raw: project deep text before retaining navigation; validated JSONB stays native. */ sql<string>`CASE WHEN ${nativeJsonValid} THEN ${navigation}
     ELSE ${projectDeepModelContextSql(db, event, true)} END`;
@@ -412,7 +432,8 @@ function postgresModelNavigationSql(
       'providerReplay', jsonb_build_object('type', ${message} #>> '{providerReplay,type}'),
       'details', jsonb_build_object(${sql.lit(SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY)}, (${synthetic})) ||
         CASE WHEN ${kind} IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('kind', ${kind}) END ||
-        CASE WHEN jsonb_typeof(${message} #> '{details,status}') = 'string' THEN jsonb_build_object('status', ${message} #> '{details,status}') ELSE '{}'::jsonb END))
+        CASE WHEN ${message} ->> 'role' = 'toolResult' OR jsonb_typeof(${message} #> '{details,status}') = 'string'
+          THEN jsonb_build_object('status', CASE WHEN jsonb_typeof(${message} #> '{details,status}') = 'string' THEN ${message} #> '{details,status}' ELSE 'null'::jsonb END) ELSE '{}'::jsonb END))
     WHEN 'custom_message' THEN ${entry} || jsonb_build_object('content', '[]'::jsonb) ||
       CASE WHEN ${customKind} IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('details', jsonb_build_object('kind', ${customKind})) END
     WHEN 'custom' THEN CASE WHEN ${event} ->> 'customType' = 'openclaw.system-prompt'

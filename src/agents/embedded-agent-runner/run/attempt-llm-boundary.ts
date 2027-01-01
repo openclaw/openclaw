@@ -524,23 +524,12 @@ export function installModelPromptProjection(params: {
     ) {
       text = firstText;
     }
-    const continuation =
+    const retryText =
       continuing && !context
-        ? [
-            params.prependContext,
-            params.transcriptPrompt !== firstText && params.transcriptPrompt !== frozen
-              ? params.transcriptPrompt
-              : undefined,
-            params.modelPrompt !== params.transcriptPrompt &&
-            params.modelPrompt !== firstText &&
-            params.modelPrompt !== frozen
-              ? params.modelPrompt
-              : undefined,
-            params.appendContext,
-          ]
-            .filter(Boolean)
-            .join("\n\n")
-        : "";
+        ? resolveModelPromptText({ ...params, text: params.transcriptPrompt })
+        : undefined;
+    const continuation =
+      retryText !== undefined && retryText !== firstText && retryText !== frozen ? retryText : "";
     if (
       text === undefined ||
       !(

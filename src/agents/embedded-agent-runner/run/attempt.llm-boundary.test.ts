@@ -528,4 +528,46 @@ describe("normalizeMessagesForLlmBoundary", () => {
     expect(captured).toHaveLength(3);
     expect(session.agent.transformContext).toBe(originalTransform);
   });
+  it.each([false, true])(
+    "composes one retry with hooks and a frozen original (%s)",
+    async (frozen) => {
+      const original = {
+        ...user("Original request"),
+        ...(frozen
+          ? { __openclaw: { modelPromptProjection: { version: 1, text: "Original request" } } }
+          : {}),
+      };
+      const messages: AgentMessage[] = [
+        original,
+        makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "active", name: "read", arguments: {} }],
+          stopReason: "toolUse",
+        }),
+      ];
+      const session = { agent: { transformContext: async (input: AgentMessage[]) => input } };
+      const release = installModelPromptProjection({
+        session,
+        transcriptPrompt: "RUNTIME_RETRY",
+        modelPrompt: "HOOK_BEFORE\n\nRUNTIME_RETRY\n\nHOOK_AFTER",
+        prependContext: "HOOK_BEFORE",
+        appendContext: "HOOK_AFTER",
+        replayCurrentTranscript: true,
+        shouldCapturePrompt: () => true,
+      });
+      try {
+        const result = JSON.stringify(
+          normalizeMessagesForLlmBoundary(await session.agent.transformContext(messages)).flatMap(
+            (message) => ("content" in message ? [message.content] : []),
+          ),
+        );
+        for (const text of ["Original request", "RUNTIME_RETRY", "HOOK_BEFORE", "HOOK_AFTER"]) {
+          expect(result.split(text)).toHaveLength(2);
+        }
+        expect(messages).toHaveLength(2);
+        expect(contentOf(original)).toBe("Original request");
+      } finally {
+        release();
+      }
+    },
+  );
 });

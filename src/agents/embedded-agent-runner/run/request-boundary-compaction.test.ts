@@ -1299,14 +1299,9 @@ describe("stored history at the request boundary", () => {
     },
   );
 
-  it.each([
-    { contextWindow: 200_000, keep: undefined },
-    { contextWindow: 100_000, keep: undefined },
-    { contextWindow: 1_000_000, keep: undefined },
-    { contextWindow: 200_000, keep: 20_000 },
-  ])(
-    "keeps the admitted request through tool rounds at $contextWindow (keep=$keep)",
-    async ({ contextWindow, keep }) => {
+  it.each([200_000, 100_000, 1_000_000])(
+    "keeps the admitted request through tool rounds at %s",
+    async (contextWindow) => {
       const { scope, writer } = await stored();
       for (let i = 1; i <= 3; i++) {
         await appendTurn(writer, i);
@@ -1348,11 +1343,8 @@ describe("stored history at the request boundary", () => {
         });
       };
       const checkpoints: string[] = [];
-      const retained = (last: number) =>
-        keep
-          ? ["read-1", "read-2", "read-3", "send", "read-4", "read-5", "read-6", "read-7", "read-8"]
-          : ["read-2", "send", `read-${last}`];
-      for (const last of keep ? [8] : [8, 10]) {
+      const retained = (last: number) => ["read-2", "send", `read-${last}`];
+      for (const last of [8, 10]) {
         for (let i = last === 8 ? 1 : 9; i <= last; i++) {
           await appendRead(i);
           if (i === 3) {
@@ -1386,13 +1378,11 @@ describe("stored history at the request boundary", () => {
         }
         const originals = structuredClone(history.getBranch());
         const f = await fixture({
-          history: keep
-            ? history
-            : await SessionManager.openBoundedAsync(scope, { maxBytes: 65536, maxEvents: 6 }),
+          history: await SessionManager.openBoundedAsync(scope, { maxBytes: 65536, maxEvents: 6 }),
           recorder,
           model: route,
           contextTokenBudget: contextWindow,
-          settingsManager: SettingsManager.inMemory({ compaction: { keepRecentTokens: keep } }),
+          settingsManager: SettingsManager.inMemory(),
         });
         replies = ["summary"];
         for (let retry = 0; retry < 2; retry++) {
@@ -1419,7 +1409,7 @@ describe("stored history at the request boundary", () => {
         const checkpoint = history.getBranch().findLast((e) => e.type === "compaction")!;
         expect(checkpoint.firstKeptEntryId).toBe(requestId);
         expect(Reflect.get(checkpoint.details ?? {}, "consumedBeforeEntryId")).toBe(
-          keep ? undefined : originals.at(-2)?.id,
+          originals.at(-2)?.id,
         );
         checkpoints.push(checkpoint.id);
         const messages = history.buildSessionContext().messages;
@@ -1456,11 +1446,7 @@ describe("stored history at the request boundary", () => {
         expect(wire).toContain("Hold delivery.");
         expect(wire).toContain(`read-${last}xxxx`);
         expect(wire).toContain(image);
-        if (keep) {
-          expect(wire).toContain(`read-${last - 1}xxxx`);
-        } else {
-          expect(wire).not.toContain(`read-${last - 1}xxxx`);
-        }
+        expect(wire).not.toContain(`read-${last - 1}xxxx`);
         history = await SessionManager.openAsync(scope);
       }
       for (const [i, id] of checkpoints.entries()) {
@@ -1476,6 +1462,64 @@ describe("stored history at the request boundary", () => {
       }
     },
   );
+
+  it("honors a positive recent-token budget on the first admitted checkpoint", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 1);
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { ...scope, sessionEntry: undefined },
+      input: { text: "Original task", timestamp: 2, idempotencyKey: "positive-tail" },
+    });
+    await recorder.persistApproved();
+    const history = await SessionManager.openAsync(scope);
+    for (let i = 0; i < 8; i++) {
+      await history.appendMessageAsync(
+        createAssistant(
+          model,
+          [{ type: "toolCall", id: "tail-" + i, name: "read", arguments: {} }],
+          "toolUse",
+          100,
+        ),
+      );
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "tail-" + i,
+        toolName: "read",
+        isError: false,
+        timestamp: 3 + i,
+        content: [{ type: "text", text: "tail-" + i + " x".repeat(16000) }],
+      });
+    }
+    const original = structuredClone(history.getBranch());
+    const f = await fixture({
+      history,
+      recorder,
+      contextTokenBudget: 200000,
+      settingsManager: SettingsManager.inMemory({ compaction: { keepRecentTokens: 20000 } }),
+    });
+    replies = ["summary"];
+    for (let attempt = 0; attempt < 2 && completedCompactions(f.events).length === 0; attempt++) {
+      try {
+        await f.prepareRequest(190000);
+      } catch (error) {
+        expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
+      }
+    }
+    expect(completedCompactions(f.events)).toHaveLength(1);
+    const reloaded = await SessionManager.openAsync(scope);
+    expect(reloaded.getBranch().slice(0, original.length)).toEqual(original);
+    const checkpoint = reloaded.getBranch().findLast((e) => e.type === "compaction")!;
+    expect(checkpoint.firstKeptEntryId).not.toBe(recorder.getAdmissionReceipt()!.entryId);
+    const ids = f.session.messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId);
+    expect(ids.length).toBeLessThan(8);
+    expect(ids).toContain("tail-7");
+    expect(
+      reloaded
+        .buildSessionContext()
+        .messages.filter((m) => m.role === "toolResult")
+        .map((m) => m.toolCallId),
+    ).toEqual(ids);
+  });
 
   it("uses token pressure in a later tool round after token compaction and replay of the same user turn", async () => {
     const { scope, writer } = await stored();

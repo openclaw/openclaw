@@ -187,7 +187,13 @@ export function consumedToolSteps(
   before?: string,
 ) {
   const consumed = new Set<string>();
-  if (start < 0 || entries[start]?.role !== "user" || entries[start]?.excluded) {
+  const first = entries[start];
+  if (
+    start < 0 ||
+    !first ||
+    first.excluded ||
+    (first.role !== "user" && !(first.role === "assistant" && first.toolStep))
+  ) {
     return consumed;
   }
   const seen = new Set<string>();
@@ -195,7 +201,7 @@ export function consumedToolSteps(
   let calls = new Map<string, string>();
   let eligible = false;
   let reached = false;
-  for (let i = start + 1; i < end; i++) {
+  for (let i = start + (first.role === "user" ? 1 : 0); i < end; i++) {
     const item = entries[i];
     if (!item || item.type === "reset" || item.placementResultIds || item.pendingBackground) {
       return new Set<string>();
@@ -250,6 +256,14 @@ export function consumedToolSteps(
     }
   }
   return before && !reached ? new Set<string>() : consumed;
+}
+
+export function collectConsumedToolSteps(entries: readonly SessionContextEntryFact[]): Set<string> {
+  const { boundaryIndex, firstKeptIndex } = resolveSessionContextWindow(entries);
+  const before = entries[boundaryIndex]?.consumedBeforeEntryId;
+  return before
+    ? consumedToolSteps(entries, firstKeptIndex, boundaryIndex, before)
+    : new Set<string>();
 }
 
 type ContextEntry = Pick<SessionContextEntryFact, "id" | "type" | "firstKeptEntryId">;
