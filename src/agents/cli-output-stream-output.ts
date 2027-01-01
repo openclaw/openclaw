@@ -77,7 +77,7 @@ export function createClaudeRestartStream() {
   };
   const use = (index: number, part: Record<string, unknown>) => {
     if (!isClaudeToolUseBlockType(part.type) || typeof part.id !== "string") {
-      return;
+      return undefined;
     }
     const toolUseId = part.id;
     const prior = tools.get(toolUseId);
