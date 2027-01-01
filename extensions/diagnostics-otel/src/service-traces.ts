@@ -365,19 +365,32 @@ export function createDiagnosticsTraceRuntime(
     }
     return resolvedTraceParent(scope, trustedSpanAliasOwner(evt));
   };
+  const hasInvalidatedSender = (scope: DiagnosticTraceContext) => {
+    for (const id of [scope.spanId, scope.parentSpanId]) {
+      const retained =
+        id && retainedChannelTurns.get(retainedTrustedSpanContextKey(scope.traceId, id));
+      if (retained && !retained.context) {
+        return true;
+      }
+    }
+    return false;
+  };
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
     localDeliveryScope?: boolean,
   ) => {
     const parent = exportedInternalOrTrustedContext(evt, metadata);
-    if (parent === null) {
-      return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
-    }
     if (parent) {
       return parent;
     }
     const scope = internalOrTrustedTraceContext(evt, metadata);
+    if (scope && hasInvalidatedSender(scope)) {
+      return null;
+    }
+    if (parent === null) {
+      return explicitParentContext(scope) ?? null;
+    }
     return scope && localDeliveryScope ? null : contextForTraceContext(scope);
   };
   const resolveTurnContext = (traceContext: DiagnosticTraceContext) => {
@@ -662,12 +675,7 @@ export function createDiagnosticsTraceRuntime(
         if (exportedContext(scope, undefined, undefined, true)) {
           return "retained";
         }
-        for (const id of [scope.spanId, scope.parentSpanId]) {
-          if (id && retainedChannelTurns.has(retainedTrustedSpanContextKey(scope.traceId, id))) {
-            return "invalidated";
-          }
-        }
-        return undefined;
+        return hasInvalidatedSender(scope) ? "invalidated" : undefined;
       },
       retryChannelTurn(scope, state) {
         const span = scope.spanId && activeTrustedSpans.get(scope.spanId);

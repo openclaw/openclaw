@@ -1597,14 +1597,17 @@ test.each(["active", "restored", "child"] as const)(
   },
 );
 
-test("does not restore a previous collector's deferred sender under another live run", async () => {
+test("does not reuse a previous collector's sender for active or deferred deliveries", async () => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();
   onTestFinished(() => receiver.close());
   releasePreloadedOtelGlobals();
   const endpoint = "http://127.0.0.1:" + port;
   const { service } = await startOtelService({ endpoint, traces: true });
-  const prior = { ...runBase, trace: createDiagnosticTraceContext() };
+  const prior = {
+    ...runBase,
+    trace: createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: SPAN_ID }),
+  };
   emit({ type: "run.started", ...prior });
   emit({ type: "run.completed", ...prior, ...completed });
   await waitForDiagnosticEventsDrained();
@@ -1616,13 +1619,17 @@ test("does not restore a previous collector's deferred sender under another live
   await waitForDiagnosticEventsDrained();
   await runWithDiagnosticTraceContext(other.trace, () => deliverAnnouncement(prior.trace));
   await deliverAnnouncement(createChildDiagnosticTraceContext(prior.trace));
+  await runWithDiagnosticTraceContext(prior.trace, () => deliverTestPayload("discord"));
+  await runWithDiagnosticTraceContext(createChildDiagnosticTraceContext(prior.trace), () =>
+    deliverTestPayload("discord"),
+  );
   emit({ type: "run.completed", ...other, ...completed });
   await waitForDiagnosticEventsDrained();
   await service.stop?.(next);
   const sent = receiver.capturedSpans.filter((s) => s.name === "openclaw.message.delivery");
-  expect(sent).toHaveLength(2);
+  expect(sent).toHaveLength(4);
   for (const delivery of sent) {
-    expect(delivery).toMatchObject({
+    expect.soft(delivery).toMatchObject({
       parent: false,
       attributes: { "openclaw.parent_missing": true },
     });
