@@ -455,13 +455,23 @@ async function dispatchChannelTurnWithDeliveryOwner(
     info: ChannelDeliveryInfo,
     operation: ChannelDeliveryOperation<T>,
   ): Promise<ChannelDeliveryResult | void> {
-    const preparedPayloadResult = delivery.preparePayload
-      ? await delivery.preparePayload(payload, info)
-      : payload;
-    const preparedValue =
-      preparedPayloadResult === null
-        ? null
-        : operation.prepare(copyReplyPayloadMetadata(payload, preparedPayloadResult));
+    let preparedValue: T | null;
+    try {
+      const preparedPayloadResult = delivery.preparePayload
+        ? await delivery.preparePayload(payload, info)
+        : payload;
+      preparedValue =
+        preparedPayloadResult === null
+          ? null
+          : operation.prepare(copyReplyPayloadMetadata(payload, preparedPayloadResult));
+    } catch (error) {
+      // Preparation runs before either sender takes custody. Settle only
+      // explicit permanent rejections against the original pending final.
+      if (isPlatformMessageRejectedError(error)) {
+        await settleFailedPendingFinalDelivery(payload, error);
+      }
+      throw error;
+    }
     if (preparedValue === null) {
       return await suppressReply(payload, info, "no_visible_payload");
     }

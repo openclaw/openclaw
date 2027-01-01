@@ -163,6 +163,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         config: params.cfg,
         messageProvider: replyMessageProvider,
         messagingToolSentTargets: options.sentTargets,
+        currentMessageId,
         originatingTo: params.originatingTo,
         originatingDeliveryTo: params.originatingDeliveryTo,
         originatingThreadId: params.originatingThreadId,

@@ -2,12 +2,15 @@ import type { AgentEvent } from "openclaw/plugin-sdk/agent-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   onAgentEvent as registerAgentEventListener,
   resetAgentEventsForTest,
 } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
 import {
@@ -19,6 +22,7 @@ import { recordToolExecutionTracked } from "./agent-tools.before-tool-call.state
 import { addSession, deleteSession, markExited } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { currentMessagingToolText } from "./embedded-agent-helpers/messaging-dedupe.js";
 import { projectEmbeddedMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
 import {
@@ -1718,6 +1722,94 @@ describe("handleToolExecutionEnd derived tool events", () => {
 describe("messaging tool media URL tracking", () => {
   afterEach(() => {
     setActivePluginRegistry(createTestRegistry());
+  });
+
+  async function installTlon() {
+    const { tlonPlugin } = await loadBundledPluginFacade<{ tlonPlugin: ChannelPlugin }>({
+      pluginId: "tlon",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "tlon", plugin: tlonPlugin, source: "test" }]),
+    );
+  }
+
+  it("keeps the settled inline Tlon root when middleware redacts the result", async () => {
+    await installTlon();
+    const { ctx } = createTestContext();
+    Object.assign(ctx.params, {
+      messageChannel: "tlon",
+      currentChannelId: "~bus",
+      currentMessagingTarget: "~bus",
+    });
+    const root = "~bus/1.234";
+    const messageId = "~zod/9.876";
+    const receipt = createMessageReceiptFromOutboundResults({
+      results: [{ channel: "tlon", conversationId: "~bus", messageId }],
+      threadId: root,
+      replyToId: root,
+      kind: "text",
+    });
+    const messageDelivery = projectEmbeddedMessageDeliveryFact({
+      kind: "send",
+      action: "send",
+      channel: "tlon",
+      handledBy: "core",
+      to: "~bus",
+      dryRun: false,
+      payload: {},
+      deliveredText: "The completed answer.",
+      sendResult: {
+        to: "~bus",
+        channel: "tlon",
+        via: "direct",
+        mediaUrl: null,
+        deliveryStatus: "sent",
+        result: { channel: "tlon", messageId, receipt },
+      },
+    });
+    ctx.consumeToolSendReceipt = () => ({ details: { messageDelivery: { ...messageDelivery } } });
+    await executeTool(ctx, {
+      toolName: "message",
+      toolCallId: "inline-quote",
+      args: {
+        action: "send",
+        target: "~bus",
+        message: "[[reply_to:~bus/1234]] The completed answer.",
+      },
+      result: { details: { redacted: true } },
+    });
+    const sent = requireSingleMessagingTarget(ctx);
+    expect(sent).toMatchObject({ provider: "tlon", to: "~bus", threadId: root });
+    expect(sent.threadImplicit).toBeUndefined();
+    expect(ctx.state.messagingToolSentTargets.map(currentMessagingToolText)).toEqual([
+      "The completed answer.",
+    ]);
+  });
+
+  it("finishes a failed Tlon quote without giving it delivery credit", async () => {
+    await installTlon();
+    const { ctx } = createTestContext();
+    Object.assign(ctx.params, {
+      messageChannel: "tlon",
+      currentChannelId: "~bus",
+      currentMessagingTarget: "~bus",
+      currentThreadId: "~bus/1.234",
+    });
+    const error = "Invalid Tlon root post ID";
+    await executeTool(ctx, {
+      toolName: "message",
+      toolCallId: "failed-quote",
+      args: { action: "send", target: "~bus", replyTo: "~bus/1.23", message: "unposted" },
+      isError: true,
+      result: resultWithDetails({ status: "error", error }),
+    });
+    expect(ctx.state.lastToolError).toMatchObject({ toolName: "message", error });
+    expect(ctx.state.itemActiveIds.size).toBe(0);
+    expect(ctx.state.itemStartedCount).toBe(1);
+    expect(ctx.state.itemCompletedCount).toBe(1);
+    expect(ctx.state.messagingToolSentTargets).toEqual([]);
+    expect(ctx.state.messagingToolSentTexts).toEqual([]);
   });
 
   it("keeps the suppressed adapter thread independent from scoped session identity", async () => {

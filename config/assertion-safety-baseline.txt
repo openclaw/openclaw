@@ -787,7 +787,6 @@ extensions/tlon/src/monitor/approval-runtime.ts	2
 extensions/tlon/src/monitor/approval.ts	1
 extensions/tlon/src/monitor/authorization.ts	1
 extensions/tlon/src/monitor/discovery.ts	1
-extensions/tlon/src/monitor/history.ts	2
 extensions/tlon/src/monitor/index.ts	5
 extensions/tlon/src/settings.ts	5
 extensions/tlon/src/setup-core.ts	3

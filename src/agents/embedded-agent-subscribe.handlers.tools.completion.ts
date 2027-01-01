@@ -325,7 +325,8 @@ export async function prepareToolExecutionEnd(
       : [];
   const extractionResult = applyToolSendReceiptForExtraction(result, toolSendReceiptResult);
   const confirmedMessageTarget =
-    messageTarget && extractMessagingToolSendResult(messageTarget, extractionResult);
+    messageTarget &&
+    extractMessagingToolSendResult(messageTarget, extractionResult, messageDelivery);
   const deliveredToCurrentRoute =
     didDeliverMessagingResult &&
     isDeliveredMessagingToolSendToCurrentSource({

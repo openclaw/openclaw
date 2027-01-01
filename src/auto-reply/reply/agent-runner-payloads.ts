@@ -215,6 +215,7 @@ export async function buildReplyPayloads(params: {
           config: params.config,
           messageProvider,
           messagingToolSentTargets,
+          currentMessageId: params.currentMessageId,
           originatingTo,
           originatingThreadId: params.originatingThreadId,
           accountId,

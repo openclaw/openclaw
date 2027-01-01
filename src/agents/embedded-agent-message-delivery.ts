@@ -102,6 +102,15 @@ function confirmedMessagePost(
   };
 }
 
+// Only a single core send can confirm placement. Creation and broadcast
+// facts also carry thread IDs, but those can belong to another recipient.
+const deliveredThreadIdKey = Symbol.for("openclaw.messageDelivery.deliveredThreadId");
+
+export function readDeliveredThreadId(fact?: object): string | undefined {
+  const id = fact && deliveredThreadIdKey in fact ? fact[deliveredThreadIdKey] : undefined;
+  return typeof id === "string" ? id : undefined;
+}
+
 export type EmbeddedMessageDeliveryFact = {
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
@@ -437,7 +446,7 @@ export function pluginBroadcastHasDelivery(value: unknown): boolean {
 
 function projectSend(
   result: MessageSendResult,
-  deliveredText?: string,
+  send?: Extract<MessageActionResult, { kind: "send" }>,
 ): EmbeddedMessageDeliveryFact {
   const delivery = result.result;
   const fact = projectReceiptDelivery(delivery);
@@ -455,12 +464,14 @@ function projectSend(
         : result.deliveryStatus === "sent" || fact.primaryPlatformMessageId
           ? "settled"
           : "failed";
+  const settled = status === "settled" && !partialDelivery && send && !send.dryRun;
   return {
     ...fact,
     status,
     partialDelivery,
-    ...(status === "settled" && !partialDelivery && deliveredText
-      ? { [deliveredMessageTextKey]: deliveredText }
+    ...(settled && send.deliveredText ? { [deliveredMessageTextKey]: send.deliveredText } : {}),
+    ...(settled && fact.createdThreadIds.length === 1
+      ? { [deliveredThreadIdKey]: fact.createdThreadIds[0] }
       : {}),
   };
 }
@@ -488,7 +499,7 @@ export function projectEmbeddedMessageDeliveryFact(
   }
   if (result.kind === "send") {
     return result.handledBy === "core" && result.sendResult
-      ? projectSend(result.sendResult, result.deliveredText)
+      ? projectSend(result.sendResult, result)
       : result.handledBy === "internal-source"
         ? {
             status: result.dryRun ? "dryRun" : "settled",
@@ -609,8 +620,11 @@ export function readEmbeddedMessageDeliveryFact(
     return undefined;
   }
   const post = getProgressPost(fact);
+  const threadId =
+    fact.status === "settled" && !fact.partialDelivery ? readDeliveredThreadId(fact) : undefined;
   return {
     status: fact.status,
+    ...(threadId !== undefined ? { [deliveredThreadIdKey]: threadId } : {}),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }
