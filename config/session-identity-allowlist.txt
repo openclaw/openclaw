@@ -105,7 +105,7 @@ extensions/codex/src/session-catalog-adoption.ts	2
 extensions/codex/src/session-catalog-control.ts	1
 extensions/codex/src/session-catalog-node-adoption.ts	2
 extensions/copilot/harness.ts	17
-extensions/copilot/src/attempt-transcript-journal.ts	2
+extensions/copilot/src/attempt-transcript-journal.ts	1
 extensions/crabbox/src/crabbox-worker-desktop-windows.ts	4
 extensions/crabbox/src/crabbox-worker-lifetime.ts	1
 extensions/crabbox/src/crabbox-worker-node-process.ts	4
