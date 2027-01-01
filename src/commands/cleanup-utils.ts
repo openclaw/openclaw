@@ -31,7 +31,11 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import { resolveGitReleasePrefixForRoot } from "../infra/git-release-paths.js";
+import {
+  GIT_RELEASE_LAUNCHER,
+  gitReleaseSlot,
+  resolveGitReleasePrefixForRoot,
+} from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readPackageName } from "../infra/package-json.js";
@@ -1158,6 +1162,9 @@ export async function removeStateAndLinkedPaths(
             stateDir,
             lockPaths,
             deferred.entry,
+            preservePaths.some((dir) => isCleanupEntryInside(dir, deferred.entry))
+              ? packageRoot
+              : null,
             cleanup.env,
           )
         : undefined;
@@ -1278,6 +1285,7 @@ async function planReleaseWorkspaces(
   stateDir: string,
   lockPaths: readonly string[],
   releaseDir: string,
+  retainedPackage: string | null,
   env?: NodeJS.ProcessEnv,
 ) {
   const targets = await Promise.allSettled(
@@ -1306,14 +1314,23 @@ async function planReleaseWorkspaces(
       return { target, ancestors, preserve: containsState ? [stateDir] : [] };
     }),
   );
+  const retainedPaths = retainedPackage
+    ? [retainedPackage, gitReleaseSlot(releaseDir), path.join(releaseDir, GIT_RELEASE_LAUNCHER)]
+    : [];
   const deferredEntries: string[] = [];
   let ancestors: CleanupDirectoryIdentity[] = [];
+  function deferWorkspace(entry: string) {
+    deferredEntries.push(entry);
+    return { entry, preserve: [], skipRemoval: true, scope: "claims" as const };
+  }
   async function checkWorkspace(index: number) {
     const workspace = dirs[index]!;
     const parents = await collectCleanupPathDependencies([path.dirname(workspace)]);
-    if (parents.entries.some(({ entry }) => isCleanupEntryInside(releaseDir, entry))) {
-      deferredEntries.push(workspace);
-      return undefined;
+    const throughRelease = parents.entries.some(({ entry }) =>
+      isCleanupEntryInside(releaseDir, entry),
+    );
+    if (!retainedPackage && throughRelease) {
+      return deferWorkspace(workspace);
     }
     const planned = targets[index]!;
     if (planned.status === "rejected") {
@@ -1324,17 +1341,32 @@ async function planReleaseWorkspaces(
     }
     const { target, ancestors: chain, preserve } = planned.value;
     const current = await captureCleanupPath(target.requested);
+    const insideRelease = isCleanupEntryInside(releaseDir, target.entry);
+    const leavesRelease = throughRelease && !insideRelease;
+    const overlapsRuntime =
+      insideRelease &&
+      retainedPaths.some(
+        (item) =>
+          isCleanupEntryInside(target.entry, item) || isCleanupEntryInside(item, target.entry),
+      );
+    if ((retainedPackage && leavesRelease) || overlapsRuntime) {
+      throw new Error("Cannot remove a workspace that overlaps the retained update installation.");
+    }
     if (current.stat) {
       assertSameCleanupEntry(target, current);
-      if (isCleanupEntryInside(releaseDir, target.entry)) {
-        deferredEntries.push(target.entry);
-        return undefined;
+      if (!retainedPackage && insideRelease) {
+        return deferWorkspace(target.entry);
       }
       if (chain.length > ancestors.length) {
         ancestors = chain;
       }
     }
-    return { entry: target.entry, preserve, missing: !current.stat };
+    return {
+      entry: target.entry,
+      preserve,
+      skipRemoval: !current.stat,
+      scope: target.stat?.isSymbolicLink() ? ("alias" as const) : ("workspace" as const),
+    };
   }
   return {
     checkWorkspace,
@@ -1414,7 +1446,7 @@ async function removeWorkspaceEntries(
   const prepareMetadata = async (
     workspace: string,
     removalEntries: string[],
-    scope: "workspace" | "alias" = "workspace",
+    scope: "workspace" | "alias" | "claims" = "workspace",
     retainedWorkspaceEntry?: string,
     stateDirOnly = legacyContext?.stateDirOnly.has(workspace) ?? false,
   ) => {
@@ -1441,9 +1473,10 @@ async function removeWorkspaceEntries(
             : {}),
         }),
       ),
-      statePlan: opts?.removeStateRows
-        ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace, scope))
-        : undefined,
+      statePlan:
+        opts?.removeStateRows && scope !== "claims"
+          ? await attempt(stateLabel, () => prepareWorkspaceStateDeletion(workspace, scope))
+          : undefined,
     };
   };
   const plannedMetadata: Awaited<ReturnType<typeof prepareMetadata>>[] | undefined = plan
@@ -1472,7 +1505,7 @@ async function removeWorkspaceEntries(
     const release = opts?.releaseWorkspaces;
     const removal = release
       ? await attempt(workspace, () => release.checkWorkspace(index))
-      : { entry, preserve: [], missing: false };
+      : { entry, preserve: [], skipRemoval: false, scope: undefined };
     if (!removal) {
       continue;
     }
@@ -1480,12 +1513,12 @@ async function removeWorkspaceEntries(
       (candidate) =>
         candidate.removalEntries.includes(entry) &&
         !candidate.removalEntries.some((owner) => successfulRemovals.has(owner)),
-    ) ?? [await prepareMetadata(workspace, [entry])];
+    ) ?? [await prepareMetadata(workspace, [entry], removal.scope)];
     if (index > 0) {
       await plan?.assertCurrent(prepared, opts?.dryRun ? undefined : successfulRemovals);
     }
     const result =
-      opts?.preserveWorkspace || removal.missing
+      opts?.preserveWorkspace || removal.skipRemoval
         ? { ok: true }
         : opts?.removeWorkspace
           ? { ok: (await attempt(workspace, () => opts.removeWorkspace!(entry))) === true }

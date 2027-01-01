@@ -353,7 +353,7 @@ export async function prepareLegacyWorkspaceStateReset(
     stateDir?: string;
     stateDirOnly?: boolean;
     env?: NodeJS.ProcessEnv;
-    scope?: "workspace" | "alias";
+    scope?: "workspace" | "alias" | "claims";
     retainedEntry?: {
       workspaceEntry: string;
       capture: (pathname: string) => Promise<SiblingAttestationEntry>;
@@ -363,15 +363,16 @@ export async function prepareLegacyWorkspaceStateReset(
   // Unlinking an alias retires its lexical claims, not the surviving target's
   // setup state or canonical claims. It must also work for unresolved targets.
   const workspacePath = resolveUserPath(workspaceDir, options?.env);
+  const scope = options?.scope ?? "workspace";
   const sources = createLegacyWorkspaceSourcePaths(
     workspacePath,
-    options?.scope === "alias"
+    scope !== "workspace"
       ? path.resolve(workspacePath)
       : await resolveCanonicalWorkspacePathAsync(workspacePath),
     options,
-    options?.scope,
+    scope === "claims" ? "alias" : scope,
   );
-  if (options?.stateDirOnly) {
+  if (options?.stateDirOnly || scope === "claims") {
     sources.setupStatePaths = [];
     sources.siblingAttestationPaths = [];
   }

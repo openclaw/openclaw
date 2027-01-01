@@ -615,6 +615,13 @@ it.each(["inactive", "running"])(
     const release = state.statePath("git-install");
     const workspace = path.join(release, "project");
     await state.writeText("git-install/project/notes.txt", "selected");
+    const key = createHash("sha256").update(workspace).digest("hex");
+    const marker = path.join(state.home, ".clawdbot", "workspace-attestations", `${key}.attested`);
+    const claims = [marker, `${marker}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`];
+    await fs.mkdir(path.dirname(marker), { recursive: true });
+    for (const claim of claims) {
+      await fs.writeFile(claim, `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`);
+    }
     await state.writeConfig({ agents: { defaults: { workspace } } });
     if (installation === "running") {
       runFromRelease(release);
@@ -627,25 +634,36 @@ it.each(["inactive", "running"])(
       nonInteractive: true,
     });
     expect(runtime.error).not.toHaveBeenCalled();
-    await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const removed of [workspace, ...claims]) {
+      await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+    }
     await expect(fs.stat(release)).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
 
-it.skipIf(process.platform === "win32").each(["terminal", "intermediate"])(
+it.skipIf(process.platform === "win32").each(["terminal", "intermediate", "external alias"])(
   "preserves the external target of the %s workspace link in the running update installation",
   async (kind) => {
     const { state, workspace: external } = await makeSelectedWorkspace();
     const release = state.statePath("git-install");
     const link = path.join(release, "link");
-    const workspace = kind === "terminal" ? link : path.join(link, "project");
-    const target = kind === "terminal" ? external : path.join(external, "project");
+    const workspace =
+      kind === "external alias"
+        ? state.path("alias")
+        : kind === "terminal"
+          ? link
+          : path.join(link, "project");
+    const target = kind === "intermediate" ? path.join(external, "project") : external;
     const marker = `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n2026-07-15T11:00:00.000Z\n`;
     await fs.mkdir(target, { recursive: true });
     await fs.writeFile(path.join(target, "notes.txt"), "retained");
     await fs.writeFile(`${target}.attested`, marker);
     await fs.mkdir(release, { recursive: true });
     await fs.symlink(external, link);
+    if (kind === "external alias") {
+      await fs.symlink(link, workspace);
+      await fs.writeFile(`${workspace}.attested`, marker);
+    }
     await fs.writeFile(`${link}.attested`, marker);
     await state.writeConfig({ agents: { defaults: { workspace } } });
     runFromRelease(release);
@@ -659,7 +677,54 @@ it.skipIf(process.platform === "win32").each(["terminal", "intermediate"])(
     expect(runtime.error).not.toHaveBeenCalled();
     expect(await fs.readFile(path.join(target, "notes.txt"), "utf8")).toBe("retained");
     expect(await fs.readFile(`${target}.attested`, "utf8")).toBe(marker);
-    await expect(fs.lstat(release)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const removed of [release, workspace, `${workspace}.attested`]) {
+      await expect(fs.lstat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["project", "openclaw"])(
+  "handles workspace %s while retaining the running macOS service installation",
+  async (name) => {
+    mockSystemAccountHome();
+    const state = await makeState();
+    const prefix = state.statePath("git-install");
+    const release = path.join(prefix, "releases", "current", "openclaw");
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const { writeLauncher } = await import("../update/launcher.js");
+    const launcher = await writeLauncher(prefix);
+    const workspace = path.join(prefix, name);
+    if (name === "project") {
+      await state.writeText("git-install/project/notes.txt", "selected");
+    }
+    await state.writeConfig({ agents: { defaults: { workspace } } });
+    runFromRelease(prefix);
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    vi.spyOn(launchdExec, "execLaunchctl").mockResolvedValue({
+      code: 113,
+      stdout: "",
+      stderr: "Could not find service",
+      termination: "exit",
+    });
+    const runtime = quietRuntime();
+    const uninstall = uninstallCommand(runtime, {
+      state: true,
+      workspace: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    if (name === "project") {
+      await uninstall;
+      await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      await expect(uninstall).rejects.toMatchObject({ name: "ExitError", code: 1 });
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining("retained update installation"),
+      );
+    }
+    await fs.access(launcher);
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
   },
 );
 
