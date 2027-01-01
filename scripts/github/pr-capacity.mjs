@@ -771,6 +771,22 @@ async function capacityMergeResults(snapshot, io, github, checksGithub) {
     undefined,
     "checks",
   );
+  if (runs.length || statuses.length) {
+    const { data: commit } = await io.call(
+      checksGithub.rest.repos.getCommit,
+      { ref: sha },
+      "checks",
+    );
+    if (
+      commit.sha !== sha ||
+      !Array.isArray(commit.parents) ||
+      commit.parents.length !== 2 ||
+      commit.parents[0]?.sha !== pr.base.sha ||
+      commit.parents[1]?.sha !== pr.head.sha
+    ) {
+      throw new Error("Test merge parents do not match the evaluated base and head");
+    }
+  }
   const workflowRuns = runs.some((check) => check.app?.slug === "github-actions")
     ? await io.pages(
         github.rest.actions.listWorkflowRunsForRepo,

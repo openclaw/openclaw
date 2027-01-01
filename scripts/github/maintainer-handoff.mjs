@@ -391,7 +391,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (!ciRun.status || (ciRun.status === "completed" && !ciRun.conclusion)) {
     return { state: "unknown", reason: "incomplete-ci-result" };
   }
-  if (ciRun.status !== "completed" || ciRun.conclusion !== "success") {
+  if (ciRun.status !== "completed") {
     return no("ci-not-passing");
   }
   const gate = snapshot.runs
@@ -444,32 +444,38 @@ export function quotaCiRun(snapshot) {
   if (matching.some((run) => typeof run.event !== "string")) {
     return undefined;
   }
-  const selected = matching
-    .filter(
-      (run) =>
-        run.event === "pull_request" &&
-        !(run.status === "completed" && run.conclusion === "skipped") &&
-        Number.isSafeInteger(run.id) &&
-        run.id > 0 &&
-        Number.isSafeInteger(run.check_suite_id) &&
-        run.check_suite_id > 0 &&
-        time(run.created_at) &&
-        time(run.created_at) >= baseChangedAt &&
-        (run.pull_requests?.some(
-          (item) =>
-            item.number === pr.number &&
-            item.head?.sha === pr.head.sha &&
-            item.base?.ref === pr.base.ref &&
-            item.base?.repo?.id === pr.base.repo.id,
-        ) ||
-          (Array.isArray(run.pull_requests) &&
-            run.pull_requests.length === 0 &&
-            time(run.created_at) >= time(pr.created_at))),
-    )
-    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+  const candidates = matching.filter(
+    (run) =>
+      run.event === "pull_request" &&
+      !(run.status === "completed" && run.conclusion === "skipped") &&
+      Number.isSafeInteger(run.id) &&
+      run.id > 0 &&
+      Number.isSafeInteger(run.check_suite_id) &&
+      run.check_suite_id > 0 &&
+      time(run.created_at) &&
+      time(run.created_at) >= baseChangedAt &&
+      (run.pull_requests?.some(
+        (item) =>
+          item.number === pr.number &&
+          item.head?.sha === pr.head.sha &&
+          item.base?.ref === pr.base.ref &&
+          item.base?.repo?.id === pr.base.repo.id,
+      ) ||
+        (Array.isArray(run.pull_requests) &&
+          run.pull_requests.length === 0 &&
+          time(run.created_at) >= time(pr.created_at))),
+  );
+  const selected = latestWorkflowRun(candidates);
   return selected && (selected.pull_requests.length > 0 || snapshot.uniqueSource === true)
     ? selected
     : undefined;
+}
+
+function latestWorkflowRun(runs) {
+  if (runs.some((run) => !Number.isSafeInteger(run.run_number) || run.run_number <= 0)) {
+    return undefined;
+  }
+  return runs.toSorted((a, b) => b.run_number - a.run_number)[0];
 }
 
 function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
@@ -501,24 +507,23 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
         item.base?.ref === pr.base.ref &&
         item.base?.repo?.id === pr.base.repo.id,
     );
-  const latest = history
-    .filter(
-      (run) =>
-        run.workflow_id === suite.workflow_id &&
-        run.head_sha === sha &&
-        [
-          "push",
-          "pull_request",
-          "pull_request_review",
-          "pull_request_target",
-          "deployment",
-          "deployment_status",
-        ].includes(run.event) &&
-        sourceMatches(pr, run) &&
-        time(run.created_at) >= Math.max(baseChangedAt, time(pr.created_at)) &&
-        (useMerge || !run.pull_requests?.length || associated(run)),
-    )
-    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+  const candidates = history.filter(
+    (run) =>
+      run.workflow_id === suite.workflow_id &&
+      run.head_sha === sha &&
+      [
+        "push",
+        "pull_request",
+        "pull_request_review",
+        "pull_request_target",
+        "deployment",
+        "deployment_status",
+      ].includes(run.event) &&
+      sourceMatches(pr, run) &&
+      time(run.created_at) >= Math.max(baseChangedAt, time(pr.created_at)) &&
+      (useMerge || !run.pull_requests?.length || associated(run)),
+  );
+  const latest = latestWorkflowRun(candidates);
   return (
     latest?.check_suite_id === check.check_suite?.id &&
     (useMerge ||

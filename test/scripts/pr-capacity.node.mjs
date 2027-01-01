@@ -115,6 +115,7 @@ function entry(number, ready = false) {
   if (ready) {
     snapshot.workflowRuns.push({
       id: number,
+      run_number: number,
       workflow_id: 1,
       check_suite_id: number,
       head_sha: sha,
@@ -143,6 +144,7 @@ function workflowCheck(snapshot, { suite = 900, name = "extra", merge = false } 
   const run = {
     ...structuredClone(snapshot.workflowRuns[0]),
     id: suite,
+    run_number: suite,
     workflow_id: name === "openclaw/ci-gate" ? 1 : 2,
     check_suite_id: suite,
     head_sha: merge ? snapshot.pr.merge_commit_sha : snapshot.pr.head.sha,
@@ -306,6 +308,17 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         },
       },
       repos: {
+        getCommit: async ({ ref }) => {
+          const item = [...state.values()].find((snapshot) => snapshot.mergeResults.sha === ref);
+          assert.ok(item, "only the advertised test merge may be read");
+          return data({
+            sha: item.mergeResults.commitSha ?? ref,
+            parents: item.mergeResults.parents ?? [
+              { sha: item.pr.base.sha },
+              { sha: item.pr.head.sha },
+            ],
+          });
+        },
         getBranch: async ({ branch }) =>
           data({ name: branch, protection: { enabled: h.classicProtection } }),
         getCollaboratorPermissionLevel: async () =>
@@ -933,8 +946,11 @@ describe("protected contributor capacity", () => {
             : blocker === "gate"
               ? s.runs[0]
               : s.statuses[0];
-        const field = blocker === "security" ? "state" : "conclusion";
-        blocked[field] = "failure";
+        const field =
+          blocker === "workflow" ? "status" : blocker === "security" ? "state" : "conclusion";
+        const failing = blocker === "workflow" ? "in_progress" : "failure";
+        const passing = blocker === "workflow" ? "completed" : "success";
+        blocked[field] = failing;
         h.classicProtection = unavailable === "policy";
         let policyReads = 0,
           mergeReads = 0;
@@ -954,9 +970,9 @@ describe("protected contributor capacity", () => {
         assert.equal((await h.read()).status, "restrict");
         assert.equal(policyReads, 0);
         assert.equal(mergeReads, 0);
-        blocked[field] = "success";
+        blocked[field] = passing;
         assert.equal((await h.read()).status, "reconcile");
-        blocked[field] = "failure";
+        blocked[field] = failing;
         policyReads = mergeReads = 0;
         await h.run();
         assert.deepEqual(closed(h), [21]);
@@ -3094,6 +3110,167 @@ describe("protected contributor capacity", () => {
     });
   }
 
+  for (const fault of ["base", "head", "missing-parent", "commit-sha", "unavailable"]) {
+    for (const evidence of ["check", "status"]) {
+      it(`binds both merge parents before crediting ${evidence}: ${fault}`, async () => {
+        const h = harness(inventory(21, 1));
+        const s = h.state.get(1);
+        if (evidence === "check") {
+          s.mergeResults.runs.push(workflowCheck(s, { name: "openclaw/ci-gate", merge: true }));
+        } else {
+          s.mergeResults.statuses.push({ ...s.statuses[0], id: 900 });
+        }
+        assert.equal((await h.read()).status, "admit");
+        const getCommit = h.github.rest.repos.getCommit;
+        s.mergeResults.parents = [{ sha: s.pr.base.sha }, { sha: s.pr.head.sha }];
+        if (fault === "base") {
+          s.mergeResults.parents[0].sha = "f".repeat(40);
+        }
+        if (fault === "head") {
+          s.mergeResults.parents[1].sha = "f".repeat(40);
+        }
+        if (fault === "missing-parent") {
+          s.mergeResults.parents.pop();
+        }
+        if (fault === "commit-sha") {
+          s.mergeResults.commitSha = "f".repeat(40);
+        }
+        if (fault === "unavailable") {
+          h.github.rest.repos.getCommit = async () => {
+            throw new Error("Merge parents unavailable");
+          };
+        }
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+        s.mergeResults.parents = [{ sha: s.pr.base.sha }, { sha: s.pr.head.sha }];
+        delete s.mergeResults.commitSha;
+        h.github.rest.repos.getCommit = getCommit;
+        assert.equal((await h.read()).status, "admit");
+        await h.run();
+        assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
+      });
+    }
+  }
+
+  it("reads merge parents through the existing read-only client", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.mergeResults.runs.push(workflowCheck(s, { name: "openclaw/ci-gate", merge: true }));
+    const read = h.github.rest.repos.getCommit;
+    let reads = 0;
+    const checksGithub = {
+      ...h.github,
+      rest: {
+        ...h.github.rest,
+        repos: {
+          ...h.github.rest.repos,
+          getCommit: async (params) => {
+            reads++;
+            return read(params);
+          },
+        },
+      },
+    };
+    h.github.rest.repos.getCommit = async () => {
+      throw new Error("App token has no Contents read permission");
+    };
+    await runBarnacleAutoResponse({
+      github: h.github,
+      checksGithub,
+      context: h.context,
+      core: h.core,
+      expectedAppId: 2729701,
+    });
+    assert.ok(reads > 0);
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.writes.some((write) => write.body?.includes("1/10 protected")));
+  });
+
+  it("accepts a completed workflow failure only when its current required CI gate passes", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.workflowRuns[0].conclusion = "failure";
+    s.checkRollup = "FAILURE";
+    assert.equal((await h.read()).status, "admit");
+    const gate = s.runs.pop();
+    assert.equal((await h.read()).status, "reconcile");
+    s.runs.push(gate);
+    gate.conclusion = "failure";
+    assert.equal((await h.read()).status, "restrict");
+    gate.conclusion = "success";
+    s.workflowRuns[0].status = "in_progress";
+    assert.equal((await h.read()).status, "restrict");
+    s.workflowRuns[0].status = "completed";
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.writes.some((write) => write.body?.includes("1/10 protected")));
+  });
+
+  for (const source of ["primary", "required-head", "required-merge"]) {
+    for (const result of ["queued", "failure"]) {
+      it(`orders ${source} by workflow run number when IDs arrive out of order: ${result}`, async () => {
+        const h = harness(inventory(21, 1));
+        const s = h.state.get(1);
+        s.pr.base.ref = "release";
+        s.workflowRuns[0].pull_requests[0].base.ref = "release";
+        s.statuses = [];
+        const merge = source === "required-merge";
+        const oldCheck = source === "primary" ? s.runs[0] : workflowCheck(s, { merge });
+        const checks = merge ? s.mergeResults.runs : s.runs;
+        if (source !== "primary") {
+          checks.push(oldCheck);
+          h.github.request = async () => ({
+            data: [
+              {
+                type: "required_status_checks",
+                parameters: {
+                  strict_required_status_checks_policy: false,
+                  required_status_checks: [{ context: "extra", integration_id: 15368 }],
+                },
+              },
+            ],
+          });
+        }
+        const oldRun = s.workflowRuns.at(-1);
+        oldRun.id = 900;
+        oldRun.run_number = 20;
+        oldCheck.id = 900;
+        assert.equal((await h.read()).status, "admit");
+        const newer = {
+          ...structuredClone(oldRun),
+          id: 2,
+          run_number: 21,
+          check_suite_id: 902,
+          status: result === "queued" ? "queued" : "completed",
+          conclusion: result === "queued" ? null : result,
+        };
+        s.workflowRuns.push(newer);
+        const newerCheck = {
+          ...structuredClone(oldCheck),
+          id: 2,
+          check_suite: { id: 902 },
+          status: newer.status,
+          conclusion: newer.conclusion,
+        };
+        checks.push(newerCheck);
+        assert.equal((await h.read()).status, "restrict");
+        newer.status = newerCheck.status = "completed";
+        newer.conclusion = newerCheck.conclusion = "success";
+        assert.equal((await h.read()).status, "admit");
+        delete newer.run_number;
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.ok(!h.writes.some((write) => write.body?.includes(" admitted -->")));
+        newer.run_number = 21;
+        await h.run();
+        assert.ok(h.writes.some((write) => write.body?.includes(" admitted -->")));
+      });
+    }
+  }
+
   for (const state of ["failure", "pending"]) {
     it(`uses required test-merge checks rather than a passing head: ${state}`, async () => {
       const h = harness(inventory(21, 1));
@@ -3299,6 +3476,7 @@ describe("protected contributor capacity", () => {
       s.workflowRuns.push({
         ...structuredClone(s.workflowRuns[0]),
         id: 901,
+        run_number: 901,
         check_suite_id: 901,
         pull_requests: [],
         created_at: "2026-12-21T00:00:00Z",
@@ -3452,6 +3630,7 @@ describe("protected contributor capacity", () => {
       s.workflowRuns.push({
         ...structuredClone(run),
         id: 999,
+        run_number: 999,
         check_suite_id: 999,
         event: "workflow_dispatch",
         created_at: "2026-12-22T00:00:00Z",
@@ -3472,6 +3651,7 @@ describe("protected contributor capacity", () => {
       s.workflowRuns.push({
         ...structuredClone(run),
         id: 901,
+        run_number: 901,
         check_suite_id: 901,
         created_at: "2026-12-21T00:00:00Z",
         updated_at: "2026-12-21T00:00:00Z",
@@ -4198,6 +4378,7 @@ describe("protected contributor capacity", () => {
     s.workflowRuns.push({
       ...structuredClone(s.workflowRuns[0]),
       id: 901,
+      run_number: 901,
       check_suite_id: 901,
       created_at: "2026-12-21T00:00:00Z",
       conclusion: "skipped",
@@ -4231,6 +4412,7 @@ describe("protected contributor capacity", () => {
     const newer = {
       ...structuredClone(s.workflowRuns[0]),
       id: 999,
+      run_number: 999,
       created_at: "2026-12-21T00:00:00Z",
       conclusion: "skipped",
     };
@@ -4242,11 +4424,18 @@ describe("protected contributor capacity", () => {
     delete newer.event;
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
     newer.event = "pull_request";
+    newer.check_suite_id = 999;
     newer.status = "in_progress";
     newer.conclusion = null;
     assert.equal(quotaReadiness(s, NOW).state, "not-ready");
     newer.status = "completed";
     newer.conclusion = "failure";
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
+    s.runs[0].check_suite.id = newer.check_suite_id;
+    newer.updated_at = newer.created_at;
+    s.statuses[0].created_at = newer.updated_at;
+    assert.equal(quotaReadiness(s, NOW).state, "ready");
+    s.runs[0].conclusion = "failure";
     assert.equal(quotaReadiness(s, NOW).state, "not-ready");
   });
 });
