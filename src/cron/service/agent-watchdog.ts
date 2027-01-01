@@ -22,6 +22,7 @@ export const CRON_AGENT_SETUP_WATCHDOG_MS = 60_000;
 const MAX_BUSY_SETUP_MS = 4 * CRON_AGENT_SETUP_WATCHDOG_MS;
 const BUSY_THREAD_RATIO = 0.9;
 const CRON_AGENT_PRE_EXECUTION_WATCHDOG_MS = 60_000;
+const CRON_RESULT_DELIVERY_WINDOW_MS = 60_000;
 const CRON_AGENT_PRE_EXECUTION_MIN_WATCHDOG_MS = 1_000;
 
 type CronAgentWatchdogState =
@@ -49,6 +50,7 @@ const CRON_AGENT_PHASE_WATCHDOG_STAGE = {
   tool_execution_started: "execution",
   assistant_output_started: "execution",
   model_call_started: "execution",
+  result_ready: "execution",
 } as const satisfies Record<CronAgentExecutionPhase, CronAgentPhaseWatchdogStage>;
 
 function readSetupCpuMs() {
@@ -77,6 +79,7 @@ export function createCronAgentWatchdog(params: {
   let approvalWait: AgentRunApprovalWait | undefined;
   let waitingForLane = false;
   let executionDeadlineExceeded = false;
+  let resultWindowGranted = false;
 
   const setTimedOut = (reason: string, executionDeadline = false) => {
     if (state === "timed_out" || state === "disposed") {
@@ -102,6 +105,8 @@ export function createCronAgentWatchdog(params: {
       );
     }, remainingTimeoutMs);
   };
+  const readRemainingTimeoutMs = () =>
+    Math.max(0, remainingTimeoutMs - (timeoutId ? monotonicNow() - timeoutStartedAt : 0));
   const clearSetupTimeout = () => {
     if (!setupTimeoutId) {
       return;
@@ -237,13 +242,19 @@ export function createCronAgentWatchdog(params: {
         return;
       }
       noteExecutionProgress(info);
+      if (info.phase === "result_ready" && !resultWindowGranted) {
+        resultWindowGranted = true;
+        remainingTimeoutMs = Math.max(readRemainingTimeoutMs(), CRON_RESULT_DELIVERY_WINDOW_MS);
+        clearTimeout(timeoutId);
+        timeoutId = undefined;
+        startTimeout();
+      }
     },
     activeExecution: () => activeExecution,
     executionDeadlineExceeded: () => executionDeadlineExceeded,
     setupTimeoutMs: () => setupTimeoutMs,
     observedLaneWait: () => waitingForLane,
-    remainingTimeoutMs: () =>
-      Math.max(0, remainingTimeoutMs - (timeoutId ? monotonicNow() - timeoutStartedAt : 0)),
+    remainingTimeoutMs: readRemainingTimeoutMs,
     dispose: () => {
       state = "disposed";
       if (timeoutId) {

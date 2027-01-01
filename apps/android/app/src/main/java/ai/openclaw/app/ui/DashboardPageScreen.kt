@@ -116,7 +116,7 @@ internal fun DashboardPageScreen(
     sessionKey: String?,
     agentId: String,
   ) {
-    if (sessionKey == null) viewModel.selectChatAgent(agentId) else viewModel.switchChatSession(sessionKey, agentId)
+    if (sessionKey == null) viewModel.openAgentHome(agentId) else viewModel.switchChatSession(sessionKey, agentId)
     onOpenChat()
   }
 
@@ -252,7 +252,7 @@ internal fun controlUiSessionLookup(
 internal fun controlUiSessionTarget(route: String): ControlUiSessionTarget? {
   val uri = "https://gateway$route".toUri()
   val segments = uri.pathSegments
-  if (segments.size < 2 || segments[0] !in setOf("chat", "dashboard")) return null
+  if (segments.size < 2 || segments[0] != "chat") return null
   val agentId = segments[1]
   val exactKey = uri.getQueryParameter("__openclawSessionKey")?.takeIf(String::isNotBlank)
   return when {

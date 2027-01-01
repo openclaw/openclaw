@@ -102,6 +102,31 @@ export function bindSharedPluginModuleLoader(params: {
   )(instance);
 }
 
+export function createBundledModuleRecovery(params: {
+  bind: (instance: PluginModuleLoaderOwner) => void;
+  release: () => Promise<void> | undefined;
+  consumedMessage: string;
+}): PluginModuleLoaderRecovery {
+  let available = true;
+  let disposal: Promise<void> | undefined;
+  return {
+    bind(instance) {
+      if (!available) {
+        throw new Error(params.consumedMessage);
+      }
+      available = false;
+      params.bind(instance);
+    },
+    async dispose() {
+      if (available) {
+        available = false;
+        disposal = params.release();
+      }
+      await disposal;
+    },
+  };
+}
+
 function createSharedModuleBinding(
   cache: PluginCache,
   loader: PluginModuleLoader,
@@ -156,24 +181,11 @@ function createSharedModuleBinding(
   };
   const captureRecovery = (): PluginModuleLoaderRecovery => {
     const recovery = sourceCustody?.capture();
-    let released = false;
-    let disposal: Promise<void> | undefined;
-    return {
-      bind(target) {
-        if (released) {
-          throw new Error("Plugin module recovery has already been consumed or released");
-        }
-        released = true;
-        bind(target, recovery);
-      },
-      async dispose() {
-        if (!released) {
-          released = true;
-          disposal = recovery?.dispose();
-        }
-        await disposal;
-      },
-    };
+    return createBundledModuleRecovery({
+      bind: (target) => bind(target, recovery),
+      release: () => recovery?.dispose(),
+      consumedMessage: "Plugin module recovery has already been consumed or released",
+    });
   };
   return bind;
 }

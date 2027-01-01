@@ -20,6 +20,10 @@ export function buildRunUserTurnIdempotencyKey(runId: string): string {
   return `${runId}:user`;
 }
 
+export function readRunUserTurnRunId(idempotencyKey: string | undefined): string | undefined {
+  return idempotencyKey?.endsWith(":user") ? idempotencyKey.slice(0, -":user".length) : undefined;
+}
+
 export function normalizePersistedSteerTargetRunId(value: unknown): string | undefined {
   const normalized = normalizeOptionalString(value);
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;

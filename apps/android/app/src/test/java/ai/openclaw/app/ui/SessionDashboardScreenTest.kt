@@ -149,7 +149,8 @@ class SessionDashboardScreenTest {
   fun hostedPagesOpenTheExactChatTheyLinkTo() {
     val key = "agent:ops:telegram:.:~dot"
     val route = checkNotNull(controlUiRoute("https://gateway.example.com/openclaw", checkNotNull(sessionDashboardUrl("https://gateway.example.com/openclaw", key))))
-    assertEquals(ControlUiSessionTarget(key, "ops"), controlUiSessionTarget(route))
+    assertNull(controlUiSessionTarget(route))
+    assertEquals(ControlUiSessionTarget(key, "ops"), controlUiSessionTarget(route.replaceFirst("/dashboard/", "/chat/")))
     assertEquals(ControlUiSessionTarget("agent:ops:web:42", "ops"), controlUiSessionTarget("/chat/ops/launch-1a2b3c4d?__openclawSessionKey=agent%3Aops%3Aweb%3A42"))
     assertEquals(ControlUiSessionTarget(null, "ops"), controlUiSessionTarget("/chat/ops"))
     // Two chats can share a short link, so the Gateway decides which one it means.

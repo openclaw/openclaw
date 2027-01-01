@@ -18,6 +18,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { runMemoryIndex } from "../cli-index-search.runtime.js";
 import { runMemoryStatus } from "../cli-status.runtime.js";
+import { searchMemoryForCli } from "../memory-search-operation.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -108,11 +109,16 @@ async function publishIndex(
   }
   return dbPath;
 }
-it.each(["unchanged", "endpoint", "sources", "scope"])(
+it.each(["unchanged", "paused-chats", "endpoint", "sources", "scope"])(
   "rebuilds only an exact predecessor on ordinary search (settings %s)",
   async (change) => {
     const requested = "embedding@desk";
-    const settings = { model: requested, cacheEnabled: true, vectorEnabled: false };
+    const settings = {
+      model: requested,
+      cacheEnabled: true,
+      vectorEnabled: false,
+      ...(change === "paused-chats" ? { rememberAcrossConversations: true } : {}),
+    };
     const cfg = fixture.createConfig(settings);
     const create = embeddings.createEmbeddingProvider;
     let upgraded = false;
@@ -164,7 +170,7 @@ it.each(["unchanged", "endpoint", "sources", "scope"])(
       });
       const manager = await fixture.getFreshManager(currentConfig, "default");
       const hits = await manager.search("alpha");
-      if (change !== "unchanged") {
+      if (change !== "unchanged" && change !== "paused-chats") {
         expect(manager.status().custom?.indexIdentity).toMatchObject({
           status: "mismatched",
           owner: "configuration",
@@ -203,13 +209,17 @@ it.each(["unchanged", "endpoint", "sources", "scope"])(
   },
 );
 
-it.each([256, 384])(
-  "rebuilds a previously ignored %i-wide setting before the first query",
-  async (width) => {
+it.each([
+  { width: 256, rememberAcrossConversations: true },
+  { width: 384, rememberAcrossConversations: false },
+])(
+  "rebuilds a previously ignored $width-wide setting before the first query (recall: $rememberAcrossConversations)",
+  async ({ width, rememberAcrossConversations }) => {
     const cfg = fixture.createConfig({
       outputDimensionality: width,
       cacheEnabled: true,
       vectorEnabled: false,
+      rememberAcrossConversations,
     });
     let declared: number | undefined;
     const create = embeddings.createEmbeddingProvider;
@@ -532,6 +542,105 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       }
     } finally {
       await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file"] as const)(
+  "indexes the readable notes of an added folder with an unreadable %s",
+  async (kind) => {
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(fixture.createConfig(settings));
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, kind === "folder" ? "locked" : "locked.md");
+    await fs.mkdir(shared, { recursive: true });
+    if (kind === "folder") {
+      await fs.mkdir(locked);
+    } else {
+      await fs.writeFile(locked, "Alpha locked note.");
+    }
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({ ...settings, extraPaths: [shared] }),
+        "cli",
+      );
+      try {
+        await manager.sync({ reason: "cli" });
+        const dbPath = manager.status().dbPath;
+        if (!dbPath) {
+          throw new Error("fixture database path is missing");
+        }
+        expect(
+          withDatabase(dbPath, (db) =>
+            db
+              .prepare(
+                "SELECT path FROM memory_index_sources WHERE source = 'memory' ORDER BY path",
+              )
+              .all()
+              .map((row) => row.path),
+          ),
+        ).toEqual(["memory/2026-01-12.md", "shared/entry.md"]);
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file"] as const)(
+  "keeps indexed notes of an unreadable %s while indexing its readable siblings",
+  async (kind) => {
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(locked, "entry.md"), "Alpha locked note.");
+    const cfg = fixture.createConfig({
+      multimodal: stableMultimodal,
+      vectorEnabled: false,
+      extraPaths: [shared],
+    });
+    await publishIndex(cfg);
+    const unreadable = kind === "folder" ? locked : path.join(locked, "entry.md");
+    const relative = kind === "folder" ? "shared/locked" : "shared/locked/entry.md";
+    await fs.chmod(unreadable, 0o000);
+    try {
+      await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+      const manager = await fixture.getFreshManager(cfg, "cli");
+      try {
+        await manager.sync({ reason: "cli" });
+        expect(
+          (await searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" })).warning,
+        ).toContain(`memory ${kind} "${relative}" (EACCES) cannot be read`);
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+          "shared/locked/entry.md",
+        ]);
+        await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(
+          `memory ${kind} "${relative}" cannot be read (EACCES) and has indexed notes${kind === "folder" ? " such as shared/locked/entry.md" : ""}`,
+        );
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+          "shared/locked/entry.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(unreadable, 0o755);
     }
   },
 );

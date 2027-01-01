@@ -21,6 +21,7 @@ function commandFixture(entry: SessionEntry, sessionKey = "agent:main:command") 
     replace: (next: SessionEntry) => replaceSessionEntry({ storePath, sessionKey }, next),
     persist: (overrides: Partial<Parameters<typeof persistCommandSession>[0]> = {}) =>
       persistCommandSession({
+        agentId: "main",
         sessionEntry: entry,
         sessionStore,
         sessionKey,
