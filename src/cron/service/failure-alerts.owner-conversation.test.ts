@@ -228,6 +228,7 @@ it.each<{
   blocked: boolean;
   blockFirst?: boolean;
   muted?: boolean;
+  configuredRecipient?: boolean;
   selector?: { channel?: string; accountId?: string; to?: string };
 }>([
   { name: "keyed DM", keyed: true, to: "222222222", blocked: true },
@@ -244,6 +245,15 @@ it.each<{
     keyed: false,
     muted: true,
     selector: { channel: "last" },
+    to: "222222222",
+    blocked: true,
+  },
+  {
+    name: "muted report with configured failure DM",
+    keyed: false,
+    muted: true,
+    configuredRecipient: true,
+    selector: { channel: "telegram" },
     to: "222222222",
     blocked: true,
   },
@@ -288,9 +298,10 @@ it.each<{
   { name: "group after redirecting the report", keyed: false, to: "-100123", blocked: false },
 ])(
   "checks the current DM policy for a failure chat: $name",
-  async ({ keyed, to, blocked, blockFirst, muted, selector }) => {
+  async ({ keyed, to, blocked, blockFirst, muted, configuredRecipient, selector }) => {
     await withOwnerConversation(async ({ storePath, cfg }) => {
-      if (muted) {
+      const fromConversation = muted && !configuredRecipient && !selector?.to;
+      if (fromConversation) {
         await recordSession(cfg.session.store, sessionKey, "owner-session", to);
       }
       const registry = captureActivePluginRegistrySnapshot();
@@ -302,7 +313,12 @@ it.each<{
         channels: { telegram: { enabled: true } },
         cron: {
           delivery: muted ? undefined : { channel: "telegram", to },
-          failureAlert: { ...(selector ? {} : webhook), after: 1, cooldownMs: 0 },
+          failureAlert: {
+            ...(selector ? {} : webhook),
+            ...(configuredRecipient ? { channel: "telegram", to } : {}),
+            after: 1,
+            cooldownMs: 0,
+          },
         },
       };
       const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>((params) =>
@@ -380,7 +396,7 @@ it.each<{
         }
         await cron.run(job.id, "force");
         expect(send).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ directPolicy: "block", to: muted ? selector?.to : to }),
+          expect.objectContaining({ directPolicy: "block", to: fromConversation ? undefined : to }),
         );
         const pending = send.mock.results[0]?.value;
         if (blocked) {

@@ -446,10 +446,7 @@ export function resolveFailureAlertRoute(
     jobConfig?.to !== undefined ||
     (to === undefined && (jobConfig?.channel !== undefined || jobConfig?.accountId !== undefined));
   const usesNestedRecipient =
-    mode === "announce" &&
-    failureDestination !== undefined &&
-    !standaloneRecipient &&
-    (alternateRoute?.to === undefined || failureDestination.to !== undefined);
+    mode === "announce" && failureDestination !== undefined && !standaloneRecipient;
 
   return {
     after: clampPositiveInt(jobConfig?.after ?? globalConfig?.after, DEFAULT_FAILURE_ALERT_AFTER),
