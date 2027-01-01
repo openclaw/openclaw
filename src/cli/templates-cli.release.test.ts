@@ -150,11 +150,16 @@ describe("templates release", () => {
     return { root, workspaceFile, workspaceDir: plan.agent.workspace };
   }
 
-  it("refuses to release an orphaned Template install with an unfinished deletion", async () => {
+  it.each([
+    { phase: undefined, reason: "would let the Gateway resume deletion" },
+    { phase: "draining", reason: "Gateway will resume" },
+    { phase: "retiring", reason: "Gateway will resume" },
+  ] as const)("refuses orphan release with deletion phase $phase", async ({ phase, reason }) => {
     const { root, workspaceFile, workspaceDir } = await orphanedTemplateInstall();
     const journal = beginAgentDeletionJournal({
       agentId: "lead",
       operationId: "interrupted",
+      phase,
       agentDir: path.join(root, "agent"),
       workspaceDir,
       sessionsDir: path.join(root, "sessions"),
@@ -167,6 +172,7 @@ describe("templates release", () => {
 
     expect(exit).toHaveBeenCalledWith(1);
     expect(error).toHaveBeenCalledWith(expect.stringContaining("unfinished deletion"));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(reason));
     await expect(readTemplateInstallAgentIds()).resolves.toEqual([
       { agent_id: "lead" },
       { agent_id: "other" },

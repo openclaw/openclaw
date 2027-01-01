@@ -86,12 +86,16 @@ export async function runTemplatesReleaseCommand(
             "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
         );
       } else {
-        const { manualTemplateAgentIds } = await listPendingAgentDeletionJournalsAsync({ env });
-        if (manualTemplateAgentIds.includes(agentId)) {
+        const pending = await listPendingAgentDeletionJournalsAsync({ env });
+        if (pending.manualTemplateAgentIds.includes(agentId)) {
           fail(
             `Resolve the unfinished deletion of ${agentId} first. Releasing Template ownership ` +
               "would let the Gateway resume deletion on startup and remove its data.",
           );
+          return;
+        }
+        if (pending.entries.some((entry) => entry.agentId === agentId)) {
+          fail(`The Gateway will resume the unfinished deletion of ${agentId} on startup.`);
           return;
         }
         runtime.log(

@@ -381,7 +381,8 @@ clear its remaining Template ownership records. Release only removes Template
 ownership and consent records; any remaining workspace, sessions, plugins, MCP
 servers, and automations stay. It does not restore resources previously deleted
 with the agent. It asks for confirmation; use `--yes` in scripts. Release refuses
-while the Gateway is running.
+while the Gateway is running or if the unconfigured agent has an unfinished
+deletion. The Gateway may resume that deletion on startup.
 
 ## Related
 
