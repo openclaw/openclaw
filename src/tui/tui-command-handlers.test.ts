@@ -888,7 +888,10 @@ describe("tui command handlers", () => {
       currentSessionKey: result.key,
       currentSessionId: result.entry.sessionId,
     });
-    expect(h.addSystem).toHaveBeenCalledWith("session agent:main:replacement reset");
+    expect(h.addPendingSystem).toHaveBeenCalledWith(
+      expect.any(String),
+      "session agent:main:replacement reset",
+    );
   });
 
   it("forwards /reset soft to the gateway instead of resetting the session", async () => {

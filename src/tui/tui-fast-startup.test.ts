@@ -880,13 +880,20 @@ describe("runTui progressive non-blocking startup", () => {
         expect(screen).not.toContain("loading session history");
         expect(screen).not.toContain("session history unavailable");
       });
+      vi.useFakeTimers();
       ctrl.backend.onConnected?.();
-      await vi.waitFor(() =>
-        expect(term.renderedText()).toContain("history for agent:main:recover"),
-      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(term.renderedText()).toContain("history for agent:main:recover");
+      expect(term.renderedText()).toContain("gateway reconnected | idle");
+      const afterReconnect = term.writes.length;
+      await vi.advanceTimersByTimeAsync(4_000);
+      const redraw = stripVTControlCharacters(term.writes.slice(afterReconnect).join(""));
+      expect(redraw).toMatch(/\bconnected \| idle/u);
+      expect(redraw).not.toContain("gateway connected | idle");
       expect(loadHistory).toHaveBeenCalledTimes(3);
       expect(ctrl.sendChat).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       await close();
     }
   });
@@ -2280,6 +2287,7 @@ describe("runTui progressive non-blocking startup", () => {
         const text = stripVTControlCharacters(term.writes.slice(offset).join(""));
         expect(text).toContain("fresh transcript");
         expect(text).not.toContain("initial message not sent");
+        expect(text.split(`session ${key} reset`)).toHaveLength(2);
         expect(text).not.toContain("previous launch prompt");
       });
       expect(ctrl.sendChat).not.toHaveBeenCalled();
@@ -2288,7 +2296,7 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it.each(["idle", "refreshing"])(
+  it.each(["idle", "describing", "refreshing", "failed refresh"])(
     "retires the previous chat error when a reset acknowledgement arrives first (%s)",
     async (phase) => {
       const key = "agent:main:main";
@@ -2312,12 +2320,20 @@ describe("runTui progressive non-blocking startup", () => {
         });
         await vi.waitFor(() => expect(term.renderedText()).toContain("previous provider failed"));
         vi.mocked(ctrl.backend.resetSession).mockResolvedValueOnce({ ok: true, key, entry });
-        vi.mocked(ctrl.backend.describeSession).mockResolvedValue({ session: entry });
+        const description =
+          createDeferredCore<Awaited<ReturnType<TuiBackend["describeSession"]>>>();
+        const describeSession = vi.mocked(ctrl.backend.describeSession).mockClear();
+        describeSession.mockResolvedValue({ session: entry });
+        if (phase === "describing") {
+          describeSession.mockReturnValueOnce(description.promise);
+        }
         term.emitInput("/reset");
         term.emitInput("\r");
-        await vi.waitFor(() =>
-          expect(term.renderedText()).toContain("session agent:main:main reset"),
-        );
+        if (phase === "describing") {
+          await vi.waitFor(() => expect(describeSession).toHaveBeenCalled());
+        } else {
+          await vi.waitFor(() => expect(term.renderedText()).toContain(`session ${key} reset`));
+        }
         const replacement = {
           sessionInfo: entry,
           messages: [{ role: "assistant", content: "replacement snapshot" }],
@@ -2325,7 +2341,8 @@ describe("runTui progressive non-blocking startup", () => {
         const read = vi.mocked(ctrl.backend.loadHistory);
         const refresh = createDeferredCore<unknown>();
         read.mockResolvedValue(replacement);
-        if (phase === "refreshing") {
+        const failed = phase === "failed refresh";
+        if (phase === "refreshing" || failed) {
           read.mockReturnValueOnce(refresh.promise);
           term.emitInput("\x14");
           await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
@@ -2335,12 +2352,28 @@ describe("runTui progressive non-blocking startup", () => {
           event: "sessions.changed",
           payload: { sessionKey: key, sessionId: entry.sessionId, reason: "reset", session: entry },
         });
-        if (phase === "refreshing") {
+        if (failed) {
+          refresh.reject(new Error("refresh unavailable"));
+        } else {
           refresh.resolve(replacement);
         }
+        description.resolve({ session: entry });
         const current = () => stripVTControlCharacters(term.writes.slice(offset).join(""));
-        await vi.waitFor(() => expect(current()).toContain("replacement snapshot"));
+        const settled = failed ? "history failed: refresh unavailable" : "replacement snapshot";
+        await vi.waitFor(() => expect(current()).toContain(settled));
         expect(current()).not.toContain("previous provider failed");
+        ctrl.backend.onEvent?.({
+          event: "sessions.changed",
+          payload: { sessionKey: key, sessionId: entry.sessionId, reason: "reset", session: entry },
+        });
+        const after = term.writes.length;
+        term.emitResize(term.columns - 1);
+        await vi.waitFor(() => {
+          const text = stripVTControlCharacters(term.writes.slice(after).join(""));
+          expect(text).toContain(settled);
+          expect(text.split(`session ${key} reset`)).toHaveLength(2);
+          expect(text).not.toContain("previous provider failed");
+        });
         expect(read).toHaveBeenCalledTimes(2);
         expect(read.mock.calls[1]![0].signal?.aborted).toBe(false);
       } finally {

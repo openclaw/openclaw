@@ -179,6 +179,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     chatLog.addSystem(`/${name} is not available in local embedded mode; message not sent`);
   };
 
+  const resetNoticeId = randomUUID();
+  const showSessionReset = () =>
+    chatLog.addPendingSystem(resetNoticeId, `session ${state.currentSessionKey} reset`);
+
   const autoMessage = opts.message?.trim();
   const launchStop = isAbortRequestText(autoMessage);
   const stopNotice = "initial /stop not issued — type /stop in the intended chat to stop it";
@@ -630,7 +634,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           await loadHistory("reset");
         }
         if (incarnation.isCurrent()) {
-          chatLog.addSystem(`session ${state.currentSessionKey} reset`);
+          showSessionReset();
         }
       }
     } catch (err) {
@@ -1293,6 +1297,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     sendMessage,
     prepareInitialMessage,
     sendInitialMessage,
+    showSessionReset,
     syncLaunchRetryNotice,
     retireParkedLaunch: (scope: SessionSelection) => {
       if (pendingLaunch?.noticeId && isSameTuiQueueScope(scope, pendingLaunch.target)) {

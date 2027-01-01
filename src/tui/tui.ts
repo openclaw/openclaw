@@ -631,7 +631,9 @@ async function runConfiguredTui(
     value: number;
     lifetime: AbortController;
     identity?: { sessionId: string; lifecycleRevision?: string; fromSnapshot: boolean };
-    replacement?: "observed" | "reset";
+    // A command reply, snapshot and reset event can arrive in any order.
+    // The first replacement owns the view. A late event must not erase its confirmation.
+    replacement?: "observed" | "applied" | "reset" | "reported";
   };
   const sessionGenerations = new Map<string, SessionGeneration>();
   function generationForSession(key = generationKey()): SessionGeneration {
@@ -695,7 +697,7 @@ async function runConfiguredTui(
       if (currentAgentId === value) {
         return;
       }
-      clearSessionBtw();
+      retireSessionView();
       currentAgentId = value;
       invalidateSessionRunOwnership();
       notifySessionChanged();
@@ -705,7 +707,7 @@ async function runConfiguredTui(
     },
     set currentSessionKey(value: string) {
       if (!matchesTuiSessionSelection(this, { agentId: currentAgentId, sessionKey: value })) {
-        clearSessionBtw();
+        retireSessionView();
       }
       currentSessionKey = value;
       notifySessionChanged();
@@ -736,7 +738,7 @@ async function runConfiguredTui(
         current.lifetime = new AbortController();
         current.value = value;
         delete current.identity;
-        delete current.replacement;
+        retireSessionView();
         if (this.historyLoaded) {
           resetReloadConnection = connectionGeneration;
         }
@@ -746,7 +748,6 @@ async function runConfiguredTui(
         clearPendingSubmit(this);
         previous.abort();
         submitBurst.flush();
-        clearSessionBtw();
         tui.requestRender();
       }
     },
@@ -866,7 +867,8 @@ async function runConfiguredTui(
     closeOverlay,
   });
 
-  function clearSessionBtw() {
+  function retireSessionView() {
+    delete generationForSession().replacement;
     if (screenReader) {
       btw.clearRunIds();
     }
@@ -1488,6 +1490,7 @@ async function runConfiguredTui(
       state.statusTimeout = setTimeout(() => {
         state.connectionStatus = state.isConnected ? connectedStatus() : stoppedStatus;
         renderStatus();
+        tui.requestRender();
       }, ttlMs);
     }
   };
@@ -1640,8 +1643,8 @@ async function runConfiguredTui(
   const reportSnapshotReset = () => {
     const current = generationForSession();
     if (current.replacement === "reset") {
-      delete current.replacement;
-      chatLog.addSystem(`session ${state.currentSessionKey} reset`);
+      current.replacement = "reported";
+      showSessionReset();
       tui.requestRender();
     }
   };
@@ -1822,11 +1825,15 @@ async function runConfiguredTui(
     onSessionSnapshot: observeSession,
     confirmSnapshotReset: () => {
       const current = generationForSession();
-      if (current.replacement !== "observed") {
+      if (!current.replacement) {
         return false;
       }
+      if (current.replacement === "reported" || current.replacement === "reset") {
+        return true;
+      }
+      const needsTranscript = current.replacement === "applied";
       current.replacement = "reset";
-      if (!state.historyLoaded || sessionActions.hasPendingHistory()) {
+      if (needsTranscript || !state.historyLoaded || sessionActions.hasPendingHistory()) {
         return false;
       }
       reportSnapshotReset();
@@ -2347,6 +2354,7 @@ async function runConfiguredTui(
     sendMessage,
     prepareInitialMessage,
     sendInitialMessage,
+    showSessionReset,
     syncLaunchRetryNotice,
     retireParkedLaunch,
     recallInitialMessage,
@@ -2367,7 +2375,13 @@ async function runConfiguredTui(
     closeOverlay,
     refreshSessionInfo,
     applySessionInfoFromPatch,
-    applySessionMutationResult,
+    applySessionMutationResult: (result, selection) => {
+      if (!applySessionMutationResult(result, selection)) {
+        return false;
+      }
+      generationForSession().replacement = "applied";
+      return true;
+    },
     loadHistory,
     setSession,
     beginNewSessionDraft: () => {
