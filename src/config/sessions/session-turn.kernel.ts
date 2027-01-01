@@ -20,6 +20,7 @@ import {
   readTranscriptEventMessage,
 } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
 import {
   appendTranscriptMessageInTransaction,
   appendFreshLinearTranscriptMessagesInTransaction,
@@ -54,6 +55,7 @@ import type {
   SqliteSessionTurnOptions,
 } from "./session-turn.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
+import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { mergeSessionEntry, type SessionEntry } from "./types.js";
 
 export function createSessionTranscriptTurnKernel(
@@ -131,6 +133,26 @@ export function createSessionTranscriptTurnKernel(
           : undefined;
         if (actor && !actor.hot.entry) {
           actor.hot.entry = structuredClone(currentEntry);
+        }
+        if (
+          options.atomicGroup &&
+          messages.some((append) => append.workerPreparation?.prepareMessageAfterIdempotencyCheck)
+        ) {
+          const saved = messages.filter(({ message, idempotencyLookup }) => {
+            const key = readMessageIdempotencyKey(message);
+            return (
+              key &&
+              readTranscriptMessageByScopedIdempotencyKey(
+                transactionDb,
+                resolved,
+                key,
+                idempotencyLookup,
+              )
+            );
+          });
+          if (saved.length > 0 && saved.length < messages.length) {
+            throw new Error("SQLite transcript batch was not wholly inserted or replayed");
+          }
         }
         let predicateSkipped = false;
         const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];

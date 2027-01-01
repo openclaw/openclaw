@@ -433,7 +433,12 @@ export async function reportPreMutationUpdateResult(
         }
       : {}),
   }));
-  if (!params.opts.run && params.opts.dryRun && params.reason === "invalid-dev-target") {
+  if (
+    !params.opts.run &&
+    params.opts.dryRun &&
+    (params.reason === "invalid-dev-target" ||
+      (params.opts.json && params.reason === "unsupported-package-target"))
+  ) {
     return exitCliAfterOutput(defaultRuntime, 1);
   }
   throw new UpdateCommandFailure(
