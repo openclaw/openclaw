@@ -262,7 +262,13 @@ describe("zalouser channel policies", () => {
     });
 
     expect(actions?.describeMessageTool?.({ cfg, accountId: "default" })).toBeNull();
-    expect(actions?.describeMessageTool?.({ cfg, accountId: "work" })?.actions).toEqual(["react"]);
+    const discovered = actions.describeMessageTool?.({ cfg, accountId: "work" });
+    expect(discovered?.actions).toEqual(["react"]);
+    expect(discovered?.schema).toMatchObject({
+      actions: ["react"],
+      visibility: "all-configured",
+      properties: { threadId: { type: "string" } },
+    });
   });
 });
 

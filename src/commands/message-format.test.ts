@@ -286,6 +286,19 @@ it("shows exact thread targets, statuses, pagination and a separate optional not
   );
 });
 
+it("prints a sanitized pending recipient warning on a thread preview", () => {
+  const preview = sendResult(undefined, { dryRun: true });
+  const summary = "[dry-run] would run send via directchat";
+  expect(render(preview)).toContain(summary);
+  const output = render({
+    ...preview,
+    payload: { warning: "\u001b[31mVerify the chat ID.\u001b[0m" },
+  });
+  expect(output).toContain(summary);
+  expect(output).toContain("\nVerify the chat ID.");
+  expect(output).not.toContain("\u001b[31m");
+});
+
 it("shows the recovery instruction at the end of a long thread warning", () => {
   const warning =
     "The service applied the change, but the local topic directory could not be updated. Check the topic in Telegram before retrying.";

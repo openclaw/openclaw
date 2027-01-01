@@ -210,9 +210,11 @@ export async function executeGatewayAction(
       // Reply selection is complete. Carry a parent decision across the RPC
       // with the existing no-inheritance value without suppressing the local reply.
       params:
-        ctx.input.preparedThreadTarget && ctx.params.threadId === undefined
-          ? { ...ctx.params, threadId: null }
-          : ctx.params,
+        ctx.preparedThread?.scopedThreadId !== undefined
+          ? { ...ctx.params, threadId: ctx.preparedThread.scopedThreadId }
+          : ctx.input.preparedThreadTarget && ctx.params.threadId === undefined
+            ? { ...ctx.params, threadId: null }
+            : ctx.params,
       ...(params.reply ? { reply: params.reply } : {}),
       accountId: ctx.accountId ?? undefined,
       senderIsOwner: ctx.input.senderIsOwner,
@@ -430,6 +432,27 @@ export async function executeMessagePlugin(
     ...(ctx.resolvedTarget ? { to: ctx.resolvedTarget.to } : {}),
     dryRun,
   };
+  const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
+  const nativeTarget = threadTarget.inherit
+    ? resolveNativeActionTarget(action, params, {
+        channel,
+        aliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action],
+      })
+    : undefined;
+  const targetForThreading =
+    nativeTarget ??
+    normalizeOptionalString(params.to) ??
+    normalizeOptionalString(params.channelId) ??
+    "";
+  if (targetForThreading && (threadTarget.inherit || (!dryRun && !threadTarget.mode))) {
+    resolveActionDeliveryThread(
+      ctx,
+      targetForThreading,
+      Boolean(readToolStringParam(params, "replyTo")),
+      threadTarget.delivery,
+    );
+  }
+
   if (dryRun) {
     return {
       ...actionResult,
@@ -446,27 +469,6 @@ export async function executeMessagePlugin(
   if (typeof rawActionMessage === "string" && rawActionMessage) {
     params.message = stripPlainTextToolCallBlocks(
       stripUnsupportedCitationControlMarkers(rawActionMessage),
-    );
-  }
-
-  const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
-  const nativeTarget =
-    threadTarget === "delivery"
-      ? resolveNativeActionTarget(action, params, {
-          channel,
-          aliasSpec: channelPlugin.actions.messageActionTargetAliases?.[action],
-        })
-      : undefined;
-  const targetForThreading =
-    nativeTarget ??
-    normalizeOptionalString(params.to) ??
-    normalizeOptionalString(params.channelId) ??
-    "";
-  if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
-    resolveActionDeliveryThread(
-      ctx,
-      targetForThreading,
-      Boolean(readToolStringParam(params, "replyTo")),
     );
   }
 

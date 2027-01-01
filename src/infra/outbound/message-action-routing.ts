@@ -13,7 +13,7 @@ import {
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
 import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
-import { isCliThreadAction } from "../../channels/plugins/thread-actions.js";
+import { applyMessageThreadId, isCliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -39,7 +39,6 @@ import {
 } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
-  applyMessageThreadId,
   normalizeMessageActionInput,
   resolveImplicitMessageActionTarget,
 } from "./message-action-normalization.js";
@@ -228,6 +227,7 @@ export async function prepareMessageAgentBinding(params: {
 }
 
 type PreparedMessageRoute = {
+  scopedThreadId?: string;
   preparedThreadTarget?: ResolvedMessagingTarget;
   threadRecipient?: ReturnType<typeof normalizeMessageActionInput>["threadRecipient"];
   telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
@@ -286,9 +286,10 @@ export async function prepareMessageRoute(params: {
   const normalized = normalizeMessageActionInput({
     action,
     args: actionParams,
+    threadAlreadySelected: input.preparedThreadTarget !== undefined,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
-    threading: channelPlugin.threading,
+    plugin: channelPlugin,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   actionParams = normalized.args;
@@ -510,6 +511,7 @@ export async function prepareMessageRoute(params: {
     params: actionParams,
     preparedThreadTarget,
     threadRecipient: normalized.threadRecipient,
+    scopedThreadId: normalized.scopedThreadId,
     channel,
     channelPlugin,
     telegramPostingRestrictions,
@@ -630,22 +632,28 @@ export async function resolveMessageTarget(params: {
     resolvedTarget &&
     (params.threadRecipient ||
       restrictions?.length ||
-      resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
+      resolveActionThreadTarget(params.action, params.plugin?.threading).mode === "explicit")
   ) {
     params.args.target = resolvedTarget.to;
   }
 
   if (resolvedTarget && params.threadRecipient?.selectAfterLookup) {
-    applyMessageThreadId(params.args, params.threadRecipient.selectAfterLookup(resolvedTarget.to));
+    applyMessageThreadId(
+      params.args,
+      params.threadRecipient.selectAfterLookup(resolvedTarget.to),
+      params.threadRecipient.delivery,
+      params.plugin,
+    );
   }
-  if (resolvedTarget && params.threadRecipient?.resolveAutoThreadId) {
-    const { toolContext, resolveAutoThreadId, nativeTarget } = params.threadRecipient;
+  if (resolvedTarget && params.threadRecipient?.inherit) {
+    const { toolContext, nativeTarget } = params.threadRecipient;
     resolveAndApplyOutboundThreadId(params.args, {
       cfg: params.cfg,
       accountId: params.accountId,
       to: nativeTarget ?? resolvedTarget.to,
       toolContext,
-      resolveAutoThreadId,
+      autoThreadPlugin: params.plugin,
+      delivery: params.threadRecipient.delivery,
     });
   }
 

@@ -10,7 +10,7 @@ export function resolveTelegramAutoThreadId(params: {
     return undefined;
   }
   const parsedTo = parseTelegramTarget(params.to);
-  if (parsedTo.messageThreadId != null) {
+  if (parsedTo.messageThreadId != null || parsedTo.directMessagesTopicId != null) {
     return undefined;
   }
   const parsedChannel = parseTelegramTarget(context.currentChannelId);

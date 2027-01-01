@@ -460,6 +460,7 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
             : {}),
         };
       },
+      acceptsThreadId: false,
     },
     outbound: {
       base: {

@@ -1,6 +1,11 @@
+import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
+import {
+  resolveTransportThreadId,
+  type DeliveryChannel,
+} from "../../channels/plugins/thread-actions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
@@ -34,8 +39,8 @@ export async function resolveRequestedChannel(params: {
   if (!channel) {
     try {
       channel = (await resolveMessageChannelSelection({ cfg })).channel;
-    } catch (err) {
-      return { error: errorShape(ErrorCodes.INVALID_REQUEST, String(err)) };
+    } catch (error) {
+      return { error: errorShape(ErrorCodes.INVALID_REQUEST, String(error)) };
     }
   }
   const reason = channelDisabledReason(cfg, channel);
@@ -43,6 +48,19 @@ export async function resolveRequestedChannel(params: {
     return { error: errorShape(ErrorCodes.INVALID_REQUEST, reason) };
   }
   return { cfg, channel };
+}
+
+export function resolveGatewayThreadId(
+  plugin: DeliveryChannel,
+  action: "send" | "poll",
+  to: string,
+  threadId: string | undefined,
+): Result<string | undefined, ReturnType<typeof errorShape>> {
+  try {
+    return ok(resolveTransportThreadId(plugin, action, to, threadId));
+  } catch (error) {
+    return err(errorShape(ErrorCodes.INVALID_REQUEST, String(error)));
+  }
 }
 
 export async function resolveGatewayOutboundTarget(params: {

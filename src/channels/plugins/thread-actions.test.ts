@@ -1,8 +1,45 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveCliThreadAction, resolveThreadActions } from "./thread-actions.js";
+import {
+  applyMessageThreadId,
+  deliveryThreadIssue,
+  resolveCliThreadAction,
+  resolveThreadActions,
+  resolveTransportThreadId,
+} from "./thread-actions.js";
 import type { ChannelPlugin } from "./types.plugin.js";
 
 describe("channel thread operations", () => {
+  it("explains how to correct an unresolved thread selection", () => {
+    const plugin = {
+      id: "threadchat",
+      capabilities: { chatTypes: ["channel"], threads: true },
+      threading: { deliveryThreadIds: { send: () => undefined } },
+    } satisfies Parameters<typeof deliveryThreadIssue>[0];
+    const guidance = /Select a thread that belongs to this recipient.*omit threadId/;
+    expect(() => applyMessageThreadId({}, undefined, true, plugin)).toThrow(guidance);
+    expect(() => resolveTransportThreadId(plugin, "send", "room", " ")).toThrow(guidance);
+  });
+
+  it("keeps ordinary thread delivery independent of native replies", () => {
+    const plugin = {
+      id: "native",
+      capabilities: { chatTypes: ["direct"], threads: true },
+      threading: {
+        operations: {
+          reply: {
+            action: "reply",
+            resolveTarget: ({ target, threadId }) => ({ target, messageId: threadId }),
+          },
+        },
+      },
+    } satisfies Parameters<typeof deliveryThreadIssue>[0];
+    expect(deliveryThreadIssue(plugin, "root")).toBeUndefined();
+    const nativeOnly = { ...plugin, threading: { ...plugin.threading, acceptsThreadId: false } };
+    expect(deliveryThreadIssue(nativeOnly, "root")).toMatch(/native reply/);
+    expect(deliveryThreadIssue(nativeOnly, undefined)).toBeUndefined();
+    expect(deliveryThreadIssue(plugin, null)).toBeUndefined();
+    expect(deliveryThreadIssue(plugin, undefined)).toBeUndefined();
+  });
   const resolveTarget = ({ target, threadId }: { target: string; threadId?: string }) => {
     if (!threadId) {
       throw new Error("This channel requires a root message ID.");

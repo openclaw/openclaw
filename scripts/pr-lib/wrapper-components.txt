@@ -586,12 +586,14 @@ src/channels/plugins/exposure.ts
 src/channels/plugins/legacy-config.ts
 src/channels/plugins/legacy-state-migration-preview.ts
 src/channels/plugins/merge-plugin-section.ts
+src/channels/plugins/message-action-names.ts
 src/channels/plugins/meta-normalization.ts
 src/channels/plugins/module-loader.ts
 src/channels/plugins/optional-public-artifact.ts
 src/channels/plugins/package-state-probes.ts
 src/channels/plugins/registry-loaded.ts
 src/channels/plugins/setup-contract.ts
+src/channels/plugins/thread-actions.ts
 src/channels/registry-lookup.ts
 src/channels/registry-normalize.ts
 src/channels/registry.ts

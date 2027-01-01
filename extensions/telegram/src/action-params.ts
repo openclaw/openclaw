@@ -7,11 +7,17 @@ import {
   asOptionalRecord,
   isRecord,
   normalizeUniqueTrimmedStringList,
+  parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
-import { parseTelegramThreadId } from "./outbound-params.js";
-import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import { parseTelegramOutboundThread } from "./outbound-params.js";
+import {
+  normalizeTelegramLookupTarget,
+  parseTelegramTarget,
+  resolveTelegramTargetChatType,
+} from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
+import { resolveTelegramDeliveryRoute } from "./topic-conversation.js";
 
 export const TELEGRAM_FORUM_TOPIC_ICON_COLORS = [
   0x6fb9f0, 0xffd67e, 0xcb86db, 0x8eee98, 0xff93b2, 0xfb6f5f,
@@ -57,10 +63,38 @@ export function resolveTelegramChatIdDeliveryTarget({ args }: { args: Record<str
     : (readStringOrNumberParam(args, "chatId") ?? readStringOrNumberParam(args, "channelId"));
 }
 
+function readTelegramThreadNumber(params: Record<string, unknown>, key: string) {
+  const raw = readStringParam(params, key);
+  if (raw === undefined) {
+    return readTelegramPositiveIntegerParam(params, key);
+  }
+  const id = parseStrictPositiveInteger(raw);
+  if (id === undefined) {
+    throw new Error(`${key} must be a positive integer.`);
+  }
+  return id;
+}
+
+function readTelegramNativeThreadId(params: Record<string, unknown>, key: string) {
+  const id = readTelegramPositiveIntegerParam(params, key);
+  const raw = readStringParam(params, key);
+  if (id !== undefined && raw && /[.eE]/.test(raw)) {
+    // Native actions accept integral decimal and exponent strings. Check the
+    // original digits because Number can round a fraction into another topic.
+    const [mantissa = "", exponent] = raw.split(/[eE]/);
+    const point = mantissa.indexOf(".");
+    const scale = (point < 0 ? 0 : mantissa.length - point - 1) - Number(exponent ?? 0);
+    if (scale > 0 && /[1-9]/.test(mantissa.replace(".", "").slice(-scale))) {
+      throw new Error(`${key} must be a positive integer.`);
+    }
+  }
+  return id;
+}
+
 export function readTelegramThreadId(params: Record<string, unknown>) {
   return (
-    readTelegramPositiveIntegerParam(params, "messageThreadId") ??
-    readTelegramPositiveIntegerParam(params, "threadId")
+    readTelegramNativeThreadId(params, "messageThreadId") ??
+    readTelegramNativeThreadId(params, "threadId")
   );
 }
 
@@ -76,28 +110,41 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
   return readTelegramThreadId(params);
 }
 
-export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
+export function readTelegramDeliveryThreadId(
+  params: Record<string, unknown>,
+  source: "action" | "transport" = "action",
+) {
   const raw = readStringOrNumberParam(params, "threadId");
-  if (!raw?.includes(":")) {
-    return readTelegramThreadId(params);
+  const readId = source === "transport" ? readTelegramThreadNumber : readTelegramNativeThreadId;
+  const selected =
+    readId(params, "messageThreadId") ?? (raw?.includes(":") ? raw : readId(params, "threadId"));
+  if (selected === undefined) {
+    return undefined;
   }
-  // Native sends and polls prefer messageThreadId even when a second ID
-  // names a different chat. Validate the scope only if it actually wins.
-  const native = readTelegramPositiveIntegerParam(params, "messageThreadId");
-  if (native !== undefined) {
-    return native;
-  }
-  const id = parseTelegramThreadId(raw);
-  if (!id || id < 0 || !Number.isSafeInteger(id)) {
+  const { messageThreadId: id, expectedThreadChatId } = parseTelegramOutboundThread(selected);
+  if (
+    typeof selected === "string" &&
+    (!expectedThreadChatId || !id || id < 0 || !Number.isSafeInteger(id))
+  ) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
-  const chatId = parseTelegramTarget(raw).chatId;
-  return (to: string) => {
-    if (chatId !== parseTelegramTarget(to).chatId) {
+  const resolve = (to: string) => {
+    const target = parseTelegramTarget(to);
+    const { threadId } = resolveTelegramDeliveryRoute(target, selected);
+    if (
+      threadId === undefined ||
+      (expectedThreadChatId &&
+        !normalizeTelegramLookupTarget(target.chatId)?.startsWith("@") &&
+        expectedThreadChatId !== target.chatId)
+    ) {
       throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
     }
-    return id;
+    return threadId;
   };
+  if (typeof selected === "string") {
+    resolve.scopedThreadId = selected;
+  }
+  return resolve;
 }
 
 export function readTelegramThreadControlTarget(
@@ -111,7 +158,7 @@ export function readTelegramThreadControlTarget(
   const ids = [
     ...targets.map((target) => target.messageThreadId),
     ...["threadId", "thread_id", "messageThreadId", "message_thread_id"].map((key) =>
-      readTelegramPositiveIntegerParam(params, key),
+      readTelegramNativeThreadId(params, key),
     ),
   ].filter((id): id is number => id !== undefined);
   const threadId = ids[0];

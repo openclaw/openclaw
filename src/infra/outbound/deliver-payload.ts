@@ -180,7 +180,7 @@ export async function maybePinDeliveredMessage(params: {
   handler: ChannelHandler;
   payload: ReplyPayload;
   target: ChannelOutboundTargetRef;
-  messageId?: string;
+  result?: OutboundDeliveryResult;
   gatewayClientScopes?: readonly string[];
   assertDirectAdapterHandoff?: () => void;
 }): Promise<void> {
@@ -188,8 +188,9 @@ export async function maybePinDeliveredMessage(params: {
   if (!pin) {
     return;
   }
-  if (!params.messageId || !params.handler.pinDeliveredMessage) {
-    const missingMessageId = !params.messageId;
+  const messageId = params.result?.messageId;
+  if (!messageId || !params.handler.pinDeliveredMessage) {
+    const missingMessageId = !messageId;
     const message = missingMessageId
       ? "Delivery pin requested, but no delivered message id was returned."
       : "Delivery pin requested, but channel does not support pinning delivered messages.";
@@ -210,7 +211,8 @@ export async function maybePinDeliveredMessage(params: {
     params.assertDirectAdapterHandoff?.();
     await params.handler.pinDeliveredMessage({
       target: params.target,
-      messageId: params.messageId,
+      messageId,
+      ...(params.result?.target ? { deliveredTarget: params.result.target } : {}),
       pin,
       gatewayClientScopes: params.gatewayClientScopes,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
@@ -222,7 +224,7 @@ export async function maybePinDeliveredMessage(params: {
     log.warn("Delivery pin requested, but channel failed to pin delivered message.", {
       channel: params.target.channel,
       to: params.target.to,
-      messageId: params.messageId,
+      messageId,
       error: formatErrorMessage(err),
     });
   }

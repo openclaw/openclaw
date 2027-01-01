@@ -37,7 +37,7 @@ it("keeps an ordinary message-tool update in the incoming Slack thread", async (
     cfg,
     to: "channel:C123",
     toolContext,
-    resolveAutoThreadId: slackPlugin.threading?.resolveAutoThreadId,
+    autoThreadPlugin: slackPlugin,
     resolveReplyTransport: slackPlugin.threading?.resolveReplyTransport,
     replyToIsExplicit: reply?.source === "explicit",
   });

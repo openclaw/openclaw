@@ -91,6 +91,11 @@ it.each([
   },
 );
 
+it("declines a separate thread ID while preserving native message replies", () => {
+  expect(imessagePlugin.threading?.acceptsThreadId).toBe(false);
+  expect(imessagePlugin.threading?.resolveReplyTransport).toBeTypeOf("function");
+});
+
 it("starts independent monitors for distinct auto-detected remote wrappers named imsg", async () => {
   monitorMock.mockClear();
   monitorMock.mockResolvedValue(undefined);

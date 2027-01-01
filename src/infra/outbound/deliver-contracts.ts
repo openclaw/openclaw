@@ -9,7 +9,7 @@ import type {
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
-import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
+import type { MessagePresentation } from "../../interactive/payload.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { BackgroundSessionResultProvenance } from "../../sessions/background-session-result.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
@@ -101,13 +101,9 @@ export type ChannelHandler = {
     sourcePresentation?: MessagePresentation,
   ) => Promise<ReplyPayload | null>;
   presentationCapabilities?: ChannelOutboundAdapter["presentationCapabilities"];
-  pinDeliveredMessage?: (params: {
-    target: ChannelOutboundTargetRef;
-    messageId: string;
-    pin: ReplyPayloadDeliveryPin;
-    gatewayClientScopes?: readonly string[];
-    assertDirectAdapterHandoff?: () => void;
-  }) => Promise<void>;
+  pinDeliveredMessage?: (
+    params: Omit<Parameters<NonNullable<ChannelOutboundAdapter["pinDeliveredMessage"]>>[0], "cfg">,
+  ) => Promise<void>;
   afterDeliverPayload?: (params: {
     target: ChannelOutboundTargetRef;
     payload: ReplyPayload;

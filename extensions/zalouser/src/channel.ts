@@ -41,6 +41,7 @@ import {
   sanitizeAssistantVisibleText,
 } from "openclaw/plugin-sdk/text-chunking";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { Type } from "typebox";
 import {
   checkZcaAuthenticated,
   listZalouserAccountIds,
@@ -219,7 +220,14 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
           if (accounts.length === 0) {
             return null;
           }
-          return { actions: ["react"] };
+          return {
+            actions: ["react"],
+            schema: {
+              actions: ["react"],
+              visibility: "all-configured",
+              properties: { threadId: Type.Optional(Type.String()) },
+            },
+          };
         },
         supportsAction: ({ action }) => action === "react",
         handleAction: async ({ action, channel, params, cfg, accountId, toolContext }) => {

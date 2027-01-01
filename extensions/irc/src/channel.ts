@@ -279,6 +279,7 @@ export const ircPlugin: ChannelPlugin<ResolvedIrcAccount, IrcProbe> = createChat
     setupWizard: ircSetupWizard,
     capabilities: {
       chatTypes: ["direct", "group"],
+      threads: false,
       media: true,
       blockStreaming: true,
     },

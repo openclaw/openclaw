@@ -1792,6 +1792,47 @@ describe("message tool schema scoping", () => {
   });
 });
 
+it("applies the effective provider policy to bound threaded sends without hiding reads", () => {
+  const flat = createChannelPlugin({ id: "whatsapp", actions: ["send", "read"] });
+  const slack = createChannelPlugin({ id: "slack", actions: ["send", "read"] });
+  registerPlugins(
+    { ...flat, capabilities: { ...flat.capabilities, threads: false } },
+    { ...slack, capabilities: { ...slack.capabilities, threads: true } },
+  );
+  const fields = (
+    allowAcrossProviders: boolean,
+    override?: boolean,
+    action: "send" | "read" = "send",
+  ) => {
+    const tool = createMessageTool({
+      currentChannelProvider: "whatsapp",
+      agentId: "main",
+      config: {
+        bindings: [{ agentId: "main", match: { channel: "slack" } }],
+        tools: {
+          message: { crossContext: { allowAcrossProviders }, actions: { allow: [action] } },
+        },
+        ...(override !== undefined && {
+          agents: {
+            entries: {
+              main: { tools: { message: { crossContext: { allowAcrossProviders: override } } } },
+            },
+          },
+        }),
+      },
+    });
+    const properties = getToolProperties(tool);
+    expect(getActionEnum(properties)).toEqual([action]);
+    return properties;
+  };
+  expect(fields(false)).not.toHaveProperty("threadId");
+  expect(fields(true).threadId).toMatchObject({ type: "string" });
+  expect(fields(false, true)).toHaveProperty("threadId");
+  expect(fields(true, false)).not.toHaveProperty("threadId");
+  expect(fields(false, undefined, "read")).toHaveProperty("threadId");
+  expect(fields(false)).not.toHaveProperty("threadId");
+});
+
 describe("message tool cross-channel schema", () => {
   it("keeps cross-channel Telegram reactions available when emoji schema is metadata-only", () => {
     const signalPlugin = createChannelPlugin({ id: "signal", actions: ["send"] });

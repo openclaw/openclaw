@@ -1,5 +1,6 @@
 import { normalizeAccountId, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseTelegramOutboundThread } from "./outbound-params.js";
 import {
   normalizeTelegramLookupTarget,
   normalizeTelegramOutboundTarget,
@@ -190,6 +191,22 @@ export function resolveTelegramDeliveryThread(
       chatType: target.chatType,
     }) ?? { scope: "none" }
   );
+}
+
+export function resolveTelegramDeliveryRoute(
+  target: TelegramTarget,
+  threadId?: string | number | null,
+) {
+  const { expectedThreadChatId, messageThreadId } = parseTelegramOutboundThread(threadId);
+  const thread = resolveTelegramDeliveryThread(target, messageThreadId);
+  const scoped = expectedThreadChatId && target.chatType === "unknown" ? threadId : undefined;
+  return {
+    thread,
+    threadId:
+      scoped && thread.scope === "direct-messages"
+        ? `${expectedThreadChatId}:${thread.id}`
+        : (scoped ?? thread.id),
+  };
 }
 
 export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {

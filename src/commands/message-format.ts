@@ -182,7 +182,9 @@ export function formatMessageCliText(
   }
 
   if (result.dryRun) {
-    return [muted(`[dry-run] would run ${result.action} via ${result.channel}`)];
+    const summary = muted(`[dry-run] would run ${result.action} via ${result.channel}`);
+    const warning = firstNonemptyString(asOptionalObjectRecord(result.payload), "warning");
+    return warning ? [summary, sanitizeTerminalText(shortenText(warning, 768))] : [summary];
   }
 
   const outcome = resolveMessageActionOutcome(result);

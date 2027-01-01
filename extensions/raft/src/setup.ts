@@ -62,6 +62,7 @@ export const raftSetupPlugin: ChannelPlugin<ResolvedRaftAccount> = {
   },
   capabilities: {
     chatTypes: ["direct"],
+    threads: false,
   },
   setupContract: raftSetupContract,
   config: {

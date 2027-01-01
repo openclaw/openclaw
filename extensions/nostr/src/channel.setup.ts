@@ -52,6 +52,7 @@ export const nostrSetupPlugin: ChannelPlugin<ResolvedNostrAccount> = {
   },
   capabilities: {
     chatTypes: ["direct"],
+    threads: false,
     media: false,
   },
   reload: { configPrefixes: ["channels.nostr"] },

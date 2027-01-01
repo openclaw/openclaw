@@ -183,6 +183,12 @@ check for it keep ordinary waiting-reply delivery.
 
 ## Post-delivery pins
 
+Use `deliveredTarget` to pin the first message in the chat that accepted it.
+This optional field comes from the same delivery result as `messageId`.
+The requested `target` still carries the account, address and thread. If a
+provider reports a stable chat ID, use it instead of looking up a username
+again. The username could now point to a different chat.
+
 `outbound.pinDeliveredMessage` receives the same optional
 `assertDirectAdapterHandoff` callback as the message send. The field carries the
 existing delivery owner's authority into the follow-up pin operation; accepting
@@ -199,7 +205,7 @@ checking authority again after the response. Optional pin failure keeps the
 delivery successful; required pin failure retains the sent message and receipt
 in a `partial_failed` result from `sendDurableMessageBatch`.
 
-The new pin-context field is optional so existing callers and plugin signatures
-remain source-compatible. Callers without it retain their existing behavior;
-do not expose it in configuration, action schemas, or stored payloads. See
+Both context fields are optional. Existing callers and plugin signatures
+remain source-compatible. Keep them out of configuration, action schemas,
+and stored payloads. See
 [message presentation and delivery](/plugins/message-presentation) for pin options.

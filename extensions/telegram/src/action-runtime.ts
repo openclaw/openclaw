@@ -27,6 +27,7 @@ import { TELEGRAM_MESSAGE_ACTION_MAP, isTelegramThreadControl } from "./action-n
 import {
   normalizeTelegramDeliveryPin,
   readTelegramChatId,
+  readTelegramDeliveryThreadId,
   readTelegramForumTopicIconColor,
   readTelegramMessageEffectId,
   readTelegramPositiveIntegerParam,
@@ -57,6 +58,7 @@ import {
   type TelegramMessageMutationContext,
 } from "./message-topic-binding.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import { parseTelegramOutboundThread, parseTelegramThreadId } from "./outbound-params.js";
 import { resolveTelegramPollVisibility } from "./poll-visibility.js";
 import { renderTelegramAccountProgressDraftPreview } from "./progress-draft-preview.js";
 import { resolveTelegramReactionLevel } from "./reaction-level.js";
@@ -416,7 +418,7 @@ export async function handleTelegramAction(
       }
     }
     const replyToMessageId = readTelegramReplyToMessageId(params);
-    const messageThreadId = readTelegramThreadId(params);
+    const threadId = readTelegramDeliveryThreadId(params)?.(to);
     const quoteText = readStringParam(params, "quoteText", { trim: false });
     const messageEffectId = readTelegramMessageEffectId(params, to);
     requireToken();
@@ -465,7 +467,7 @@ export async function handleTelegramAction(
       ...(options?.reply
         ? { reply: options.reply }
         : { replyToId: replyToMessageId == null ? undefined : String(replyToMessageId) }),
-      threadId: messageThreadId,
+      threadId,
       forceDocument,
       silent,
       durability: "required",
@@ -495,7 +497,7 @@ export async function handleTelegramAction(
     }
     const result = durableResult.results.at(-1);
     const receipt = durableResult.receipt;
-    notifyVisibleOutboundSuccess(to, messageThreadId);
+    notifyVisibleOutboundSuccess(to, parseTelegramThreadId(threadId));
     return jsonResult({
       ok: true,
       messageId:
@@ -530,7 +532,7 @@ export async function handleTelegramAction(
       readTelegramPositiveIntegerParam(params, "durationHours") ??
       readTelegramPositiveIntegerParam(params, "pollDurationHours");
     const replyToMessageId = readTelegramReplyToMessageId(params);
-    const messageThreadId = readTelegramThreadId(params);
+    const thread = parseTelegramOutboundThread(readTelegramDeliveryThreadId(params)?.(to));
     const isAnonymous =
       readBooleanParam(params, "isAnonymous") ??
       resolveTelegramPollVisibility({
@@ -552,12 +554,12 @@ export async function handleTelegramAction(
         ...apiOptions,
         token,
         replyToMessageId,
-        messageThreadId,
+        ...thread,
         isAnonymous,
         silent,
       },
     );
-    notifyVisibleOutboundSuccess(to, messageThreadId);
+    notifyVisibleOutboundSuccess(to, thread.messageThreadId);
     return jsonResult({
       ok: true,
       messageId: result.messageId,
