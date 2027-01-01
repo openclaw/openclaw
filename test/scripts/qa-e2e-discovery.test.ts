@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { readQaBootstrapScenarioCatalog } from "../../extensions/qa-lab/test-api.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { discoverNativeE2eFiles } from "../vitest/vitest.native-e2e-paths.mjs";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -16,27 +17,35 @@ function add(root: string, file: string) {
 
 it("discovers renamed native files directly from a source checkout", () => {
   const root = tempDirs.make("qa-native-inventory-");
-  const git = (args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+  const env = createNestedGitEnv();
+  const git = (args: string[]) => execFileSync("git", args, { cwd: root, env, stdio: "ignore" });
   git(["init"]);
   const old = "test/old-gateway-path.e2e.test.ts";
   const moved = "ui/src/e2e/new-browser-path.e2e.test.ts";
   const pty = "src/tui/tui-console-pty.e2e.test.ts";
   const browser = "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts";
-  for (const file of [old, moved, pty, browser, "test/helper.test.ts"]) {
+  const sparse = "test/not-checked-out.e2e.test.ts";
+  const sdk = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
+  const docker = "test/e2e/qa-lab/runtime/package-openclaw-for-docker.e2e.test.ts";
+  for (const file of [old, moved, pty, browser, sdk, docker, sparse, "test/helper.test.ts"]) {
     add(root, file);
   }
   git(["add", "."]);
+  git(["update-index", "--skip-worktree", sparse]);
+  fs.unlinkSync(path.join(root, sparse));
   fs.unlinkSync(path.join(root, old));
   const rows = JSON.parse(
     execFileSync(
       process.execPath,
       [path.join(repoRoot, "scripts/qa/discover-native-e2e.mjs"), "--json"],
-      { cwd: root, encoding: "utf8" },
+      { cwd: root, env, encoding: "utf8" },
     ),
   );
   expect(rows).toEqual([
     { file: browser, runner: "browser" },
+    { file: sdk, runner: "package-contract" },
     { file: pty, runner: "pty" },
+    { file: docker, runner: "package-contract" },
     { file: moved, runner: "browser" },
   ]);
 });

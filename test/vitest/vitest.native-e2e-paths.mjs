@@ -1,5 +1,7 @@
+import { statSync } from "node:fs";
 import path from "node:path";
 import { BUNDLED_PLUGIN_E2E_TEST_GLOB } from "./vitest.bundled-plugin-paths.ts";
+import { packageContractTestFiles } from "./vitest.package-contract-paths.mjs";
 import { tuiPtyTestFiles } from "./vitest.test-shards.mjs";
 import {
   controlUiE2eTestGlobs,
@@ -28,9 +30,13 @@ export function discoverNativeE2eFiles(repoRoot) {
       ? "pty"
       : realGateway.has(file) || matches(controlUiE2eTestGlobs)
         ? "browser"
-        : matches(nativeGatewayE2eIncludes)
-          ? "gateway"
-          : null;
-    return runner ? [{ file, runner }] : [];
+        : packageContractTestFiles.includes(file)
+          ? "package-contract"
+          : matches(nativeGatewayE2eIncludes)
+            ? "gateway"
+            : null;
+    return runner && statSync(path.join(repoRoot, file), { throwIfNoEntry: false })?.isFile()
+      ? [{ file, runner }]
+      : [];
   });
 }
