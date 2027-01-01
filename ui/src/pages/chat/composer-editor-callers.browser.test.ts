@@ -97,9 +97,8 @@ it.each(["positional edit", "controlled rewrite"] as const)(
 describe.each(["chat", "new-session"] as const)(
   "%s rich composer controller integration",
   (kind) => {
-    it("sends a pasted URL ending in a skill name instead of completing it", async () => {
-      const initial = "https://example.net/ [docs](https://example.org)";
-      const raw = "https://example.org/?ref=$clawhub";
+    const rawSkillUrl = "https://example.org/?ref=$clawhub";
+    function withSkill(initial: string) {
       const f = composerFixture(kind, initial, []);
       const skill = {
         name: "clawhub",
@@ -112,27 +111,59 @@ describe.each(["chat", "new-session"] as const)(
       onTestFinished(() => replaceSlashCommands(buildFallbackSlashCommands()));
       vi.useRealTimers();
       const input = f.query("textarea") as HTMLTextAreaElement;
-      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      return { f, input };
+    }
+
+    it("keeps a pasted URL undoable when the native skill probe is warm", async () => {
+      const { f, input } = withSkill("");
+      const initial = "Budget $20: ";
       focusComposerInput(input);
-      selectComposerInput(input, initial.length, initial.length);
-      await userEvent.keyboard("$cla");
-      await expect.poll(() => f.options().length).toBe(1);
-      await userEvent.keyboard("{Escape}{Backspace}{Backspace}{Backspace}{Backspace}");
-      f.expectValue(initial);
-      await userEvent.keyboard(" ");
-      const data = new DataTransfer();
-      data.setData("text/plain", raw);
-      readComposerEditor(input)!.focusElement.dispatchEvent(
-        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
-      );
-      const draft = `${initial} ${raw}`;
-      f.expectValue(draft);
+      const listeners = vi.spyOn(input, "addEventListener");
+      await userEvent.keyboard(initial);
       await vi.dynamicImportSettled();
-      expect.soft(f.options().length).toBe(0);
-      await userEvent.keyboard("{Enter}");
-      expect.soft(f.value().draft).toBe(draft);
-      expect(f.send).toHaveBeenCalledWith({ draft, mentions: [] });
+      expect(listeners.mock.calls.some(([type]) => type === "selectionchange")).toBe(true);
+      listeners.mockRestore();
+      expect(readComposerEditor(input)).toBeUndefined();
+      const pasted = initial + rawSkillUrl;
+      f.edit(pasted, { inputType: "insertFromPaste", data: rawSkillUrl });
+      expect(readComposerEditor(input)).toBeUndefined();
+      f.edit(`${pasted} `, { data: " " });
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(pasted);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(initial);
     });
+
+    it.each([" ", ""])(
+      "sends a pasted URL ending in a skill name after Markdown with separator %j",
+      async (separator) => {
+        const initial = "https://example.net/ [docs](https://example.org)";
+        const { f, input } = withSkill(initial);
+        await expect.poll(() => readComposerEditor(input)).toBeDefined();
+        focusComposerInput(input);
+        selectComposerInput(input, initial.length, initial.length);
+        await userEvent.keyboard("$cla");
+        await expect.poll(() => f.options().length).toBe(1);
+        await userEvent.keyboard("{Escape}{Backspace}{Backspace}{Backspace}{Backspace}");
+        f.expectValue(initial);
+        if (separator) {
+          await userEvent.keyboard(separator);
+        }
+        const data = new DataTransfer();
+        data.setData("text/plain", rawSkillUrl);
+        readComposerEditor(input)!.focusElement.dispatchEvent(
+          new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+        );
+        const draft = initial + separator + rawSkillUrl;
+        f.expectValue(draft);
+        await vi.dynamicImportSettled();
+        expect.soft(f.options().length).toBe(0);
+        await userEvent.keyboard("{Enter}");
+        expect.soft(f.value().draft).toBe(draft);
+        expect(f.send).toHaveBeenCalledWith({ draft, mentions: [] });
+      },
+    );
 
     it.each(["prefix", "space"])(
       "undoes a %s separately from a paste before mount",

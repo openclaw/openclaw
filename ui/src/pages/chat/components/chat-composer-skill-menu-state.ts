@@ -7,6 +7,7 @@ import {
   getSlashCommandDescription,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
+import { hasSkillOutsideWebAddresses } from "../../../lib/chat/skill-reference-token.ts";
 import {
   focusComposerInput,
   readComposerEditor,
@@ -48,27 +49,6 @@ function isEscapedReference(value: string, dollar: number): boolean {
   return backslashes % 2 === 1;
 }
 
-function inWebAddress(value: string, dollar: number) {
-  let start = dollar;
-  while (start > 0 && !/[\s<>"`]/u.test(value[start - 1]!)) {
-    start -= 1;
-  }
-  const prefix = value.slice(start, dollar);
-  const scheme = prefix.search(/\bhttps?:\/\//iu);
-  if (scheme < 0) {
-    return false;
-  }
-  const closing: string[] = [];
-  for (const char of prefix.slice(scheme)) {
-    if (char === "(" || char === "[" || char === "{") {
-      closing.push(char === "(" ? ")" : char === "[" ? "]" : "}");
-    } else if ((char === ")" || char === "]" || char === "}") && closing.pop() !== char) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function findSkillMentionTarget(value: string, caret: number): SkillMentionTarget | null {
   const safeCaret = Math.max(0, Math.min(caret, value.length));
   let start = safeCaret;
@@ -98,7 +78,7 @@ function findSkillMentionTarget(value: string, caret: number): SkillMentionTarge
   }
   if (
     isEscapedReference(value, dollar) ||
-    inWebAddress(value, dollar) ||
+    !hasSkillOutsideWebAddresses(value, [{ start: dollar }]) ||
     findMarkdownCodeRegions(value).some((region) => region.start <= dollar && dollar < region.end)
   ) {
     return null;

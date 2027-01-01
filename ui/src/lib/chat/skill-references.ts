@@ -6,7 +6,7 @@ import {
   subscribeSlashCommands,
   type SlashCommandDef,
 } from "./commands.ts";
-import { SKILL_REFERENCE_TOKEN } from "./skill-reference-token.ts";
+import { hasSkillOutsideWebAddresses, SKILL_REFERENCE_TOKEN } from "./skill-reference-token.ts";
 
 export { subscribeSlashCommands } from "./commands.ts";
 
@@ -108,10 +108,13 @@ export function createNativeSkillProbe(
     hasReferences(editingValue?: string) {
       return (
         mightHaveReferences() &&
-        readComposerSkillReferences(
+        hasSkillOutsideWebAddresses(
           node.value,
-          editingValue === node.value ? node.selectionStart : undefined,
-        ).length > 0
+          readComposerSkillReferences(
+            node.value,
+            editingValue === node.value ? node.selectionStart : undefined,
+          ),
+        )
       );
     },
     beforeInput(event: InputEvent) {
