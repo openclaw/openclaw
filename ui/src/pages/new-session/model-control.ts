@@ -148,6 +148,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 fastMode: this.fastMode,
                 modelSelectionPolicy: result.modelSelectionPolicy,
                 catalog: result.models,
+                refreshFailed: this.metadataState.refreshFailed,
+                pendingProviders: this.metadataState.pendingProviders,
               });
               this.applyModelSelection(selection);
             }

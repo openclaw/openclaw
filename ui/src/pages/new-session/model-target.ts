@@ -23,7 +23,6 @@ import {
 } from "../../lib/chat/model-select-state.ts";
 import {
   normalizeThinkingOptionValue,
-  hasConfirmedThinkingLevels,
   resolveThinkingDisplayProfile,
   resolveThinkingProfileForSession,
   type ChatThinkingTarget,
@@ -95,6 +94,36 @@ export function resolveDraftAccessProgram(
   return resolveDaybreakModelSwitch(programs, selected, selected) ?? selected;
 }
 
+function resolveDraftThinkingControls(
+  params: Parameters<typeof resolveDraftDefaultModelTarget>[0] & {
+    selectedTarget: DraftModelTarget | null;
+    selection: { thinkingLevel?: string; agentRuntime?: string };
+    recoverEffortLevels?: boolean;
+  },
+) {
+  const { agent, defaults, modelSelectionPolicy: policy, selectedTarget, selection } = params;
+  const defaultTarget = resolveDraftDefaultModelTarget(params);
+  const thinkingArgs = [
+    resolveDraftThinkingTarget(defaultTarget, policy?.restricted ? undefined : agent),
+    policy?.restricted ? undefined : defaults,
+    params.catalog,
+  ] as const;
+  const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
+  const thinkingProfile = params.recoverEffortLevels
+    ? resolveThinkingDisplayProfile(...thinkingArgs)
+    : submissionProfile;
+  const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
+  const thinkingDefaults = {
+    modelProvider: defaultTarget?.provider ?? null,
+    model: defaultTarget?.model ?? null,
+    contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
+    agentRuntime: thinkingProfile?.agentRuntime,
+    thinkingLevels: thinkingProfile?.thinkingLevels,
+    thinkingDefault: thinkingProfile?.thinkingDefault,
+  };
+  return { submissionProfile, thinkingProfile, thinkingSession, thinkingDefaults };
+}
+
 export function resolveDraftModelControls(params: {
   model: string;
   selection: DraftModelControlSelection;
@@ -122,24 +151,16 @@ export function resolveDraftModelControls(params: {
   );
   const entry = selectedTarget?.entry ?? defaultTarget?.entry;
   const contextWindow = selection.contextWindow || entry?.contextWindowDefault;
-  const thinkingArgs = [
-    resolveDraftThinkingTarget(defaultTarget, policy?.restricted ? undefined : agent),
-    policy?.restricted ? undefined : defaults,
-    metadata.catalog,
-  ] as const;
-  const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
-  const thinkingProfile = params.recoverEffortLevels
-    ? resolveThinkingDisplayProfile(...thinkingArgs)
-    : submissionProfile;
-  const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
-  const thinkingDefaults = {
-    modelProvider: defaultTarget?.provider ?? null,
-    model: defaultTarget?.model ?? null,
-    contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
-    agentRuntime: thinkingProfile?.agentRuntime,
-    thinkingLevels: thinkingProfile?.thinkingLevels,
-    thinkingDefault: thinkingProfile?.thinkingDefault,
-  };
+  const { submissionProfile, thinkingProfile, thinkingSession, thinkingDefaults } =
+    resolveDraftThinkingControls({
+      agent,
+      defaults,
+      catalog: metadata.catalog,
+      modelSelectionPolicy: policy,
+      selectedTarget,
+      selection,
+      recoverEffortLevels: params.recoverEffortLevels,
+    });
   const offersReset = (profile: typeof thinkingDefaults) =>
     resolveChatThinkingSelectState({
       catalog: metadata.catalog,
@@ -430,24 +451,33 @@ export function reconcileDraftModelSelection(params: {
     !targetEntry ||
     params.refreshFailed ||
     params.pendingProviders?.some((pending) => normalizeChatModelProviderId(pending) === provider);
+  const { thinkingSession, thinkingDefaults } = resolveDraftThinkingControls({
+    ...params,
+    selectedTarget,
+    selection: { agentRuntime: params.agentRuntime },
+  });
+  const visible = resolveChatThinkingSelectState({
+    catalog: params.catalog,
+    defaults: thinkingDefaults,
+    session: thinkingSession,
+    sessionKey: "",
+    sessionsResult: null,
+  }).options.map((option) => option.value);
   const provisional =
     incomplete &&
     display?.thinkingLevels?.some((level) => level.fallback) &&
-    !hasConfirmedThinkingLevels(display.thinkingLevels);
+    visible.every((value) => !value || value === "ultra");
   const { model, modelProvider, agentRuntime } = thinkingArgs[0];
-  const listed = params.recoverEffortLevels
-    ? resolveThinkingDisplayProfile(
-        { model, modelProvider, agentRuntime },
-        undefined,
-        params.catalog,
-      )?.thinkingLevels
-    : undefined;
+  const listed = resolveThinkingDisplayProfile(
+    { model, modelProvider, agentRuntime },
+    undefined,
+    params.catalog,
+  )?.thinkingLevels;
   const recovered =
-    provisional ||
-    ([display?.thinkingLevels, listed].every((offered) =>
-      offered?.some((level) => !level.fallback && matches(level)),
-    ) &&
-      (targetEntry?.reasoning !== false || listed?.some(({ id }) => id !== "off")));
+    params.recoverEffortLevels &&
+    (provisional ||
+      (visible.includes(normalizedThinking) &&
+        listed?.some((level) => !level.fallback && matches(level))));
   const supported = resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels?.some(
     matches,
   );

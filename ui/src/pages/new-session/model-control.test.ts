@@ -1608,25 +1608,51 @@ it.each([
 });
 
 it.each([
-  { reasoning: false, saved: "high", offered: levels(["off", "ultra"]), expected: undefined },
-  { reasoning: false, saved: "ultra", offered: levels(["off", "ultra"]), expected: undefined },
-  { reasoning: false, saved: "high", offered: [], expected: undefined },
-  { reasoning: false, saved: "high", offered: levels(["high", "ultra"]), expected: "high" },
-  { reasoning: false, saved: "high", offered: placeholderLevels(["low"]), expected: undefined },
-  { reasoning: true, saved: "xhigh", offered: levels(["low", "xhigh"]), expected: undefined },
-  { reasoning: true, saved: "high", offered: levels(["low", "xhigh"]), expected: "high" },
-])("sends only a level the slider shows over an older roster: $saved, $offered", async (row) => {
-  for (const pendingProviders of [[], ["other"]]) {
-    const model = { ...recoveredSol, reasoning: row.reasoning, thinkingLevels: row.offered };
-    const draft = openCreate(
-      { models: [model], pendingProviders },
-      { thinkingLevel: row.saved },
-      confirmedRoster,
-    );
-    await draft.settle();
-    expect(draft.stops()).toEqual(["low", "high"]);
-    expect(draft.sent()).toBe(row.expected);
+  { reasoning: false, saved: "high", offered: levels(["off", "ultra"]) },
+  { reasoning: false, saved: "ultra", offered: levels(["off", "ultra"]) },
+  { reasoning: false, saved: "high", offered: [] },
+  { reasoning: false, saved: "high", offered: placeholderLevels(["low"]) },
+  { reasoning: false, saved: "xhigh", offered: levels(["low", "xhigh"]) },
+  {
+    reasoning: false,
+    saved: "high",
+    offered: levels(["high", "ultra"]),
+    sent: "high",
+    named: "high",
+  },
+  { reasoning: true, saved: "xhigh", offered: levels(["low", "xhigh"]), named: "xhigh" },
+  { reasoning: true, saved: "high", offered: levels(["low", "xhigh"]), sent: "high" },
+])("checks a saved $saved over an older roster, reasoning $reasoning, $offered", async (row) => {
+  const model = { ...recoveredSol, reasoning: row.reasoning, thinkingLevels: row.offered };
+  for (const pendingProviders of [[], ["other"], ["openai"]]) {
+    for (const [name, expected] of [
+      [undefined, row.sent],
+      ["openai/gpt-5.6-sol", row.named],
+    ]) {
+      const draft = openCreate(
+        { models: [model], pendingProviders },
+        { model: name, thinkingLevel: row.saved },
+        confirmedRoster,
+      );
+      await draft.settle();
+      expect(draft.stops()).toEqual(["low", "high"]);
+      expect(draft.sent()).toBe(expected);
+    }
   }
+});
+
+it.each([
+  { pending: ["openai"], expected: "xhigh" },
+  { pending: ["other"], expected: undefined },
+])("keeps a restricted model's level while $pending is loading", async ({ pending, expected }) => {
+  const provisional = { ...recoveredSol, thinkingLevels: placeholderLevels(["low", "high"]) };
+  const modelSelectionPolicy = { restricted: true, defaultModel: "openai/gpt-5.6-sol" };
+  const draft = openCreate(
+    { models: [provisional], pendingProviders: pending, modelSelectionPolicy },
+    { model: "openai/gpt-5.6-sol", thinkingLevel: "xhigh" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe(expected);
 });
 
 it("clears a picked Off with Default once the model lists only Off", async () => {
