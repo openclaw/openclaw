@@ -4,7 +4,7 @@ import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-clien
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand, formatNonDevRecoveryCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
 import {
@@ -129,7 +129,7 @@ function gatewayStatusCommand(
       : options.deep
         ? "openclaw gateway status --deep"
         : "openclaw gateway status";
-  return formatNonDevRecoveryCommand(command, options.env);
+  return formatRecoveryCommand(command, options.env);
 }
 
 function gatewayCrashFinding(
@@ -337,7 +337,7 @@ export async function collectGatewayHealthFindings(
             fixHint:
               mode === "remote"
                 ? "Verify the remote Gateway URL, network path, TLS settings, and credentials."
-                : `Inspect the service with \`${gatewayStatusCommand(ctx.cfg, { deep: true, env: ctx.env })}\`, or run \`${formatNonDevRecoveryCommand("openclaw doctor", ctx.env)}\` for guided checks.`,
+                : `Inspect the service with \`${gatewayStatusCommand(ctx.cfg, { deep: true, env: ctx.env })}\`, or run \`${formatRecoveryCommand("openclaw doctor", ctx.env)}\` for guided checks.`,
           };
     return [...historyFindings, warning(diagnostic.message, diagnostic.fixHint)];
   }

@@ -7,7 +7,6 @@ import { getTerminalTableWidth } from "../../packages/terminal-core/src/table.js
 import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { resolveNodeExecEligibility } from "../agents/exec-defaults.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
-import { getSelectedCliProfile } from "../cli/profile.js";
 import { withProgress, type ProgressReporter } from "../cli/progress.js";
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
 import { formatConfigIssueLine } from "../config/issue-format.js";
@@ -446,12 +445,7 @@ export async function statusAllCommand(
       emitDetail(
         sanitizeTerminalText(redactStatusSecrets(redactSensitiveUrlLikeString(diagnostic.detail))),
       );
-      const profile = getSelectedCliProfile();
-      const retry = formatRecoveryCommand(diagnostic.retry, {
-        OPENCLAW_PROFILE: profile,
-        OPENCLAW_CONTAINER_HINT: profile ? undefined : process.env.OPENCLAW_CONTAINER_HINT,
-      });
-      emitDetail(`Retry: ${retry}`);
+      emitDetail(`Retry: ${formatRecoveryCommand(diagnostic.retry)}`);
     };
 
     lines.push("");

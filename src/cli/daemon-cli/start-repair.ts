@@ -36,7 +36,7 @@ import { formatGatewayServiceStartRepairIssues } from "../../daemon/service.js";
 import { assertGatewayServiceMutationAllowed } from "../../infra/gateway-supervision.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
-import { formatNonDevRecoveryCommand } from "../command-format.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { mergeInstallInvocationEnv } from "./install.js";
 import type { GatewayLifecycleFacts } from "./lifecycle-context.js";
 
@@ -92,7 +92,7 @@ function assertGatewayRepairTargetMatches(params: {
   existingEnvironment: Record<string, string> | undefined;
   installedPort: number | null;
 }): number {
-  const install = formatNonDevRecoveryCommand("openclaw gateway install --force");
+  const install = formatRecoveryCommand("openclaw gateway install --force");
   const installedEnv = resolveInstalledGatewayTargetEnvironment(params.existingEnvironment);
   const installedStateOverride = installedEnv.OPENCLAW_STATE_DIR?.trim();
   const installedHome =
@@ -135,7 +135,7 @@ function assertGatewayRepairTargetMatches(params: {
     return installedPort ?? ambientPort;
   }
 
-  const retry = formatNonDevRecoveryCommand(`openclaw gateway ${params.action}`);
+  const retry = formatRecoveryCommand(`openclaw gateway ${params.action}`);
   const details = differences
     .map(
       ({ name, installed, ambient }) =>

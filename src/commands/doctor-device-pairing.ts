@@ -2,11 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import {
-  formatCliCommand,
-  formatNonDevRecoveryCommand,
-  formatRecoveryCommand,
-} from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import {
   normalizePathForComparison,
@@ -293,7 +289,7 @@ function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): He
     path: "identity.device-auth",
     requirement: "local-device-auth-unreadable",
     message: `Could not read ${subject}, so local device token scopes were not checked: ${sanitizeTerminalText(shortenHomeInString(formatErrorMessage(error)))}`,
-    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun ${formatNonDevRecoveryCommand("openclaw doctor")} and inspect the device with ${inspectCommand}.`,
+    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun ${formatRecoveryCommand("openclaw doctor")} and inspect the device with ${inspectCommand}.`,
   };
 }
 
@@ -359,7 +355,7 @@ async function collectLocalDeviceAuthFindings(
             `the local pairing record for ${sanitizeTerminalText(stateDir)}`,
             error,
           ),
-          fixHint: `Correct the reported read error for ${sanitizeTerminalText(stateDir)}, then rerun ${formatNonDevRecoveryCommand("openclaw doctor")}.`,
+          fixHint: `Correct the reported read error for ${sanitizeTerminalText(stateDir)}, then rerun ${formatRecoveryCommand("openclaw doctor")}.`,
         });
       }
     }
