@@ -1668,7 +1668,7 @@ src/gateway/server-methods/chat-broadcast.ts	1
 src/gateway/server-methods/chat-send-request.ts	1
 src/gateway/server-methods/chat-server-timing.ts	1
 src/gateway/server-methods/chat-transcript-inject.ts	1
-src/gateway/server-methods/chat-transcript-persistence.ts	4
+src/gateway/server-methods/chat-transcript-persistence.ts	3
 src/gateway/server-methods/chat-tts-markers.ts	1
 src/gateway/server-methods/config-write-flow.ts	1
 src/gateway/server-methods/config.ts	1

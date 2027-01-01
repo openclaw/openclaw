@@ -45,6 +45,7 @@ import {
 import {
   appendCaptionUsage,
   findAssistantCaptionBlocks,
+  hasBoundaryAnchoredText,
   prependCaptionPrefix,
   reconstructEditedInlineMediaSlots,
   withPreservedPhaseTextSignature,
@@ -540,7 +541,11 @@ export function buildAssistantDisplayRewrite(params: {
   const nativeMirror = Boolean(
     readNonBlankString(transcriptEventRecord(params.message["__openclaw"])?.externalId),
   );
-  const emptyCaptions = { blocks: [] as AssistantDisplayContentBlock[], prefix: "", usage: "" };
+  const emptyCaptions: ReturnType<typeof findAssistantCaptionBlocks> = {
+    blocks: [],
+    prefix: "",
+    usage: "",
+  };
   const matchCaption = (preserveTrailingWhitespace: boolean) => {
     const caption = authoredText
       ? sanitizeAssistantDisplayText(
@@ -680,12 +685,10 @@ export function buildAssistantDisplayRewrite(params: {
       content.push({ ...block, text: "" });
     }
   }
-  if (deliveryCaptionEdited && params.mediaBySource?.size) {
-    const mediaBySource = params.mediaBySource;
+  if (deliveryCaptionEdited) {
     const editablePreparedTexts = prepared.content.filter(
-      (candidate) =>
-        isAssistantTextContentBlockType(candidate.type) &&
-        typeof candidate.text === "string" &&
+      (candidate): candidate is AssistantDisplayTextBlock =>
+        isAssistantDisplayTextBlock(candidate) &&
         candidate.text.trim().length > 0 &&
         candidate.openclawStatusNotice !== true &&
         !excludedCaptionBlocks.has(candidate) &&
@@ -700,51 +703,92 @@ export function buildAssistantDisplayRewrite(params: {
         readAssistantTextBlocksForPhase(finalSource, "commentary"),
       );
       const authoredSlotBlocks = modelContent.filter(
-        (block) =>
-          isAssistantTextContentBlockType(block.type) &&
-          typeof block.text === "string" &&
-          !sourceCommentary.has(block),
+        (block): block is AssistantDisplayTextBlock =>
+          isAssistantDisplayTextBlock(block) && !sourceCommentary.has(block),
       );
-      for (const authoredBlock of authoredSlotBlocks) {
-        const split = splitAssistantMediaText(authoredBlock.text as string, (source) =>
-          mediaBySource.get(normalizeMediaReferenceForComparison(source)),
-        );
-        const reconstructed = reconstructEditedInlineMediaSlots({
-          segments: split.segments ?? [],
-          authoredText: sanitizeAssistantDisplayText(split.parsed.text),
-          editedText: editedBlock.text as string,
-          sourceBlock: authoredBlock,
-          resolveMedia: (source) => {
-            const group = mediaBySource.get(normalizeMediaReferenceForComparison(source));
-            const available: AssistantDisplayContentBlock[] = [];
-            for (const sourceBlock of group ?? []) {
+      let matchedAuthoredBlock: AssistantDisplayTextBlock | undefined;
+      let intactAuthoredCaption = false;
+      const mediaBySource = params.mediaBySource;
+      if (mediaBySource?.size) {
+        for (const authoredBlock of authoredSlotBlocks) {
+          const split = splitAssistantMediaText(authoredBlock.text, (source) =>
+            mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+          );
+          const authoredCaption = sanitizeAssistantDisplayText(split.parsed.text);
+          const reconstructed = reconstructEditedInlineMediaSlots({
+            segments: split.segments ?? [],
+            authoredText: authoredCaption,
+            editedText: editedBlock.text,
+            sourceBlock: authoredBlock,
+            resolveMedia: (source) => {
+              const group = mediaBySource.get(normalizeMediaReferenceForComparison(source));
+              const available: AssistantDisplayContentBlock[] = [];
+              for (const sourceBlock of group ?? []) {
+                const media = preparedBlocks.get(sourceBlock);
+                if (media && !consumedDisplay.has(media)) {
+                  available.push(media);
+                }
+              }
+              return available;
+            },
+          });
+          if (!reconstructed) {
+            continue;
+          }
+          matchedAuthoredBlock = authoredBlock;
+          intactAuthoredCaption = Boolean(
+            authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption),
+          );
+          content.push(...reconstructed.blocks);
+          consumedDisplay.add(editedBlock);
+          for (const media of reconstructed.placedMedia) {
+            consumedDisplay.add(media);
+          }
+          for (const source of split.kept) {
+            for (const sourceBlock of mediaBySource.get(
+              normalizeMediaReferenceForComparison(source),
+            ) ?? []) {
               const media = preparedBlocks.get(sourceBlock);
-              if (media && !consumedDisplay.has(media)) {
-                available.push(media);
+              if (media) {
+                consumedDisplay.add(media);
               }
             }
-            return available;
-          },
-        });
-        if (!reconstructed) {
-          continue;
+          }
+          break;
         }
-        content.push(...reconstructed.blocks);
-        consumedDisplay.add(editedBlock);
-        for (const media of reconstructed.placedMedia) {
-          consumedDisplay.add(media);
-        }
-        for (const source of split.kept) {
-          for (const sourceBlock of mediaBySource.get(
-            normalizeMediaReferenceForComparison(source),
-          ) ?? []) {
-            const media = preparedBlocks.get(sourceBlock);
-            if (media) {
-              consumedDisplay.add(media);
-            }
+      }
+      if (!matchedAuthoredBlock) {
+        for (const authoredBlock of authoredSlotBlocks) {
+          const authoredCaption = sanitizeAssistantDisplayText(
+            splitMediaFromOutput(authoredBlock.text).text,
+          );
+          if (authoredCaption && hasBoundaryAnchoredText(editedBlock.text, authoredCaption)) {
+            matchedAuthoredBlock = authoredBlock;
+            intactAuthoredCaption = true;
+            content.push(editedBlock);
+            seenText.add(editedBlock.text);
+            break;
           }
         }
-        break;
+      }
+      if (intactAuthoredCaption && matchedAuthoredBlock) {
+        for (const extraBlock of authoredSlotBlocks) {
+          if (extraBlock === matchedAuthoredBlock) {
+            continue;
+          }
+          const extraText = sanitizeAssistantDisplayText(
+            splitMediaFromOutput(extraBlock.text).text,
+            { preserveBoundaries: true },
+          );
+          if (extraText && !editedBlock.text.includes(extraText.trim())) {
+            content.push(
+              extraText === extraBlock.text
+                ? extraBlock
+                : withPreservedPhaseTextSignature(extraBlock, extraText),
+            );
+            seenText.add(extraText);
+          }
+        }
       }
     }
   }

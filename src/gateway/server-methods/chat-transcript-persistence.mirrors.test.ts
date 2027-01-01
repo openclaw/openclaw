@@ -2373,6 +2373,54 @@ describe("assistant display rewrite with hook-edited captions", () => {
       forbidden: "Orange image card",
     },
     {
+      label: "in-place edit of second heading plus blank-line footer",
+      editedText: "Blue image card\n\nAmber image card\n\nHOOK FOOTER",
+      expected: [
+        text("Blue image card"),
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        text("Amber image card"),
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+        text("HOOK FOOTER"),
+      ],
+      forbidden: "Orange image card",
+    },
+    {
+      label: "in-place edit of second heading plus newline footer",
+      editedText: "Blue image card\n\nAmber image card\nHOOK FOOTER",
+      expected: [
+        text("Blue image card"),
+        {
+          type: "image",
+          artifactId: "artifact_blue",
+          url: "/api/chat/media/outgoing/agent%3Amain/blue/full",
+          alt: "blue.png",
+          mimeType: "image/png",
+        },
+        text("Amber image card"),
+        {
+          type: "image",
+          artifactId: "artifact_orange",
+          url: "/api/chat/media/outgoing/agent%3Amain/orange/full",
+          alt: "orange.png",
+          mimeType: "image/png",
+        },
+        text("HOOK FOOTER"),
+      ],
+      forbidden: "Orange image card",
+    },
+    {
       label: "complete replacement without disclosing replaced headings",
       editedText: "Published summary",
       expected: [
@@ -2463,6 +2511,107 @@ describe("assistant display rewrite with hook-edited captions", () => {
         mediaBySource,
         deliveryCaptionEdited: true,
         managedMediaUrls: [bluePath, orangePath],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+    },
+  );
+
+  it("places a duplicate inline PNG only once during edited slot reconstruction across replay", () => {
+    const message = cliAssistant([
+      text(`First view\n\nMEDIA:${localMediaPath}\n\nSecond view\n\nMEDIA:${localMediaPath}`),
+    ]);
+    const displayContent = [text("First view\n\nSecond view\n\nHOOK FOOTER"), managedImage];
+    const expected = [text("First view"), managedImage, text("Second view"), text("HOOK FOOTER")];
+    const rewritten = buildAssistantDisplayRewrite({
+      message,
+      displayContent,
+      mediaBySource: singleMediaMap,
+      deliveryCaptionEdited: true,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(rewritten)).toEqual(expected);
+    const replayed = buildAssistantDisplayRewrite({
+      message: rewritten,
+      displayContent,
+      mediaBySource: singleMediaMap,
+      deliveryCaptionEdited: true,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+    });
+    expect(readAssistantDisplayContent(replayed)).toEqual(expected);
+  });
+
+  it.each([
+    {
+      label: "inline media block with separate saved footer block and outbound suffix",
+      messageBlocks: [text(`Caption.\n\nMEDIA:${localMediaPath}`), text("FOOTER LINE")],
+      editedText: "Caption.\n\nOUTBOUND NOTE",
+      mediaBySource: singleMediaMap,
+      expected: [text("Caption."), managedImage, text("OUTBOUND NOTE"), text("FOOTER LINE")],
+    },
+    {
+      label: "separate attachment with separate saved footer block and outbound suffix",
+      messageBlocks: [text("Caption."), text("FOOTER LINE")],
+      editedText: "Caption.\n\nOUTBOUND NOTE",
+      mediaBySource: toolMediaMap,
+      expected: [text("Caption.\n\nOUTBOUND NOTE"), managedImage, text("FOOTER LINE")],
+    },
+    {
+      label:
+        "phased commentary and signed final with separate saved footer block and outbound suffix",
+      messageBlocks: [
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text(
+          `Caption.\n\nMEDIA:${localMediaPath}`,
+          JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        ),
+        text("FOOTER LINE"),
+      ],
+      editedText: "Caption.\n\nOUTBOUND NOTE",
+      mediaBySource: singleMediaMap,
+      expected: [
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text("Caption.", JSON.stringify({ v: 1, phase: "final_answer" })),
+        managedImage,
+        text("OUTBOUND NOTE", JSON.stringify({ v: 1, phase: "final_answer" })),
+        text("FOOTER LINE", JSON.stringify({ v: 1, phase: "final_answer" })),
+      ],
+    },
+    {
+      label:
+        "replacement caption still hides replaced draft and does not leak separate saved block",
+      messageBlocks: [text(`Draft caption\n\nMEDIA:${localMediaPath}`), text("FOOTER LINE")],
+      editedText: "Published caption",
+      mediaBySource: singleMediaMap,
+      expected: [text("Published caption"), managedImage],
+      forbidden: "Draft caption",
+    },
+  ])(
+    "preserves separate saved hook text on additive outbound edits ($label) across replay",
+    ({ messageBlocks, editedText, mediaBySource, expected, forbidden }) => {
+      const message = cliAssistant(messageBlocks);
+      const displayContent = [text(editedText), managedImage];
+      const rewritten = buildAssistantDisplayRewrite({
+        message,
+        displayContent,
+        mediaBySource,
+        deliveryCaptionEdited: true,
+        managedMediaUrls: [localMediaPath],
+        retainOriginalText: true,
+      });
+      const display = readAssistantDisplayContent(rewritten);
+      expect(display).toEqual(expected);
+      if (forbidden) {
+        expect(JSON.stringify(display)).not.toContain(forbidden);
+      }
+      const replayed = buildAssistantDisplayRewrite({
+        message: rewritten,
+        displayContent,
+        mediaBySource,
+        deliveryCaptionEdited: true,
+        managedMediaUrls: [localMediaPath],
         retainOriginalText: true,
       });
       expect(readAssistantDisplayContent(replayed)).toEqual(expected);

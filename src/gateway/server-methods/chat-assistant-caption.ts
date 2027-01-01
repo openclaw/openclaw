@@ -185,6 +185,41 @@ function findBoundaryAnchoredIndex(haystack: string, needle: string, fromIndex: 
   return -1;
 }
 
+export function hasBoundaryAnchoredText(haystack: string, needle: string): boolean {
+  const trimmed = needle.trim();
+  return trimmed.length > 0 && findBoundaryAnchoredIndex(haystack, trimmed, 0) >= 0;
+}
+
+function findUnmatchedHeadingSliceEnd(
+  editedText: string,
+  textCursor: number,
+  anchor: string,
+): number {
+  const leadWhitespace = editedText.slice(textCursor).match(/^\s*/)?.[0].length ?? 0;
+  const start = textCursor + leadWhitespace;
+  const tail = editedText.slice(start);
+  if (!tail) {
+    return editedText.length;
+  }
+  const anchorParagraphCount = anchor.split(/\n[ \t]*\n/).length;
+  let blankLineBreaks = 0;
+  for (const match of tail.matchAll(/\n[ \t]*\n/g)) {
+    blankLineBreaks += 1;
+    if (blankLineBreaks === anchorParagraphCount && match.index !== undefined) {
+      return start + match.index;
+    }
+  }
+  const anchorLineCount = anchor.split("\n").length;
+  let lineBreaks = 0;
+  for (const match of tail.matchAll(/\n/g)) {
+    lineBreaks += 1;
+    if (lineBreaks === anchorLineCount && match.index !== undefined) {
+      return start + match.index;
+    }
+  }
+  return editedText.length;
+}
+
 export function reconstructEditedInlineMediaSlots(params: {
   segments: readonly ({ type: "text"; text: string } | { type: "media"; url: string })[];
   authoredText?: string;
@@ -200,13 +235,19 @@ export function reconstructEditedInlineMediaSlots(params: {
     | { kind: "text"; anchor: string }
     | { kind: "media"; blocks: AssistantDisplayContentBlock[] };
   const entries: SlotEntry[] = [];
+  const provisionallyConsumed = new Set<AssistantDisplayContentBlock>();
   const placedMedia: AssistantDisplayContentBlock[] = [];
   for (const segment of params.segments) {
     if (segment.type === "media") {
-      const resolved = [...params.resolveMedia(segment.url)];
+      const resolved = params
+        .resolveMedia(segment.url)
+        .filter((media) => !provisionallyConsumed.has(media));
       if (resolved.length > 0) {
         entries.push({ kind: "media", blocks: resolved });
-        placedMedia.push(...resolved);
+        for (const media of resolved) {
+          provisionallyConsumed.add(media);
+          placedMedia.push(media);
+        }
       }
       continue;
     }
@@ -246,6 +287,7 @@ export function reconstructEditedInlineMediaSlots(params: {
   if (matches.size === 0) {
     return null;
   }
+  const endedWithMedia = params.segments.at(-1)?.type === "media";
   const lastEntryIndex = entries.length - 1;
   const blocks: AssistantDisplayContentBlock[] = [];
   let textCursor = 0;
@@ -260,7 +302,8 @@ export function reconstructEditedInlineMediaSlots(params: {
     }
     const matched = matches.get(index);
     if (matched) {
-      const sliceEnd = index === lastEntryIndex ? editedText.length : matched.end;
+      const sliceEnd =
+        index === lastEntryIndex && !endedWithMedia ? editedText.length : matched.end;
       const piece = editedText.slice(textCursor, sliceEnd).trim();
       textCursor = sliceEnd;
       if (piece) {
@@ -271,8 +314,15 @@ export function reconstructEditedInlineMediaSlots(params: {
     const nextMatchedIndex = textIndices.find(
       (candidate) => candidate > index && matches.has(candidate),
     );
+    const hasFollowingMedia = entries
+      .slice(index + 1)
+      .some((candidate) => candidate.kind === "media");
     const sliceEnd =
-      nextMatchedIndex !== undefined ? matches.get(nextMatchedIndex)!.start : editedText.length;
+      nextMatchedIndex !== undefined
+        ? matches.get(nextMatchedIndex)!.start
+        : hasFollowingMedia
+          ? findUnmatchedHeadingSliceEnd(editedText, textCursor, entry.anchor)
+          : editedText.length;
     const piece = editedText.slice(textCursor, sliceEnd).trim();
     textCursor = sliceEnd;
     if (piece) {
