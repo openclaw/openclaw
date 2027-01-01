@@ -21,6 +21,8 @@ const (
 	minimumOS    = "27.0"
 )
 
+var errBundleSize = errors.New("expanded toolchain exceeds 5 GiB")
+
 func digest(file string) (string, error) {
 	in, err := os.Open(file)
 	if err != nil {
@@ -67,6 +69,16 @@ func copyMember(root *os.Root, name string, h *tar.Header, data io.Reader) error
 	return errors.Join(err, out.Close())
 }
 
+// tar stops at its end markers. Read through the gzip checksum but charge
+// any trailing decompressed bytes against the unused payload allowance.
+func finishBundle(compressed io.Reader, remaining int64) error {
+	n, err := io.Copy(io.Discard, io.LimitReader(compressed, remaining+1))
+	if n > remaining {
+		return errBundleSize
+	}
+	return err
+}
+
 // Check all effective names before creating the destination. Repeat the same
 // checks while copying so a later member can never introduce a link.
 func readBundle(in io.Reader, root *os.Root) error {
@@ -81,8 +93,7 @@ func readBundle(in io.Reader, root *os.Root) error {
 	for {
 		h, err := archive.Next()
 		if err == io.EOF {
-			_, err = io.Copy(io.Discard, compressed)
-			return err
+			return finishBundle(compressed, remaining)
 		}
 		if err != nil {
 			return err
@@ -99,7 +110,7 @@ func readBundle(in io.Reader, root *os.Root) error {
 		}
 		names[name] = true
 		if h.Size < 0 || h.Size > remaining {
-			return errors.New("expanded toolchain exceeds 5 GiB")
+			return errBundleSize
 		}
 		remaining -= h.Size
 		if root != nil && name != "toolchain" {

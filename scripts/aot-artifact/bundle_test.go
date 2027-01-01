@@ -107,6 +107,15 @@ func TestInvalidMembersLeaveNoTree(t *testing.T) {
 	}
 }
 
+func TestBundlePadding(t *testing.T) {
+	const budget = 512
+	must(t, finishBundle(bytes.NewReader(make([]byte, budget)), budget))
+	trailing := bytes.NewReader(make([]byte, 2*budget))
+	if err := finishBundle(trailing, budget); err != errBundleSize || trailing.Len() != budget-1 {
+		t.Fatalf("expected rejection at first excess byte, got %v with %d unread", err, trailing.Len())
+	}
+}
+
 func TestBundleSizeAndChecksum(t *testing.T) {
 	var data bytes.Buffer
 	z := gzip.NewWriter(&data)
