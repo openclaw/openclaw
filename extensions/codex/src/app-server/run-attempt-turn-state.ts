@@ -36,7 +36,7 @@ class CodexAttemptState {
   pluginRefreshAtCompletion?: boolean;
   localCompletionRequested = false;
   terminalTurnNotificationQueued = false;
-  unconsumedUserInput: string[] = [];
+  unconsumedUserInput = new Map<string, string>();
   sawCodexInterruptMarker = false;
   timeout?: AgentHarnessAttemptTimeout & { pendingStage: string };
   settlementWarning?: AttemptSettlementWarning;

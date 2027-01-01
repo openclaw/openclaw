@@ -142,6 +142,11 @@ export function createCodexAttemptServerRequestController(
       if (!call || call.threadId !== resourceState.thread.threadId || call.turnId !== turnId) {
         return undefined;
       }
+      const noteResponseDispatch = () => {
+        if (projector?.settlement.terminalReceipt?.status !== "completed") {
+          state.unconsumedUserInput.delete(call.callId);
+        }
+      };
       const replayedExecution = openClawDynamicToolExecutions.get(call);
       if (replayedExecution) {
         if (call.tool === "autoreview") {
@@ -156,6 +161,7 @@ export function createCodexAttemptServerRequestController(
         markCurrentTurnRequestProgress();
         const response = await replayedExecution;
         await settlePluginRuntimeRefresh(turnId);
+        noteResponseDispatch();
         return toCodexDynamicToolProtocolResponse(response) as JsonValue;
       }
       const toolCallOrdinal = allocateCodexToolOutcomeOrdinal?.(call.callId);
@@ -271,10 +277,10 @@ export function createCodexAttemptServerRequestController(
             isJsonObject(response.transcriptDetails) &&
             (response.transcriptDetails.status === "answered" ||
               response.transcriptDetails.status === "ready_to_verify") &&
-            projector?.settlement.terminalReceipt?.status === "completed" &&
             !signal.aborted
           ) {
-            state.unconsumedUserInput.push(
+            state.unconsumedUserInput.set(
+              call.callId,
               JSON.stringify({
                 tool: call.tool,
                 arguments: call.arguments,
@@ -364,6 +370,7 @@ export function createCodexAttemptServerRequestController(
           id: request.id,
           maxFrameBytes: resourceState.client.maxFrameBytes,
         });
+        noteResponseDispatch();
         return audio ? readAudioReply(response, audio) : (protocolResponse as JsonValue);
       } catch (error) {
         pendingOpenClawDynamicToolCompletionIds.delete(call.callId);

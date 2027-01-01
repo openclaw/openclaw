@@ -84,7 +84,7 @@ describe("direct embedded retry lifecycle", () => {
         abortSignal: controller.signal,
       });
       if (stopped) {
-        await expect(result).rejects.toThrow("This operation was aborted");
+        await expect(result).rejects.toMatchObject({ name: "AbortError" });
       } else {
         await result;
       }
