@@ -5,7 +5,10 @@ import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import {
+  currentConfigObject,
+  resolveEditableSnapshotConfig,
+} from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
@@ -407,15 +410,23 @@ export function createModelProviders(
     },
   );
   function syncConfig() {
-    if (!context.runtimeConfig.state.configSnapshot && !context.runtimeConfig.state.configLoading) {
+    const { configSnapshot, configLoading, configForm } = context.runtimeConfig.state;
+    if (!configLoading && !configSnapshot) {
       void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
+    } else if (
+      !configLoading &&
+      !configForm &&
+      configSnapshot &&
+      !resolveEditableSnapshotConfig(configSnapshot)
+    ) {
+      void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     }
     profileActions.flushPendingOrders();
   }
   onSettled(() => {
     connected = true;
     gateway.connect();
-    void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
+    syncConfig();
     let location = context.router.getState().location;
     const syncAgent = () => {
       discovery.synchronize();

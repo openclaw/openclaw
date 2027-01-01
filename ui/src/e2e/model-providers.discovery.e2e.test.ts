@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { capability, loginOption } from "../test-helpers/model-providers.ts";
@@ -353,6 +354,7 @@ suite.define(() => {
         const gateway = await installSetupGateway(page, {
           featureMethods: [rpc.detect],
           methodResponses: {
+            "config.get": sourceConfigSnapshot({}, "models-entry"),
             "models.authStatus": {
               ts: 1,
               providers: [],
