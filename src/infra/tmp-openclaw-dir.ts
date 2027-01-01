@@ -81,6 +81,7 @@ function assertSafeTempAncestors(
       }
     }
   }
+  const refusals: string[] = [];
   for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
     const trustedAncestor =
@@ -97,13 +98,16 @@ function assertSafeTempAncestors(
       const home = process.env.HOME;
       const isHome = home && directory === (home.replace(/\/+$/, "") || "/");
       const quoted = isHome ? '"$HOME"' : `'${directory.replaceAll("'", "'\\''")}'`;
-      throw new UnsafeTempDirectoryError(
+      refusals.push(
         `Directory ${isHome ? "$HOME" : JSON.stringify(directory)} is writable by group or others and has no sticky bit. Have its owner run chmod go-w ${quoted} for a private directory or chmod +t ${quoted} for a shared temp directory.`,
       );
     }
     if (path.dirname(directory) === directory) {
-      return;
+      break;
     }
+  }
+  if (refusals.length > 0) {
+    throw new UnsafeTempDirectoryError(refusals.join(" "));
   }
 }
 

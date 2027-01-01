@@ -128,6 +128,34 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
     expect(fs.existsSync(path.join(stateDir, "tmp"))).toBe(false);
   });
 
+  it("names every unsafe parent directory in one refusal", () => {
+    const root = fs.realpathSync(tempDirs.make("openclaw-temp-ancestors-"));
+    const outer = path.join(root, "outer");
+    const safe = path.join(outer, "safe");
+    const inner = path.join(safe, "inner");
+    const stateDir = path.join(inner, "state");
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(outer, 0o777);
+    fs.chmodSync(inner, 0o775);
+    const resolve = () =>
+      resolvePreferredOpenClawTmpDir({
+        preferredDir: path.join(stateDir, "logs"),
+        tmpdir: () => path.join(stateDir, "tmp"),
+        stateDir,
+        warn: vi.fn(),
+      });
+    const refusal = (directory: string) =>
+      `Directory "${directory}" is writable by group or others and has no sticky bit. Have its owner run chmod go-w '${directory}' for a private directory or chmod +t '${directory}' for a shared temp directory.`;
+
+    expect(resolve).toThrow(
+      expect.objectContaining({ message: `${refusal(inner)} ${refusal(outer)}` }),
+    );
+
+    fs.chmodSync(inner, 0o755);
+    fs.chmodSync(outer, 0o1777);
+    expect(resolve()).toBe(path.join(stateDir, "logs"));
+  });
+
   it.each(["private-state", "captured-state", "unsafe-state", "coordination", "worker"] as const)(
     "handles a real writable temp ancestor with %s policy",
     async (fallback) => {
