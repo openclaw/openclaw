@@ -8,7 +8,10 @@ import { createStagedAttachment } from "./chat-delivery-attachments.test-support
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { findRequestPayload, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
-import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
+import {
+  createCapturedChatSession,
+  sendCapturedChatSessionMessage,
+} from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -253,6 +256,12 @@ describe("createCapturedChatSession on a chat without a board", () => {
     const nextSessionKey = "agent:main:new-chat";
     const started = Promise.withResolvers<void>();
     const created = Promise.withResolvers<string>();
+    const file = (name: string): ChatAttachment => ({
+      id: name,
+      fileName: `${name}.pdf`,
+      mimeType: "application/pdf",
+      dataUrl: `data:application/pdf;base64,${btoa("%PDF-1.4\n" + name)}`,
+    });
     const reference = createChatWorkContextAttachment({
       page: "workboard",
       title: "Removed work reference",
@@ -262,7 +271,7 @@ describe("createCapturedChatSession on a chat without a board", () => {
       preservesBoard: false,
       submitFromComposer: true,
       newCommandText: text,
-      newCommandAttachments: [createStagedAttachment("original-file"), reference],
+      newCommandAttachments: [file("original"), reference],
       createSession: () => {
         started.resolve();
         return created.promise;
@@ -270,7 +279,7 @@ describe("createCapturedChatSession on a chat without a board", () => {
     });
     await started.promise;
     expect(state.chatAttachments).toEqual([reference]);
-    const newerFile = createStagedAttachment("later-file");
+    const newerFile = file("later");
     state.chatAttachments = [newerFile];
     state.handleChatDraftChange("Keep this newer draft", []);
     state.composerDraftChanged();
@@ -293,19 +302,24 @@ describe("createCapturedChatSession on a chat without a board", () => {
         "chat.send": { status: "ok" },
       },
     });
-    await handleSendChat(destination, handoff.send.text, {
-      attachmentsOverride: handoff.send.attachments,
+    await sendCapturedChatSessionMessage({
+      state: destination,
+      text: handoff.send.text,
+      submittedAttachments: handoff.send.attachments,
     });
     expect(destination.chatMessage).toBe("Keep this newer draft");
     expect(destination.chatAttachments).toEqual([
-      expect.objectContaining({ fileName: newerFile.fileName }),
+      expect.objectContaining({
+        fileName: "later.pdf",
+        dataUrl: `data:application/pdf;base64,${btoa("%PDF-1.4\nlater")}`,
+      }),
     ]);
     const sends = requestCalls(destination.request, "chat.send");
     expect(sends).toHaveLength(1);
     const payload = findRequestPayload(destination.request, "chat.send", "ordinary first send");
     expect(payload).toMatchObject({
       message: text,
-      attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      attachments: [{ fileName: "original.pdf", content: btoa("%PDF-1.4\noriginal") }],
     });
     expect(payload.workContext).toBeUndefined();
   });

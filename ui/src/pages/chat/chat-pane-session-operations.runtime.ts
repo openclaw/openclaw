@@ -21,13 +21,14 @@ import {
 } from "./attachment-payload-store.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
   captureChatCommandComposerRecovery,
   restoreRejectedChatDelivery,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
+import type { ChatHost } from "./chat-send-contract.ts";
+import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import { captureChatSendContext, formatChatQueueAdmissionError } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -86,7 +87,7 @@ export async function sendCapturedChatSessionMessage({
   text,
   submittedAttachments,
 }: {
-  state: ChatPageHost;
+  state: ChatHost;
   text: string;
   submittedAttachments: readonly ChatAttachment[];
 }): Promise<void> {
@@ -94,7 +95,7 @@ export async function sendCapturedChatSessionMessage({
   const admission = captureChatOutboxAdmission(state, sessionKey);
   const owner = chatOutboxOwner(state);
   const ownsPayloads = captureOutboxPayloadOwner(state, admission.scope);
-  const attachments = cloneChatAttachmentsForIndependentOwner(submittedAttachments);
+  const attachments = submittedAttachments;
   const context = captureChatSendContext(state, text, attachments, {
     sessionKey,
     agentId: resolveUiConversationIdentity(state, sessionKey).agentId,
@@ -120,46 +121,60 @@ export async function sendCapturedChatSessionMessage({
     },
     true,
   );
-  const payload = await prepareOutboxPayload(state, queued);
-  const retained = owner.locate(state, queued.id)?.item;
-  if (!ownsPayloads() || !retained || !sameQueuedDeliveryVersion(retained, queued)) {
-    if (payload.status === "ready") {
-      retireOutboxPayload(payload.update);
+  let storageMode: "durable" | "memory" = "durable";
+  owner.admissions.hold(admission.scope, [queued.id]);
+  try {
+    const payload = await prepareOutboxPayload(state, queued);
+    const retained = owner.locate(state, queued.id)?.item;
+    if (!ownsPayloads() || !retained || !sameQueuedDeliveryVersion(retained, queued)) {
+      if (payload.status === "ready") {
+        retireOutboxPayload(payload.update);
+      }
+      return;
     }
-    return;
-  }
-  if (payload.status === "failed") {
-    owner.change(
-      state,
-      queued.id,
-      (item) => ({
-        ...item,
-        sendState: "failed",
-        sendError: outboxPayloadError(payload.reason),
-      }),
-      true,
-    );
-    return;
-  }
-  queued = { ...queued, ...payload.update, sendState: reconnectSafeQueuedSendState(state) };
-  const result = owner.admit(state, admission, queued);
-  if (result !== "admitted") {
-    const error = formatChatQueueAdmissionError(result, false);
-    if (result !== "unverified") {
-      owner.keep(
+    if (payload.status === "failed") {
+      owner.change(
         state,
-        admission.scope,
-        { ...queued, sendState: "failed", sendError: error },
+        queued.id,
+        (item) => ({
+          ...item,
+          sendState: "failed",
+          sendError: outboxPayloadError(payload.reason),
+        }),
         true,
       );
+      return;
     }
-    if (state.sessionKey === sessionKey) {
-      setChatError(state, error);
+    queued = { ...queued, ...payload.update, sendState: reconnectSafeQueuedSendState(state) };
+    const result = owner.admit(state, admission, queued);
+    if (result !== "admitted") {
+      if (result === "unverified" || queued.attachments?.length) {
+        const error = formatChatQueueAdmissionError(result, false);
+        if (result !== "unverified") {
+          owner.keep(
+            state,
+            admission.scope,
+            { ...queued, sendState: "failed", sendError: error },
+            true,
+          );
+        }
+        if (state.sessionKey === sessionKey) {
+          setChatError(state, error);
+        }
+        return;
+      }
+      queued = owner.keep(state, admission.scope, queued, true);
+      storageMode = "memory";
     }
-    return;
+  } finally {
+    owner.admissions.release(queued.id);
   }
   state.autoRetryRunId = queued.sendRunId;
-  await resumeStoredChatOutboxes(state);
+  await deliverChatQueueItem(state, queued, {
+    routingSessionKey: sessionKey,
+    storageMode,
+    userInitiated: true,
+  });
 }
 
 export async function createCapturedChatSession({
@@ -227,11 +242,10 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent() || state.sessionKey !== previousSessionKey) {
     return false;
   }
+  const capturedSend =
+    newCommandText && !parseSlashCommand(newCommandText) && !isChatStopCommand(newCommandText);
   const capturedContext =
-    preservesBoard &&
-    newCommandText &&
-    !parseSlashCommand(newCommandText) &&
-    !isChatStopCommand(newCommandText)
+    preservesBoard && newCommandText && capturedSend
       ? captureChatSendContext(state, newCommandText, newCommandAttachments, {
           sessionKey: previousSessionKey,
           agentId: resolveUiConversationIdentity(state, previousSessionKey).agentId,
@@ -402,8 +416,6 @@ export async function createCapturedChatSession({
   if (onSessionChange(nextSessionKey) === false) {
     return false;
   }
-  const capturedSend =
-    newCommandText && !parseSlashCommand(newCommandText) && !isChatStopCommand(newCommandText);
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
       ...state.chatAttachments.filter(

@@ -25,7 +25,6 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 import {
   preparePaneStagedAttachments,
   restorePaneStagedAttachments,
@@ -967,7 +966,6 @@ describe("chat pane retained presentation lifecycle", () => {
       if (captured) {
         if (slashPrefixed) {
           expect(isInitialChatHistoryUnavailable(state)).toBe(false);
-          await resumeStoredChatOutboxes(state);
           await vi.waitFor(() =>
             expect(
               request.mock.calls.filter(([method]) => method === "chat.send"),
