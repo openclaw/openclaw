@@ -110,6 +110,33 @@ it("rejects commit revisions, inheritance-only specs, plugin constants and both 
   expect(output).toContain("other.generated.ts: 1 > 0");
 });
 
+it("distinguishes serialized citations from prompt text and catalog behavior from mirrors", () => {
+  const { write, check } = repo();
+  const file = "src/agents/model-profiles/prompt.generated.ts";
+  write(
+    file,
+    `export const resource = JSON.parse('{"metadata":{"name":"demo"},"spec":{"instructions":"List sources:"}}');`,
+  );
+  write(
+    "test/scripts/catalog-profile.test.ts",
+    `it('publishes defaults', async () => {
+    const yaml = parseYaml(input);
+    expect(yaml.spec.level).toBe('high');
+    const published = await assembleModelCatalogBundle(yaml);
+    expect(published.rows).toEqual([{level:'high'}]);
+  });`,
+  );
+  check(0);
+  write(file, `export const profile = { metadata: { sources: [] } };`);
+  expect(check(1)).toContain("prompt.generated.ts: 1 > 0");
+  write(file, `export const profile = { metadata: { name: 'demo' } };`);
+  write(
+    family,
+    `metadata: {sources: [{uri: 'https://example.org/model-card', revision: '${"1a".repeat(20)}'}]}\n${behavior}`,
+  );
+  expect(check(1)).toContain("40-hex revision");
+});
+
 it("isolates staged sources and requires pruning without allowing a provider transfer or baseline expansion", () => {
   const { write, read, check, commit, git, file } = repo();
   const allowance = "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n";

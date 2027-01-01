@@ -9,6 +9,7 @@ case "$1" in
     run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
     run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
     run_check source-comments pnpm check:source-comments "${ratchet_base_args[@]}"
+    run_check model-profiles pnpm check:model-profiles-lint "${ratchet_base_args[@]}"
     run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
     run_check database-dialect pnpm check:database-dialect-ratchet "${ratchet_base_args[@]}"
     run_check timeout-race pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"

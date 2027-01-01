@@ -196,11 +196,6 @@ no-self-blob-url extensions/zai/model-profiles/glm-binary.yml	2
 no-self-blob-url src/agents/model-profiles/base.yml	6
 no-self-blob-url src/agents/model-profiles/gpt-5.yml	2
 no-self-blob-url src/agents/model-profiles/small.yml	3
-no-tautological-profile-mirror-test extensions/anthropic/model-profile-policy.test.ts	1
-no-tautological-profile-mirror-test src/agents/model-profile-xai-grok.test.ts	1
-no-tautological-profile-mirror-test test/scripts/anthropic-5-profile.test.ts	1
-no-tautological-profile-mirror-test test/scripts/deepseek-profile-defaults.test.ts	1
-no-tautological-profile-mirror-test test/scripts/generate-model-profile-base.test.ts	1
 profile-leaf-count-ratchet extensions/amazon-bedrock-mantle/model-profiles	1
 profile-leaf-count-ratchet extensions/amazon-bedrock/model-profiles	2
 profile-leaf-count-ratchet extensions/anthropic/model-profiles	11

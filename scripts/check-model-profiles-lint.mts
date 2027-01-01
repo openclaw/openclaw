@@ -21,7 +21,7 @@ import {
 const baselinePath = "config/model-profiles-lint-baseline.txt";
 const fixes = {
   "no-self-blob-url":
-    "Do NOT cite OpenClaw Git commits or blob URLs in metadata.sources. git log already tracks code provenance; these citations bloat runtime bundles. Omit metadata.sources for OpenClaw-owned defaults or cite only an external primary model card or benchmark URL.",
+    "Do NOT cite OpenClaw Git commits or blob URLs in metadata.sources. git log already tracks code provenance; these citations bloat runtime bundles. Omit metadata.sources for OpenClaw-owned defaults or cite only an external primary model card or benchmark URL. Use the URL itself for external pins, not a 40-hex revision field.",
   "no-empty-profile-spec":
     "Empty shell profiles are forbidden. Bind models directly to their owning family profile until there is a concrete, verified behavioral override.",
   "no-scalar-leaf-wrapper":
@@ -80,6 +80,7 @@ function mirrorTests(file: string, source: string) {
     }
     let mirror = false;
     let behavior = false;
+    const staticClasses = new Set<Node>();
     traverseFast(callback.body, (call) => {
       if (call.type !== "CallExpression") {
         return;
@@ -93,36 +94,74 @@ function mirrorTests(file: string, source: string) {
         mirror = true;
       }
       if (
-        /^expect\([\s\S]*\)\.to\w+$/u.test(name) &&
+        call.callee.type === "MemberExpression" &&
+        call.callee.object.type === "CallExpression" &&
+        text(call.callee.object.callee) === "expect" &&
         call.arguments.some((arg) => /["'`]openclaw:[\w.-]+["'`]/u.test(text(arg)))
       ) {
-        mirror = true;
-      }
-      if (
-        /(?:^|\.)(?:resolve|prepare|select|build|apply|dispatch|send|stream|generate)[A-Z]/u.test(
-          name,
-        )
-      ) {
-        behavior = true;
+        staticClasses.add(call.callee.object);
       }
       if (name !== "expect" || !call.arguments[0]) {
         return;
       }
       const actual = text(call.arguments[0]);
       if (
-        /(?:payload|request|wire|headers|body|tools?|schema|cachePrefix|fallback|precedence|captured|stream|send|dispatch)/iu.test(
-          actual,
-        ) &&
-        !/\.spec\b/u.test(actual)
-      ) {
-        behavior = true;
-      } else if (
-        /(?:classes|classIds?|\.spec\b|\.metadata\b|\.appliesTo\b|["']openclaw:)/iu.test(actual)
+        /(?:\.spec\b|\.metadata\b|\.appliesTo\b|^(?:yaml|parsed)\b|parse\w*Yaml)/iu.test(actual)
       ) {
         mirror = true;
+      } else if (
+        !actual.includes("(") &&
+        (staticClasses.has(call) || /^(?:classes|classIds?|["']openclaw:)/iu.test(actual))
+      ) {
+        mirror = true;
+      } else {
+        behavior = true;
       }
     });
     if (mirror && !behavior) {
+      count += 1;
+    }
+  });
+  return count;
+}
+
+function generatedSourceLists(source: string) {
+  if (!source.includes("sources")) {
+    return 0;
+  }
+  let count = 0;
+  const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
+  const property = (node: Node, key: string) =>
+    node.type === "ObjectProperty" &&
+    ((node.key.type === "Identifier" && node.key.name === key) ||
+      (node.key.type === "StringLiteral" && node.key.value === key));
+  traverseFast(ast, (node) => {
+    if (
+      node.type === "ObjectProperty" &&
+      property(node, "metadata") &&
+      node.value.type === "ObjectExpression" &&
+      node.value.properties.some((entry) => property(entry, "sources"))
+    ) {
+      count += 1;
+    }
+    const literal =
+      node.type === "StringLiteral"
+        ? node.value
+        : node.type === "TemplateLiteral" && !node.expressions.length
+          ? node.quasis[0]?.value.cooked
+          : undefined;
+    if (
+      !literal?.includes("sources") ||
+      !(literal.trimStart().startsWith("{") || /^metadata:/mu.test(literal))
+    ) {
+      return;
+    }
+    const resource: unknown = parseYaml(literal);
+    if (
+      record(resource) &&
+      record(resource.metadata) &&
+      Object.hasOwn(resource.metadata, "sources")
+    ) {
       count += 1;
     }
   });
@@ -144,11 +183,7 @@ function collect(sources: Map<string, string>) {
     }
     const blobs = source.match(blob)?.length ?? 0;
     if (file.endsWith(".generated.ts")) {
-      const serialized = source.replaceAll('\\"', '"').replaceAll("\\n", "\n");
-      const lists = /\bmetadata["']?\s*:/u.test(serialized)
-        ? (serialized.match(/\bsources["']?\s*:/gu)?.length ?? 0)
-        : 0;
-      add("no-sources-in-generated-runtime", lists + blobs);
+      add("no-sources-in-generated-runtime", generatedSourceLists(source) + blobs);
       continue;
     }
     const profile: unknown = parseYaml(source);
