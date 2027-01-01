@@ -18,7 +18,6 @@ import {
 } from "../config-revision.js";
 import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import {
-  resolveCronDeliveryAccountRoute,
   resolveCronDeliveryPlan,
   usesLastCronChannel,
   withKnownLastChannel,
@@ -32,12 +31,11 @@ import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
-import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
 import {
   applyFailureReportSnapshot,
   prepareDeclaredFailureAlert,
   resolveFailureReportSnapshotPlan,
-  retargetFailureDelivery,
+  retargetCronDelivery,
 } from "./failure-alerts.js";
 import { type CronJobWrite, runCronJobMutation } from "./job-write.js";
 import { declarativeFields, replaysFailureDelivery } from "./jobs-declarative.js";
@@ -51,7 +49,7 @@ import {
   cronPatchTouchesDeliveryResolution,
   resolveConfiguredChannelsForValidation,
 } from "./jobs-validation.js";
-import { applyDeclarativeJobSpec, applyJobPatch } from "./jobs.js";
+import { applyDeclarativeJobSpec, prepareCronUpdateDraft } from "./jobs.js";
 import {
   getPendingCronSessionCleanup,
   locked,
@@ -480,16 +478,7 @@ function prepareFailureReportRead(
     async read() {
       const lastChannel = await last?.read();
       const next = nextJob();
-      const previous = withKnownLastChannel(job, next, lastChannel);
-      if (patch.delivery) {
-        clearRetargetedCronDeliveryAccount(
-          next.delivery,
-          patch.delivery,
-          resolveCronDeliveryAccountRoute(previous),
-          resolveCronDeliveryAccountRoute(next),
-        );
-      }
-      retargetFailureDelivery(state, previous, next, patch);
+      const { previous } = retargetCronDelivery(state, job, next, patch, lastChannel);
       const plan = resolveFailureReportSnapshotPlan(
         state,
         declaration ? undefined : previous,
@@ -561,13 +550,9 @@ async function prepareUpdate(params: {
       ? { job, read: validation.readDelivery }
       : prepareFailureReportRead(state, job, patch, () => {
           const next = structuredClone(job);
-          if (opts?.adoptPersonalOwner) {
-            next.owner = opts.adoptPersonalOwner;
-          }
-          if (opts?.sourceConversation) {
-            next.sourceConversation = opts.sourceConversation;
-          }
-          applyJobPatch(next, patch, {
+          prepareCronUpdateDraft(next, patch, {
+            adoptPersonalOwner: opts?.adoptPersonalOwner,
+            sourceConversation: opts?.sourceConversation,
             cronConfig: state.deps.cronConfig,
             defaultAgentId: resolveCurrentDefaultAgentId(state),
             scheduledToolPolicy: opts?.scheduledToolPolicy,
@@ -581,20 +566,7 @@ async function prepareUpdate(params: {
       nextJob,
       { lastChannel, failureDestination, failureDeliveryIntent },
     ) {
-      const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
-      if (
-        patch.delivery &&
-        nextJob.delivery?.accountId &&
-        clearRetargetedCronDeliveryAccount(
-          nextJob.delivery,
-          patch.delivery,
-          resolveCronDeliveryAccountRoute(previousJob),
-          resolveCronDeliveryAccountRoute(nextJob),
-        )
-      ) {
-        mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
-      }
-      mutation.patch = retargetFailureDelivery(state, previousJob, nextJob, mutation.patch);
+      mutation.patch = retargetCronDelivery(state, storedJob, nextJob, patch, lastChannel).patch;
       if (failureDestination && nextJob.delivery) {
         nextJob.delivery.failureDestination = failureDestination;
       }

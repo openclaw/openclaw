@@ -386,17 +386,19 @@ export function createPageState(
       moveQueuedChatMessage(state, id, targetId);
     }
   };
-  state.editQueuedChatMessage = (id) => {
-    const begun = id.startsWith("pending-input:")
-      ? editGatewayQueuedMessage(state, id)
-      : beginQueuedMessageEdit(state, id);
-    if (begun === "unavailable") {
-      setChatError(state, QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
-    } else {
-      for (const key of ["lastError", "chatError"] as const) {
-        if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR) {
-          state[key] = null;
-        }
+  state.editQueuedChatMessage = (id, source) => {
+    const outcome =
+      id.startsWith("pending-input:") && !source
+        ? editGatewayQueuedMessage(state, id)
+        : beginQueuedMessageEdit(state, id, source);
+    const changed = t("chat.queue.editStatusChanged");
+    if (outcome !== "started") {
+      setChatError(state, outcome === "conflict" ? QUEUED_MESSAGE_EDIT_CONFLICT_ERROR : changed);
+      return;
+    }
+    for (const key of ["lastError", "chatError"] as const) {
+      if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR || state[key] === changed) {
+        state[key] = null;
       }
     }
   };
