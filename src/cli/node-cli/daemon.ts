@@ -58,6 +58,7 @@ import {
 } from "../../daemon/service-managed-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
+  GatewayService,
   GatewayServiceCommandConfig,
   GatewayServiceCommandSnapshot,
 } from "../../daemon/service-types.js";
@@ -294,7 +295,8 @@ function readSavedNodeServiceIncludeRoots(command: GatewayServiceCommandConfig |
     command?.foreignServiceAccount ||
     command?.stateIdentityUnverified ||
     managed.stateIdentityUnverified ||
-    hasEnvironmentFileSource(managed.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS) ||
+    (process.platform !== "darwin" &&
+      hasEnvironmentFileSource(managed.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS)) ||
     hasGatewayServiceEnvironmentOverride(command, ["OPENCLAW_INCLUDE_ROOTS"])
   ) {
     return undefined;
@@ -311,6 +313,21 @@ function readSavedNodeServiceIncludeRoots(command: GatewayServiceCommandConfig |
   return serialized === value || !value.trim() ? serialized : undefined;
 }
 
+async function readNodeServiceCommandForIncludeRoots(
+  service: GatewayService,
+  shellIncludeRoots?: string,
+) {
+  const command = await service.readCommand(process.env);
+  if (shellIncludeRoots !== undefined || readSavedNodeServiceIncludeRoots(command) === undefined) {
+    return command;
+  }
+  return await service.readCommand(process.env, {
+    requireEffective: true,
+    requireHostLauncher: true,
+    requireLoaded: process.platform === "win32",
+  });
+}
+
 export async function restoreNodeServiceIncludeRoots(shell: NodeJS.ProcessEnv): Promise<void> {
   const wrapper =
     resolveEnvironmentValue(shell, "OPENCLAW_WRAPPER") ??
@@ -318,7 +335,7 @@ export async function restoreNodeServiceIncludeRoots(shell: NodeJS.ProcessEnv): 
   if (resolveEnvironmentValue(shell, "OPENCLAW_INCLUDE_ROOTS") !== undefined || wrapper?.trim()) {
     return;
   }
-  const command = await resolveNodeService().readCommand(process.env);
+  const command = await readNodeServiceCommandForIncludeRoots(resolveNodeService());
   const managed = resolveManagedGatewayServiceCommand(command);
   const roots = readSavedNodeServiceIncludeRoots(command);
   if (!managed || !roots) {
@@ -425,7 +442,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const service = resolveNodeService();
   let existingServiceCommand;
   try {
-    existingServiceCommand = await service.readCommand(process.env);
+    existingServiceCommand = await readNodeServiceCommandForIncludeRoots(
+      service,
+      opts.shellIncludeRoots,
+    );
   } catch (error) {
     fail(`Node service inspection failed: ${formatErrorMessage(error)}`);
     return;

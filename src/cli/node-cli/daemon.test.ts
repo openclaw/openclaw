@@ -23,6 +23,7 @@ import { resolveConfigIncludes } from "../../config/includes.js";
 import { resolveIncludeRoots } from "../../config/paths.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type {
+  GatewayService,
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
@@ -54,7 +55,7 @@ const mocks = vi.hoisted(() => {
     notLoadedText: "not loaded",
     install: vi.fn<(args: GatewayServiceInstallArgs) => Promise<void>>(),
     isLoaded: vi.fn<() => Promise<boolean>>(),
-    readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
+    readCommand: vi.fn<GatewayService["readCommand"]>(),
     readRuntime: vi.fn<() => Promise<GatewayServiceRuntime>>(),
   };
   return {
@@ -542,6 +543,12 @@ describe("runNodeDaemonInstall", () => {
 
   it.each([
     "same",
+    "zero",
+    "launchd",
+    "launchd-zero",
+    "native-mapping",
+    "native-action",
+    "native-unapproved",
     "file",
     "config",
     "state",
@@ -559,12 +566,22 @@ describe("runNodeDaemonInstall", () => {
   ] as const)(
     "restores an include approval only for the selected managed config: %s",
     async (selection) => {
+      const launchd = selection === "launchd" || selection === "launchd-zero";
+      const zero = selection === "zero" || selection === "launchd-zero";
+      vi.spyOn(process, "platform", "get").mockReturnValue(
+        launchd ? "darwin" : selection === "native-action" ? "win32" : "linux",
+      );
       const root = launcherDirs.make("openclaw-node-maintenance-");
       const configDir = path.join(root, "config");
       const sharedDir = path.join(root, "shared");
+      const savedRoots = zero ? path.delimiter : sharedDir;
       mkdirSync(configDir);
       mkdirSync(sharedDir);
       writeFileSync(path.join(sharedDir, "node.json5"), "{ browserProxy: { enabled: false } }");
+      const stateEnvPath = path.join(configDir, ".env");
+      if (zero) {
+        writeFileSync(stateEnvPath, `OPENCLAW_INCLUDE_ROOTS=${sharedDir}\n`);
+      }
       vi.stubEnv("OPENCLAW_HOME", undefined);
       vi.stubEnv("OPENCLAW_PROFILE", undefined);
       vi.stubEnv("OPENCLAW_STATE_DIR", configDir);
@@ -578,10 +595,10 @@ describe("runNodeDaemonInstall", () => {
             configDir,
             selection === "config" ? "other.json" : "openclaw.json",
           ),
-          OPENCLAW_INCLUDE_ROOTS: sharedDir,
+          OPENCLAW_INCLUDE_ROOTS: savedRoots,
         },
         environmentValueSources: {
-          OPENCLAW_INCLUDE_ROOTS: selection === "file" ? "file" : "inline",
+          OPENCLAW_INCLUDE_ROOTS: selection === "file" || launchd ? "file" : "inline",
         },
         ...(selection === "unverified" ? { stateIdentityUnverified: true } : {}),
       };
@@ -624,16 +641,48 @@ describe("runNodeDaemonInstall", () => {
         selection === "override" || selection === "empty"
           ? { OPENCLAW_INCLUDE_ROOTS: selection === "empty" ? "" : path.join(root, "override") }
           : {};
+      if (
+        selection === "native-mapping" ||
+        selection === "native-action" ||
+        selection === "native-unapproved"
+      ) {
+        if (selection === "native-unapproved") {
+          delete command.environment!.OPENCLAW_INCLUDE_ROOTS;
+        }
+        mocks.service.readCommand.mockImplementation(async (_env, options) => {
+          if (
+            options?.requireEffective &&
+            (selection === "native-action" ? options.requireLoaded : options.requireHostLauncher)
+          ) {
+            throw new Error("Native launch identity could not be verified.");
+          }
+          return command;
+        });
+        if (selection === "native-unapproved") {
+          await restoreNodeServiceIncludeRoots(shell);
+          expect(process.env.OPENCLAW_INCLUDE_ROOTS).toBeUndefined();
+          await runNodeDaemonInstall({ force: true });
+          expect(installedPlan().environment?.OPENCLAW_INCLUDE_ROOTS).toBeUndefined();
+          return;
+        }
+        await expect(restoreNodeServiceIncludeRoots(shell)).rejects.toThrow(
+          "Native launch identity could not be verified.",
+        );
+        expect(process.env.OPENCLAW_INCLUDE_ROOTS).toBeUndefined();
+        await runNodeDaemonInstall({ force: true });
+        expect(mocks.service.install).not.toHaveBeenCalled();
+        return;
+      }
       await restoreNodeServiceIncludeRoots(shell);
-      const readInclude = () =>
+      const readInclude = (env: NodeJS.ProcessEnv = process.env) =>
         resolveConfigIncludes(
           { nodeHost: { $include: "../shared/node.json5" } },
           path.join(configDir, "openclaw.json"),
           undefined,
-          { allowedRoots: resolveIncludeRoots(process.env) },
+          { allowedRoots: resolveIncludeRoots(env) },
         );
-      const retained = selection === "same" || selection === "unrelated";
-      if (retained) {
+      const retained = selection === "same" || selection === "unrelated" || zero || launchd;
+      if (retained && !zero) {
         expect(readInclude()).toEqual({ nodeHost: { browserProxy: { enabled: false } } });
       } else {
         expect(readInclude).toThrow(/Include path escapes config directory/);
@@ -643,9 +692,17 @@ describe("runNodeDaemonInstall", () => {
           force: true,
           ...(selection === "wrapper-explicit" ? { shellIncludeRoots: sharedDir } : {}),
         });
-        expect(installedPlan().environment?.OPENCLAW_INCLUDE_ROOTS).toBe(
-          retained || selection === "wrapper-explicit" ? sharedDir : undefined,
+        const environment = installedPlan().environment;
+        expect(environment?.OPENCLAW_INCLUDE_ROOTS).toBe(
+          retained || selection === "wrapper-explicit" ? savedRoots : undefined,
         );
+        if (zero) {
+          const startupEnv = Object.fromEntries(
+            Object.entries(environment ?? {}).filter(([, value]) => value !== undefined),
+          );
+          loadGlobalRuntimeDotEnvFiles({ env: startupEnv, stateEnvPath });
+          expect(() => readInclude(startupEnv)).toThrow(/Include path escapes config directory/);
+        }
       }
     },
   );
