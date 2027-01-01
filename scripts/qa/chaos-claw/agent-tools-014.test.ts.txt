@@ -1,0 +1,247 @@
+// src/agents/bash-tools.exec.agent-tools-014.test.ts
+//
+// Static proposal. Run only inside the approved disposable Linux runner with
+// its existing execution policy and isolated state. This tests createExecTool
+// with the supplied availability ref; it does not prove how a UI selected it.
+//
+// Pins: bash-tools.exec-run.ts:150–151,235–262,295–303,829–859;
+// bash-tools.exec-support.ts:75–105,129–138;
+// bash-tools.exec-runtime.ts:806–840; bash-tools.exec-settlement.ts:58–67.
+// Stock positive precedent: bash-tools.exec-background-followup.test.ts:338–350.
+// Do not import its fullGatewayExec policy override.
+
+import "../test-utils/prepare-compiled-subprocesses.js";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isMainThread } from "node:worker_threads";
+import { it, vi } from "vitest";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import * as registry from "./bash-process-registry.js";
+import { createExecTool } from "./bash-tools.exec-run.js";
+import * as runtime from "./bash-tools.exec-runtime.js";
+import { nodeCommand } from "./bash-tools.lifecycle.test-support.js";
+import { resolveExecDefaultsAsync } from "./exec-defaults.js";
+
+const W = "Warning: continuation options are unavailable; running synchronously.";
+const PRODUCT = "02c79da5b549d68d79c3ed17ce113cfb33c9748b";
+const TREE = "97eaadf46f789b6e07ad612cbee7ea595ab92044";
+const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+type Mode = "fallback" | "control";
+
+function bindings() {
+  const {
+    CASE_HEAD: validation, CASE_PRODUCT: product, CASE_TREE: tree,
+    CASE_RUN: run, CASE_ATTEMPT: attempt,
+  } = process.env;
+  assert.ok(validation && /^[0-9a-f]{40}$/u.test(validation));
+  assert.equal(product, PRODUCT);
+  assert.equal(tree, TREE);
+  assert.ok(run && /^[1-9]\d{0,18}$/u.test(run));
+  assert.equal(attempt, "1");
+  return { validation, product, tree, run, attempt };
+}
+
+// Only ENOENT counts as gone. Permission errors and PID reuse do not qualify.
+function procStat(pid: number) {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const at = raw.lastIndexOf(") ");
+    assert.ok(at > 0);
+    const fields = raw.slice(at + 2).split(" ");
+    assert.match(fields[19], /^\d+$/u); // Linux stat field 22: starttime.
+    return { state: fields[0], birth: fields[19] };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+async function sample(mode: Mode, cwd: string, signal: AbortSignal) {
+  const scope = `folio-${randomUUID()}`;
+  const sessionKey = `agent:main:${scope}`;
+  const cfg = await captureRuntimeConfigAsyncReader()();
+  const policy = await resolveExecDefaultsAsync({ cfg, agentId: "main", sessionKey });
+  assert.equal(policy.effectiveHost, "gateway", "HOLD: not an authorized local target");
+  assert.notEqual(policy.mode, "deny", "HOLD: exec denied");
+  assert.ok(!policy.denyMisses, "HOLD: narrower policy requires its owning constructor");
+
+  const availability = { value: false };
+  const tool = createExecTool({
+    config: cfg, agentId: "main", sessionKey, scopeKey: scope, cwd,
+    host: policy.host, mode: policy.mode, security: policy.security, ask: policy.ask,
+    processToolAvailabilityRef: availability, notifyOnExit: false,
+  });
+
+  const start = `FOLIO_${mode.toUpperCase()}_START`;
+  const end = `FOLIO_${mode.toUpperCase()}_COMPLETE`;
+  // No child processes, input, detached work, or forced exit. The PID is used
+  // transiently to identify the marker emitter; it is not put in the receipt.
+  const source = [
+    `const fs=require("node:fs");`,
+    `fs.writeSync(1,${JSON.stringify(start + ":")}+process.pid+"\\n");`,
+    `process.once("exit",code=>{if(code===0)fs.writeSync(1,${JSON.stringify(end)})});`,
+    `setTimeout(()=>{},750);`,
+    `/* ${randomUUID()} */`,
+  ].join("");
+  const command = nodeCommand(source);
+  const args = mode === "fallback" ? { command, background: true as const } : { command };
+  const keys = Object.keys(args).sort();
+  const running = () => registry.listRunningSessions().filter(s => s.scopeKey === scope).length;
+  const before = running();
+  assert.equal(before, 0);
+
+  type Live = { session: registry.ProcessSession; pid: number; birth: string };
+  const seen: { live?: Live; invalid: boolean; sequence: string[] } = {
+    invalid: false, sequence: [],
+  };
+
+  const launch = vi.spyOn(runtime, "runExecProcess"); // Calls through.
+  const append = registry.appendOutput;
+  const output = vi.spyOn(registry, "appendOutput").mockImplementation((s, stream, chunk, read) => {
+    append(s, stream, chunk, read);
+    if (s.scopeKey !== scope || stream !== "stdout" || seen.live || seen.invalid) return;
+    try {
+      const m = new RegExp(`^${start}:(\\d+)\\n`, "u").exec(s.aggregated);
+      if (!m) return;
+      const pid = Number(m[1]);
+      assert.ok(Number.isSafeInteger(pid) && pid > 1);
+      const stat = procStat(pid);
+      assert.ok(stat && !["Z", "X", "x"].includes(stat.state));
+      assert.equal(readlinkSync(`/proc/${pid}/exe`), realpathSync(process.execPath));
+      const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      assert.ok(argv.some((a, i) => a === "-e" && argv[i + 1] === source));
+      assert.equal(procStat(pid)?.birth, stat.birth);
+      assert.equal(s.command, command);
+      assert.equal(s.backgrounded, false);
+      seen.live = { session: s, pid, birth: stat.birth };
+      seen.sequence.push("live-start");
+    } catch {
+      seen.invalid = true; // Diagnostics must not change the child's output path.
+    }
+  });
+  const mark = registry.markExited;
+  const exits = vi.spyOn(registry, "markExited").mockImplementation((...a) => {
+    const value = mark(...a);
+    if (a[0].scopeKey === scope) seen.sequence.push("native-exit");
+    return value;
+  });
+
+  try {
+    // No awaitResults, yieldMs, approval input, or second launch on refusal.
+    const result = await tool.execute(`folio-${mode}`, args, signal);
+    seen.sequence.push("caller-return");
+    const d = result.details;
+    assert.equal(d.status, "completed", "HOLD: launch refused, pending, or not completed");
+    assert.ok(d.status === "completed");
+    assert.deepEqual(seen.sequence, ["live-start", "native-exit", "caller-return"]);
+    assert.equal(seen.invalid, false);
+    const live = seen.live;
+    assert.ok(live);
+
+    // Sample synchronously on caller return, before any cleanup wait. Check
+    // both the actual payload process and its exact stock registry record.
+    const gone = procStat(live.pid) === null;
+    const after = running();
+    const registered = registry.getSession(live.session.id) !== undefined;
+    assert.equal(gone, true);
+    assert.equal(after, 0);
+    assert.equal(registered, false);
+    assert.ok(!live.session.cleanupUncertain && !live.session.requestCancelled);
+    assert.equal(live.session.backgrounded, false);
+
+    const launches = launch.mock.calls.filter(([p]) => p.scopeKey === scope);
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0][0].command, command);
+    assert.equal(launches[0][0].processContinuationAvailable, false);
+    const native = exits.mock.calls.filter(([s]) => s.scopeKey === scope);
+    assert.equal(native.length, 1);
+    const [s, exitCode, exitSignal, status, exitReason, noOutputTimeout] = native[0];
+    assert.equal(s, live.session);
+    assert.equal(status, "completed");
+    assert.equal(exitCode, 0);
+    assert.equal(exitReason, "exit");
+    assert.ok(exitSignal == null && !noOutputTimeout);
+    assert.equal(d.exitCode, 0);
+    assert.equal(d.exitReason, "exit");
+    assert.ok(d.exitSignal == null && !d.timedOut && !d.noOutputTimedOut);
+
+    const expected = `${start}:${live.pid}\n${end}`;
+    assert.equal(d.aggregated, expected);
+    assert.equal(s.aggregated, expected);
+    const blocks = result.content.flatMap(b => b.type === "text" ? [b.text.split("\n")] : []);
+    const visibleWarnings = blocks.flat().filter(line => line === W);
+    const structuredWarnings = (d.warningText ?? "").split("\n").filter(line => line === W);
+    const visibleOutputs = blocks.flatMap(lines => lines.filter((line, i) =>
+      line === `${start}:${live.pid}` && lines[i + 1] === end));
+    assert.equal(visibleOutputs.length, 1);
+    assert.equal(visibleWarnings.length, Number(mode === "fallback"));
+    assert.equal(structuredWarnings.length, Number(mode === "fallback"));
+    const sessionIdPresent = "sessionId" in d || "sessionId" in result;
+    const followUpPresent = "followUp" in d || "followUp" in result;
+    assert.equal(sessionIdPresent, false);
+    assert.equal(followUpPresent, false);
+
+    return {
+      mode, keys, processAvailable: availability.value,
+      continuationAvailable: launches[0][0].processContinuationAvailable,
+      launches: launches.length, exits: native.length, sequence: seen.sequence,
+      status: d.status, code: d.exitCode, reason: d.exitReason,
+      signal: d.exitSignal ?? null, timedOut: Boolean(d.timedOut || d.noOutputTimedOut),
+      nativeStatus: status, nativeCode: exitCode, nativeReason: exitReason,
+      nativeSignal: exitSignal ?? null, gone, registered, before, after,
+      sessionIdPresent, followUpPresent, visibleOutputs: visibleOutputs.length,
+      visibleWarnings: visibleWarnings.map(hash), structuredWarnings: structuredWarnings.map(hash),
+      expected: hash(expected), aggregate: hash(d.aggregated), stream: hash(s.aggregated),
+      // Normalize only the already independently verified PID for portable grading.
+      markerPair: hash(d.aggregated.replace(`:${live.pid}\n`, ":<pid>\n")),
+    };
+  } finally {
+    try {
+      // Even a wrong running result cannot leave this finite helper unattended.
+      // This is cleanup, not evidence for the caller-return assertions above.
+      await registry.waitForExecScope(scope);
+    } finally {
+      exits.mockRestore();
+      output.mockRestore();
+      launch.mockRestore();
+    }
+  }
+}
+
+it("runs a background request synchronously when process is unavailable",
+  { timeout: 90_000, retry: 0 }, async ({ signal }) => {
+    const bind = bindings();
+    let stage = "setup";
+    let cwd: string | undefined;
+    try {
+      assert.equal(process.platform, "linux");
+      assert.ok(isMainThread && !vi.isFakeTimers());
+      // Use the runner's existing disposable HOME/config/approval store.
+      // Only the working directory is new; no config or approval file is written.
+      cwd = await mkdtemp(join(tmpdir(), "folio-exec-"));
+      stage = "fallback";
+      const fallback = await sample("fallback", cwd, signal);
+      stage = "control";
+      const control = await sample("control", cwd, signal);
+      stage = "readback";
+      await rm(cwd, { recursive: true, force: true });
+      cwd = undefined;
+      const observation = { version: 1, cases: [fallback, control] };
+      const data = JSON.stringify({ ...bind, observation });
+      assert.ok(Buffer.byteLength(data, "utf8") <= 5500);
+      await writeFile("/evidence/observation.json", data, { flag: "wx" });
+      stage = "complete";
+    } finally {
+      try {
+        if (cwd) await rm(cwd, { recursive: true, force: true });
+      } finally {
+        const data = JSON.stringify({ ...bind, stage });
+        assert.ok(Buffer.byteLength(data, "utf8") <= 1024);
+        await writeFile("/evidence/diagnostic.json", data, { flag: "wx" });
+      }
+    }
+  });
