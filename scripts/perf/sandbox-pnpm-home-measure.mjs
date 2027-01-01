@@ -223,16 +223,16 @@ function main(args) {
       command,
     };
     rows.push(row);
-    const line = JSON.stringify(row);
-    appendFileSync(join(output, "results.jsonl"), line + "\n");
-    console.log(line);
+    const line = JSON.stringify(row) + "\n";
+    appendFileSync(join(output, "results.jsonl"), line);
+    writeFileSync(1, line);
     rig("rm", "-rf", task);
     sync();
   }
   const summary = summarize(rows);
   save("summary.json", summary);
   rig("rmdir", campaign);
-  console.log(JSON.stringify(summary));
+  writeFileSync(1, JSON.stringify(summary) + "\n");
 }
 
 try {

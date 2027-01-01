@@ -1,6 +1,15 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
@@ -49,7 +58,10 @@ function fixture() {
       '    sha256sum) echo "source digest" ;;',
       '    findmnt) echo "btrfs" ;;',
       '    btrfs) echo "$*" ;;',
-      '    rmdir) if [ "$MODE" = cleanup ]; then exit 12; fi ;;',
+      '    rmdir) case "$MODE" in',
+      "      cleanup) exit 12 ;;",
+      '      summary) read -r done < "$COMMANDS.gate" ;;',
+      "    esac ;;",
       "  esac ;;",
       "  *) exit 25 ;;",
       "esac",
@@ -57,34 +69,36 @@ function fixture() {
     ].join("\n"),
     { mode: 0o700 },
   );
-  const run = (mode = "", pairs = "2") =>
-    spawnSync(
-      runner,
-      [
-        script,
-        "--rig",
-        "rig",
-        "--sandbox",
-        "sandbox",
-        "--source",
-        "/evidence/source.tar",
-        "--workspace",
-        "/workspace",
-        "--rig-workspace",
-        "/fixture",
-        "--pairs",
-        pairs,
-        "--before-capture",
-        before,
-        "--after-capture",
-        after,
-        "--output",
-        result,
-      ],
-      { encoding: "utf8", env: { PATH: bin, COMMANDS: stages, MODE: mode } },
-    );
+  const args = (pairs: string) => [
+    script,
+    "--rig",
+    "rig",
+    "--sandbox",
+    "sandbox",
+    "--source",
+    "/evidence/source.tar",
+    "--workspace",
+    "/workspace",
+    "--rig-workspace",
+    "/fixture",
+    "--pairs",
+    pairs,
+    "--before-capture",
+    before,
+    "--after-capture",
+    after,
+    "--output",
+    result,
+  ];
+  const env = (mode: string) => ({ PATH: bin, COMMANDS: stages, MODE: mode });
+  const run = (mode = "", pairs = "2", stdout: number | "pipe" = "pipe") =>
+    spawnSync(runner, args(pairs), {
+      encoding: "utf8",
+      env: env(mode),
+      stdio: ["ignore", stdout, "pipe"],
+    });
   const read = (file: string) => readFileSync(path.join(result, file), "utf8");
-  return { before, after, stages, result, run, read };
+  return { before, after, stages, result, run, read, args, env };
 }
 
 it("shows the replay options without requiring Docker", () => {
@@ -175,26 +189,91 @@ describe.skipIf(process.platform === "win32")("sandbox pnpm HOME replay", () => 
     expect(existsSync(stages)).toBe(false);
   });
 
-  it.each(["fail", "duplicate", "interrupted", "cleanup"])(
-    "keeps the log and only completed measurements on %s",
-    (mode) => {
-      const { run, result, read, stages } = fixture();
-      const child = run(mode);
+  it.skipIf(process.platform !== "linux")("stops after a failed row write", () => {
+    const { run, result, stages, read } = fixture();
+    const full = openSync("/dev/full", "w");
+    try {
+      const child = run("", "1", full);
       expect(child.status).toBe(1);
-      expect(child.stderr.trimEnd().split("\n").at(-1)).toBe(
-        "[sandbox-pnpm-home-measure] FAILED (exit 1)",
-      );
+      expect(child.stderr).toContain("ENOSPC");
+      expect(child.stderr.trimEnd()).toMatch(/FAILED \(exit 1\)$/u);
+      expect(JSON.parse(read("results.jsonl")).label).toBe("AA1");
       expect(read("AA1.log")).toContain("install output");
-      if (mode === "cleanup") {
-        expect(JSON.parse(read("summary.json"))).toMatchObject({
-          A: { samples: 2 },
-          B: { samples: 2 },
+      expect(existsSync(path.join(result, "summary.json"))).toBe(false);
+      const calls = readFileSync(stages, "utf8");
+      expect(calls.match(/exec --workdir/gu)).toHaveLength(1);
+      expect(calls).not.toContain("rm -rf");
+    } finally {
+      closeSync(full);
+    }
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "reports a closed collector after saving the summary",
+    async () => {
+      const { args, env, stages, read } = fixture();
+      const gate = stages + ".gate";
+      expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+      const release = openSync(gate, constants.O_RDWR | constants.O_NONBLOCK);
+      try {
+        const child = spawn(runner, args("1"), {
+          env: env("summary"),
+          stdio: ["ignore", "pipe", "pipe"],
+          timeout: 8000,
+          killSignal: "SIGKILL",
         });
-      } else {
-        expect(existsSync(path.join(result, "summary.json"))).toBe(false);
-        expect(existsSync(path.join(result, "results.jsonl"))).toBe(false);
-        expect(readFileSync(stages, "utf8")).not.toContain("rm -rf");
+        const closed = once(child, "close");
+        let errors = "";
+        child.stderr.on("data", (chunk) => {
+          errors += chunk;
+        });
+        let rows = "";
+        child.stdout.on("data", (chunk) => {
+          rows += chunk;
+          if (rows.split("\n").length === 5) {
+            child.stdout.destroy();
+          }
+        });
+        child.stdout.once("close", () => writeFileSync(release, "done\n"));
+        await closed;
+        expect(child.exitCode, errors).toBe(1);
+        expect(errors).toContain("EPIPE");
+        expect(errors.trimEnd()).toMatch(/FAILED \(exit 1\)$/u);
+        expect(rows).toBe(read("results.jsonl"));
+        expect(JSON.parse(read("summary.json"))).toMatchObject({
+          A: { samples: 1 },
+          B: { samples: 1 },
+        });
+        expect(readFileSync(stages, "utf8").match(/exec rig rm -rf/gu)).toHaveLength(4);
+      } finally {
+        closeSync(release);
       }
     },
   );
+
+  it.each([
+    ["fail", "Install failed (17)"],
+    ["duplicate", "Expected one GNU time result"],
+    ["interrupted", "Install failed (SIGTERM)"],
+    ["cleanup", "docker exec rig rmdir"],
+  ])("keeps the log and only completed measurements on %s", (mode, reason) => {
+    const { run, result, read, stages } = fixture();
+    const child = run(mode);
+    expect(child.status).toBe(1);
+    expect(child.stderr).toContain(reason);
+    expect(child.stderr.trimEnd().split("\n").at(-1)).toBe(
+      "[sandbox-pnpm-home-measure] FAILED (exit 1)",
+    );
+    expect(read("AA1.log")).toContain("install output");
+    if (mode === "cleanup") {
+      expect(JSON.parse(read("summary.json"))).toMatchObject({
+        A: { samples: 2 },
+        B: { samples: 2 },
+      });
+    } else {
+      expect(existsSync(path.join(result, "summary.json"))).toBe(false);
+      expect(existsSync(path.join(result, "results.jsonl"))).toBe(false);
+      expect(readFileSync(stages, "utf8")).not.toContain("rm -rf");
+    }
+  });
 });
