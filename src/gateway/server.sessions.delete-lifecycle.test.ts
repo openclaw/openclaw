@@ -717,7 +717,9 @@ test("sessions.delete finishes while a change to the main chat and its side chat
       await hold.run();
     }
   });
-  onTestFinished(() => disposeRuntime.mockReset());
+  onTestFinished(() => {
+    disposeRuntime.mockReset();
+  });
   const deletion = deleteSession({ key: mainChat });
   await hold.started;
   const both = runSessionMutation({
@@ -747,7 +749,9 @@ test("sessions.delete keeps side chats when their main chat is replaced meanwhil
       await hold.run();
     }
   });
-  onTestFinished(() => disposeRuntime.mockReset());
+  onTestFinished(() => {
+    disposeRuntime.mockReset();
+  });
   const deletion = deleteSession({ key: mainChat, expectedSessionId: "main-chat" });
   await hold.started;
   await replaceSessionEntry(target(mainChat), sessionStoreEntry("replacement"));
@@ -755,6 +759,24 @@ test("sessions.delete keeps side chats when their main chat is replaced meanwhil
   expect((await deletion).ok).toBe(false);
   expect(loadSessionEntry(target(mainChat))?.sessionId).toBe("replacement");
   expect(loadSessionEntry(target(sideChat))?.sessionId).toBe("side-chat");
+});
+
+test("sessions.delete purges side chats with their main chat", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const purged = await deleteSession({
+    key: mainChat,
+    purge: true,
+    expectedSessionId: "main-chat",
+  });
+  expect(purged.ok, purged.error?.message).toBe(true);
+  expect(purged.payload).toMatchObject({ purgeStatus: "purged" });
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  expect([read(mainChat), read(sideChat)]).toEqual([undefined, undefined]);
 });
 
 test("sessions.delete removes an incognito main chat's side chats", async () => {

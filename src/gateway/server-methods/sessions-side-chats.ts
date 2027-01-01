@@ -1,6 +1,8 @@
 import { listSideChats } from "../../config/sessions/session-subagent-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { restoreArchivedSession } from "../../sessions/session-archive-restore.js";
+import { emitSessionsChanged } from "./session-change-event.js";
 import { sessionLog } from "./sessions-shared.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -33,40 +35,28 @@ function followMainChat(
   );
 }
 
-async function patchSideChats(
-  context: GatewayRequestContext,
-  sideChats: SideChats,
-  archived: boolean,
-): Promise<string[]> {
-  if (sideChats.length === 0) {
-    return [];
-  }
-  const { executeSessionPatchMutations } = await import("./sessions-patch-engine.js");
-  const result = await executeSessionPatchMutations({
-    client: null,
-    context,
-    patch: { archived },
-    targets: sideChats.map(({ sessionKey, entry, store }) => ({
-      key: sessionKey,
-      agentId: store.agentId,
-      expectedSessionId: entry.sessionId,
-      commitGuard: () => undefined,
-    })),
-  });
-  if (!result.ok) {
-    return [result.error.message];
-  }
-  return result.outcomes.flatMap((outcome) => (outcome.ok ? [] : [outcome.error.message]));
-}
-
 export function archiveSideChats(context: GatewayRequestContext, mainChat: MainChat) {
-  return followMainChat(context, mainChat, "archive", (sideChats) =>
-    patchSideChats(
+  return followMainChat(context, mainChat, "archive", async (sideChats) => {
+    const active = sideChats.filter(({ entry }) => entry.archivedAt === undefined);
+    if (active.length === 0) {
+      return [];
+    }
+    const { executeSessionPatchMutations } = await import("./sessions-patch-engine.js");
+    const result = await executeSessionPatchMutations({
+      client: null,
       context,
-      sideChats.filter(({ entry }) => entry.archivedAt === undefined),
-      true,
-    ),
-  );
+      patch: { archived: true },
+      targets: active.map(({ sessionKey, store }) => ({
+        key: sessionKey,
+        agentId: store.agentId,
+        commitGuard: () => undefined,
+      })),
+    });
+    if (!result.ok) {
+      return [result.error.message];
+    }
+    return result.outcomes.flatMap((outcome) => (outcome.ok ? [] : [outcome.error.message]));
+  });
 }
 
 export function restoreSideChats(
@@ -74,13 +64,27 @@ export function restoreSideChats(
   mainChat: MainChat,
   mainChatArchivedAt: number,
 ) {
-  return followMainChat(context, mainChat, "restore", (sideChats) =>
-    patchSideChats(
-      context,
-      sideChats.filter(({ entry }) => (entry.archivedAt ?? 0) >= mainChatArchivedAt),
-      false,
-    ),
-  );
+  return followMainChat(context, mainChat, "restore", async (sideChats) => {
+    const errors: string[] = [];
+    for (const { sessionKey, entry, store } of sideChats) {
+      if ((entry.archivedAt ?? 0) < mainChatArchivedAt) {
+        continue;
+      }
+      try {
+        await restoreArchivedSession({
+          ...store,
+          sessionKey,
+          entry,
+          assertCurrent: () => {},
+          placementContext: context,
+        });
+        emitSessionsChanged(context, { sessionKey, agentId: store.agentId, reason: "patch" });
+      } catch (error) {
+        errors.push(formatErrorMessage(error));
+      }
+    }
+    return errors;
+  });
 }
 
 export function deleteSideChats(
@@ -93,17 +97,14 @@ export function deleteSideChats(
     const { deleteGatewaySession } = await import("./sessions-delete.js");
     assertMainChatCurrent();
     const errors: string[] = [];
-    for (const { sessionKey, entry, store } of await listSideChats(
-      context.getRuntimeConfig(),
-      mainChat,
-    )) {
+    for (const { sessionKey, store } of await listSideChats(context.getRuntimeConfig(), mainChat)) {
       const result = await deleteGatewaySession({
         params: {
           key: sessionKey,
           agentId: store.agentId,
-          expectedSessionId: entry.sessionId,
           ...history,
         },
+        withMainChat: true,
         client: null,
         context,
         assertCurrent: assertMainChatCurrent,

@@ -139,9 +139,8 @@ suite.define(() => {
         .getByRole("button", { name: "Actions for Which herbs like shade?" })
         .click();
       await page.getByText("Move to top level", { exact: true }).click();
-      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
-        key: sideChat.key,
-        sidebarRoot: true,
+      await gateway.waitForRequest("sessions.patch", {
+        match: { key: sideChat.key, sidebarRoot: true },
       });
     });
   });

@@ -40,7 +40,7 @@ export function buildSessionsListQuery(
   return {
     source: "sessions-page",
     excludeDock: !deepLinkSessionKey,
-    excludeSideChats: !querySearch,
+    ...(querySearch ? {} : { excludeSideChats: true }),
     rowMode: "compact",
     limit: deepLinkSessionKey
       ? SESSIONS_PAGE_DEFAULT_LIMIT
