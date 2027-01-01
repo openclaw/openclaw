@@ -926,13 +926,15 @@ it("does not offer a breakdown on a partial report", async () => {
   expect(page.querySelector(".usage-creators-table")).not.toBeNull();
 });
 
-it.each(["ready", "pending"] as const)(
-  "resumes a %s creator breakdown after an incomplete overview recovers",
+it.each(["ready", "pending", "dismissed"] as const)(
+  "handles a %s creator breakdown after an incomplete overview recovers",
   async (state) => {
     const { page, actions, reads } = await fixture();
-    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+    trigger.focus();
+    trigger.click();
     const original = reads[1]!;
-    if (state === "ready") {
+    if (state !== "pending") {
       actions.accepted();
       await waitForSolid(() =>
         expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 91 · 100%"]),
@@ -948,13 +950,31 @@ it.each(["ready", "pending"] as const)(
       original.reply.resolve(report(original.params));
       await page.updateComplete;
     }
-    expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+    expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(1);
+    expect(page.querySelector(".usage-creator-tokens") === trigger).toBe(true);
+    expect(document.activeElement === trigger).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(page.querySelector(".usage-creator-tokens[aria-expanded=false]")).toBeNull();
     expect(page.querySelector(".usage-creator-models")).toBeNull();
     expect(reads).toHaveLength(3);
+    if (state === "dismissed") {
+      trigger.click();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+      expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+      expect(document.activeElement === page.querySelector(".usage-creator-select")).toBe(true);
+      expect(reads).toHaveLength(3);
+    }
     actions.refresh();
     await waitForSolid(() => expect(reads).toHaveLength(4));
     actions.updated();
     await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    if (state === "dismissed") {
+      expect(reads).toHaveLength(4);
+      expect(page.querySelector(".usage-creator-tokens")?.getAttribute("aria-expanded")).toBe(
+        "false",
+      );
+      return;
+    }
     expect(reads).toHaveLength(5);
     expect(reads[4]!.params.creatorKey).toBe("0");
     expect(page.querySelector(".usage-creator-tokens")?.getAttribute("aria-expanded")).toBe("true");

@@ -371,7 +371,12 @@ export function UsageCreators(props: UsageCreatorsProps) {
                     }}
                   >
                     <Show
-                      when={!props.modelScope && props.onToggleBreakdown && tokens(group()) > 0}
+                      when={
+                        !props.modelScope &&
+                        props.onToggleBreakdown &&
+                        tokens(group()) > 0 &&
+                        (!suspended() || expanded())
+                      }
                       fallback={
                         <Show
                           when={suspended() && tokens(group()) > 0}

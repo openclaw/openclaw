@@ -140,6 +140,12 @@ export function createCreatorBreakdown(
     }
   }
   return {
+    dismiss(this: void, key: string) {
+      if (value.status === "suspended" && target?.key === key) {
+        close();
+        notify();
+      }
+    },
     toggle(this: void, key: string, total: number) {
       const previous = target?.key;
       close();

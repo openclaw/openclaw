@@ -665,6 +665,7 @@ export function createUsagePage(context: ApplicationContext) {
   }
 
   function read() {
+    const breakdown = creatorBreakdown.read();
     const timeSeries = details.timeSeries.data;
     const conversation = resolveUsageConversationTarget(context, selectedSession);
     return {
@@ -683,7 +684,7 @@ export function createUsagePage(context: ApplicationContext) {
         sessionPage: usageRosterResult()?.overview,
         creatorOptions: usageCreatorOptions(),
         creatorModelScope: creatorModels.read(),
-        creatorBreakdown: creatorBreakdown.read(),
+        creatorBreakdown: breakdown,
         filterOptions:
           usageSnapshot && isCurrentQuery(usageSnapshot.query, "filterOptions")
             ? usageSnapshot.result?.overview?.filterOptions
@@ -777,7 +778,11 @@ export function createUsagePage(context: ApplicationContext) {
         display: {
           onCreatorModelChange: (model: CreatorModel | undefined) => creatorModels.select(model),
           onToggleCreatorBreakdown:
-            breakdownAvailability() === "ready" ? creatorBreakdown.toggle : undefined,
+            breakdown?.status === "suspended"
+              ? creatorBreakdown.dismiss
+              : breakdownAvailability() === "ready"
+                ? creatorBreakdown.toggle
+                : undefined,
           onExportJson: () => void usageExportRequest.run("json"),
           onExportCsv: (format: "sessions-csv" | "daily-csv") =>
             void usageExportRequest.run(format),
