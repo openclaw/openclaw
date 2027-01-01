@@ -553,6 +553,12 @@ async function runPreparedCliAgentOwned(
           savedReplies: nativeReplies.turn.savedByReplyKey,
           sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
         });
+        if (output.terminalInterruption && output.preToolText && !output.textParts) {
+          for (const part of output.preToolText) {
+            rows.nativeReplies.push({ ...part, text: part.text.trim() });
+          }
+          rows.nativeReplies.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+        }
         const saved =
           rows.nativeIdentity &&
           nativeReplies.turn.savedByReplyKey.get(cliNativeReplyKey(rows.nativeIdentity));

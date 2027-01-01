@@ -193,11 +193,11 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  const record = (uuid: string, block: object) => ({
+  const record = (uuid: string, block: object, id = "response") => ({
     type: "assistant",
     session_id: "session",
     uuid,
-    message: { id: "response", role: "assistant", stop_reason: null, content: [block] },
+    message: { id, role: "assistant", stop_reason: null, content: [block] },
   });
   const note = record("note", { type: "text", text: "Checking" });
   const interim = { type: "result", result: "First.", openclaw_interim_result: true };
@@ -217,6 +217,7 @@ describe("CLI execution cancellation", () => {
     const root = tempDirs.make("cli-restart-");
     const { sessionId } = context.params;
     const target = createSqliteTranscriptTarget({ dir: root, sessionId });
+    const readRows = () => readVisibleSessionTranscriptMessageEntries(target);
     await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
     Object.assign(context.params, target, {
       sessionTarget: target,
@@ -245,6 +246,7 @@ describe("CLI execution cancellation", () => {
           for (const frame of frames) {
             yield frame;
             if (frame === send) {
+              await vi.waitFor(async () => expect(await readRows()).toHaveLength(1));
               const delivery = await appendAssistantMessageToSessionTranscript({
                 ...target,
                 expectedSessionId: sessionId,
@@ -274,70 +276,60 @@ describe("CLI execution cancellation", () => {
     }
     await rejected;
     expect(controller.signal.reason).toBe(reason);
-    return (await readVisibleSessionTranscriptMessageEntries(target)).map(({ message }) => message);
+    return (await readRows()).map(({ message }) => message);
   }
-  it("keeps the note before delivered progress on restart in an unbound chat", async () => {
-    const rows = await interrupt([note, send, claudeMessageStart("answer"), delta("Partial")]);
-    expect(rows).toMatchObject(
-      ["Checking", "Progress.", "Partial"].map((text) => ({ content: [{ text }] })),
-    );
-  });
   it("does not save protocol alone on restart", async () => {
     expect(await interrupt([delta('<invoke name="Read">')])).toEqual([]);
   });
   it("joins native fragments in the same unfinished reply on restart", async () => {
     const next = record("next", { type: "text", text: " the file." });
     const rows = await interrupt([delta("Checking"), note, delta(" the file."), next]);
+    const content = [{ text: "Checking the file." }];
     expect(rows).toMatchObject([
-      {
-        stopReason: "aborted",
-        content: [{ text: "Checking the file." }],
-        __openclaw: { externalId: "next" },
-      },
+      { stopReason: "aborted", content, __openclaw: { externalId: "next" } },
     ]);
-  });
-  it("leaves an unfinished process reply to the direct Stop handler", async () => {
-    const stop = createAgentRunDirectAbortError("user-stop");
-    expect(await interrupt([delta("Partial")], "process", stop)).toEqual([]);
   });
   const firstFrame = claudeMessageStart("first"),
     secondFrame = claudeMessageStart("second");
   const later = [firstFrame, delta("One."), secondFrame, delta("<think>private</think>Two.")];
+  const answer = record("answer", { type: "text", text: "Done." }, "second");
+  const short = delta("Checking the file.");
+  const partial = [secondFrame, delta("Partial")];
+  const shortThenDone = [short, note, tool, secondFrame, delta("Done."), answer];
+  it.each([
+    ["delivered progress", [note, send, ...partial], "Progress.", "Partial"],
+    ["short record before a later native reply", shortThenDone, "the file.", "Done."],
+  ] as const)("keeps text in order on restart: %s", async (_, frames, middle, last) => {
+    expect(await interrupt(frames)).toMatchObject(
+      ["Checking", middle, last].map((text) => ({ content: [{ text }] })),
+    );
+  });
   const done = { type: "result", result: "Done." };
   const saved = { ...interim, result: "Checking" };
   const extension = { ...interim, result: "Checking the file." };
   it.each([
-    ["short native record", [delta("Checking the file."), note], "the file."],
+    ["short native record", [short, note], "the file."],
+    ...["plugin", "process", "node"].map(
+      (transport) => [transport, [note, tool, ...partial], "Partial", transport] as const,
+    ),
     ["settled interim extension", [note, extension], "the file."],
     ["completed native before result", [note, saved, done], "Done."],
     ["later reasoning", [note, tool, ...later], "One.\n\nTwo."],
     ["identical tail", [note, tool, secondFrame, delta("Checking")], "Checking"],
     ["protocol tail", [note, tool, secondFrame, delta("Ready.\n<invoke>")], "Ready."],
-  ] as const)("keeps only the uncovered text on restart: %s", async (name, frames, text) => {
-    const rows = await interrupt(frames);
-    expect(rows).toMatchObject([
-      {
-        content: [{ text: "Checking" }],
-        __openclaw: { externalId: "note", cliSessionId: "session" },
-      },
-      { role: "assistant", content: [{ text }], stopReason: "aborted" },
-    ]);
-    if (name !== "short native record") {
-      expect(rows[0]).toMatchObject({ stopReason: "stop" });
-    }
-    expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
-  });
-  it.each(["process", "node", "plugin"])(
-    "saves only the unfinished reply on restart through %s",
-    async (transport) => {
-      const rows = await interrupt(
-        [note, tool, claudeMessageStart("answer"), delta("Partial")],
-        transport,
-      );
+  ] as const)(
+    "keeps only the uncovered text on restart: %s",
+    async (name, frames, text, transport = "plugin") => {
+      const rows = await interrupt(frames, transport);
+      const identity = { externalId: "note", cliSessionId: "session" };
       expect(rows).toMatchObject([
-        { content: [{ text: "Checking" }], stopReason: "stop", __openclaw: { externalId: "note" } },
-        { content: [{ text: "Partial" }], stopReason: "aborted" },
+        { content: [{ text: "Checking" }], __openclaw: identity },
+        { role: "assistant", content: [{ text }], stopReason: "aborted" },
       ]);
+      if (name !== "short native record") {
+        expect(rows[0]).toMatchObject({ stopReason: "stop" });
+      }
+      expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
     },
   );
   it.each([
@@ -347,23 +339,21 @@ describe("CLI execution cancellation", () => {
     ["partial after interim", [interim, delta("Next")], "First.\nNext"],
     ["protocol after interim", [interim, delta("<invoke>")], "First."],
     ["markup after interim", [interim, delta("Next\n<parameter>")], "First.\nNext"],
-    [
-      "unrecorded text before a tool",
-      [delta("Looking."), tool, claudeMessageStart("answer"), delta("Partial")],
-      "Looking.\n\nPartial",
-    ],
+    ["unrecorded text before a tool", [delta("Looking."), tool, ...partial], "Looking.\n\nPartial"],
     ["protocol suffix", [delta('Ready.\n<invoke name="Read">')], "Ready."],
   ] as const)("keeps one visible answer on restart: %s", async (_, frames, text) => {
     expect(await interrupt(frames)).toMatchObject([
       { role: "assistant", stopReason: "aborted", content: [{ text }] },
     ]);
   });
+  const userStop = createAgentRunDirectAbortError("user-stop");
   it.each([
-    createAgentRunDirectAbortError("user-stop"),
-    createAgentRunSupersededAbortError(),
-    new DOMException("deadline", "TimeoutError"),
-  ])("does not save an unfinished reply on %s", async (reason) => {
-    expect(await interrupt([delta("Partial")], "plugin", reason)).toEqual([]);
+    ["process", userStop],
+    ["plugin", userStop],
+    ["plugin", createAgentRunSupersededAbortError()],
+    ["plugin", new DOMException("deadline", "TimeoutError")],
+  ] as const)("leaves unfinished %s output alone on %s", async (transport, reason) => {
+    expect(await interrupt([delta("Partial")], transport, reason)).toEqual([]);
   });
 
   it.each([true, false])(

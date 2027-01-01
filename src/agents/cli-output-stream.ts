@@ -852,6 +852,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
+      if (restart && resolved && !output && unrecordedFrom !== undefined && preToolText) {
+        const end = unrecordedFrom;
+        resolved.preToolText = preToolText.filter((part) => part.offset + part.text.length < end);
+      }
       if (restart && resolved && !output && !resolved.pendingNativeText) {
         resolved.coveredNativeReplies = nativeReplies.coveredByResult(
           finalStreamedMessageText(),
