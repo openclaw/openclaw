@@ -3,7 +3,6 @@ import type { ProviderErrorProjection } from "../utils/provider-error.js";
 import {
   isNonValidationStatus,
   linkProviderFailure,
-  readMessagesRequestReceipt,
   recordSelectedMessagesRequest,
 } from "../utils/provider-failure.js";
 
@@ -151,7 +150,6 @@ type ModelRequestBodyState = {
   onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;
   onRequestDigest?: (digest?: string) => void;
-  rejectMessagesEffort?: (effort: unknown) => Error | undefined;
 };
 
 // When two attempts encode the same rejected request, the transport must
@@ -159,15 +157,10 @@ type ModelRequestBodyState = {
 export function rejectedModelRequestError(
   message: string,
   failure: Pick<ProviderErrorProjection, "errorCode" | "errorType" | "errorBody">,
-  messagesRetry?: true,
 ): Error {
   const { errorCode, errorType, errorBody } = failure;
   const error = Object.assign(new Error(message), { errorCode, errorType, errorBody });
-  return linkProviderFailure(
-    error,
-    failure,
-    messagesRetry && readMessagesRequestReceipt(failure) ? true : undefined,
-  );
+  return linkProviderFailure(error, failure);
 }
 
 function readModelRequestBodyState(options: object): ModelRequestBodyState | undefined {
@@ -187,25 +180,27 @@ export function modelRequestBodyState(
   return state;
 }
 
-const modelResponseRequestBodyContinuity = new WeakMap<Response, boolean>();
+const modelResponseRequestBodyContinuity = new WeakMap<
+  Response,
+  false | { vertexPrediction: boolean }
+>();
 
 export function recordModelResponseRequestBodyContinuity(
   response: Response,
-  preserved: boolean,
+  finalUrl: string | undefined,
 ): void {
-  modelResponseRequestBodyContinuity.set(response, preserved);
+  modelResponseRequestBodyContinuity.set(
+    response,
+    finalUrl === undefined ? false : { vertexPrediction: isVertexMessagesPrediction(finalUrl) },
+  );
 }
 
 function modelFetchUrl(input: RequestInfo | URL): URL | null {
   return URL.parse(input instanceof Request ? input.url : input.toString());
 }
 
-function isVertexMessagesPrediction(input: RequestInfo | URL, init?: RequestInit): boolean {
-  const request = input instanceof Request ? input : undefined;
-  if ((init?.method ?? request?.method)?.toUpperCase() !== "POST") {
-    return false;
-  }
-  const pathname = modelFetchUrl(input)?.pathname;
+function isVertexMessagesPrediction(url: string): boolean {
+  const pathname = URL.parse(url)?.pathname;
   return (
     pathname !== undefined &&
     /\/projects\/[^/]+\/locations\/[^/]+\/publishers\/anthropic\/models\/(?!count-tokens:)[^/]+:(?:streamRawPredict|rawPredict)$/u.test(
@@ -285,31 +280,24 @@ export function withModelRequestBodyBytes(
     if (!observeMessages) {
       return fetch(input, init);
     }
-    const signal = options && Reflect.get(options, "signal");
-    const guard =
-      signal instanceof AbortSignal && !signal.aborted && !init?.signal?.aborted
-        ? readModelRequestBodyState(signal)?.rejectMessagesEffort
-        : undefined;
     const body = init?.body;
-    const readRequest = () =>
-      readSerializedMessagesThinking(
-        body,
-        observeMessages.allowVertexModelInUrl === true && isVertexMessagesPrediction(input, init),
-      );
-    const guarded = guard && readRequest();
-    const rejected = guarded?.effort === undefined ? undefined : guard?.(guarded.effort);
-    if (rejected) {
-      return Promise.reject(rejected);
-    }
     return fetch(input, init).then((response) => {
       if (isNonValidationStatus(response.status)) {
         return response;
       }
-      const preserved =
+      const continuity =
         modelResponseRequestBodyContinuity.get(response) ??
-        (usesNativeFetch && !response.redirected && modelFetchUrl(input)?.href === response.url);
-      if (preserved) {
-        const request = guard ? guarded : readRequest();
+        (usesNativeFetch && !response.redirected && modelFetchUrl(input)?.href === response.url
+          ? { vertexPrediction: isVertexMessagesPrediction(response.url) }
+          : false);
+      if (continuity) {
+        const method = init?.method ?? (input instanceof Request ? input.method : undefined);
+        const request = readSerializedMessagesThinking(
+          body,
+          observeMessages.allowVertexModelInUrl === true &&
+            method?.toUpperCase() === "POST" &&
+            continuity.vertexPrediction,
+        );
         if (request) {
           recordSelectedMessagesRequest(
             response.headers,

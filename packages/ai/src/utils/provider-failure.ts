@@ -263,7 +263,6 @@ const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 const selectedRequestCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
 
 const selectedMessagesRequest = Symbol.for("openclaw.ai.selectedMessagesRequest");
-const foregroundMessagesReplay = Symbol.for("openclaw.ai.foregroundMessagesReplay");
 
 type MessagesRequestReceipt = Readonly<{
   thinking?: "adaptive" | "enabled" | "disabled" | "between_tools";
@@ -323,13 +322,6 @@ function readMessagesRequestReceiptValue(receipt: unknown): MessagesRequestRecei
   }
 }
 
-export function readMessagesRequestReceipt(source: unknown): MessagesRequestReceipt | undefined {
-  return readMessagesRequestReceiptValue(
-    readFailureData(source, selectedMessagesRequest) ??
-      readFailureData(readFailureData(source, selectedFailure), selectedMessagesRequest),
-  );
-}
-
 export function recordSelectedMessagesRequest(
   headers: Headers,
   thinking: unknown,
@@ -383,16 +375,19 @@ function resolveProviderFailureState(): ProviderFailureState {
   });
 }
 
-function isCredentialProjectionFrom(selected: SelectedProviderFailure, source: unknown): boolean {
+function providerFailureReceiptAssociation(
+  selected: SelectedProviderFailure,
+  source: unknown,
+): "original" | "replay" | undefined {
   if (typeof source !== "object" || source === null) {
-    return false;
+    return undefined;
   }
   const { projections, credentialSources } = resolveProviderFailureState();
+  if (credentialSources.get(selected)?.deref() === source) {
+    return "original";
+  }
   const replayed = projections.get(source);
-  return (
-    credentialSources.get(selected)?.deref() === source ||
-    (replayed !== undefined && replayed === projections.get(selected))
-  );
+  return replayed !== undefined && replayed === projections.get(selected) ? "replay" : undefined;
 }
 
 export function replayedProviderFailure(error: unknown) {
@@ -401,19 +396,7 @@ export function replayedProviderFailure(error: unknown) {
     : undefined;
 }
 
-export function unwrapForegroundMessagesRetryError(
-  error: unknown,
-  isMessagesError: (candidate: unknown) => boolean,
-): unknown {
-  const cause = isMessagesError(error) ? readFailureData(error, "cause") : undefined;
-  return isMessagesError(cause) &&
-    readFailureData(cause, foregroundMessagesReplay) === true &&
-    replayedProviderFailure(cause)
-    ? cause
-    : error;
-}
-
-export function linkProviderFailure(error: Error, failure: object, messagesRetry?: true) {
+export function linkProviderFailure(error: Error, failure: object) {
   const selected = readProviderFailure(failure, error.message);
   if (!selected) {
     return error;
@@ -422,9 +405,6 @@ export function linkProviderFailure(error: Error, failure: object, messagesRetry
   const projection = projections.get(selected);
   if (projection) {
     projections.set(error, projection);
-    if (messagesRetry) {
-      Object.defineProperty(error, foregroundMessagesReplay, { value: true });
-    }
   }
   return error;
 }
@@ -466,16 +446,20 @@ export function rememberProviderFailure(
   target: ProviderErrorProjection,
   failure: ApiRejection,
   error: unknown,
-  isMessagesError: (candidate: unknown) => boolean,
+  isMessagesError: (candidate: unknown) => candidate is Error,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
   const credentialSource = responseUsesSelectedCredential(error) ? error : undefined;
-  const messagesRequest = isMessagesError(error)
-    ? readMessagesRequestReceipt(readFailureData(error, "headers"))
+  const messagesSource = isMessagesError(error) ? error : undefined;
+  const messagesRequest = messagesSource
+    ? readMessagesRequestReceiptValue(
+        readFailureData(readFailureData(messagesSource, "headers"), selectedMessagesRequest),
+      )
     : undefined;
   // Plain connection errors have no response facts to carry across copies.
   if (
     !credentialSource &&
+    !messagesRequest &&
     !detail &&
     failure.status === undefined &&
     target.retryAfterMs === undefined &&
@@ -512,8 +496,9 @@ export function rememberProviderFailure(
   Object.assign(target, { [selectedFailure]: selected });
   const { projections, credentialSources } = resolveProviderFailureState();
   projections.set(selected, Object.freeze({ ...target }));
-  if (credentialSource) {
-    credentialSources.set(selected, new WeakRef(credentialSource));
+  const receiptSource = credentialSource ?? (messagesRequest ? messagesSource : undefined);
+  if (receiptSource) {
+    credentialSources.set(selected, new WeakRef(receiptSource));
   }
   return target;
 }
@@ -554,17 +539,23 @@ export function captureApiRejection(
     }
   }
   if (saved) {
-    if (
-      projection &&
-      providerFailureUsesSelectedCredential(saved) &&
-      !isCredentialProjectionFrom(saved, details)
-    ) {
-      const {
-        [selectedRequestCredential]: _receipt,
-        [selectedMessagesRequest]: _messagesRequest,
-        ...unverified
-      } = saved;
-      return { ...unverified, ...result };
+    const hasCredentialReceipt = providerFailureUsesSelectedCredential(saved);
+    const hasMessagesReceipt = readFailureData(saved, selectedMessagesRequest) !== undefined;
+    if (projection && (hasCredentialReceipt || hasMessagesReceipt)) {
+      const association = providerFailureReceiptAssociation(saved, details);
+      const verifiedCredentialReceipt = hasCredentialReceipt && association === "replay";
+      if (association !== "original" && (hasMessagesReceipt || !verifiedCredentialReceipt)) {
+        const {
+          [selectedRequestCredential]: _credential,
+          [selectedMessagesRequest]: _messages,
+          ...unverified
+        } = saved;
+        return {
+          ...unverified,
+          ...result,
+          ...(verifiedCredentialReceipt && { [selectedRequestCredential]: true }),
+        };
+      }
     }
     // Keep the caller's original text. The status belongs in its own field.
     return Object.assign({ ...saved, ...result }, { [selectedFailure]: saved });

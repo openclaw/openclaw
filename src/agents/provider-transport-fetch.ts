@@ -561,7 +561,10 @@ export function buildGuardedModelFetch(
       recordSelectedProviderRequestCredential(prepared.headers);
     }
     if (baseInit?.body != null && (prepared.status === 400 || prepared.status === 422)) {
-      recordModelResponseRequestBodyContinuity(prepared, guardedFetchPreservedRequestBody(result));
+      recordModelResponseRequestBodyContinuity(
+        prepared,
+        guardedFetchPreservedRequestBody(result) ? result.finalUrl : undefined,
+      );
     }
     return prepared;
   };

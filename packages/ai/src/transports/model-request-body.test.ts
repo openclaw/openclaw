@@ -4,10 +4,11 @@ import { assert, expect, it, vi } from "vitest";
 import { createAiTransportHost, runWithAiTransportHost } from "../host.js";
 import { anthropicModel } from "../provider-transport-parity.test-support.js";
 import { streamAnthropic, streamSimpleAnthropic } from "../providers/anthropic.js";
+import { projectProviderError } from "../utils/provider-error.js";
 import {
   captureApiRejection,
   copyProviderFailure,
-  readMessagesRequestReceipt,
+  recordSelectedProviderRequestCredential,
 } from "../utils/provider-failure.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
@@ -18,6 +19,21 @@ import {
   rejectedModelRequestError,
   withModelRequestBodyBytes,
 } from "./model-request-body.js";
+
+const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
+const selectedMessagesRequest = Symbol.for("openclaw.ai.selectedMessagesRequest");
+
+function readMessagesRequestReceipt(source: unknown): Record<string, unknown> | undefined {
+  const record = asOptionalRecord(source);
+  if (!record) {
+    return undefined;
+  }
+  const failure = asOptionalRecord(Reflect.get(record, selectedFailure));
+  return asOptionalRecord(
+    Reflect.get(record, selectedMessagesRequest) ??
+      (failure && Reflect.get(failure, selectedMessagesRequest)),
+  );
+}
 
 type Adapter = "managed" | "stock SDK" | "custom SDK";
 type FetchOwner = "model host" | "SDK default" | "client factory";
@@ -32,6 +48,7 @@ async function dispatchMessages({
   responseRedirected = false,
   bodyContinuity = true,
   vertexPath,
+  finalPath,
   onPayload,
 }: {
   adapter: Adapter;
@@ -42,6 +59,7 @@ async function dispatchMessages({
   responseRedirected?: boolean;
   bodyContinuity?: boolean | "unknown";
   vertexPath?: string;
+  finalPath?: string;
   onPayload?: SimpleStreamOptions["onPayload"];
 }) {
   const model: Model<"anthropic-messages"> = {
@@ -67,7 +85,10 @@ async function dispatchMessages({
     if (fetchOwner === "SDK default") {
       Object.defineProperty(response, "url", { value: request.url });
     } else if (fetchOwner === "model host" && bodyContinuity !== "unknown") {
-      recordModelResponseRequestBodyContinuity(response, bodyContinuity);
+      recordModelResponseRequestBodyContinuity(
+        response,
+        bodyContinuity ? new URL(finalPath ?? request.url, request.url).href : undefined,
+      );
     }
     return response;
   });
@@ -323,7 +344,7 @@ it.each([false, "unknown"] as const)(
 
 const vertexModels = "/projects/fixture/locations/fixture/publishers/anthropic/models";
 
-it("uses the Vertex prediction URL to qualify a model-free Messages body and guard", async () => {
+it("uses the Vertex prediction URL to qualify a model-free Messages body", async () => {
   const vertexPath = `${vertexModels}/claude-opus-5-5:streamRawPredict`;
   const { failure, requests } = await dispatchMessages({
     adapter: "custom SDK",
@@ -344,15 +365,6 @@ it("uses the Vertex prediction URL to qualify a model-free Messages body and gua
   expect(readMessagesRequestReceipt(captureApiRejection(failure.errorMessage, failure))).toEqual(
     receipt,
   );
-  assert(failure.errorMessage);
-  const signal = new AbortController().signal;
-  const rejection = rejectedModelRequestError(failure.errorMessage, failure, true);
-  const guard = vi.fn(() => rejection);
-  modelRequestBodyState(signal).rejectMessagesEffort = guard;
-  const duplicate = await dispatchMessages({ adapter: "custom SDK", vertexPath, signal });
-  expect(guard).toHaveBeenCalledExactlyOnceWith("low");
-  expect(duplicate.send).not.toHaveBeenCalled();
-  expect(duplicate.failure.errorMessage).toBe(failure.errorMessage);
 });
 
 it.each([`${vertexModels}/count-tokens:rawPredict`, "/unrelated/claude-opus-5-5:streamRawPredict"])(
@@ -365,6 +377,121 @@ it.each([`${vertexModels}/count-tokens:rawPredict`, "/unrelated/claude-opus-5-5:
     ).toBeUndefined();
   },
 );
+
+it.each([
+  {
+    vertexPath: `${vertexModels}/claude-opus-5-5:streamRawPredict`,
+    finalPath: `${vertexModels}/count-tokens:rawPredict`,
+    receipt: undefined,
+  },
+  {
+    vertexPath: "/prediction-router",
+    finalPath: `${vertexModels}/claude-opus-5-5:streamRawPredict`,
+    receipt: { thinking: "adaptive", effort: "low", canonicalProjection: false },
+  },
+] as const)(
+  "qualifies the model-free body at the final endpoint $finalPath",
+  async ({ vertexPath, finalPath, receipt }) => {
+    const { failure, requests } = await dispatchMessages({
+      adapter: "custom SDK",
+      status: 422,
+      vertexPath,
+      finalPath,
+    });
+    expect(requests).toHaveLength(1);
+    const request = requests[0];
+    assert(request);
+    expect(new URL(request.url).pathname).toBe(vertexPath);
+    expect(await request.json()).not.toHaveProperty("model");
+    expect(readMessagesRequestReceipt(captureApiRejection(failure.errorMessage, failure))).toEqual(
+      receipt,
+    );
+  },
+);
+
+async function createSelectedMessagesError(
+  effort: "low" | "high",
+  selectedCredential = false,
+): Promise<Error> {
+  const { default: Anthropic } = await import("@anthropic-ai/sdk");
+  const sdk = new Anthropic({
+    apiKey: "fixture-key",
+    baseURL: "https://service.example.invalid",
+    maxRetries: 0,
+    fetch: withModelRequestBodyBytes(
+      undefined,
+      async () => {
+        const response = Response.json(
+          { type: "error", error: { type: "invalid_request_error", message: "Same diagnostic" } },
+          { status: 422 },
+        );
+        if (selectedCredential) {
+          recordSelectedProviderRequestCredential(response.headers);
+        }
+        recordModelResponseRequestBodyContinuity(
+          response,
+          "https://service.example.invalid/v1/messages",
+        );
+        return response;
+      },
+      { canonicalProjection: true },
+    ),
+  });
+  const error = await sdk.messages
+    .create({
+      model: "claude-opus-5-5",
+      messages: [{ role: "user", content: "fixture" }],
+      max_tokens: 64,
+      thinking: { type: "adaptive" },
+      output_config: { effort },
+    })
+    .asResponse()
+    .then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+  assert(error instanceof Error);
+  return error;
+}
+
+it("binds an explicitly supplied Messages projection to the exact SDK error", async () => {
+  const original = await createSelectedMessagesError("high");
+  const unrelated = await createSelectedMessagesError("low");
+  expect(original.message).toBe(unrelated.message);
+  expect(original).not.toBe(unrelated);
+  const projection = projectProviderError(original);
+  const otherProjection = projectProviderError(unrelated);
+  const receipt = { thinking: "adaptive", effort: "high", canonicalProjection: true };
+  expect(
+    readMessagesRequestReceipt(captureApiRejection(original.message, original, projection)),
+  ).toEqual(receipt);
+  expect(
+    readMessagesRequestReceipt(captureApiRejection(unrelated.message, unrelated, otherProjection)),
+  ).toEqual({
+    ...receipt,
+    effort: "low",
+  });
+  expect(
+    readMessagesRequestReceipt(captureApiRejection(unrelated.message, unrelated, projection)),
+  ).toBeUndefined();
+  const linked = rejectedModelRequestError(projection.errorMessage, projection);
+  expect(
+    readMessagesRequestReceipt(captureApiRejection(linked.message, linked, projection)),
+  ).toBeUndefined();
+});
+
+it("retains selected credential evidence for a linked generic replay without transferring Messages evidence", async () => {
+  const original = await createSelectedMessagesError("high", true);
+  const projection = projectProviderError(original);
+  const markedCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
+  const originalCapture = captureApiRejection(original.message, original, projection);
+  expect(Reflect.get(originalCapture, markedCredential)).toBe(true);
+  expect(readMessagesRequestReceipt(originalCapture)?.effort).toBe("high");
+  const linked = rejectedModelRequestError(projection.errorMessage, projection);
+  const replayedCapture = captureApiRejection(linked.message, linked, projection);
+  expect(Reflect.get(replayedCapture, markedCredential)).toBe(true);
+  expect(readMessagesRequestReceipt(replayedCapture)).toBeUndefined();
+});
 
 it("leaves nonvalidation failures without a Messages receipt", async () => {
   const { failure, requests } = await dispatchMessages({ adapter: "managed", status: 500 });
@@ -405,63 +532,8 @@ it("keeps the client factory's default fetch when the host does not provide one"
   ).toBeUndefined();
 });
 
-it.each([
-  { adapter: "managed", fetchOwner: "model host" },
-  { adapter: "stock SDK", fetchOwner: "model host" },
-  { adapter: "custom SDK", fetchOwner: "model host" },
-  { adapter: "stock SDK", fetchOwner: "SDK default" },
-  { adapter: "custom SDK", fetchOwner: "SDK default" },
-] as const)(
-  "replays the selected failure before a duplicate $adapter fetch through $fetchOwner",
-  async ({ adapter, fetchOwner }) => {
-    const prior = await dispatchMessages({ adapter, fetchOwner });
-    expect(prior.requests).toHaveLength(1);
-    assert(prior.failure.errorMessage);
-    const receipt = {
-      thinking: "adaptive",
-      effort: "low",
-      canonicalProjection: adapter !== "custom SDK",
-    };
-    expect(
-      readMessagesRequestReceipt(captureApiRejection(prior.failure.errorMessage, prior.failure)),
-    ).toEqual(receipt);
-    const original = new AbortController();
-    const signal = AbortSignal.any([original.signal]);
-    const rejection = rejectedModelRequestError(prior.failure.errorMessage, prior.failure, true);
-    modelRequestBodyState(signal).rejectMessagesEffort = (effort) =>
-      effort === "low" ? rejection : undefined;
-    const onPayload = vi.fn();
-    const duplicate = await dispatchMessages({ adapter, fetchOwner, signal, onPayload });
-    expect(onPayload).toHaveBeenCalledOnce();
-    expect(duplicate.requests).toHaveLength(0);
-    expect(duplicate.failure.errorMessage).toBe(prior.failure.errorMessage);
-    expect(
-      readMessagesRequestReceipt(
-        captureApiRejection(duplicate.failure.errorMessage, duplicate.failure),
-      ),
-    ).toEqual(receipt);
-    const distinct = await dispatchMessages({
-      adapter,
-      fetchOwner,
-      signal,
-      onPayload: (payload) => {
-        const output = asOptionalRecord(asOptionalRecord(payload)?.output_config);
-        if (output) {
-          output.effort = "high";
-        }
-      },
-    });
-    expect(distinct.requests).toHaveLength(1);
-    const request = distinct.requests[0];
-    assert(request);
-    expect(await request.json()).toMatchObject({ output_config: { effort: "high" } });
-    const unscoped = await dispatchMessages({ adapter, fetchOwner, signal: original.signal });
-    expect(unscoped.requests).toHaveLength(1);
-  },
-);
-
 it.each(["managed", "stock SDK"] as const)(
-  "keeps observed %s receipts and original replay errors without Error.isError",
+  "keeps observed %s receipts without Error.isError",
   async (adapter) => {
     const nativeBrand = Object.getOwnPropertyDescriptor(Error, "isError");
     Reflect.deleteProperty(Error, "isError");
@@ -473,18 +545,6 @@ it.each(["managed", "stock SDK"] as const)(
       expect(
         readMessagesRequestReceipt(captureApiRejection(prior.failure.errorMessage, prior.failure)),
       ).toEqual(receipt);
-
-      const signal = new AbortController().signal;
-      const rejection = rejectedModelRequestError(prior.failure.errorMessage, prior.failure, true);
-      modelRequestBodyState(signal).rejectMessagesEffort = () => rejection;
-      const duplicate = await dispatchMessages({ adapter, signal });
-      expect(duplicate.requests).toHaveLength(0);
-      expect(duplicate.failure.errorMessage).toBe(prior.failure.errorMessage);
-      expect(
-        readMessagesRequestReceipt(
-          captureApiRejection(duplicate.failure.errorMessage, duplicate.failure),
-        ),
-      ).toEqual(receipt);
     } finally {
       if (nativeBrand) {
         Object.defineProperty(Error, "isError", nativeBrand);
@@ -494,11 +554,9 @@ it.each(["managed", "stock SDK"] as const)(
 );
 
 it.each(["stock SDK", "custom SDK"] as const)(
-  "keeps an already aborted %s request from reaching its default fetch or retry guard",
+  "keeps an already aborted %s request from reaching its default fetch",
   async (adapter) => {
     const controller = new AbortController();
-    const guard = vi.fn(() => new Error("Fixture validation"));
-    modelRequestBodyState(controller.signal).rejectMessagesEffort = guard;
     controller.abort();
     const { failure, requests, send } = await dispatchMessages({
       adapter,
@@ -508,43 +566,8 @@ it.each(["stock SDK", "custom SDK"] as const)(
     expect(failure.stopReason).toBe("aborted");
     expect(requests).toHaveLength(0);
     expect(send).not.toHaveBeenCalled();
-    expect(guard).not.toHaveBeenCalled();
   },
 );
-
-it("preserves cancellation ahead of a scoped Messages replay", async () => {
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal]);
-  const guard = vi.fn(() => new Error("Fixture validation"));
-  modelRequestBodyState(signal).rejectMessagesEffort = guard;
-  const rawFetch = vi.fn<typeof globalThis.fetch>(async (_, init) => {
-    init?.signal?.throwIfAborted();
-    return Response.json({}, { status: 400 });
-  });
-  const fetch = withModelRequestBodyBytes({ signal }, rawFetch, { canonicalProjection: true });
-  const body = JSON.stringify({
-    model: "fixture",
-    messages: [],
-    thinking: { type: "adaptive" },
-    output_config: { effort: "low" },
-  });
-
-  controller.abort();
-  await expect(
-    fetch("https://service.example.invalid", { method: "POST", body, signal }),
-  ).rejects.toBe(signal.reason);
-  expect(rawFetch).toHaveBeenCalledOnce();
-  expect(guard).not.toHaveBeenCalled();
-});
-
-it("reads ordinary Messages signals without adding state to them", async () => {
-  const signal = new AbortController().signal;
-  const keys = Reflect.ownKeys(signal);
-  const rawFetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({}, { status: 400 }));
-  const fetch = withModelRequestBodyBytes({ signal }, rawFetch, { canonicalProjection: true });
-  await fetch("https://service.example.invalid", { method: "POST", body: "{}" });
-  expect(Reflect.ownKeys(signal)).toEqual(keys);
-});
 
 it("keeps the two-argument byte observer's fetch promise and notifications", async () => {
   const options = {};

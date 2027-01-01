@@ -357,7 +357,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   return { projection, failure };
 }
 
-export function isMessagesError(error: unknown): error is Error {
+function isMessagesError(error: unknown): error is Error {
   return "isError" in Error && typeof Error.isError === "function"
     ? Error.isError(error) === true
     : isLegacyNativeError(error);
