@@ -62,6 +62,7 @@ import {
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
 const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/;
+const LUA_VALUE_OPTIONS = new Set(["-e", "-l"]);
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [/^perl$/, /^php$/, /^ruby$/] as const;
@@ -224,7 +225,7 @@ function resolveOptionFilteredPositionalIndex(params: {
       continue;
     }
     if (token === "-") {
-      return null;
+      return params.options ? i : null;
     }
     if (token.startsWith("-")) {
       params.options?.push(token);
@@ -444,6 +445,22 @@ export function interpreterReadsTerminalInput(
   }
   if (PYTHON_EXECUTABLE.test(executable)) {
     return resolvePythonInvocation(argv, pythonInspect).terminal;
+  }
+  if (/^lua(?:\d+(?:\.\d+)*)?$/u.test(executable)) {
+    const options: string[] = [];
+    const index = resolveOptionFilteredPositionalIndex({
+      argv,
+      startIndex: 1,
+      options,
+      optionsWithValue: LUA_VALUE_OPTIONS,
+    });
+    return (
+      options.includes("-i") ||
+      (index !== null && argv[index] === "-") ||
+      (index === null &&
+        !options.includes("-v") &&
+        !options.some((option) => option.startsWith("-e")))
+    );
   }
   if (!isInterpreterLikeSafeBin(executable)) {
     return false;

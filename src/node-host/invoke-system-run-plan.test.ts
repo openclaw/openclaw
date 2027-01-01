@@ -732,13 +732,51 @@ describe("hardenApprovedExecutionPaths", () => {
         });
       };
       expect((await prepare('/bin/sh -c "python3 second.py"')).ok).toBe(false);
-      const before = await prepare("python3 second.py");
-      requireSuccess(before);
-      expect(before.plan.loginOperation).toBeDefined();
-      fs.writeFileSync(second, "print(3)");
-      const after = await prepare("python3 second.py");
-      requireSuccess(after);
-      expect(after.plan.loginOperation).not.toBe(before.plan.loginOperation);
+      for (const next of ["source ./second.py", ". ./second.py", "command . ./second.py"]) {
+        expect((await prepare(next)).ok, next).toBe(false);
+      }
+      for (const next of ["python3 second.py", "command /usr/bin/python3 second.py"]) {
+        fs.writeFileSync(second, "print(2)");
+        const before = await prepare(next);
+        requireSuccess(before);
+        expect(before.plan.loginOperation).toBeDefined();
+        fs.writeFileSync(second, "print(3)");
+        const after = await prepare(next);
+        requireSuccess(after);
+        expect(after.plan.loginOperation).not.toBe(before.plan.loginOperation);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "sends a direct script once with its launcher and binds later dispatched scripts",
+    async () => {
+      const { tmp } = makeScriptFixture("login-executable-");
+      const file = path.join(tmp, "report.sh");
+      fs.writeFileSync(file, "#!/bin/sh\necho first", { mode: 0o700 });
+      fs.writeFileSync(path.join(tmp, "next.py"), "print(1)");
+      const prepare = () =>
+        prepareLoginOperation({
+          host: "node",
+          argv: [
+            "/bin/sh",
+            "-c",
+            "/bin/bash -lc './report.sh && command /usr/bin/python3 -u next.py'",
+          ],
+          cwd: tmp,
+          env: { PATH: "/usr/bin:/bin" },
+        });
+      const before = await prepare();
+      expect(before).toMatchObject({
+        ok: true,
+        loginScripts: [{ position: 1, launcher: 2, argument: 2 }],
+      });
+      fs.writeFileSync(file, "#!/bin/sh\necho second");
+      const after = await prepare();
+      expect(after?.ok).toBe(true);
+      if (before?.ok && after?.ok) {
+        expect(after.operation).not.toBe(before.operation);
+      }
     },
   );
 

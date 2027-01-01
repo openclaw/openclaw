@@ -454,16 +454,20 @@ export async function prepareLoginOperation(params: {
   const { dev, ino, birthtimeNs } = approvedCwdSnapshot.stat;
   const oneShotDirectory = !(birthtimeNs > 0n);
   const nodePty = params.host === "node" && process.platform === "linux" && params.pty === true;
-  const identities = prepared.binding.operands.filter((operand, index, operands) => {
+  const launchers = new Map<string, string>();
+  if (nestedLogin) {
+    for (const operand of prepared.binding.operands) {
+      if (operand.executable && operand.kind === "mutable") {
+        launchers.set(operand.snapshot.path, operand.snapshot.sha256);
+      }
+    }
+  }
+  const identities = prepared.binding.operands.filter((operand) => {
     if (operand.executable) {
       return operand.invocationPath !== null;
     }
-    const launcher = operands[index - 1];
     return (
-      !nestedLogin ||
-      !launcher?.executable ||
-      launcher.snapshot.path !== operand.snapshot.path ||
-      launcher.snapshot.sha256 !== operand.snapshot.sha256 ||
+      launchers.get(operand.snapshot.path) !== operand.snapshot.sha256 ||
       operand.snapshot.argvIndex !== unwrapArgvForMutableOperand(operand.argv).baseIndex
     );
   });
@@ -521,13 +525,16 @@ export async function prepareLoginOperation(params: {
 }
 
 function loginScriptPositions(identities: SystemRunMutableFileBinding["operands"]) {
-  const launchers = identities.filter((item) => item.executable);
+  const launchers = identities
+    .filter((item) => item.executable)
+    .map((item) => resolveMutableShellStep(item.argv).argv);
   const scripts = identities.flatMap((item, position) => {
     if (item.executable) {
       return [];
     }
-    const launcher = launchers.findIndex((entry) => argvMatches(entry.argv, item.argv));
-    const argument = item.snapshot.argvIndex - unwrapArgvForMutableOperand(item.argv).baseIndex;
+    const { argv, baseIndex } = unwrapArgvForMutableOperand(item.argv);
+    const launcher = launchers.findIndex((entry) => argvMatches(entry, argv));
+    const argument = item.snapshot.argvIndex - baseIndex;
     return [{ position, launcher, argument }];
   });
   return scripts.length ? scripts : undefined;
@@ -822,6 +829,10 @@ type SystemRunMutableFileBindingResult =
   | { ok: true; binding: SystemRunMutableFileBinding }
   | SystemRunBindingFailure;
 
+const UNBOUND_SOURCE = {
+  ok: false,
+  message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell source operands",
+} as const;
 const UNBOUND_DISPATCH = {
   ok: false,
   message:
@@ -987,6 +998,9 @@ async function prepareMutableFileBindingsForArgv(params: {
           return UNBOUND_DISPATCH;
         }
         const executable = target.argv[0] ?? "";
+        if (executable === "." || executable === "source") {
+          return UNBOUND_SOURCE;
+        }
         const nestedCommand = extractShellWrapperInlineCommand(target.argv);
         if (
           changedDirectory &&
@@ -1002,13 +1016,15 @@ async function prepareMutableFileBindingsForArgv(params: {
         ) {
           return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
         }
+        const { policyArgv } = target;
+        const offset = step.argv.length - policyArgv.length;
         const file = await resolveMutableFileOperandSnapshot({
-          argv: step.argv,
+          argv: policyArgv,
           env: params.env,
           cwd: params.cwd,
           shellCommand: nestedCommand,
           expansions:
-            step.firstExpansion === undefined ? undefined : new Set([step.firstExpansion]),
+            step.firstExpansion === undefined ? undefined : new Set([step.firstExpansion - offset]),
         });
         if (!file.ok) {
           if (
@@ -1017,7 +1033,7 @@ async function prepareMutableFileBindingsForArgv(params: {
             file.reason !== "unsupported-command-shape" ||
             (payload.segments &&
               (step.firstExpansion !== undefined ||
-                !isSystemRunCommandTextBoundInterpreterInvocation(step.argv)))
+                !isSystemRunCommandTextBoundInterpreterInvocation(policyArgv)))
           ) {
             return file;
           }
@@ -1027,7 +1043,7 @@ async function prepareMutableFileBindingsForArgv(params: {
         if (!file.snapshot) {
           continue;
         }
-        if (changedDirectory && !path.isAbsolute(step.argv[file.snapshot.argvIndex] ?? "")) {
+        if (changedDirectory && !path.isAbsolute(policyArgv[file.snapshot.argvIndex] ?? "")) {
           return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
         }
         if (step.shellBinding) {
@@ -1045,7 +1061,7 @@ async function prepareMutableFileBindingsForArgv(params: {
           operands.push(...launcher.binding.operands);
           boundLauncher = true;
         }
-        operands.push({ kind: "mutable", argv: step.argv, snapshot: file.snapshot });
+        operands.push({ kind: "mutable", argv: policyArgv, snapshot: file.snapshot });
       }
       if (!boundLauncher && !params.revalidating) {
         const segments =
@@ -1116,10 +1132,7 @@ async function prepareMutableFileBindingsForSegments(params: {
       };
     }
     if (executable === "." || executable === "source") {
-      return {
-        ok: false,
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell source operands",
-      };
+      return UNBOUND_SOURCE;
     }
     if (SHELL_CWD_MUTATORS.has(executable) && index < segments.length - 1) {
       return {

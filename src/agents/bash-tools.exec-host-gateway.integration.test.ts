@@ -297,6 +297,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc '/usr/bin/node --print --interactive --eval=0'",
     "/bin/sh -lc '/usr/bin/node --eval=0 -i'",
     "/bin/sh -lc '/usr/bin/node --eval=0 --interactive'",
+    "/bin/sh -lc '/usr/bin/lua -i -e a=1'",
+    "/bin/sh -lc '/usr/bin/lua -e a=1 -l math -i'",
+    "/bin/sh -lc '/usr/bin/lua -e a=1 -'",
+    "/bin/sh -lc '/usr/bin/lua5.4 -ea=1 -i'",
     "/bin/sh -lc /usr/bin/node-22",
     "/bin/sh -lc /usr/bin/pypy3",
     "/bin/sh -lc '/usr/bin/env python3 -u'",
@@ -318,6 +322,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   it.each([
     { command: "/bin/sh -lc /usr/bin/python3", pty: false },
+    { command: "/bin/sh -lc '/usr/bin/lua -e a=1'", pty: true },
+    { command: "/bin/sh -lc '/usr/bin/lua -ea=1'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/python3 -c pass'", pty: true },
     { command: "/bin/sh -lc '/usr/bin/python3 -m timeit pass'", pty: true },
     ...["-E", "-BI"].map((flag) => ({

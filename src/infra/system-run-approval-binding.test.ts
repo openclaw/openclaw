@@ -1536,6 +1536,11 @@ describe("mutable file operand binding", () => {
           "cd other && python3 report.py",
           "command cd other && python3 report.py",
           "command -p cd other && python3 report.py",
+          "cd other && command /usr/bin/python3 report.py",
+          "python3 report.py && command /usr/bin/python3 other/*.py",
+          "python3 report.py && source ./other/report.py",
+          "python3 report.py && . ./other/report.py",
+          "python3 report.py && builtin source ./other/report.py",
           'python3 report.py && /bin/sh -c "python3 other/report.py"',
         ]) {
           const command = login(payload);
@@ -1543,7 +1548,10 @@ describe("mutable file operand binding", () => {
             false,
           );
         }
-        const binding = await bind(login("python3 report.py && python3 other/report.py"), cwd);
+        const binding = await bind(
+          login("python3 report.py && command -- /usr/bin/python3 -u other/report.py"),
+          cwd,
+        );
         expect(scriptPaths(binding)).toEqual([first, second]);
         await expectRevalidation(binding, cwd);
         fs.writeFileSync(second, "print(3)");
