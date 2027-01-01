@@ -38,6 +38,7 @@ export type SessionLifecyclePatchInput = {
   restartSource?: SessionEntry["resumeAfterRestart"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
+  settledQueueRunIds?: readonly string[];
   expectedWriter?: {
     allowUnstartedFailure?: true;
     requireYielded?: true;
@@ -422,7 +423,7 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
-    Pick<SessionEntry, "providerReview" | "resumeAfterRestart"> =
+    Pick<SessionEntry, "providerReview" | "resumeAfterRestart" | "queueOrder"> =
     derivePersistedSessionLifecyclePatch({
       entry,
       event: params.event,
@@ -434,6 +435,10 @@ export function projectSessionLifecyclePatch(
   }
   if (terminal && (params.visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0)) {
     patch.lastActivityAt = params.visibleActivityAt;
+  }
+  if (terminal && entry.queueOrder && params.settledQueueRunIds?.length) {
+    const order = entry.queueOrder.filter((runId) => !params.settledQueueRunIds?.includes(runId));
+    patch.queueOrder = order.length ? order : undefined;
   }
   if (
     patch.lifecycleRunId &&

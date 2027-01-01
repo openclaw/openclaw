@@ -367,6 +367,14 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
       const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. To let only certain people use it in groups, list them in ${entryPath}.groupSenderAllowFrom and remove ${entryPath}.groupPolicy. To let everyone in one group use it, add that group's OpenID to groupAllowFrom instead and leave out groupSenderAllowFrom. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
+    if (groupPolicy === "disabled" && Object.keys(getRecord(entry.groups) ?? {}).length > 0) {
+      const remove =
+        groups.length > 0
+          ? `Remove people from ${entryPath}.groupAllowFrom, because QQBot 2 reads that list as group IDs. Then remove`
+          : "Remove";
+      const text = `The bot answers in no group, because ${entryPath}.groupPolicy is "disabled". If you didn't set that, an update may have, because QQBot 2 can't apply some older limits, such as commandLevel. To turn groups on again: 1. List the people who may use the bot in groups in ${entryPath}.groupSenderAllowFrom. Without that list, everyone in a group can use it. 2. ${remove} ${entryPath}.groupPolicy. Everyone in the group can then read the bot's answers, including answers to commands.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
     const waiting = [entry.directSenderAllowFrom ?? []].flat().map(String).join(", ");
     if (waiting && (entry.dmPolicy ?? "allowlist") === "allowlist") {

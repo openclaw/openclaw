@@ -610,11 +610,12 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                         distinguishPreDispatchRouteChange: true)
                 }
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
+            requestHistoryWithReceipts: { sessionKey, agentID, cursor, runIDs in
                 try await self.requireCurrentOutboxGateway()
                 return try await self.connection.chatHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
+                    cursor: cursor,
                     inputRunIDs: runIDs,
                     ifCurrentRoute: route)
             },

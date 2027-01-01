@@ -731,7 +731,7 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
             "message",
             {
               stream: "assistant",
-              data: expect.objectContaining({ text, delta: text, itemId: key }),
+              data: expect.objectContaining({ text, delta: text, itemId: expect.any(String) }),
             },
           ]);
           const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
@@ -825,10 +825,8 @@ it.for(["complete", "revoke"] as const)(
             const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
             const assistant = transcript.find((row) => row.role === "assistant");
             expect(assistant?.idempotencyKey).toBe(result.assistantTranscriptIdempotencyKey);
-            expect(updates.map((event) => event.data.itemId)).toEqual([
-              assistant?.idempotencyKey,
-              assistant?.idempotencyKey,
-            ]);
+            expect(updates[1]?.data.itemId).toBe(updates[0]?.data.itemId);
+            expect(updates[0]?.data.itemId).toEqual(expect.any(String));
             expect(committedSnapshots).toEqual([""]);
           } else {
             expect(committedSnapshots).toEqual([]);

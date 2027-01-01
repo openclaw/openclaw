@@ -182,6 +182,9 @@ it("executes the copied MDX checker and shared anchor runtime closures", () => {
   expect(read("docs/reference/templates/AGENTS.md")).toBe(
     fs.readFileSync("docs/reference/templates/AGENTS.md", "utf8"),
   );
+  const parser = read(".openclaw-sync/lib/docs-markdown.mjs");
+  expect(parser).toContain("一键部署");
+  expect(parser).not.toContain("legacy-section-ids.json");
   const published = json("docs/docs.json");
   expect(
     published.navigation.languages.map((entry: { language: string }) => entry.language),
@@ -218,6 +221,8 @@ it("executes the copied MDX checker and shared anchor runtime closures", () => {
         ]) {
           assert.deepEqual(redirect(source, destination), [{ source, destination }]);
         }
+        const localized = parseDocsDocument('---\nx-i18n: {}\n---\n<a id="one-click-deploy" />', undefined, { pageRoute: '/zh-CN/install/railway' });
+        assert.ok(localized.ids.includes('一键部署'));
         console.log(JSON.stringify(parseDocsDocument('## agents.defaults.cwd').ids));
         console.log(JSON.stringify(resolveRedirects({redirects: [], pages: [], localeCodes: ['en'], prefixes: [], publicPath: x => x}).length));
       `,

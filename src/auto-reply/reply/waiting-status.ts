@@ -12,6 +12,7 @@ import {
   type ProgressContinuationCapability,
   type ProgressContinuationDraft,
 } from "../../channels/progress-continuation.js";
+import { logVerbose } from "../../globals.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
@@ -19,7 +20,7 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
-import type { PendingContinuationSettlement } from "./get-reply.types.js";
+import type { InternalGetReplyOptions, PendingContinuationSettlement } from "./get-reply.types.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
 const STEERED_INPUT_WAITING_STATUS_TEXT =
@@ -100,7 +101,8 @@ function shareProgressDraft(
 }
 
 export async function attachWaitingStatusProgressContinuation(params: {
-  payload: ReplyPayload;
+  payload?: ReplyPayload;
+  adoptContinuationProgressDraft?: InternalGetReplyOptions["adoptContinuationProgressDraft"];
   runId: string;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   mediaRequester?: { sessionKey: string; agentId?: string };
@@ -129,17 +131,26 @@ export async function attachWaitingStatusProgressContinuation(params: {
     return;
   }
   let open = true;
-  setReplyPayloadMetadata(params.payload, {
-    progressContinuation: {
-      adopt: (draft) =>
-        open &&
-        resolveReplyOperationAbortReason(operation) === undefined &&
-        shareProgressDraft(draft, owners),
-      close: () => {
-        open = false;
-      },
+  const progressContinuation: ProgressContinuationCapability = {
+    adopt: (draft) =>
+      open &&
+      resolveReplyOperationAbortReason(operation) === undefined &&
+      shareProgressDraft(draft, owners),
+    close: () => {
+      open = false;
     },
-  });
+  };
+  if (params.payload) {
+    setReplyPayloadMetadata(params.payload, { progressContinuation });
+  } else {
+    try {
+      await params.adoptContinuationProgressDraft?.(progressContinuation.adopt);
+    } catch {
+      logVerbose("channel silent progress handoff failed; continuing reply settlement");
+    } finally {
+      progressContinuation.close();
+    }
+  }
 }
 
 export async function prepareWaitingStatusContinuation(params: {
@@ -154,13 +165,14 @@ export async function prepareWaitingStatusContinuation(params: {
     | "sessionKey"
   >;
   payload?: ReplyPayload;
+  adoptContinuationProgressDraft?: InternalGetReplyOptions["adoptContinuationProgressDraft"];
   owner?: {
     stateContext: OpenClawStateWorkerContext;
     operationKey: string;
     operationSessionId: string;
   };
 }): Promise<void> {
-  const { context, payload, owner } = params;
+  const { context, payload, owner, adoptContinuationProgressDraft } = params;
   const {
     execution,
     followupRun,
@@ -175,9 +187,10 @@ export async function prepareWaitingStatusContinuation(params: {
     execution.result.meta?.continuationPending === true && !owner
       ? (runtimePolicySessionKey ?? sessionKey ?? followupRun.run.sessionKey)
       : undefined;
-  if (payload) {
+  if (payload || (!owner && adoptContinuationProgressDraft)) {
     await attachWaitingStatusProgressContinuation({
       payload,
+      adoptContinuationProgressDraft,
       runId,
       acceptedSessionSpawns,
       mediaRequester: mediaSessionKey
@@ -214,13 +227,14 @@ export async function prepareWaitingStatusContinuation(params: {
           const { settleRequesterAfterSessionSpawns } =
             await import("../../agents/subagents/registry/subagent-registry.js");
           assertRequesterCurrent();
+          const requesterYielded =
+            statusDelivered && resolveReplyOperationAbortReason(replyOperation) === undefined;
           const transferred = await settleRequesterAfterSessionSpawns({
             requesterSessionKey,
             requesterAgentId: followupRun.run.agentId,
             requesterTurnRunId: runId,
             acceptedSessionSpawns,
-            requesterYielded:
-              statusDelivered && resolveReplyOperationAbortReason(replyOperation) === undefined,
+            requesterYielded,
             stateContext,
             assertCurrent: assertRequesterCurrent,
           });
@@ -229,6 +243,14 @@ export async function prepareWaitingStatusContinuation(params: {
           }
           try {
             assertRequesterCurrent();
+            if (!payload && requesterYielded && adoptContinuationProgressDraft) {
+              await attachWaitingStatusProgressContinuation({
+                adoptContinuationProgressDraft,
+                runId,
+                acceptedSessionSpawns,
+                operation: replyOperation,
+              });
+            }
           } catch (error) {
             throw new SubagentRegistryWriteError("committed", error, "published");
           }

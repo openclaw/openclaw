@@ -137,6 +137,7 @@ export function createLiveRestartResumeMarker(
   >,
   {
     sourceRunId: liveRunId,
+    traceparent: liveTraceparent,
     stagedWriter,
     ...marker
   }: Omit<RestartResumeMarker, "scope"> & {
@@ -158,6 +159,8 @@ export function createLiveRestartResumeMarker(
     sourceRunId = undefined;
   }
   const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
+  const traceparent =
+    (sourceRunId && sourceRunId === liveRunId ? liveTraceparent : undefined) ?? exact?.traceparent;
   const captured = exact?.admittedSource ?? exact?.operatorSource;
   const person = personOf(marker.operatorSource);
   const earlier = personOf(captured ?? previous?.operatorSource);
@@ -166,6 +169,7 @@ export function createLiveRestartResumeMarker(
     {
       ...marker,
       ...(exact?.wakeRequester && { wakeRequester: exact.wakeRequester }),
+      ...(traceparent && { traceparent }),
       ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:

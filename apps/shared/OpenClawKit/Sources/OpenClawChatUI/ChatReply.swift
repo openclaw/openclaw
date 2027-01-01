@@ -1,21 +1,61 @@
 import Foundation
+import OpenClawKit
+
+struct ChatReplyAuthor: Codable, Hashable, Sendable {
+    let id: String?
+    let senderIdentity: AnyCodable
+    let senderName: String?
+    let senderUsername: String?
+    let senderProfileAvatarUrl: String?
+
+    var profileID: String? {
+        let identity = self.senderIdentity.dictionaryValue
+        guard identity?["type"]?.stringValue == "profile" else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(identity?["id"]?.stringValue)
+    }
+
+    var profileName: String? {
+        guard self.profileID != nil else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.senderName)
+            ?? ChatPayloadDecoding.trimmedNonEmptyString(self.senderUsername)
+    }
+}
+
+extension OpenClawChatMessage {
+    var replyAuthor: ChatReplyAuthor? {
+        guard self.role.lowercased() == "user", let source = self.sourceMetadata,
+              let identity = source.senderIdentity else { return nil }
+        return .init(
+            id: source.id,
+            senderIdentity: identity,
+            senderName: source.senderName,
+            senderUsername: source.senderUsername,
+            senderProfileAvatarUrl: source.senderProfileAvatarUrl)
+    }
+}
 
 enum ChatReplyAvatarSource: Equatable, Sendable {
     case assistant
+    case agent(String)
     case profile(id: String, revision: String)
 
     init?(_ message: OpenClawChatMessage) {
+        if let id = message.openingAgentID {
+            self = .agent(id)
+            return
+        }
         if message.role.lowercased() == "assistant" {
             guard message.senderSession == nil, !message.isForwardedTurnBoundary,
                   message.provenance?.sourceSessionKey == nil else { return nil }
             self = .assistant
             return
         }
-        guard message.role.lowercased() == "user",
-              let identity = message.sourceMetadata?.senderIdentity?.dictionaryValue,
-              identity["type"]?.stringValue == "profile",
-              let id = ChatPayloadDecoding.trimmedNonEmptyString(identity["id"]?.stringValue),
-              let source = message.sourceMetadata?.senderProfileAvatarUrl,
+        guard let author = message.replyAuthor else { return nil }
+        self.init(author)
+    }
+
+    init?(_ author: ChatReplyAuthor) {
+        guard let id = author.profileID, let source = author.senderProfileAvatarUrl,
               let url = URLComponents(string: source), url.scheme == nil, url.host == nil,
               url.path.hasSuffix("/api/users/\(id)/avatar"),
               let revision = url.queryItems?.first(where: { $0.name == "v" })?.value, !revision.isEmpty
@@ -30,6 +70,12 @@ public struct OpenClawChatReplyTarget: Equatable, Sendable {
     public let text: String
     public let senderLabel: String
     var avatar: ChatReplyAvatarSource?
+    @MainActor
+    func displaySender(in model: OpenClawChatViewModel?) -> String {
+        guard case let .agent(id) = self.avatar, let model else { return self.senderLabel }
+        return model.openingAgentName(id)
+    }
+
     private(set) var isExcerpt = false
     /// The original's transcript ID. With it the reply is sent linked to the original
     /// (`chat.send` `replyToId`); without it the reply quotes the original's text.
@@ -128,7 +174,13 @@ extension OpenClawChatViewModel {
             avatar: ChatReplyAvatarSource(message))
     }
 
+    func openingAgentName(_ id: String) -> String {
+        self.agentPresentation?(id)?.name ?? self.agentChoices.first { $0.id == id }?.name ??
+            id.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
     func replySenderLabel(for message: OpenClawChatMessage, assistantName: String?) -> String {
+        if let id = message.openingAgentID { return self.openingAgentName(id) }
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sender = message.chatSender

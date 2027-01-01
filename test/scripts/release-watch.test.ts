@@ -174,6 +174,36 @@ describe("release:watch", () => {
     },
   );
 
+  it("distinguishes duplicate Docker approval from ordinary publication in watcher advice", async () => {
+    const print = vi
+      .spyOn(console, "log")
+      .mockImplementation(() => {})
+      .mockClear();
+    const base = `repos/${repo}/actions/runs/900`;
+    const responses: Record<string, unknown> = {
+      [base]: { ...parent, status: "waiting", conclusion: null },
+      [`${base}/pending_deployments`]: [
+        { environment: { id: 1, name: "docker-release" }, current_user_can_approve: true },
+      ],
+      [`${base}/attempts/2/jobs?per_page=100&page=1`]: { total_count: 0, jobs: [] },
+    };
+    const status = await runReleaseWatch(
+      { run: "900", repo, once: true, json: false, pollSeconds: 1, timeoutSeconds: 60 },
+      async (_bin, args) => ({
+        stdout: JSON.stringify(responses[args[1]!] ?? { workflow_runs: [] }),
+        stderr: "",
+        exitCode: 0,
+      }),
+    );
+    expect(status).toBe(1);
+    const output = print.mock.calls.flat().join("\n");
+    expect(output).toContain(
+      "leave the duplicate docker-release gate waiting until the closeout manifest is recorded",
+    );
+    expect(output).toContain("Approve ordinary Docker");
+    expect(output).not.toContain("approve pending gates now");
+  });
+
   it("tells the operator to approve pending gates in text output", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const runner = vi.fn(async (_bin: string, args: string[]) => ({

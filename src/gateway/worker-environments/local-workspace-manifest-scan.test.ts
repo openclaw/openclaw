@@ -10,6 +10,7 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireGit } from "../../agents/worktrees/git.js";
+import * as gitOwner from "../../agents/worktrees/git.js";
 import { extractSqliteTableSchema } from "../../infra/sqlite-schema-sql.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js";
 import {
@@ -29,6 +30,7 @@ import * as inventory from "./local-workspace-inventory.js";
 import {
   executeLocalWorkspaceManifestRead,
   readLocalWorkspaceManifestRows,
+  type LocalWorkspaceScanReuse,
 } from "./local-workspace-manifest-scan.js";
 import {
   createLocalWorkspaceManifestTree,
@@ -38,6 +40,7 @@ import { mutateLocalWorkspaceProjection } from "./local-workspace-store.kernel.j
 import { localWorkspaceProjectionFixture } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceMutation } from "./local-workspace-store.types.js";
 import * as workspaceHashes from "./workspace-hash-memo.js";
+import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -398,6 +401,168 @@ async function repairFixture(
   };
   return { projection, canonical, snapshot, treeRoot, records };
 }
+
+it("shares one cached Git inventory across paired unchanged workspace probes", async () => {
+  const { canonical, snapshot, records } = await repairFixture();
+  const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+  const listed = vi.spyOn(gitOwner, "requireGitBuffer");
+  for (const target of ["canonical", "projection"] as const) {
+    const result = await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { kind: "probe", target, canonicalRoot: canonical },
+      records,
+      reuse,
+    );
+    expect(result).toMatchObject({ kind: "scan", resultingRoot: snapshot.row.baseline_ref });
+  }
+  expect(
+    listed.mock.calls.filter(([, args]) => args[0] === "ls-files" && args.includes("--cached")),
+  ).toHaveLength(1);
+});
+
+it.each(["canonical", "projection"] as const)(
+  "carries validated probe hashes into the %s reconciliation scan",
+  async (target) => {
+    const { projection, canonical, snapshot, records } = await repairFixture();
+    const filename = path.join(target === "canonical" ? projection : canonical, "nested/file.txt");
+    await fs.writeFile(filename, "changed!");
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+    const listed = vi.spyOn(gitOwner, "requireGitBuffer");
+    const opened = vi.spyOn(fs, "open");
+    const action = { kind: "probe", target, canonicalRoot: canonical } as const;
+    expect(await executeLocalWorkspaceManifestRead(snapshot, action, records, reuse)).toMatchObject(
+      {
+        kind: "rescan",
+      },
+    );
+    expect(opened.mock.calls.filter(([file]) => file === filename)).toHaveLength(1);
+    opened.mockClear();
+    const result = await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { ...action, kind: "scan" },
+      records,
+      reuse,
+    );
+    assert(result.kind === "scan");
+    expect(result.currentManifestRaw).toContain(hash("changed!"));
+    expect(result.currentManifestRaw).not.toContain(hash("baseline"));
+    expect(opened.mock.calls.filter(([file]) => file === filename)).toHaveLength(0);
+    expect(
+      listed.mock.calls.filter(([, args]) => args[0] === "ls-files" && args.includes("--cached")),
+    ).toHaveLength(1);
+  },
+);
+
+it.each(["same-size edit", "deletion", "symlink", "new file"] as const)(
+  "does not replay probe observations after a concurrent %s",
+  async (change) => {
+    const { projection, canonical, snapshot, records } = await repairFixture();
+    const source = change === "new file" ? projection : canonical;
+    const filename = path.join(source, "nested/file.txt");
+    await fs.writeFile(filename, "observed");
+    const before = await fs.stat(filename);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+    const action = {
+      kind: "probe",
+      target: change === "new file" ? "canonical" : "projection",
+      canonicalRoot: canonical,
+    } as const;
+    expect(await executeLocalWorkspaceManifestRead(snapshot, action, records, reuse)).toMatchObject(
+      {
+        kind: "rescan",
+      },
+    );
+    if (change === "same-size edit") {
+      await fs.writeFile(filename, "new edit");
+      await fs.utimes(filename, before.atime, before.mtime);
+    } else if (change === "new file") {
+      await fs.writeFile(path.join(source, "nested/after-probe.txt"), "created after probe");
+    } else {
+      await fs.unlink(filename);
+      if (change === "symlink") {
+        await fs.symlink("../kept.txt", filename);
+      }
+    }
+    const result = await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { ...action, kind: "scan" },
+      records,
+      reuse,
+    );
+    assert(result.kind === "scan");
+    const { entries } = parseWorkerWorkspaceManifest(
+      result.currentManifestRaw,
+      result.currentManifestRef,
+    );
+    if (change === "same-size edit") {
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          path: "nested/file.txt",
+          type: "file",
+          sha256: hash("new edit"),
+        }),
+      );
+    } else if (change === "deletion") {
+      expect(entries).not.toContainEqual(expect.objectContaining({ path: "nested/file.txt" }));
+    } else if (change === "new file") {
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          path: "nested/after-probe.txt",
+          type: "file",
+          sha256: hash("created after probe"),
+        }),
+      );
+      expect(entries).toContainEqual(
+        expect.objectContaining({ path: "nested/file.txt", sha256: hash("observed") }),
+      );
+    } else {
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          path: "nested/file.txt",
+          type: "symlink",
+          target: "../kept.txt",
+        }),
+      );
+    }
+    if (change !== "new file") {
+      expect(result.currentManifestRaw).not.toContain(hash("observed"));
+    }
+  },
+);
+
+it("refreshes shared admission after an index change without importing ignored neighbors", async () => {
+  const { canonical, snapshot, records } = await repairFixture();
+  await fs.writeFile(path.join(canonical, ".gitignore"), "/dist/\n");
+  await fs.mkdir(path.join(canonical, "dist"));
+  await fs.writeFile(path.join(canonical, "dist/admitted.txt"), "admitted");
+  await fs.writeFile(path.join(canonical, "dist/ignored.txt"), "private ignored neighbor");
+  const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+  const listed = vi.spyOn(gitOwner, "requireGitBuffer");
+  expect(
+    await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { kind: "probe", target: "canonical", canonicalRoot: canonical },
+      records,
+      reuse,
+    ),
+  ).toMatchObject({ kind: "scan", resultingRoot: snapshot.row.baseline_ref });
+  await requireGit(canonical, ["add", "--force", "--", "dist/admitted.txt"]);
+  const result = await executeLocalWorkspaceManifestRead(
+    snapshot,
+    { kind: "scan", target: "projection", canonicalRoot: canonical },
+    records,
+    reuse,
+  );
+  assert(result.kind === "scan");
+  expect(result.currentManifestRaw).toContain("dist/admitted.txt");
+  expect(result.currentManifestRaw).toContain(hash("admitted"));
+  expect(result.currentManifestRaw).not.toContain("dist/ignored.txt");
+  expect(
+    listed.mock.calls.filter(([, args]) => args[0] === "ls-files" && args.includes("--cached")),
+  ).toHaveLength(2);
+});
 
 it.skipIf(process.platform === "win32")(
   "reports the inventory limit when a reused file fills it before a nested edit",

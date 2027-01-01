@@ -93,7 +93,7 @@ it("keeps the current model wait when compact history omits its replay events", 
   await loadChatHistory(state);
 
   expect(chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null)).toBe(
-    "Waiting for a free model slot",
+    "Waiting for a model slot. Your request will continue automatically.",
   );
 });
 
