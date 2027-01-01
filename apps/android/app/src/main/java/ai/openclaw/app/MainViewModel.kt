@@ -2179,7 +2179,7 @@ class MainViewModel internal constructor(
 
   fun refreshChatProgressCard(): Unit = ensureRuntime().chat.requestProgressCardRefresh()
 
-  fun clearSavedChatProgressCard(): Unit = ensureRuntime().chat.clearSavedProgressCard()
+  fun clearSavedChatProgressCard(card: ChatProgressCard): Unit = ensureRuntime().chat.clearSavedProgressCard(card)
 
   fun skipChatQuestion(prompt: ChatQuestionPrompt): Unit = ensureRuntime().chat.skipQuestion(prompt)
 

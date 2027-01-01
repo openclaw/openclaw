@@ -82,7 +82,7 @@ internal class ChatTaskProgressVisibility(
 internal class ChatTaskProgressActions(
   val refreshing: Boolean,
   val onRefresh: (() -> Unit)?,
-  val onClear: (() -> Unit)?,
+  val onClear: ((ChatProgressCard) -> Unit)?,
   val onHide: () -> Unit,
   val onTurnOff: () -> Unit,
   val onUpToDate: () -> Unit,
@@ -129,8 +129,6 @@ internal fun rememberChatTaskProgress(
   return { ChatTaskProgress(card, running, actions) }
 }
 
-private enum class TaskProgressSurface { Steps, ConfirmClear }
-
 @Composable
 internal fun ChatTaskProgress(
   card: ChatProgressCard,
@@ -144,10 +142,11 @@ internal fun ChatTaskProgress(
       ?: card.steps.lastOrNull()
   val label = current?.step ?: nativeString("Progress note")
   val active = running && completed < card.steps.size
-  var surface by rememberSaveable { mutableStateOf<TaskProgressSurface?>(null) }
+  var sheetOpen by rememberSaveable { mutableStateOf(false) }
+  var confirmingClear by remember(card, sheetOpen) { mutableStateOf(false) }
   var menu by remember { mutableStateOf(false) }
   val hide = {
-    surface = null
+    sheetOpen = false
     actions.onHide()
   }
 
@@ -156,7 +155,7 @@ internal fun ChatTaskProgress(
       FoldAwareMenuItem("hide", nativeString("Hide"), hide, symbol(R.drawable.ic_symbol_visibility_off)),
       actions.onRefresh?.let { FoldAwareMenuItem("refresh", nativeString("Refresh"), it, symbol(R.drawable.ic_symbol_refresh), enabled = !actions.refreshing) },
       FoldAwareMenuItem("off", nativeString("Don’t show again"), {
-        surface = null
+        sheetOpen = false
         actions.onTurnOff()
       }, symbol(R.drawable.ic_symbol_notifications_off)),
     )
@@ -170,7 +169,7 @@ internal fun ChatTaskProgress(
         else -> null
       }
     ChatActivityPill(
-      onClick = { surface = TaskProgressSurface.Steps },
+      onClick = { sheetOpen = true },
       contentDescription = listOfNotNull(nativeString("Task progress"), label, stepCount(card, completed), state).joinToString(", "),
       onLongClick = { menu = true },
       onLongClickLabel = nativeString("Task options"),
@@ -179,7 +178,7 @@ internal fun ChatTaskProgress(
       ChatActivityPillLabel(label, Modifier.widthIn(max = 176.dp * LocalDensity.current.fontScale))
       if (card.steps.isNotEmpty()) ChatActivityPillDetail(nativeString("\$completed/\$total", completed, card.steps.size))
     }
-    FoldAwareDropdownMenu(menu && surface == null, { menu = false }, menuItems)
+    FoldAwareDropdownMenu(menu && !sheetOpen, { menu = false }, menuItems)
   }
 
   val plan = remember(card) { card.steps to card.markdown }
@@ -193,11 +192,12 @@ internal fun ChatTaskProgress(
     }
   }
 
-  when (surface) {
-    TaskProgressSurface.Steps -> {
+  when {
+    !sheetOpen -> Unit
+    !confirmingClear -> {
       ChatTaskSheet(
         title = nativeString("Task progress"),
-        onDismissRequest = { surface = null },
+        onDismissRequest = { sheetOpen = false },
         subtitle = stepCount(card, completed),
         headerAction = {
           Box {
@@ -211,7 +211,7 @@ internal fun ChatTaskProgress(
               ChatTaskSheetIconButton(
                 symbol(R.drawable.ic_symbol_delete_outline),
                 nativeString("Clear saved plan for everyone"),
-                { surface = TaskProgressSurface.ConfirmClear },
+                { confirmingClear = true },
                 tint = ClawTheme.colors.danger,
               )
             }
@@ -237,17 +237,17 @@ internal fun ChatTaskProgress(
       }
     }
 
-    TaskProgressSurface.ConfirmClear -> {
+    else -> {
       ChatTaskSheet(
         title = nativeString("Clear saved plan?"),
-        onDismissRequest = { surface = null },
+        onDismissRequest = { sheetOpen = false },
         actions = {
-          ClawTextButton(nativeString("Cancel"), { surface = TaskProgressSurface.Steps })
+          ClawTextButton(nativeString("Cancel"), { confirmingClear = false })
           ClawPrimaryButton(
             nativeString("Clear plan"),
             onClick = {
-              surface = null
-              actions.onClear?.invoke()
+              sheetOpen = false
+              actions.onClear?.invoke(card)
             },
             destructive = true,
           )
@@ -256,8 +256,6 @@ internal fun ChatTaskProgress(
         Text(nativeString("It will be cleared for everyone in this chat."), Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = ClawTheme.type.body)
       }
     }
-
-    null -> {}
   }
 }
 

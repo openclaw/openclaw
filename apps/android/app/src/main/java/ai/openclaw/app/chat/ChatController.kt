@@ -8331,9 +8331,9 @@ class ChatController internal constructor(
   }
 
   /** Clears the saved plan for everyone in this chat, only if it is still the one on screen. */
-  fun clearSavedProgressCard() {
-    val card = _progressCard.value ?: return
+  fun clearSavedProgressCard(card: ChatProgressCard) {
     val target = currentProgressCardTarget()
+    if (_progressCard.value !== card) return
     scope.launch {
       try {
         requestProgressCardChange(target, "progressCard.put", "expectedRevision" to JsonPrimitive(card.revision))
