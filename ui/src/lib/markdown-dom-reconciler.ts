@@ -371,7 +371,15 @@ export class MarkdownDomReconciler {
       return true;
     }
     const preview = this.#findPreviewText(this.#tail.children);
-    return Boolean(preview && this.#source.endsWith(preview.node.data));
+    if (!preview || !this.#source.endsWith(preview.node.data)) {
+      return false;
+    }
+    const parsed = this.#tail.parsedHtml;
+    if (!parsed || typeof parsed === "string" || !("table" in parsed) || !parsed.table.active) {
+      return true;
+    }
+    const activeRow = tableBody(this.#tail.children)?.children.slice(-2);
+    return Boolean(activeRow?.some((node) => preview.path.includes(node)));
   }
 
   #findPreviewPath(nodes: RenderedNode[]): RenderedNode[] | undefined {
@@ -413,18 +421,13 @@ export class MarkdownDomReconciler {
 
   #clearPreview(): void {
     if (this.#previewText) {
-      const { path } = this.#previewText;
+      for (const node of this.#previewText.path) {
+        node.canonical = undefined;
+      }
       const tail = this.#tail!;
       const parsed = tail.parsedHtml;
-      const activeRow =
-        parsed && typeof parsed !== "string" && "table" in parsed && parsed.table.active
-          ? tableBody(tail.children)?.children.slice(-2)
-          : undefined;
-      if (!activeRow?.some((node) => path.includes(node))) {
+      if (!parsed || typeof parsed === "string" || !("table" in parsed) || !parsed.table.active) {
         tail.parsedHtml = undefined;
-      }
-      for (const node of path) {
-        node.canonical = undefined;
       }
       this.#previewText = undefined;
     }

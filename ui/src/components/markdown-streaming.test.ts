@@ -113,11 +113,15 @@ describe("toStreamingMarkdownParts", () => {
     update(source);
     source += "|";
     update(source);
+    const finished = target.querySelectorAll("td")[1]!;
     for (const chunk of [" And", " more", " |\n", "| next"]) {
       source += chunk;
-      if (reconciler.canPreview(key, source)) {
+      const previewed = reconciler.canPreview(key, source);
+      if (previewed) {
         reconciler.preview(source);
       }
+      expect(finished.textContent).toBe("|");
+      expect(previewed).toBe(chunk === " more");
       update(source);
     }
   });
